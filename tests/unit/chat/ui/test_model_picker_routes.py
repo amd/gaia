@@ -336,6 +336,66 @@ def test_a_size_change_waits_for_the_new_chat_warm_up(
     assert jobs == []
 
 
+def test_a_size_chosen_while_the_warm_up_loads_the_model_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    """The first load lists no model yet; the size used to be saved and never applied."""
+    monkeypatch.setattr(warmup, "warm_up_status", lambda: {"state": warmup.WARMING})
+    lemonade.loaded = []
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    ).json()
+    assert body["reload"] == {"started": False, "reason": "warm_up"}
+    assert jobs == []
+
+    monkeypatch.setattr(warmup, "warm_up_status", lambda: {"state": warmup.READY})
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
+def test_a_size_chosen_during_the_boot_preload_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    """The boot preload runs before the warm-up, holding the load lock."""
+    from gaia.ui import _chat_helpers
+
+    lemonade.loaded = []
+    with _chat_helpers.model_load_lock:
+        body = client.put(
+            "/api/providers/local/context",
+            json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+        ).json()
+    assert body["reload"] == {"started": False, "reason": "warm_up"}
+
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
+def test_a_size_chosen_while_a_turn_loads_the_model_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    from gaia.ui import _chat_helpers
+
+    monkeypatch.setitem(_chat_helpers._active_sse_handlers, "s1", object())
+    lemonade.loaded = []
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    ).json()
+    assert body["reload"] == {"started": False, "reason": "busy"}
+
+    _chat_helpers._active_sse_handlers.pop("s1")
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
 @pytest.mark.parametrize("ctx_size", [131072, None])
 def test_no_reload_when_the_model_is_already_at_that_size(
     client, lemonade, jobs, ctx_size
@@ -883,3 +943,35 @@ def test_a_malformed_model_list_names_itself_for_an_unregistered_model(
     for resp in (get, put):
         assert resp.status_code == 502, resp.text
         assert "model list came back in an unexpected shape" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("owner", ["user", "remote"])
+def test_automatic_is_the_window_loaded_on_the_users_server(client, lemonade, owner):
+    """#10221: Settings said Automatic (64K) while the user's server ran it at 1M."""
+    lemonade.owner = owner
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["automatic"] == 1048576 == body["loaded_ctx"]
+
+
+def test_automatic_on_gaias_own_server_stays_what_gaia_loads(client, lemonade):
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=32768)]
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["automatic"] == body["max_fit"] != 32768
+
+
+def test_a_size_the_user_chose_is_not_replaced_by_the_loaded_one(client, lemonade):
+    lemonade.owner = "user"
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
+    client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    )
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["chosen"] == 131072 and body["loaded_ctx"] == 1048576

@@ -342,8 +342,6 @@ class SettingsResponse(BaseModel):
     history_compaction: bool = True
     # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
     history_compaction_locked: bool = False
-    # True in Light mode, where older turns are always dropped whatever the switch says.
-    history_compaction_light: bool = False
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -476,9 +474,9 @@ class SettingsUpdateRequest(BaseModel):
         None,
         description=(
             "Summarize a chat's older turns into one note once they outgrow the "
-            "model's context window, instead of dropping them. Never applies in "
-            "Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit "
-            "the field to leave the saved value unchanged."
+            "model's context window, instead of dropping them. "
+            "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
+            "leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(

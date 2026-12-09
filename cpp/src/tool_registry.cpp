@@ -55,7 +55,11 @@ void ToolRegistry::registerTool(ToolInfo info) {
                                  std::to_string(info.name.size()) + " characters long; a tool name is at most " +
                                  std::to_string(detail::kMaxToolName) + ".");
     }
-    if (isWithheld(info.name)) return;
+    if (isWithheld(info.name)) {
+        // Remembered so a call by this name is refused rather than resolved to a near-named tool.
+        withheldNames_.insert(info.name);
+        return;
+    }
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
     }
@@ -140,14 +144,27 @@ bool ToolRegistry::removeTool(const std::string& name) {
     return tools_.erase(name) > 0;
 }
 
-std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
-                                                     bool requireMatch) {
+namespace {
+
+void checkToolGlobs(const std::vector<std::string>& patterns) {
     for (const auto& p : patterns) {
         if (const std::string why = detail::toolGlobProblem(p); !why.empty()) {
             throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + (p.size() > 64 ? "..." : "") + "' " +
                                         why + ". Name a tool, or a glob such as 'web_*'.");
         }
     }
+}
+
+bool matchesAny(const std::vector<std::string>& patterns, const std::string& name, const GlobOptions& options = {}) {
+    return std::any_of(patterns.begin(), patterns.end(),
+                       [&](const std::string& p) { return globMatch(p, name, options); });
+}
+
+}  // namespace
+
+std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
+                                                     bool requireMatch) {
+    checkToolGlobs(patterns);
     std::vector<std::string> problems;
     std::set<std::string> matched;
     for (const auto& p : patterns) {
@@ -175,9 +192,42 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     return {matched.begin(), matched.end()};
 }
 
+std::vector<std::string> ToolRegistry::allowOnlyTools(const std::vector<std::string>& patterns, bool requireMatch,
+                                                      std::vector<std::string>* unmatched) {
+    checkToolGlobs(patterns);
+    if (patterns.empty()) {
+        throw std::invalid_argument("An allow-list names at least one tool. Name a tool, or a glob such as 'web_*'.");
+    }
+    std::vector<std::string> problems;
+    for (const auto& p : patterns) {
+        // A tool already withheld still counts: allowing and withholding one name withholds it.
+        const bool any =
+            std::any_of(tools_.begin(), tools_.end(), [&](const auto& t) { return globMatch(p, t.first); }) ||
+            std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                        [&](const std::string& name) { return globMatch(p, name); });
+        if (!any) problems.push_back(p);
+    }
+    if (requireMatch && !problems.empty()) {
+        std::string list, all;
+        for (const auto& u : problems) list += (list.empty() ? "" : ", ") + u;
+        for (const auto& [name, _] : tools_) all += (all.empty() ? "" : ", ") + name;
+        throw std::invalid_argument("No tool matches " + list + ". This agent's tools: " + all + ".");
+    }
+    if (unmatched) unmatched->insert(unmatched->end(), problems.begin(), problems.end());
+    allowedPatternSets_.push_back(patterns);
+    std::vector<std::string> removed;
+    for (const auto& [name, _] : tools_) {
+        if (!matchesAny(patterns, name)) removed.push_back(name);
+    }
+    for (const auto& n : removed) removeTool(n);
+    withheldNames_.insert(removed.begin(), removed.end());
+    return removed;
+}
+
 bool ToolRegistry::isWithheld(const std::string& name) const {
-    return std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
-                       [&](const std::string& p) { return globMatch(p, name); });
+    if (matchesAny(withheldPatterns_, name)) return true;
+    return std::any_of(allowedPatternSets_.begin(), allowedPatternSets_.end(),
+                       [&](const std::vector<std::string>& allowed) { return !matchesAny(allowed, name); });
 }
 
 bool ToolRegistry::preApprove(const std::string& name) {
@@ -326,10 +376,17 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
     // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    const json notAvailable = {{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
     if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
-        std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
-                    [&](const std::string& p) { return globMatch(p, name, GlobOptions{false, true}); })) {
-        return json{{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
+        matchesAny(withheldPatterns_, name, GlobOptions{false, true})) {
+        return notAvailable;
+    }
+    if (!tools_.count(name) && !allowedPatternSets_.empty() && name.size() <= detail::kMaxToolName) {
+        const std::string lower = toLower(name);
+        if (std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                        [&](const std::string& n) { return toLower(n) == lower; })) {
+            return notAvailable;
+        }
     }
     const ToolInfo* tool = findTool(name);
     if (!tool) {
@@ -340,8 +397,16 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     if (!tool) {
+        // Outside an allow-list, any case: such a call is refused, not reported missing.
+        const bool outsideAllowList =
+            name.size() <= detail::kMaxToolName &&
+            std::any_of(allowedPatternSets_.begin(), allowedPatternSets_.end(), [&](const auto& allowed) {
+                return !matchesAny(allowed, name, GlobOptions{false, true});
+            });
+        if (outsideAllowList) return notAvailable;
         return json{{"status", "error"}, {"error", "Tool '" + name + "' not found"}};
     }
+    if (isWithheld(tool->name)) return notAvailable;
 
     if (!tool->enabled) {
         return json{{"status", "error"}, {"error", "Tool '" + tool->name + "' is disabled"}};

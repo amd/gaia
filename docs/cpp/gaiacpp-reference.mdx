@@ -61,9 +61,17 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Put `--` before a prompt that looks like a flag |
 | `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
 | `--output-format FMT` | `text` (default), `json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p) |
+| `--append-system-prompt TEXT` | Text | `-p` | Adds standing instructions at the end of the system prompt. See [Adding instructions](/cpp/gaia-agent#adding-instructions-with-append-system-prompt) |
+| `--append-system-prompt-file FILE` | A file | `-p` | The same, read from a file. Not with `--append-system-prompt` |
+| `--resume ID` | A `session_id` an earlier run reported | `-p` | Carries on that saved session. See [Follow-up turns](/cpp/gaia-agent#follow-up-turns-with-resume-and-continue) |
+| `--continue` | | `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
+| `--no-session-persistence` | | `-p` | Doesn't save this run's session; the record has no `session_id` |
+| `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
 | `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
 | `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
 | `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
+| `--max-turn-seconds S` | 0 to 1e9, decimals allowed; 0 for no limit | All but daemon | Wall-clock limit per turn; overrides the settings file's `maxTurnSeconds`. The `-p` JSON record then carries `stop_reason` `time_limit_reached`. In the daemon, send `time_limit` with each request |
+| `--max-turn-tokens N` | Whole number, 0 for no limit | All but daemon | Token limit per turn, input plus output, helpers included; overrides `maxTurnTokens`. `stop_reason` `token_limit_reached` when it ends the turn. The daemon has no per-turn token limit |
 | `--max-helpers N` | 0 to 64 (what the model serves) | All, daemon | Read-only helpers `delegate_task` runs at once; 0 removes the tool. Env `GAIA_MAX_HELPERS` |
 | `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |
 | `--config FILE` | A [settings file](#settings-file) | All, daemon | Settings file to read in place of the default one. The daemon reads only its [role keys](#giving-the-agent-a-role) |
@@ -81,6 +89,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
 | `--screenshots` | All | Adds `take_screenshot`, which asks before each capture |
 | `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools` |
+| `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
 | `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
@@ -155,7 +164,8 @@ These keys are gaiacpp's own:
 | `maxHelpers` | 0 to 64 | As `--max-helpers` |
 | `embeddingModel`, `transcribeModel`, `imageModel` | Model id | As the matching flags |
 | `audioBaseUrl` | URL | Sends transcription to another server |
-| `skillManifest`, `skillSet`, `disallowedTools` | string, string, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
+| `skillManifest`, `skillSet`, `disallowedTools`, `allowedTools` | string, string, array of strings, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
+| `appendSystemPrompt` | string, not blank | As `--append-system-prompt`, which wins over it, for `-p` runs only. Any other mode ignores it and says so on stderr |
 | `yolo`, `bare` | `true` or `false` | As `--yolo` and `--bare`, for `-p` runs only. Any other mode ignores them and says so on stderr, so a default settings file never takes approvals away from an interactive session or an app |
 
 Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is type-checked by name: `AgentConfig::fromJson()` refuses `2.5` for a whole number or `"yes"` for `true` the same way in an agent you build. The gaiacpp default is shown where it differs from the library's:
@@ -185,11 +195,11 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
 | `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
 | `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |
-| `skillSet`, `skillManifest`, `disallowedTools` | string, string, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()` and `withholdTools()` |
+| `skillSet`, `skillManifest`, `disallowedTools`, `allowedTools` | string, string, array, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()`, `withholdTools()` and `allowOnlyTools()` |
 
 ## Giving the agent a role
 
-Three experimental settings keys turn a gaiacpp install into a specific agent, so a deployment is one file. With none set, nothing changes.
+Four experimental settings keys turn a gaiacpp install into a specific agent, so a deployment is one file. With none set, nothing changes.
 
 ```json
 {
@@ -202,10 +212,11 @@ Three experimental settings keys turn a gaiacpp install into a specific agent, s
 - **`skillManifest`** (flag `--skill-manifest`): a `gaia-agent.yaml`, read relative to the settings file (a flag's path relative to the current folder). Its `skills:` load on every launch, already in the prompt as `==== SKILL: name (loaded) ====`, together with one of its `skill_sets:`. The grammar is under [Skill sets](/cpp/api-reference#skill-sets-gaiaskillsets).
 - **`skillSet`** (flag `--skill-set`): which set to load; without it, the manifest's `default_skill_set`. Named with no `skillManifest`, it is looked up in the `gaia-agent.yaml` beside the binary.
 - **`disallowedTools`**: names or globs to withhold, as `--disallowed-tools` takes; the flag and the key add together.
+- **`allowedTools`**: the only names or globs the agent may use, as `--allowed-tools` takes; every other tool is withheld, including one registered later. The flag narrows it and can't widen it, an empty list is an error, and a tool `disallowedTools` also names stays withheld.
 
 A role's skills come only from the folders beside the binary and under `~/.gaia/skills`, never a project's `.claude/skills`, so opening a project can't change the role; a `SKILL.md` over 256 KiB is refused, since a loaded skill goes with every request. A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
 
-**In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these three keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; no request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
+**In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these four keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; `allowedTools` likewise applies to every chat, and a request's `allowed_tools` only narrows it. No request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
 
 ## Environment variables
 
@@ -215,7 +226,7 @@ A role's skills come only from the folders beside the binary and under `~/.gaia/
 | `GAIA_MODEL_ID` | Model, as `-m` |
 | `GAIA_API_KEY` | Endpoint key, when no `--api-key-env` names one |
 | `LEMONADE_BASE_URL` | Endpoint when nothing else names one, unless it is GAIA's own export (see [Using what GAIA set up](/cpp/gaia-agent#using-what-gaia-set-up)) |
-| `LEMONADE_API_KEY` | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address |
+| `LEMONADE_API_KEY` | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `FIREWORKS_API_KEY` | Key for `--provider fireworks` |
 | `GAIA_CONTEXT_SIZE` | Window, as `--ctx-size` (`GAIA_CPP_CTX_SIZE` is the old name) |
 | `GAIA_MAX_TOKENS` | Reply limit, as `--max-tokens` |

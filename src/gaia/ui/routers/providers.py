@@ -2165,12 +2165,12 @@ def refuse_blocked_cloud_model(model_id: str) -> None:
 
 def _loaded_ctx(health: Dict[str, Any], model_id: str) -> Optional[int]:
     from gaia.llm.model_device import find_loaded, loaded_entries
+    from gaia.llm.model_server_info import entry_ctx_size
 
     entry = find_loaded(loaded_entries(health), model_id)
     if entry is None:
         return None
-    ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-    return ctx if isinstance(ctx, int) and ctx > 0 else None
+    return entry_ctx_size(entry)
 
 
 _CLOUD_CONTEXT_DETAIL = (
@@ -2238,11 +2238,15 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     # A model GAIA has no entry for loads at its device's flat window.
     flat = npu_default_ctx(model_id) if runs_on_npu(model_id) else GPU_CTX_SIZE
     name = display_name(model_id)
+    automatic = span["automatic"] if span else flat
+    # GAIA doesn't reload on a server it doesn't own, so the loaded window is the one in force.
+    if loaded_ctx and chosen is None and _server_owner(_base_url()) != "gaia":
+        automatic = loaded_ctx
     return {
         "model": model_id,
         "display_name": name,
         "chosen": chosen,
-        "automatic": span["automatic"] if span else flat,
+        "automatic": automatic,
         "min": span["min"] if span else None,
         "max_fit": span["max_fit"] if span else None,
         "options": span["options"] if span else [],
@@ -2311,7 +2315,89 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
             reload = {"started": True, "reason": None}
         else:
             reload = {"started": False, "reason": "restarting"}
+    else:
+        reload = _wait_for_first_load(model_id)
     return {**view, "reload": reload}
+
+
+def _wait_for_first_load(model_id: str) -> Optional[Dict[str, Any]]:
+    """Queue a size picked while the boot preload, a warm-up or a turn loads the model.
+
+    That load lists no model yet and finishes at the size it started with; the
+    warm-up that follows a boot preload, or the turn's end, applies the queue.
+    """
+    from .._chat_helpers import _active_sse_handlers, model_load_lock
+
+    if _warming_up() or model_load_lock.locked():
+        reason = "warm_up"
+    elif _active_sse_handlers:
+        reason = "busy"
+    else:
+        return None
+    _pending_context_reload.add(model_id)
+    return {"started": False, "reason": reason}
+
+
+class ContextCapRequest(BaseModel):
+    """``max_context_tokens`` None or 0 removes the cap."""
+
+    max_context_tokens: Optional[int] = None
+    #: The model the settings page shows, so the reply can say whether the cap
+    #: reaches it.
+    model: Optional[str] = None
+
+
+def _context_cap_view(model_id: Optional[str]) -> Dict[str, Any]:
+    from gaia.config import MAX_CONTEXT_TOKENS_MAX, MAX_CONTEXT_TOKENS_MIN
+    from gaia.llm.context_choice import (
+        CONTEXT_STEPS,
+        UNREGISTERED_MIN_CTX,
+        cap_below_floor,
+        context_cap,
+    )
+    from gaia.llm.lemonade_client import find_model_requirement
+
+    cap = context_cap()
+    note = None
+    # A local model has a floor the cap can't go below; a cloud model has none.
+    req = find_model_requirement(model_id) if model_id else None
+    if req is not None:
+        note = cap_below_floor(cap, req.min_ctx_size, display_name(model_id))
+    elif model_id and not _is_cloud(model_id):
+        note = cap_below_floor(cap, UNREGISTERED_MIN_CTX, display_name(model_id))
+    return {
+        "max_context_tokens": cap,
+        "min": MAX_CONTEXT_TOKENS_MIN,
+        "max": MAX_CONTEXT_TOKENS_MAX,
+        "options": list(CONTEXT_STEPS),
+        "note": note,
+    }
+
+
+@router.get("/api/providers/context-cap")
+def get_context_cap(model: Optional[str] = None) -> Dict[str, Any]:
+    """The largest window GAIA gives any model on its own; None is no cap."""
+    from gaia.config import GaiaConfigError
+
+    try:
+        return _context_cap_view((model or "").strip() or None)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+@router.put("/api/providers/context-cap")
+def set_context_cap(body: ContextCapRequest) -> Dict[str, Any]:
+    """Save ``max_context_tokens``; it applies the next time a model loads."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        GaiaConfig.save_key("max_context_tokens", body.max_context_tokens or 0)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    try:
+        return _context_cap_view((body.model or "").strip() or None)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 _CLOUD_THINKING_DETAIL = (
@@ -2688,6 +2774,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """Loaded / warming / idle / stopped, with device, memory and context window."""
     from gaia.llm.model_device import describe_placement
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.model_server_info import entry_ctx_size
 
     from .. import warmup
 
@@ -2758,7 +2845,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["placement"] = describe_placement(
             entry.get("recipe"), entry, system_info, backend
         )
-        view["ctx_size"] = (entry.get("recipe_options") or {}).get("ctx_size")
+        view["ctx_size"] = entry_ctx_size(entry)
     try:
         view["memory"] = _memory_view(system_info, view["model"], view["ctx_size"])
     except (ModelFitError, ProviderError) as e:

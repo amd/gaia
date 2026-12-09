@@ -128,6 +128,7 @@ def initialize_lemonade_for_agent(
     base_url: str | None = None,
     model: str | None = None,
     preload: bool = True,
+    raise_errors: bool = False,
 ):
     """
     Initialize Lemonade Server for a specific GAIA agent.
@@ -147,6 +148,8 @@ def initialize_lemonade_for_agent(
         model: Chat model the command will run (e.g. ``--model``); unset means
                this machine's default. A cloud model is never preloaded locally.
         preload: False only reaches the server: nothing is loaded or downloaded.
+        raise_errors: Raise a ``LemonadeClientError`` (a server too old, a
+               refused key) instead of printing it and returning failure.
 
     Returns:
         Tuple of (success: bool, base_url: str | None)
@@ -205,6 +208,8 @@ def initialize_lemonade_for_agent(
                 quiet=quiet, host=host, port=port, model=model, preload=preload
             )
     except LemonadeClientError as e:
+        if raise_errors:
+            raise
         print(f"❌ Error: {_cli_wording(e)}", file=sys.stderr)
         return False, None
 
@@ -1252,6 +1257,21 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _non_negative_int(value: str) -> int:
+    """argparse type: an integer of at least 0."""
+    import argparse
+
+    try:
+        number = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from e
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be at least 0, got {number}")
+    return number
+
+
 def _tool_patterns(value: str) -> list[str]:
     """argparse type: comma- or space-separated tool names or globs."""
     import argparse
@@ -1310,7 +1330,8 @@ def build_parser():
         default=None,
         help=(
             "Remote Lemonade server base URL (e.g. https://host:13305/api/v1)."
-            " Used with --ui and -p."
+            " Used with --ui and -p. With -p it may be any OpenAI-compatible"
+            " endpoint, which the run then uses as it is."
         ),
     )
     parser.add_argument(
@@ -1323,7 +1344,8 @@ def build_parser():
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
         "(reads the prompt from stdin when PROMPT is omitted). Runs gaiacpp, "
-        "the native agent, unless --harness says otherwise",
+        "the native agent, unless --harness says otherwise, and also takes "
+        "gaiacpp's own -p switches (see `gaiacpp --help`)",
     )
     parser.add_argument(
         "--harness",
@@ -1379,9 +1401,10 @@ def build_parser():
         type=_positive_int,
         default=None,
         metavar="SECONDS",
-        help="With -p: wall-clock seconds the turn may take. The agent is told "
-        "when time is running short, wraps up before the limit, and is stopped "
-        "at it, so the answer is still printed (default: no limit)",
+        help="With -p: wall-clock seconds the turn may take (default: no limit). "
+        "The Python agent is told when time is running short and wraps up "
+        "before the limit, so an answer is still printed; gaiacpp stops the "
+        "turn at the limit with status incomplete",
     )
     parser.add_argument(
         "--attempts",
@@ -1480,6 +1503,69 @@ def build_parser():
         default=None,
         help="With -p on gaiacpp: whether tools are sent as OpenAI tool calls "
         "(default: auto)",
+    )
+    parser.add_argument(
+        "--append-system-prompt",
+        dest="print_append_system_prompt",
+        default=None,
+        metavar="TEXT",
+        help="With -p on gaiacpp: add TEXT to the end of the agent's system prompt",
+    )
+    parser.add_argument(
+        "--append-system-prompt-file",
+        dest="print_append_system_prompt_file",
+        default=None,
+        metavar="FILE",
+        help="With -p on gaiacpp: add FILE's text to the end of the agent's "
+        "system prompt",
+    )
+    parser.add_argument(
+        "--resume",
+        dest="print_resume",
+        default=None,
+        metavar="SESSION_ID",
+        help="With -p on gaiacpp: carry on the saved session SESSION_ID (the "
+        "session_id a json run reports)",
+    )
+    parser.add_argument(
+        "--continue",
+        dest="print_continue",
+        action="store_true",
+        help="With -p on gaiacpp: carry on the newest session saved for this folder",
+    )
+    parser.add_argument(
+        "--no-session-persistence",
+        dest="print_no_session_persistence",
+        action="store_true",
+        help="With -p on gaiacpp: don't save this run as a session",
+    )
+    parser.add_argument(
+        "--json-schema",
+        dest="print_json_schema",
+        default=None,
+        metavar="SCHEMA",
+        help="With -p on gaiacpp: the answer must be JSON that matches SCHEMA "
+        "(inline JSON or a file)",
+    )
+    parser.add_argument(
+        "--allowed-tools",
+        dest="print_allowed_tools",
+        type=_tool_patterns,
+        action="extend",
+        default=None,
+        metavar="TOOLS",
+        help="With -p on gaiacpp: the only tools the agent may see or call, "
+        "comma- or space-separated, with * globs. Any tool not listed, including "
+        "one a server adds later, stays out",
+    )
+    parser.add_argument(
+        "--max-turn-tokens",
+        dest="print_max_turn_tokens",
+        type=_non_negative_int,
+        default=None,
+        metavar="N",
+        help="With -p on gaiacpp: stop the turn once it has used N tokens "
+        "(0: no limit, which also lifts one set in the settings file)",
     )
 
     base_flags_parser = argparse.ArgumentParser(add_help=False)
@@ -5192,7 +5278,24 @@ def main(argv=None):
     if source_only:
         parser.exit(1, f"gaia: {source_only}\n")
 
+    from gaia.harness_cli import (
+        PassthroughUsageError,
+        passed_switch_names,
+        split_print_passthrough,
+    )
+
+    try:
+        argv, print_passthrough = split_print_passthrough(argv, parser)
+    except PassthroughUsageError as e:
+        parser.error(str(e))
     args = parser.parse_args(argv)
+    args.print_passthrough = print_passthrough
+    if print_passthrough and args.print_prompt is None:
+        used = ", ".join(passed_switch_names(args))
+        parser.error(
+            f"{used} only applies to -p, which hands it to gaiacpp: "
+            f'`gaia -p "<prompt>" {print_passthrough[0]}`.'
+        )
     apply_login_path()  # after parsing, so --version and -h skip the shell
     if args.action == "engineering":
         from gaia.engineering.cli import run as run_engineering
@@ -5227,6 +5330,14 @@ def main(argv=None):
         "--mcp-config": args.print_mcp_config is not None,
         "--api-key-env": args.print_api_key_env is not None,
         "--native-tools": args.print_native_tools is not None,
+        "--append-system-prompt": args.print_append_system_prompt is not None,
+        "--append-system-prompt-file": args.print_append_system_prompt_file is not None,
+        "--resume": args.print_resume is not None,
+        "--continue": args.print_continue,
+        "--no-session-persistence": args.print_no_session_persistence,
+        "--json-schema": args.print_json_schema is not None,
+        "--allowed-tools": bool(args.print_allowed_tools),
+        "--max-turn-tokens": args.print_max_turn_tokens is not None,
     }
     if args.print_prompt is None and any(print_only.values()):
         used = ", ".join(flag for flag, given in print_only.items() if given)
@@ -5263,6 +5374,16 @@ def main(argv=None):
 
             if args.print_attempts > MAX_ATTEMPTS:
                 parser.error(f"--attempts takes 1 to {MAX_ATTEMPTS}.")
+        if harness != "gaiapy":
+            from gaia.harness_cli import (
+                conflicting_print_flags,
+                names_other_model_server,
+            )
+
+            conflict = conflicting_print_flags(args)
+            if conflict:
+                parser.error(conflict)
+            args.print_other_server = names_other_model_server(args)
         # Hardware, health and embedder clients read the server from the environment.
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url
@@ -7184,6 +7305,11 @@ def handle_config_command(args):
         # saves True, and confirming "= yes" would leave the user guessing
         # whether the word was understood.
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
+        if args.key == "max_context_tokens":
+            from gaia.llm.context_choice import describe_cap
+
+            for line in describe_cap(cfg.max_context_tokens):
+                print(f"   {line}")
         print(f"   Saved to {config_file}")
         return
 

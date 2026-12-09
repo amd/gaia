@@ -114,7 +114,23 @@ public:
     /// The globs withholdTools() keeps.
     const std::vector<std::string>& withheldPatterns() const { return withheldPatterns_; }
 
-    /// Whether withholdTools() keeps a tool of this name out.
+    /// Keep only the tools whose name matches one of `patterns` (the globs
+    /// withholdTools() takes): remove every other tool, and drop any tool registered
+    /// later whose name matches none, so an allow-list fails closed when an MCP
+    /// server or a skill adds a tool afterwards. Each call narrows: a tool must match
+    /// every list given. A tool withholdTools() also matches stays withheld.
+    /// @param requireMatch false skips the check that every pattern matches a tool
+    ///        here (a helper, a chat whose tools vary).
+    /// @param unmatched When set, receives the patterns that match no tool here.
+    /// @return The names removed now, sorted.
+    /// @throws std::invalid_argument as withholdTools() does. Nothing changes then.
+    std::vector<std::string> allowOnlyTools(const std::vector<std::string>& patterns, bool requireMatch = true,
+                                            std::vector<std::string>* unmatched = nullptr);
+
+    /// The lists allowOnlyTools() keeps, one per call.
+    const std::vector<std::vector<std::string>>& allowedPatternSets() const { return allowedPatternSets_; }
+
+    /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
 
     /// Run this CONFIRM tool without asking, as a standing "always allow" grant
@@ -138,7 +154,7 @@ public:
     /// Get the number of registered tools.
     size_t size() const;
 
-    /// Clear all registered tools. Withheld names stay withheld.
+    /// Clear all registered tools. Withheld names stay withheld, and allow-lists stay.
     void clear();
 
     /// Format tools as a string for LLM system prompt.
@@ -237,7 +253,8 @@ private:
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
     std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too
-    std::set<std::string> withheldNames_;        // tools withholdTools() removed
+    std::set<std::string> withheldNames_;        // tools withheld: removed, or dropped at registration
+    std::vector<std::vector<std::string>> allowedPatternSets_;  // a tool must match one glob of each
     std::set<std::string> preApproved_;
 
     /// Convert string to lowercase for case-insensitive matching.

@@ -18,6 +18,9 @@
  *   GAIA_E2E_HUB_MIRROR  a folder from installer/headless/hub_mirror.py, served as the
  *                        hub so no test downloads the assistant live (unset: the live hub)
  *   GAIA_E2E_HUB_PORT    the port it is served on (default 18731)
+ *   GAIA_E2E_TIMEOUT_MINUTES  one test's limit (default 8)
+ *   GAIA_E2E_STEP_MINUTES     one setup step's limit (default 5); a real model
+ *                        download on real hardware needs far longer than the fake's
  *   GAIA_VISUAL_CHROMIUM a Chromium or Chrome binary, as in visual/
  */
 
@@ -34,7 +37,8 @@ export default defineConfig<JourneyOptions>({
     testDir: '.',
     testMatch: installed ? 'installed.journey.ts' : 'setup.journey.ts',
     outputDir: 'test-results/output',
-    timeout: 8 * 60_000,
+    // A real model download takes far longer than the fake's: GAIA_E2E_TIMEOUT_MINUTES.
+    timeout: Number(process.env.GAIA_E2E_TIMEOUT_MINUTES || 8) * 60_000,
     expect: { timeout: 30_000 },
     // A retry would hide exactly what this suite exists to find.
     retries: 0,

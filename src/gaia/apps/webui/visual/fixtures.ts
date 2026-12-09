@@ -249,6 +249,7 @@ export const SYSTEM_STATUS = {
 /** Settings on a PC where both agents are installed and the Python one runs. */
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
+    history_compaction: true, history_compaction_locked: false,
     network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
     developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash', developer_coder_models: ['fireworks.deepseek-v4p1-flash'], developer_coder_claude_code_installed: true,
 };
@@ -355,7 +356,20 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+const VISION_PLAN = {
+    profile: 'gaia',
+    lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
+    chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: true },
+    vision_model: 'Qwen3-VL-4B-Instruct-GGUF',
+    catalog: [
+        { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
+        { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
+    ],
+};
+
 const ROUTES: Record<string, unknown> = {
+    'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
@@ -415,6 +429,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
+    'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
     'GET /documents': DOCUMENTS,
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
@@ -559,6 +574,10 @@ export const MODEL_CONTEXT = {
     max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
     options: ['low', 'high', 'xhigh'],
@@ -617,6 +636,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
         'GET /providers/local/thinking': MODEL_THINKING,
+        'GET /providers/context-cap': CONTEXT_CAP,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,

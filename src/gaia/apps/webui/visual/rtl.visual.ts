@@ -1438,12 +1438,19 @@ async function withUntrackedCommands(page: Page): Promise<void> {
 for (const locale of ['ar', 'en']) {
     test(`the undo footer says what Undo cannot reverse, in the UI language (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
-        const warning = page.locator('.turn-changes-warning');
+        // A quiet chip by default; the full sentence opens on click.
+        const chip = page.locator('.turn-changes-warning .quiet-note-chip');
+        await expect(chip).toContainText(locale === 'en' ? '2 commands outside Undo' : 'خارج التراجع');
+        await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
+        await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
+        await chip.click();
+        const warning = page.locator('.turn-changes');
         await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
         const dir = process.env.GAIA_VISUAL_SHOTS;
+        if (dir) await page.locator('.msg-assistant').screenshot({ path: `${dir}/undo-footer-answer-${locale}.png` });
         if (dir) await warning.screenshot({ path: `${dir}/undo-footer-${locale}.png` });
     });
 }
@@ -1488,7 +1495,9 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
-        await expect(answer.locator('.flow-warning')).toBeVisible();
+        // One quiet chip for the calls Full access ran without asking, not a warning line each.
+        await expect(answer.locator('.flow-auto-approved .quiet-note-chip')).toBeVisible();
+        await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-assistant')).toEqual([]);
@@ -1531,6 +1540,9 @@ for (const locale of ['ar', 'en']) {
         const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
         await expect(note).toBeVisible();
         await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
+        await shot(page, `native-no-undo-chip-${locale}`);
+        await note.locator('.quiet-note-chip').click();
+        await expect(note.locator('.quiet-note-detail')).toContainText(locale === 'ar' ? 'لا يسجّل' : "doesn't record");
         await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
         if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
         await shot(page, `native-no-undo-${locale}`);
@@ -3351,6 +3363,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="images"]').click();
         await expect(page.locator('#image-size')).toHaveValue('1280x720');
+        await expect(page.locator('#vision-model')).toHaveValue('Qwen3-VL-4B-Instruct-GGUF');
         const notice = page.locator('.settings-notice');
         await expect(notice).toBeVisible();
         // The notice hugs its two lines and button, never a stretched empty box.
@@ -4918,6 +4931,10 @@ for (const locale of ['ar', 'en']) {
             // The saved setting still shows; Features is what keeps it from running.
             await expect(page.locator('.settings-pane .toggle-switch input').first()).toBeChecked();
             await expect(page.locator('.settings-pane .toggle-switch input').first()).toBeDisabled();
+            // Light mode still summarizes long chats, so that switch stays on and usable.
+            const summarize = page.getByRole('switch', { name: locale === 'ar' ? 'تلخيص المحادثات الطويلة' : 'Summarize long chats' });
+            await expect(summarize).toBeChecked();
+            await expect(summarize).toBeEnabled();
             await shot(page, `features-${locale}-memory-off`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
@@ -6075,7 +6092,7 @@ for (const locale of ['ar', 'en']) {
     test.describe(`scheduled tasks (${locale})`, () => {
         const openSchedules = async (page: Page, schedules?: unknown[], theme: 'light' | 'dark' = 'light') => {
             await open(page, '', locale, (p) => withSchedules(p, schedules), theme);
-            await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المهام المجدولة/ : /Scheduled tasks/ }).click();
+            await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-modal')).toBeVisible();
         };
         const check = async (page: Page, name: string) => {
@@ -6086,6 +6103,18 @@ for (const locale of ['ar', 'en']) {
                 expect(await untranslatedAttributes(page)).toEqual([]);
             }
         };
+
+        test('with what GAIA set up in chat, and nothing to deliver it', async ({ page }) => {
+            await open(page, '', locale, async (p) => {
+                await withSchedules(p, undefined);
+                await withAutomations(p, AUTOMATIONS.slice(0, 2), false);
+            });
+            await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
+            await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
+            await expect(page.locator('.schedule-delivery-note')).toBeVisible();
+            await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
+            await check(page, 'automations');
+        });
 
         test('empty', async ({ page }) => {
             await openSchedules(page, []);
@@ -6230,7 +6259,7 @@ test.describe('clamped English in Arabic ends with its own "…"', () => {
 
     test('a schedule prompt', async ({ page }) => {
         await open(page, '', 'ar', (p) => withSchedules(p, [{ ...SCHEDULE_ROW, id: 's9', name: 'qa-far-future', prompt: LONG_ENGLISH }]));
-        await page.locator('.sb').getByRole('button', { name: /المهام المجدولة/ }).click();
+        await page.locator('.sb').getByRole('button', { name: /المجدولة/ }).click();
         await expect(page.locator('.schedule-card-prompt')).toBeVisible();
         await shot(page, 'clamped-schedule-ar');
         expect(await clampedBlocks(page)).toContain('schedule-card-prompt ltr');
@@ -8398,7 +8427,7 @@ for (const locale of ['ar', 'en']) {
                 return route.fulfill({ json: { schedules: rows, total: rows.length } });
             });
         });
-        await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المهام المجدولة/ : /Scheduled tasks/ }).click();
+        await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
         await expect(page.locator('.schedule-modal')).toBeVisible();
         await page.keyboard.press('Escape');
         await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
@@ -10434,6 +10463,41 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.flow-steps-window .flow-error')).toHaveCount(0);
         await expect(group.locator(':scope > .flow-error')).toBeVisible();
         await shot(page, `steps-window-turn-error-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+// ── A turn that kept one memory save and had another refused ──
+
+async function withMixedSaves(page: Page): Promise<void> {
+    const save = { type: 'tool', label: 'Using tool', tool: 'remember', active: false, success: true };
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Remember my Wi-Fi password and my flight to Lisbon', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                        content: 'Saved your flight. I kept the Wi-Fi password out of memory.',
+                        agent_steps: [
+                            { ...save, id: 1, narration: 'Saving to memory: Wi-Fi password', skipped: true, result: 'skipped: credentials are not stored' },
+                            { ...save, id: 2, narration: 'Saving to memory: flight TP 1351 to Lisbon', result: 'stored' },
+                        ],
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`a turn with a refused and a kept memory save counts the refused one on the save (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withMixedSaves);
+        const summary = page.locator('.flow-steps-text').first();
+        await expect(summary).toBeVisible();
+        await expect(summary).toHaveText(locale === 'en' ? 'Saved to memory (1 not saved)' : /\(لم يُحفظ 1\)/);
+        await shot(page, `memory-mixed-saves-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 }

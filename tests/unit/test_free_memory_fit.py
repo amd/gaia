@@ -149,9 +149,9 @@ class TestWindow:
         machine(CPU_16, _ram(16, 10.5))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 49152
 
-    def test_64gb_box_keeps_the_64k_eval_window(self, machine):
+    def test_64gb_box_grows_gemma_to_its_native_window(self, machine):
         machine(CPU_64, _ram(64, 40))
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_total_memory_alone_does_not_decide(self, machine):
         """Same 64 GB box; another app holds all but 9 GB of it."""
@@ -245,9 +245,9 @@ class TestWindow:
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
 
     def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
-        """Gemma never grows past 64K; a bigger load already serves it."""
-        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 131072})
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        """Gemma never grows past its native 128K; a bigger load already serves it."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_a_kept_window_does_not_reload_on_the_next_turn(self, machine, client):
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
@@ -389,7 +389,7 @@ class TestStrixHaloUnchanged:
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_linux_strix_halo_128_with_qwen_resident(self, machine):
         card = GpuMemoryUse(
@@ -601,10 +601,10 @@ class TestLoadGuard:
         client._ensure_model_loaded(GEMMA)
         assert [d["ctx_size"] for d in client.sent] == [49152]
 
-    def test_64gb_box_loads_at_64k(self, machine, client):
+    def test_64gb_box_loads_at_its_native_window(self, machine, client):
         machine(CPU_64, _ram(64, 40))
         client._ensure_model_loaded(GEMMA)
-        assert [d["ctx_size"] for d in client.sent] == [lc.GPU_CTX_SIZE]
+        assert [d["ctx_size"] for d in client.sent] == [131072]
 
     def test_free_swap_avoids_a_refusal_but_not_a_smaller_window(self, machine, client):
         # 6 GB of RAM is too little for a window above the floor, but with 4 GB
@@ -799,8 +799,9 @@ def test_gemma_size_and_kv_cache_match_its_architecture():
     assert gemma.size_gb == pytest.approx(4.98 + 0.99, abs=0.01)
     # 4 full-attention layers own KV: 2 KV heads x 512 dims x K+V x f16.
     assert gemma.kv_bytes_per_token == 4 * 2 * 512 * 2 * 2
-    # It never grows past the 64K the eval baseline was captured at.
-    assert not gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    # From a 64K floor up to its native 128K, as memory allows.
+    assert gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    assert gemma.max_ctx_size == 131072
 
 
 # ── First launch ──────────────────────────────────────────────────────────

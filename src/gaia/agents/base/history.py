@@ -553,24 +553,22 @@ DEFAULT_REPLY_TOKENS = 8192
 #: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
 CLOUD_DEFAULT_CTX = 131_072
 
-#: The largest cloud window history is fitted to: every turn resends its
-#: history, so a larger window would make each message cost more for little gain.
-CLOUD_MAX_CTX = 262_144
-
 
 def cloud_context_window(model: Optional[str]) -> int:
     """The window a turn on cloud *model* is admitted with.
 
-    The provider's own window from Lemonade's catalogue, up to
-    :data:`CLOUD_MAX_CTX`; :data:`CLOUD_DEFAULT_CTX` when the catalogue lists
-    none (Lemonade leaves ``max_context_window`` out for some provider models).
+    The provider's own window from Lemonade's catalogue, in full;
+    :data:`CLOUD_DEFAULT_CTX` when the catalogue lists none (Lemonade leaves
+    ``max_context_window`` out for some provider models). Either is limited by
+    the user's ``max_context_tokens``.
     """
+    from gaia.llm.context_choice import capped
     from gaia.llm.lemonade_client import cloud_model_info
 
     listed = (cloud_model_info(model) or {}).get("ctx_size")
     if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
-        return min(listed, CLOUD_MAX_CTX)
-    return CLOUD_DEFAULT_CTX
+        return capped(listed)
+    return capped(CLOUD_DEFAULT_CTX)
 
 
 def model_context_window(
@@ -584,9 +582,10 @@ def model_context_window(
     from gaia.llm.lemonade_client import resolve_ctx_size
 
     if claude:
+        from gaia.llm.context_choice import capped
         from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
-        return CLAUDE_CTX_SIZE
+        return capped(CLAUDE_CTX_SIZE)
     if cloud:
         return cloud_context_window(model)
     return resolve_ctx_size(model=model, device=device)
@@ -605,6 +604,14 @@ def context_window(agent: Any) -> int:
     if not (claude or cloud):
         chat = getattr(agent, "chat", None)
         backend = getattr(getattr(chat, "llm_client", None), "_backend", None)
+        model = getattr(chat, "effective_model", None)
+        if not (isinstance(model, str) and model):
+            model = getattr(agent, "model_id", None)
+        # GAIA never reloads on the user's server, so its loaded window is the budget.
+        if isinstance(backend, LemonadeClient) and isinstance(model, str) and model:
+            loaded = backend.users_server_window(model)
+            if isinstance(loaded, int) and not isinstance(loaded, bool) and loaded > 0:
+                return loaded
         # A client pinned to an exact window loads every model at that size.
         pin = getattr(backend, "ctx_size_override", None)
         if (
@@ -615,9 +622,11 @@ def context_window(agent: Any) -> int:
         ):
             return pin
         # The model actually sent, so a mid-session switch is sized correctly.
-        model = getattr(chat, "effective_model", None)
-        if isinstance(model, str) and model:
-            return model_context_window(model, device=getattr(agent, "device", None))
+        effective = getattr(chat, "effective_model", None)
+        if isinstance(effective, str) and effective:
+            return model_context_window(
+                effective, device=getattr(agent, "device", None)
+            )
     return model_context_window(
         getattr(agent, "model_id", None),
         device=getattr(agent, "device", None),

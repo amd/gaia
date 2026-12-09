@@ -78,6 +78,7 @@ from gaia.agents.base.call_risk import (
     CODE_RISK_NOTE,
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
     TOOL_NOTES,
@@ -648,6 +649,14 @@ class CanonicalTranslator:
         tool_label = event.get("tool_label")
         if tool_label:
             canonical["tool_label"] = str(tool_label)
+        # A re-run of a call the user declined (#9855): what the card says, and
+        # that only a person may answer it. A front-end shows the question as
+        # the card's own text, so it is not left to the summary to carry.
+        rerun_question = event.get("rerun_question")
+        if isinstance(rerun_question, str) and rerun_question.strip():
+            canonical["rerun_question"] = rerun_question
+        if event.get("needs_person") is True:
+            canonical["needs_person"] = True
         full_summary = self._uncut_summary(tool, args, summary)
         if full_summary:
             canonical["full_summary"] = full_summary
@@ -666,6 +675,8 @@ class CanonicalTranslator:
             prompt_context["working_directory"] = str(folder)
         if args.get(RISK_NOTE_ARG):
             prompt_context["risk_note"] = str(args[RISK_NOTE_ARG])
+        if args.get(NEEDS_PERSON_ARG):
+            canonical.setdefault("needs_person", True)
         if args.get(SITE_ARG):
             prompt_context["site"] = str(args[SITE_ARG])
         # A calendar card shows the checked values: the addresses as notified,
@@ -927,6 +938,7 @@ PROMPT_ONLY_ARGS = frozenset(
         EXACT_TEXT_ARG,
         RESOLVED_PATH_ARG,
         NEEDS_PERSON_ARG,
+        RERUN_QUESTION_ARG,
         SCRIPT_ARG,
         SITE_ARG,
     }
@@ -1146,6 +1158,9 @@ def render_command_summary(
         RISK_NOTE_ARG,
         SCRATCH_ARG,
         SCRIPT_ARG,
+        # The re-run question is the card's own text, carried as
+        # ``rerun_question``; shown here it would be an unshortened "extra".
+        RERUN_QUESTION_ARG,
     }
     if args.get(RISK_NOTE_ARG) and tool in COMMAND_SUMMARY_TOOLS:
         # GAIA's checks did not vouch for this line, so the user approves the

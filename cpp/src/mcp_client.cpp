@@ -8,6 +8,7 @@
 #include "gaia/process.h"
 #include "gaia/utf8.h"
 #include "mcp_limits.h"
+#include "pipe_write.h"
 #include "tool_limits.h"
 #include "gaia/secrets.h"
 #include "process_tree.h"
@@ -670,17 +671,12 @@ struct StdioTransport::Impl {
     }
 
     void writeLine(const std::string& line) {
-        std::string data = line + "\n";
-        const char* buf = data.c_str();
-        size_t remaining = data.size();
-        while (remaining > 0) {
-            ssize_t written = write(stdinFd, buf, remaining);
-            if (written < 0) {
-                if (errno == EINTR) continue;
-                break; // unrecoverable write error
-            }
-            buf += written;
-            remaining -= static_cast<size_t>(written);
+        const std::string data = line + "\n";
+        if (!writeAllNoSigpipe(stdinFd, data.data(), data.size())) {
+            const std::string why = std::strerror(errno);
+            cleanup();  // a server that stopped reading is stopped, so the next use reconnects
+            throw std::runtime_error("Could not send the request to the MCP server: its input is closed (" + why +
+                                     "). The server has probably exited.");
         }
     }
 

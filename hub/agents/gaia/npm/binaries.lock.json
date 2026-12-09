@@ -1,10 +1,10 @@
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.10",
+  "agentVersion": "0.3.12",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.10",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.10",
+      "componentVersion": "0.3.12",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.12",
       "platforms": {
         "win32-x64": {
           "filename": "gaia-agent-win32-x64.exe",

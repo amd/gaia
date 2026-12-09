@@ -70,7 +70,7 @@ One settings file can turn gaiacpp into a specific agent: skills always loaded, 
 gaiacpp -p "Review the diff in change.patch" --config reviewer.json
 ```
 
-The manifest lists the skills and named sets; its path is read relative to the settings file. A set it doesn't declare, a skill that isn't installed, or a `disallowedTools` name that matches no tool stops start-up with the reason. The same file works for the daemon's agent, which reads only these three keys. See [Giving the agent a role](/cpp/gaiacpp-reference#giving-the-agent-a-role).
+The manifest lists the skills and named sets; its path is read relative to the settings file. A set it doesn't declare, a skill that isn't installed, or a `disallowedTools` name that matches no tool stops start-up with the reason. The same file works for the daemon's agent, which reads only these three keys and `allowedTools`, the allow-list form of `disallowedTools`. See [Giving the agent a role](/cpp/gaiacpp-reference#giving-the-agent-a-role).
 
 ## Take tools away
 

@@ -750,7 +750,14 @@ function App() {
         useChatStore.getState().closeSettings();
         newChat();
     }, [newChat]);
-    useTrayBridge({ openChat: openChatFromTray, newChat: newChatFromTray, refreshStatus: () => void checkSystemStatus() });
+    // Settings would change what setup is choosing, so it waits with New chat.
+    const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
+    useTrayBridge({
+        openChat: openChatFromTray,
+        newChat: newChatFromTray,
+        refreshStatus: () => void checkSystemStatus(),
+        setupRunning: setupOnScreen,
+    });
 
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
