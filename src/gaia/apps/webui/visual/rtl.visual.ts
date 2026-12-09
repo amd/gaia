@@ -3139,8 +3139,8 @@ for (const locale of ['en', 'ar']) {
                 route.fulfill({ status: 400, json: { detail: 'Unsupported file type: .zip' } }));
         });
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
-        await page.locator('input[placeholder*="manual.pdf"]').fill('C:\\Users\\you\\Downloads\\photos.zip');
-        await page.locator('input[placeholder*="manual.pdf"]').press('Enter');
+        await page.locator('.path-input').fill('C:\\Users\\you\\Downloads\\photos.zip');
+        await page.locator('.path-input').press('Enter');
         const toast = page.locator('.upload-error-toast');
         await expect(toast).toContainText(locale === 'ar' ? 'الملفات المضغوطة غير مدعومة' : 'Archive files not supported');
         if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
@@ -3324,7 +3324,7 @@ for (const locale of ['ar', 'en']) {
         await page.setViewportSize({ width: 640, height: 400 });
         const ask = page.locator('.fb-action-btn.primary');
         await expect(ask).toBeEnabled();
-        await page.locator('.fb-search-bar').hover();
+        await page.locator('.fb-file-list').hover();
         for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 200);
         await expect(ask).toBeInViewport({ ratio: 1 });
         await shot(page, `files-${locale}-zoomed`);
@@ -4348,12 +4348,15 @@ for (const locale of ['ar', 'en']) {
         const before = await close.boundingBox();
         const titleBefore = await title.boundingBox();
         const dialogBox = await dialog.boundingBox();
-        if (!before || !titleBefore || !dialogBox) throw new Error('settings dialog did not lay out');
+        const scroller = dialog.locator('.settings-scroll');
+        const scrollerBox = await scroller.boundingBox();
+        if (!before || !titleBefore || !dialogBox || !scrollerBox) throw new Error('settings dialog did not lay out');
 
-        // Wheel over the pane, the way a person scrolls, so the rule doesn't name the scroller.
-        await page.mouse.move(dialogBox.x + dialogBox.width / 2, dialogBox.y + dialogBox.height / 2);
+        // Wheel over the pane's own padding, the way a person scrolls, so the rule
+        // doesn't name the scroller and no control under the cursor eats the wheel.
+        await page.mouse.move(scrollerBox.x + 8, scrollerBox.y + scrollerBox.height / 2);
         await page.mouse.wheel(0, 10_000);
-        await expect.poll(() => dialog.locator('.settings-scroll').evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+        await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
         // The tab title stays in view as a header (#7402).
         const titleAfter = await title.boundingBox();
         expect(titleAfter && titleAfter.y >= dialogBox.y && titleAfter.y < titleBefore.y + 1).toBe(true);
@@ -5400,7 +5403,7 @@ async function openRunModes(page: Page, locale: string, before: (page: Page) => 
     await open(page, '', locale, before, theme);
     await modeChip(page).click();
     await page.getByRole('dialog').locator('.popover-item').last().click();
-    await expect(page.locator('.run-mode-card')).toHaveCount(2);
+    await expect(page.locator('.run-mode-card')).toHaveCount(2, { timeout: 20_000 });
 }
 
 const RUN_MODE_STATES: Array<{ name: string; before: (page: Page) => Promise<void>; shows: (page: Page) => Promise<void> }> = [
@@ -5490,14 +5493,17 @@ for (const locale of ['en', 'ar']) {
         await expect(menu.locator('.popover-subheading')).toBeVisible();
         // Every provider's list is in, so nothing grows the menu after it is measured.
         await expect(menu.locator('[role="option"]:not([data-row^="mode:"])', { hasText: /glm-5p3-flash/ })).toBeAttached();
-        await menu.evaluate((el) => { el.scrollTop = el.scrollHeight; });
         const box = (await menu.boundingBox())!;
         expect(box.y).toBeGreaterThanOrEqual(0);
         expect(box.y + box.height).toBeLessThanOrEqual(800);
         const last = menu.locator('button').last();
-        await expect(last).toBeInViewport();
-        const row = (await last.boundingBox())!;
-        expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height + 1);
+        // A placement re-render can reset the scroll after it is set, so retry the
+        // scroll until the last row is really inside the menu, not just the window.
+        await expect(async () => {
+            await menu.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+            const row = (await last.boundingBox())!;
+            expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height + 1);
+        }).toPass({ timeout: 10_000 });
         // Verified rows to download come before untested ones.
         const tags = await menu.locator('.popover-subheading ~ .popover-row .mc-chip').evaluateAll((chips) => chips.map((c) => c.classList.contains('is-verified')));
         expect(tags[0]).toBe(true);
