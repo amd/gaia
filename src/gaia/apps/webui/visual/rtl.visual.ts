@@ -10343,6 +10343,130 @@ test("with the switch off the window tells the desktop app so, and shows no GAIA
     await expect(page.locator('.terminal-toggle')).not.toHaveClass(/is-running/);
 });
 
+/** POST /api/chat/send stays open and exposes `__send` to push events into the turn. */
+function holdOpenTurn(): void {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+        if (!String(input).includes('/chat/send')) return real(input, init);
+        const body = new ReadableStream({
+            start(controller) {
+                (window as unknown as { __send: (e: unknown) => void }).__send = (event) =>
+                    controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+            },
+        });
+        return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+}
+
+const shellCall = (n: number, ok = true) => [
+    { type: 'tool_start', tool: 'run_shell_command', detail: `command: gh pr view ${n} --json title`, narration: `Ran command: gh pr view ${n} --json title` },
+    { type: 'tool_end', success: ok, result: ok ? `PR ${n}` : 'exit code 1' },
+];
+
+/** The window's box, and whether its newest row sits fully inside it. */
+const stepsWindowBox = (page: Page) => page.locator('.flow-steps-window').evaluate((win) => {
+    const box = win.getBoundingClientRect();
+    const last = win.querySelector('.flow-tool:last-child')!.getBoundingClientRect();
+    return { height: box.height, overflows: win.scrollHeight > win.clientHeight, faded: win.classList.contains('scrolled'), moreBelow: win.classList.contains('more'), lastInside: last.top >= box.top - 1 && last.bottom <= box.bottom + 1, scrollTop: win.scrollTop };
+});
+
+for (const locale of ['en', 'ar']) {
+    test(`a long running turn scrolls its steps in a capped window (${locale})`, async ({ page }) => {
+        await page.addInitScript(holdOpenTurn);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        const send = (events: unknown[]) => page.evaluate((list) => {
+            for (const e of list) (window as unknown as { __send: (e: unknown) => void }).__send(e);
+        }, events);
+        const box = page.getByRole('textbox').first();
+        await box.fill('Triage my inbox');
+        await box.press('Enter');
+        await page.waitForFunction(() => '__send' in window);
+
+        // Three calls: every row in view, nothing faded.
+        await send([...shellCall(1), ...shellCall(2), shellCall(3)[0]]);
+        await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(3);
+        expect(await stepsWindowBox(page)).toMatchObject({ overflows: false, faded: false, lastInside: true });
+        await shot(page, `steps-window-3-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // Sixty more: the window stays about seven rows tall and shows the newest.
+        await send([shellCall(3)[1], ...Array.from({ length: 60 }, (_, i) => shellCall(i + 4)).flat()]);
+        await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(63);
+        await expect.poll(async () => (await stepsWindowBox(page)).lastInside).toBe(true);
+        const long = await stepsWindowBox(page);
+        expect(long).toMatchObject({ overflows: true, faded: true, moreBelow: false });
+        expect(long.height).toBeLessThanOrEqual(220);
+        await shot(page, `steps-window-63-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // Scrolled up, the reader keeps their place as more calls land.
+        await page.locator('.flow-steps-window').hover();
+        await page.mouse.wheel(0, -300);
+        await expect.poll(async () => (await stepsWindowBox(page)).lastInside).toBe(false);
+        const held = (await stepsWindowBox(page)).scrollTop;
+        await send(shellCall(64));
+        await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(64);
+        expect((await stepsWindowBox(page)).scrollTop).toBe(held);
+
+        // Back at the bottom, it follows again; a failed call lands in view.
+        await page.mouse.wheel(0, 10_000);
+        await expect.poll(async () => (await stepsWindowBox(page)).lastInside).toBe(true);
+        await send(shellCall(65, false));
+        await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(65);
+        await expect.poll(async () => (await stepsWindowBox(page)).lastInside).toBe(true);
+        await shot(page, `steps-window-failed-call-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+const storedShellSteps = (n: number) => Array.from({ length: n }, (_, i) => ({
+    id: i + 1, type: 'tool', label: 'Using tool', tool: 'run_shell_command', detail: `command: gh pr view ${i + 1} --json title`,
+    narration: `Ran command: gh pr view ${i + 1} --json title`, result: `PR ${i + 1}`, active: false, success: true, timestamp: i + 1,
+}));
+
+function withStoredTurn(steps: unknown[], content: string) {
+    return (page: Page) => page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Triage my inbox', created_at: NOW.toISOString(), rag_sources: null },
+                    { id: 2, session_id: ANSWER_SESSION, role: 'assistant', content, created_at: NOW.toISOString(), rag_sources: null, agent_steps: steps },
+                ],
+                total: 2,
+            },
+        }));
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`a finished long turn folds, and opens into the capped window (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn(storedShellSteps(60), 'Your inbox has 4 items that need a reply.'));
+        const group = page.locator('.flow-steps').first();
+        await expect(group).toHaveClass(/folded/);
+        await expect(page.locator('.flow-steps-window')).toHaveCount(0);
+        await shot(page, `steps-window-folded-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await group.locator('.flow-steps-summary').click();
+        await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(60);
+        const opened = await stepsWindowBox(page);
+        expect(opened).toMatchObject({ overflows: true, faded: false, moreBelow: true, scrollTop: 0 });
+        expect(opened.height).toBeLessThanOrEqual(220);
+        await shot(page, `steps-window-expanded-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a turn error stays in view below a long run's window (${locale})`, async ({ page }) => {
+        const error = { id: 99, type: 'error', label: 'Error', detail: 'The model stopped responding. Send your message again.', active: false, success: false, timestamp: 99 };
+        await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn([...storedShellSteps(30), error], ''));
+        const group = page.locator('.flow-steps').first();
+        await expect(group).toHaveClass(/open/);
+        await expect(page.locator('.flow-steps-window .flow-error')).toHaveCount(0);
+        await expect(group.locator(':scope > .flow-error')).toBeVisible();
+        await shot(page, `steps-window-turn-error-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 // ── A turn that kept one memory save and had another refused ──
 
 async function withMixedSaves(page: Page): Promise<void> {
