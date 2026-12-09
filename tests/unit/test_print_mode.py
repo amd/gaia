@@ -17,6 +17,7 @@ import pytest
 
 from gaia import print_mode
 from gaia.cli import build_parser
+from gaia.cli import initialize_lemonade_for_agent as _real_initialize
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -1400,6 +1401,64 @@ def test_a_stopped_server_the_user_chose_is_named_not_started(
         "usually do, then try again."
     )
     assert "gaia init" not in error and "gaia daemon" not in error
+
+
+def _real_server_start(monkeypatch, ensure_ready):
+    """Run the real start-up path, with only the server's answer stubbed."""
+    monkeypatch.setattr("gaia.cli.initialize_lemonade_for_agent", _real_initialize)
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_service.ensure_daemon_owns_lemonade", lambda: None
+    )
+    monkeypatch.setattr("gaia.cli._configured_device", lambda: "gpu")
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", ensure_ready
+    )
+
+
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_a_server_too_old_is_named_as_too_old_not_as_down(
+    stub_env, monkeypatch, capsys, output_format
+):
+    from gaia.llm.lemonade_client import LemonadeVersionError
+
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+
+    def too_old(**_kwargs):
+        raise LemonadeVersionError(
+            "11.8.1", "2026.44.1", "Update Lemonade Server, then try again.", url=url
+        )
+
+    _real_server_start(monkeypatch, too_old)
+    assert print_mode.run("q", model="m", output_format=output_format) == 1
+    captured = capsys.readouterr()
+    reason = (
+        f"Lemonade Server at {url} is v11.8.1, older than v2026.44.1, the "
+        "oldest version GAIA supports."
+    )
+    if output_format == "json":
+        error = json.loads(captured.out)["error"]
+        assert error.startswith(reason)
+        assert "Update Lemonade Server" in error
+    else:
+        assert captured.out == ""
+    assert reason in captured.err
+    assert "isn't answering" not in captured.out + captured.err
+    # Said once, as the run's result, not also as a stray start-up line.
+    assert captured.err.count("older than v2026.44.1") == 1
+    assert _StubAgent.instances == []
+
+
+def test_a_server_that_is_down_is_still_reported_as_not_answering(
+    stub_env, monkeypatch, capsys
+):
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+    _real_server_start(monkeypatch, lambda **_kwargs: False)
+    assert print_mode.run("q", model="m", output_format="json") == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error.startswith(f"The model server at {url} isn't answering.")
+    assert "older than" not in error
 
 
 def test_run_reads_the_prompt_from_stdin(stub_env, monkeypatch, capsys):
