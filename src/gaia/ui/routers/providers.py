@@ -2866,7 +2866,10 @@ def _restart_job(model_id: str, server_up: bool) -> None:
     try:
         if server_up:
             # pylint: disable=protected-access
-            LemonadeClient(verbose=False)._ensure_model_loaded(model_id, force=True)
+            # A reload the user asked for loads at the size Settings shows.
+            LemonadeClient(verbose=False)._ensure_model_loaded(
+                model_id, force=True, resize=True
+            )
         elif not LemonadeManager.ensure_ready(quiet=True, model=model_id):
             raise RuntimeError(
                 "the model server did not start; see ~/.gaia/gaia.log for "

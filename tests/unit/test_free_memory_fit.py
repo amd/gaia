@@ -266,6 +266,46 @@ class TestWindow:
         client._ensure_model_loaded_locked(QWEN)
         assert client.sent == []
 
+    def test_a_reload_asked_for_in_settings_grows_a_kept_window(self, machine):
+        """Automatic chosen in Settings reloads at the automatic size (#10271)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        assert lc.resolve_ctx_size(QWEN, base_url=URL, keep_resident=False) == 1048576
+        # The cached answer is replaced, so the next turn doesn't shrink it back.
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_reload_asked_for_in_settings_still_fits_free_memory(self, machine):
+        machine(CPU_16, _ram(16, 10.5))
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL, keep_resident=False) == 49152
+
+    def test_a_settings_reload_sends_the_automatic_window(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 65536},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN, force=True, resize=True)
+        assert [d["ctx_size"] for d in client.sent] == [1048576]
+
+    def test_a_size_chosen_in_settings_is_not_kept_back(self, machine):
+        """A chosen size skips the free-memory fit, so the keep rule never applies."""
+        from gaia import config as config_mod
+
+        config_mod.GAIA_CONFIG_FILE.write_text(
+            '{"context_sizes": {"%s": 131072}}' % QWEN, encoding="utf-8"
+        )
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 131072
+
     def test_gaia_ctx_size_still_pins_the_window(self, machine, monkeypatch):
         machine(CPU_16, _ram(16, 6))
         monkeypatch.setenv("GAIA_CTX_SIZE", "65536")
