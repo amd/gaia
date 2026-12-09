@@ -7,7 +7,7 @@ import { SetupScreen } from '../SetupScreen';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { SetupRunStatus, SetupStep, StartScreen, LemonadeTarget } from '../../types';
-import { COLD_BIG, QWEN, progress, runStatus } from '../setup/__tests__/fixtures';
+import { COLD_BIG, COMPONENTS, EMBED, QWEN, progress, runStatus } from '../setup/__tests__/fixtures';
 import { AGENT_PROGRAMS, NO_BACKENDS, NO_GPU_SPLIT, SETTINGS } from '../../test/setupApiMocks';
 
 vi.mock('../../services/api', async (importOriginal) => {
@@ -146,5 +146,94 @@ describe('moving between steps during a run', () => {
         fireEvent.click(b);
         const title = await screen.findByRole('heading', { name: 'Your setup' });
         await waitFor(() => expect(document.activeElement).toBe(title));
+    });
+});
+
+describe('a screen opened from a step', () => {
+    it('names itself beside the step number, so Back and Continue visibly move', async () => {
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        const counter = () => stepNav().getByText('Step 2 of 5').parentElement;
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+        fireEvent.click(screen.getByRole('radio', { name: 'Use a cloud model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
+        expect(counter()).toHaveTextContent('Step 2 of 5 · Connect a cloud provider');
+        fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
+        await screen.findByRole('region', { name: 'Recommended setup' });
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+    });
+});
+
+describe('the pieces on this PC failing', () => {
+    const PLAN = () => ({ ...COLD_BIG(), components: COMPONENTS });
+    const BACKEND_FAILED = runStatus([], {
+        state: 'failed',
+        error: `Model '${EMBED.id}' is not downloaded`,
+        components: { server: 'done', backend: 'failed' },
+        component_kinds: { backend: 'transient' },
+        tests: [{ job: 'server', subject: null, state: 'passed', error: null, kind: null, seconds: 1 }],
+    });
+    // Setup stops at the failed piece when it can't go on, before any test runs.
+    const STOPPED = { ...BACKEND_FAILED, error: 'Setup stopped (exit 1)', tests: [] };
+    const finishWithout = () => screen.queryByRole('button', { name: 'Finish without it' });
+
+    async function connectCloud() {
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('radio', { name: 'Use a cloud model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+    }
+
+    it('lets a cloud setup finish without them, and says what is off until they are installed', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(PLAN());
+        mockedApi.startSetup.mockResolvedValue(BACKEND_FAILED);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(BACKEND_FAILED);
+        mockedApi.skipSetupModel.mockResolvedValue(PLAN());
+        await connectCloud();
+
+        // The failed row and its Retry stay; the way past it sits with them, on the Download step.
+        expect(await screen.findByRole('button', { name: 'Retry Graphics support' })).toBeInTheDocument();
+        expect(screen.getByText(/Chat works without this: your cloud model answers\. Memory and document search need it/)).toBeInTheDocument();
+        expect(screen.getByText(/set it up later in Settings → Setup/)).toBeInTheDocument();
+
+        const ready: SetupRunStatus = { state: 'ready', steps: steps('done', 'done'), models: [], components: { server: 'done', backend: 'failed' } };
+        mockedApi.startSetup.mockResolvedValue(ready);
+        mockedApi.getSetupStatus.mockResolvedValue(ready);
+        fireEvent.click(finishWithout()!);
+        // The search model joins the skip list, so the next run and later checks stop waiting for it.
+        await waitFor(() => expect(mockedApi.skipSetupModel).toHaveBeenCalledExactlyOnceWith(EMBED.id, true, false));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(2));
+        expect(mockedApi.startSetup.mock.calls[1][0]).toBe(true);
+        await screen.findByRole('button', { name: 'Start chatting' });
+        expect(screen.getByText(/Memory and document search are off: they need graphics support and a small model on this PC/)).toBeInTheDocument();
+    });
+
+    it('still blocks a setup whose chat model runs on this PC', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(PLAN());
+        mockedApi.startSetup.mockResolvedValue(STOPPED);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(STOPPED);
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryAllByRole('button', { name: /Retry|Try again/ }).length).toBeGreaterThan(0));
+        expect(finishWithout()).toBeNull();
+        expect(screen.queryByText(/Chat works without this/)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Start chatting' })).toBeNull();
+    });
+
+    it('still blocks a cloud setup when another piece failed too', async () => {
+        const both = { ...STOPPED, components: { server: 'done', backend: 'failed', agent: 'failed' } } as SetupRunStatus;
+        mockedApi.getSetupPlan.mockResolvedValue(PLAN());
+        mockedApi.startSetup.mockResolvedValue(both);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(both);
+        await connectCloud();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryAllByRole('button', { name: /Retry|Try again/ }).length).toBeGreaterThan(0));
+        expect(finishWithout()).toBeNull();
     });
 });

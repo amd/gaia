@@ -1738,6 +1738,8 @@ class InitCommand:
         self._no_hub_build_for_machine = False
         # Set when a runtime step failed and the agent installs on the way out.
         self._runtime_failed = False
+        # Set when a cloud-chat setup went on without the backend or embedder.
+        self._local_models_off = False
         # Why the agent could not be checked or installed, for refresh_agent().
         self._agent_problem: Optional[str] = None
         # "transient" when running setup again may fix _agent_problem, else "other".
@@ -2109,10 +2111,13 @@ class InitCommand:
             if not has_backend_install and self.profile in HARDWARE_CHAT_PROFILES:
                 self._enable_npu_if_present()
             self._component("backend", "active")
-            if not self._ensure_llamacpp_backend():
+            if self._ensure_llamacpp_backend():
+                self._component("backend", "done")
+            else:
                 self._component("backend", "failed")
-                return self._fail_before_agent(has_hub_agent_check)
-            self._component("backend", "done")
+                if not self.skip_chat_model:
+                    return self._fail_before_agent(has_hub_agent_check)
+                self._continue_without_local_models("the llama.cpp backend")
 
             # Step 3+: Download models (unless skipped)
             if not self.skip_models:
@@ -2123,8 +2128,14 @@ class InitCommand:
                     total_steps,
                     f"Downloading models for '{self.profile}' profile...",
                 )
-                if not self._download_models():
-                    return self._fail_before_agent(has_hub_agent_check)
+                if self._local_models_off:
+                    self._print(
+                        "   Skipped: nothing local can run without the backend."
+                    )
+                elif not self._download_models():
+                    if not self.skip_chat_model:
+                        return self._fail_before_agent(has_hub_agent_check)
+                    self._continue_without_local_models("the embedding model")
 
             # Install pip extras (after models, before verify)
             if has_pip_extras:
@@ -2254,6 +2265,19 @@ class InitCommand:
 
                 traceback.print_exc()
             return 1
+
+    def _continue_without_local_models(self, missing: str) -> None:
+        """Warn that a cloud-chat setup goes on without *missing*.
+
+        Chat runs on the provider, so only memory and document search wait for it.
+        """
+        self._local_models_off = True
+        self._print_warning(
+            f"Setup could not get {missing}. Chat runs on your cloud model, so "
+            "setup continues; memory and document search stay off until it is "
+            f"installed. Run `{self._rerun_command()} --skip-chat-model` again to "
+            "install it."
+        )
 
     def _fail_before_agent(self, installs_agent: bool) -> int:
         """Exit 1 for a failed runtime step, installing the profile's agent first.
@@ -3936,7 +3960,8 @@ class InitCommand:
                 ),
             ]
 
-            if not model_ids or self.skip_models:
+            # Loading a model would make Lemonade fetch the backend that just failed.
+            if not model_ids or self.skip_models or self._local_models_off:
                 return True
 
             # Prompt to run model verification (can be slow)

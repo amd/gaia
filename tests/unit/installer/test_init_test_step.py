@@ -581,6 +581,75 @@ def test_the_checks_start_the_server_and_fetch_nothing_else():
         fetch.assert_not_called()
 
 
+def _run_with_failing(step, monkeypatch, tmp_path, skip_chat_model):
+    """Run init with *step* failing; returns (exit code, component rows, models mock)."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    cmd = InitCommand(
+        profile="gaia",
+        yes=True,
+        skip_chat_model=skip_chat_model,
+        skip_webui_build=True,
+    )
+    rows = []
+
+    def emit(event, **fields):
+        if event == "component":
+            rows.append((fields["component"], fields["state"]))
+
+    cmd.events.emit = emit
+    client = MagicMock()
+    client.health_check.return_value = {"status": "ok"}
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
+        patch.object(
+            cmd,
+            "_ensure_llamacpp_backend",
+            return_value=step != "_ensure_llamacpp_backend",
+        ),
+        patch.object(
+            cmd, "_download_models", return_value=step != "_download_models"
+        ) as models,
+        patch.object(cmd, "_install_pip_extras", return_value=True),
+        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_agent_component_state", return_value="done"),
+        patch.object(cmd, "_print_completion", return_value=True),
+        patch.object(cmd, "_test_model_inference") as inference,
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+    ):
+        code = cmd.run()
+    # Loading a model would make Lemonade fetch the backend that just failed.
+    inference.assert_not_called()
+    return code, rows, models
+
+
+@pytest.mark.parametrize("step", ["_ensure_llamacpp_backend", "_download_models"])
+def test_a_cloud_chat_setup_goes_on_without_the_local_pieces(
+    step, monkeypatch, tmp_path, capsys
+):
+    """Chat runs on the provider, so a failed backend or embedder only warns."""
+    code, rows, models = _run_with_failing(step, monkeypatch, tmp_path, True)
+
+    assert code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "memory and document search stay off until it is installed" in out
+    assert "--skip-chat-model` again to install it" in out
+    if step == "_ensure_llamacpp_backend":
+        # The row still says it failed, and nothing that needs it is fetched.
+        assert ("backend", "failed") in rows
+        assert ("backend", "done") not in rows
+        models.assert_not_called()
+
+
+@pytest.mark.parametrize("step", ["_ensure_llamacpp_backend", "_download_models"])
+def test_a_local_chat_setup_still_stops_without_them(step, monkeypatch, tmp_path):
+    code, rows, _ = _run_with_failing(step, monkeypatch, tmp_path, False)
+
+    assert code == 1
+    if step == "_ensure_llamacpp_backend":
+        assert ("backend", "failed") in rows
+
+
 def test_a_server_that_will_not_start_fetches_no_agent_either():
     cmd = InitCommand(profile="gaia", yes=True, server_only=True)
     with (
