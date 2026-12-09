@@ -157,7 +157,9 @@ def test_gh_output_is_never_piped_into_another_program(skill):
 def test_a_held_gh_read_is_fixed_not_routed_around(skill):
     """With a gh call held for approval, a run switched to raw.githubusercontent.com."""
     assert "fix the command" in skill
-    assert "Don't switch to `fetch_page` or `download_file` on github.com" in skill
+    assert "Don't switch to a web page fetch or file download from github.com" in (
+        skill
+    )
 
 
 def test_a_code_question_is_routed_to_the_clone_up_front(skill):
@@ -176,3 +178,12 @@ def test_the_clone_lands_in_scratch_not_the_working_folder(skill):
     """A run cloned to a bare `gaia-main`, which lands in the user's folder."""
     assert "`<scratch>` is the full path of your scratch folder" in skill
     assert "unless the user names another folder" in skill
+
+
+def test_no_read_is_promised_to_run_unasked_on_every_agent(skill):
+    """gaiacpp ignores the gh grant: there even `gh pr list` waits for Full access
+    or an approval, so the skill must not promise reads never ask."""
+    assert "Reads never wait on approval" not in skill
+    assert "Never promise the user that a read runs without asking" in skill
+    assert "The native agent (gaiacpp) does not read this grant" in skill
+    assert "runs only with Full access or the user's approval" in skill
