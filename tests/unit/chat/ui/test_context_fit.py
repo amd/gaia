@@ -209,7 +209,7 @@ async def test_fit_for_an_unknown_chat_is_404(db):
 
 async def test_the_relayed_turns_match_what_the_sidecar_folds(db):
     """The summary is keyed by the turns; the sidecar must find the one stored here."""
-    from gaiapy.server import _as_model_turns
+    _as_model_turns = pytest.importorskip("gaiapy.server")._as_model_turns
 
     from gaia.agents.base.history import transcript_turns
     from gaia.llm.lemonade_client import uses_native_tool_calls

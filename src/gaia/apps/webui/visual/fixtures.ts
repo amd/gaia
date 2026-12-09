@@ -580,6 +580,10 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
     options: ['low', 'high', 'xhigh'],
@@ -638,6 +642,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
         'GET /providers/local/thinking': MODEL_THINKING,
+        'GET /providers/context-cap': CONTEXT_CAP,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,

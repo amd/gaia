@@ -63,6 +63,11 @@
     white-space: pre-wrap;
 }
 
+/* The re-run question is paragraphs, with the call set off by blank lines. */
+.perm-card-question {
+    white-space: pre-wrap;
+}
+
 .perm-card-timer {
     flex-shrink: 0;
     color: var(--text-muted);
