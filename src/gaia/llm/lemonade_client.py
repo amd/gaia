@@ -2304,6 +2304,10 @@ class AgentProfile:
     description: str = ""
 
 
+#: How long a window read from the user's server is trusted before re-reading.
+_USERS_WINDOW_TTL_S = 5.0
+
+
 @dataclass
 class LemonadeStatus:
     """Status of Lemonade Server"""
@@ -10573,7 +10577,8 @@ class LemonadeClient:
 
                 if loaded_entry is not None:
                     loaded_ctx = entry_ctx_size(loaded_entry) or 0
-                    # The user's server keeps the window its owner loaded the model at.
+                    # The user's server keeps the window its owner loaded the
+                    # model at; even a forced recovery never reloads it there.
                     if self.is_users_server():
                         self.log.debug(
                             f"Model '{model}' is loaded on your server at "
@@ -12072,8 +12077,21 @@ class LemonadeClient:
         None on GAIA's own server, when the model isn't loaded, or when its
         entry reports no window.
         """
-        entry = self._users_server_entry(model)
-        return entry_ctx_size(entry) if entry is not None else None
+        if not self.is_users_server():
+            return None
+        # History reads this several times a step; one /health per few seconds.
+        cache = self.__dict__.setdefault("_users_window_cache", {})
+        hit = cache.get(model)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < _USERS_WINDOW_TTL_S:
+            return hit[1]
+        status = self.get_status(include_catalog=False)
+        if not status.running:
+            return None
+        entry = self._find_loaded_entry(status, model)
+        window = entry_ctx_size(entry) if entry is not None else None
+        cache[model] = (now, window)
+        return window
 
     def _auth_headers(self) -> Dict[str, str]:
         """Authorization headers for this client's configured API key."""

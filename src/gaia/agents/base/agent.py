@@ -4859,8 +4859,8 @@ Do NOT wrap conversational replies in JSON.
         if backend.cloud_model_provider(self.chat.effective_model):
             return CLOUD_MAX_OUTPUT_TOKENS
         # The same window history budgets against, re-read each call: the user
-        # may pick another size, or a client may pin it. Its sizing is cached
-        # per process in lemonade_client, so this does not re-probe Lemonade.
+        # may pick another size, or a client may pin it. On the user's own
+        # server that read probes /health (see users_server_window).
         return local_max_output_tokens(context_window(self))
 
     def _get_mixin_prompts(self) -> list[str]:

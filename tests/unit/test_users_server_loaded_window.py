@@ -286,3 +286,25 @@ def test_overflow_on_the_users_server_never_calls_for_a_reload(monkeypatch):
     agent = SimpleNamespace(model_id=_MODEL, device=None)
 
     assert Agent._is_loaded_ctx_too_small(agent) is False
+
+
+def test_budget_reads_the_users_window_once_per_few_seconds(monkeypatch, gaia_window):
+    client = _client(monkeypatch, users=True, loaded=[_entry(ctx=16384)])
+    clock = [100.0]
+    monkeypatch.setattr(lemonade_client.time, "monotonic", lambda: clock[0])
+    agent = _agent(client)
+
+    assert [history.context_window(agent) for _ in range(5)] == [16384] * 5
+    assert len(client.probes) == 1
+
+    clock[0] += lemonade_client._USERS_WINDOW_TTL_S + 1
+    assert history.context_window(agent) == 16384
+    assert len(client.probes) == 2
+
+
+def test_an_unanswered_probe_is_not_remembered(monkeypatch, gaia_window):
+    client = _client(monkeypatch, users=True, loaded=[], running=False)
+
+    assert history.context_window(_agent(client)) == _GAIA_WINDOW
+    assert history.context_window(_agent(client)) == _GAIA_WINDOW
+    assert len(client.probes) == 2
