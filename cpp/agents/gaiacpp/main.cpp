@@ -1541,7 +1541,7 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
     if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
-    client.setApiKey(gaia::resolveApiKey(cfg));
+    client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
     const auto sent = std::chrono::steady_clock::now();
     const auto record = [&](const gaia::json& reply, const std::string& error) {

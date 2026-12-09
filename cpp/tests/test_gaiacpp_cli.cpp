@@ -1899,6 +1899,20 @@ TEST_F(GaiacppCli, ANamedHeaderKeyIsSentWithoutTheAddressSignInPart) {
     ASSERT_EQ(reset.exitCode, 0) << reset.stderr_output;
     EXPECT_EQ(mock.receivedAuthorization().at(1), "Bearer gw-key");
     EXPECT_EQ(mock.receivedHeader("api-key").at(1), "");
+
+    // The --json-schema repair request is a model call too: same header, no Authorization.
+    bench::MockLlmServer repaired;
+    repaired.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+    repaired.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const gaia::ProcessResult fixed =
+        run(repaired, "", " --api-key-env MY_GATEWAY_KEY --api-key-header api-key --json-schema \"" + schema.string() + "\"",
+            {{"MY_GATEWAY_KEY", "gw-key"}});
+    ASSERT_EQ(fixed.exitCode, 0) << fixed.stderr_output;
+    ASSERT_EQ(repaired.receivedHeader("api-key").size(), 2u);
+    EXPECT_EQ(repaired.receivedHeader("api-key").at(1), "gw-key") << "the repair request left the key header out";
+    EXPECT_EQ(repaired.receivedAuthorization().at(1), "") << "the repair request sent the key as a bearer token";
 }
 
 TEST_F(GaiacppCli, AnApiKeyHeaderThatIsNotAHeaderNameIsRefused) {
