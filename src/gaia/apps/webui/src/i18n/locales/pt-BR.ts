@@ -834,6 +834,7 @@ const messages: Messages = {
     'activity.youDeclined': 'Você recusou uma etapa',
     'activity.gaiaRefused': 'Uma etapa foi bloqueada pelo GAIA',
     'activity.someFailed': '{text} ({n} falharam)',
+    'activity.someNotSaved': '{text} ({n} sem salvar)',
     'activity.timedOut': 'Uma etapa expirou',
     'activity.autoDeclined': 'Pulou uma etapa que não era necessária',
     'activity.madePlan': 'Fez um plano',
