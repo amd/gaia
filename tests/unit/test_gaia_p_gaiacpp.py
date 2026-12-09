@@ -9,6 +9,7 @@ argv it gets is asserted whole, since gaiacpp rejects an option it doesn't know.
 
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -36,6 +37,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", gaia_home / "config.json")
     monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
     monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
+    # `gaia -p --base-url` sets LEMONADE_BASE_URL itself; this puts it back.
+    monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+    monkeypatch.delenv("GAIA_BASE_URL", raising=False)
     monkeypatch.setattr("gaia.frozen.is_frozen", lambda: False)
     return gaia_home
 
@@ -145,6 +149,16 @@ def test_a_plain_p_passes_nothing_gaiacpp_was_not_asked_for(
 def test_the_model_server_is_started_first_without_loading_a_model(
     monkeypatch, gaiacpp, started, server
 ):
+    _main(monkeypatch, ["-p", "hi", "--model", "m"])
+    server.assert_called_once_with("m", None, preload=False)
+
+
+def test_gaias_own_address_as_base_url_still_starts_the_model_server(
+    monkeypatch, gaiacpp, started, server
+):
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda base_url=None: True
+    )
     _main(monkeypatch, ["-p", "hi", "--model", "m", "--base-url", "http://h:1/api/v1"])
     server.assert_called_once_with("m", "http://h:1/api/v1", preload=False)
 
@@ -564,3 +578,318 @@ def test_cli_harness_gaiapy_keeps_the_python_chat(monkeypatch, gaiacpp, started)
 def test_resolution_is_by_path_never_a_bare_name(gaiacpp):
     assert Path(harness_cli.resolve_gaiacpp()) == gaiacpp
     assert Path(harness_cli.resolve_gaiacpp()).is_absolute()
+
+
+_PASSED_ON = [
+    [switch, "v1"] if takes_value else [switch]
+    for switch, takes_value in harness_cli.GAIACPP_PRINT_SWITCHES.items()
+]
+
+
+@pytest.mark.parametrize("flag", _PASSED_ON, ids=lambda flag: flag[0])
+def test_each_gaiacpp_switch_gaia_does_not_define_reaches_gaiacpp_as_typed(
+    monkeypatch, gaiacpp, started, flag
+):
+    assert _main(monkeypatch, ["-p", "hi", *flag]) == 0
+    assert started == [[str(gaiacpp), "-p", *flag, "--", "hi"]]
+
+
+def test_passed_on_switches_keep_their_order_after_gaias_own(
+    monkeypatch, gaiacpp, started
+):
+    argv = [
+        "--no-memory",
+        "-p",
+        "hi",
+        "--ctx-size",
+        "4096",
+        "--model",
+        "m",
+        "--allow-dir",
+        "a",
+        "--yolo",
+        "--allow-dir",
+        "b",
+        "--no-web",
+        "--api-key-header",
+        "X-Api-Key",
+    ]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--model",
+            "m",
+            "--no-web",
+            "--no-memory",
+            "--ctx-size",
+            "4096",
+            "--allow-dir",
+            "a",
+            "--yolo",
+            "--allow-dir",
+            "b",
+            "--api-key-header",
+            "X-Api-Key",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+@pytest.mark.parametrize(
+    "typed, sent",
+    [
+        (["--ctx-size=4096"], ["--ctx-size", "4096"]),
+        (["--skill-set=-odd"], ["--skill-set", "-odd"]),
+        (["--skill-set", "-odd"], ["--skill-set", "-odd"]),
+        (["--api-key-header="], ["--api-key-header", ""]),
+        (["--skill-manifest=a=b.yaml"], ["--skill-manifest", "a=b.yaml"]),
+    ],
+)
+def test_a_passed_on_value_reaches_gaiacpp_as_its_own_word(
+    monkeypatch, gaiacpp, started, typed, sent
+):
+    assert _main(monkeypatch, ["-p", "hi", *typed]) == 0
+    assert started == [[str(gaiacpp), "-p", *sent, "--", "hi"]]
+
+
+def test_a_passed_on_switch_missing_its_value_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--ctx-size"]) == 2
+    assert "--ctx-size needs a value" in capsys.readouterr().err
+    assert started == []
+
+
+def test_a_value_for_a_switch_that_takes_none_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--yolo=1"]) == 2
+    assert "--yolo takes no value" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("flag", _PASSED_ON, ids=lambda flag: flag[0])
+def test_a_passed_on_switch_is_a_usage_error_on_the_python_agent(
+    monkeypatch, gaiacpp, started, python_run, capsys, flag
+):
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy", *flag]) == 2
+    err = capsys.readouterr().err
+    assert flag[0] in err
+    assert "the Python agent" in err and "`gaia -p` without --harness" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+@pytest.mark.parametrize("flag", _PASSED_ON, ids=lambda flag: flag[0])
+def test_a_passed_on_switch_without_p_is_a_usage_error(monkeypatch, capsys, flag):
+    assert _main(monkeypatch, [*flag, "chat"]) == 2
+    err = capsys.readouterr().err
+    assert f"{flag[0]} only applies to -p" in err
+
+
+def test_a_switch_gaiacpp_does_not_have_is_still_refused(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--not-a-switch"]) == 2
+    assert "unrecognized arguments: --not-a-switch" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("switch", sorted(harness_cli.GAIACPP_SWITCHES_NOT_FOR_PRINT))
+def test_a_gaiacpp_switch_that_is_not_for_p_is_refused_by_name(
+    monkeypatch, gaiacpp, started, capsys, switch
+):
+    assert _main(monkeypatch, ["-p", "hi", switch, "8200"]) == 2
+    err = capsys.readouterr().err
+    assert f"{switch} is a gaiacpp switch that `gaia -p` doesn't take" in err
+    assert started == []
+
+
+def test_time_limit_with_max_turn_seconds_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys
+):
+    argv = ["-p", "hi", "--time-limit", "60", "--max-turn-seconds", "30"]
+    assert _main(monkeypatch, argv) == 2
+    err = capsys.readouterr().err
+    assert "--time-limit and --max-turn-seconds set the same limit" in err
+    assert started == []
+
+
+def test_max_turn_seconds_alone_reaches_gaiacpp_once(monkeypatch, gaiacpp, started):
+    assert _main(monkeypatch, ["-p", "hi", "--max-turn-seconds", "1.5"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--max-turn-seconds", "1.5", "--", "hi"]]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["chat", "--debug"],
+        ["-p", "hi", "--append-system-prompt=--bare"],
+        ["-p", "hi", "--model", "--yolo"],
+        ["-p", "hi", "--", "--bare"],
+        ["--ui", "--base-url", "--provider"],
+    ],
+)
+def test_words_that_are_not_gaiacpp_switches_are_left_alone(argv):
+    assert harness_cli.split_print_passthrough(argv, cli.build_parser()) == (argv, [])
+
+
+def test_a_long_option_cut_short_still_keeps_its_value():
+    left, passed = harness_cli.split_print_passthrough(
+        ["--prin", "hi", "--mod", "--bare", "--bare"], cli.build_parser()
+    )
+    assert (left, passed) == (["--prin", "hi", "--mod", "--bare"], ["--bare"])
+
+
+_REAL_START_SERVER = print_mode._start_server
+
+
+@pytest.fixture
+def server_step(monkeypatch):
+    """The real server step, with the calls that reach outside this process counted."""
+    monkeypatch.setattr(print_mode, "_start_server", _REAL_START_SERVER)
+    daemon = MagicMock()
+    monkeypatch.setattr("gaia.llm.lemonade_service.ensure_daemon_owns_lemonade", daemon)
+    ready = MagicMock(return_value=True)
+    monkeypatch.setattr("gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", ready)
+    return daemon, ready
+
+
+_GATEWAY = "https://gateway.example/v1"
+
+
+def _settings(tmp_path, text):
+    path = tmp_path / "settings.json"
+    path.write_text(text, encoding="utf-8")
+    return ["--config", str(path)]
+
+
+def _other_server_flags(case, tmp_path):
+    if case == "base-url":
+        return ["--base-url", _GATEWAY]
+    if case == "config-baseUrl":
+        return _settings(tmp_path, json.dumps({"baseUrl": _GATEWAY}))
+    if case == "config-provider":
+        return _settings(tmp_path, json.dumps({"provider": "fireworks"}))
+    if case == "config-unreadable":
+        return ["--config", str(tmp_path / "absent.json")]
+    if case == "config-not-json":
+        return _settings(tmp_path, "{not json")
+    if case == "provider":
+        return ["--provider", "fireworks"]
+    return []
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "base-url",
+        "GAIA_BASE_URL",
+        "config-baseUrl",
+        "config-provider",
+        "config-unreadable",
+        "config-not-json",
+        "provider",
+    ],
+)
+def test_a_run_on_another_model_server_starts_nothing_of_gaias(
+    monkeypatch, tmp_path, gaiacpp, started, server_step, case
+):
+    flags = _other_server_flags(case, tmp_path)
+    if case == "GAIA_BASE_URL":
+        monkeypatch.setenv("GAIA_BASE_URL", _GATEWAY)
+    daemon, ready = server_step
+    assert _main(monkeypatch, ["-p", "hi", "--model", "m", *flags]) == 0
+    daemon.assert_not_called()
+    ready.assert_not_called()
+    assert started == [[str(gaiacpp), "-p", "--model", "m", *flags, "--", "hi"]]
+
+
+@pytest.mark.parametrize("case", ["plain", "config-other-keys", "provider-lemonade"])
+def test_a_run_on_gaias_model_server_still_starts_it(
+    monkeypatch, tmp_path, gaiacpp, started, server_step, case
+):
+    flags = []
+    if case == "config-other-keys":
+        flags = _settings(tmp_path, json.dumps({"provider": "lemonade", "maxSteps": 5}))
+    if case == "provider-lemonade":
+        flags = ["--provider", "lemonade"]
+    daemon, ready = server_step
+    assert _main(monkeypatch, ["-p", "hi", "--model", "m", *flags]) == 0
+    daemon.assert_called_once()
+    ready.assert_called_once()
+    assert ready.call_args.kwargs["model"] == "m"
+    assert ready.call_args.kwargs["preload"] is False
+    assert len(started) == 1
+
+
+def test_base_url_wins_over_the_other_ways_to_name_a_server(
+    monkeypatch, gaiacpp, started, server
+):
+    monkeypatch.setenv("GAIA_BASE_URL", _GATEWAY)
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda base_url=None: True
+    )
+    _main(monkeypatch, ["-p", "hi", "--base-url", "http://h:1/api/v1"])
+    server.assert_called_once()
+
+
+def _gaiacpp_switches():
+    """Every ``--switch`` gaiacpp's argument loop reads, and whether it takes a value."""
+    source = Path(__file__).resolve().parents[2] / "cpp/agents/gaiacpp/main.cpp"
+    text = source.read_text(encoding="utf-8")
+    start = text.index("Cli parseArgs(int argc, char** argv) {")
+    loop = text[start : text.index('else usageError("unknown argument', start)]
+    tests = list(re.finditer(r'a == "(-[^"]*)"', loop))
+    switches = {}
+    group = []
+    for at, test in enumerate(tests):
+        group.append(test.group(1))
+        end = tests[at + 1].start() if at + 1 < len(tests) else len(loop)
+        branch = loop[test.end() : end]
+        if branch.strip() == "||":
+            continue
+        for name in group:
+            if name.startswith("--") and name != "--":
+                switches[name] = "need(i, a)" in branch
+        group = []
+    return switches
+
+
+def test_every_gaiacpp_switch_is_gaias_passed_on_or_left_out_on_purpose():
+    theirs = _gaiacpp_switches()
+    assert len(theirs) > 50, "gaiacpp's argument loop was not read: update this test"
+    assert theirs["--ctx-size"] is True and theirs["--no-memory"] is False
+    own = {
+        option
+        for action in cli.build_parser()._actions
+        for option in action.option_strings
+    }
+    passed = harness_cli.GAIACPP_PRINT_SWITCHES
+    left_out = harness_cli.GAIACPP_SWITCHES_NOT_FOR_PRINT
+    where = "src/gaia/harness_cli.py"
+
+    unplaced = sorted(set(theirs) - own - set(passed) - set(left_out))
+    assert not unplaced, (
+        f"gaiacpp takes {', '.join(unplaced)}, which `gaia -p` would refuse. Add "
+        f"each to GAIACPP_PRINT_SWITCHES in {where} (True when it takes a value), "
+        "or to GAIACPP_SWITCHES_NOT_FOR_PRINT with the reason it is not for -p."
+    )
+    wrong = sorted(s for s in passed if s in theirs and passed[s] != theirs[s])
+    assert not wrong, (
+        f"GAIACPP_PRINT_SWITCHES in {where} disagrees with gaiacpp on whether "
+        f"{', '.join(wrong)} takes a value."
+    )
+    gone = sorted((set(passed) | set(left_out)) - set(theirs))
+    assert not gone, (
+        f"{', '.join(gone)}: listed in {where}, but gaiacpp no longer takes it. "
+        "Remove it."
+    )
+    twice = sorted((set(passed) & own) | (set(passed) & set(left_out)))
+    assert not twice, (
+        f"{', '.join(twice)}: in GAIACPP_PRINT_SWITCHES in {where} and also "
+        "gaia's own option or left out on purpose. Keep it in one place."
+    )
