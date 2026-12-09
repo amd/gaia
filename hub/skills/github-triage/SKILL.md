@@ -2,7 +2,7 @@
 name: github-triage
 description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a repo's backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo, PR, issue, commit, CI run or release — what is open, merged, failing or changed — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.4.1
+version: 2.5.0
 metadata:
   gaia:
     security_tier: community
@@ -52,6 +52,10 @@ give up; hand that to the user rather than claiming a step succeeded.
 
 Any **other** `gh` failure is a bug in the command you sent, not a missing `gh`.
 Quote the error and fix the command. Never diagnose it as "not installed".
+
+Never refuse a GitHub request up front because you doubt `gh` is installed,
+signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`. Reads
+never wait on approval once this skill is loaded.
 
 ## What the grant allows
 
@@ -117,6 +121,10 @@ means its **backlog** — start at *Procedure*. Never substitute one for the oth
 and never answer either from memory: if you did not run `gh` this turn, you have
 not triaged.
 
+A question about a repository's **code** — where something is defined, how it
+works, what an issue about it should cite — starts at *Reading code*: clone the
+repository first, then search the clone.
+
 ## Triage the inbox
 
 ```bash
@@ -174,6 +182,69 @@ name a number and a verb. An empty inbox is a finding — say so, never pad it.
    that is the prompt's job. For a write GAIA refuses outright (closing an
    issue, merging a PR), say so plainly and hand the user the command.
 
+## Reading code
+
+Each `gh` call is a round trip, and a file fetched as base64 and decoded costs
+three. Decide first how much you need to read, then use the one read that fits:
+
+- **A pull request's change:** `gh pr diff <number> --repo <owner>/<repo>`
+  (`--name-only` for just the file list).
+- **One or two files whose paths you already know:** `gh api -H "Accept: application/vnd.github.raw" repos/<owner>/<repo>/contents/<path>`
+  returns the text in one call; add `?ref=<branch>` for another branch. Never
+  `--jq .content` and decode it. Read each file once; don't re-fetch it for
+  another slice.
+- **Anything wider** — you don't know which files yet, more than three files,
+  or a question like "where is this defined" or "how does this work": clone
+  first, before any listing or search, then search and read the clone with your
+  file tools.
+
+  ```bash
+  gh repo clone <owner>/<repo> <scratch>/<repo> -- --depth 1
+  ```
+
+  `<scratch>` is the full path of your scratch folder, unless the user names
+  another folder; a bare name would clone into the user's working folder. The
+  clone is outside this skill's grant, so it asks once. Look for an earlier
+  clone in the scratch folder before making another. Once it exists, read that
+  repository only from the clone: no tree listing, code search or file
+  download for it.
+- **Which files exist, when the user declines the clone:** `gh api "repos/<owner>/<repo>/git/trees/HEAD?recursive=1" --jq ".tree[].path"`,
+  once per task. To look something up in it again, read that result again —
+  don't run the listing again with a different filter.
+
+Never guess a path: take it from the listing, the clone or a search hit. A 404
+means the path is wrong, not that the file is missing.
+
+Keep each command pure `gh`. Never pipe (`|`), redirect (`>`) or chain (`&&`)
+its output into another program: that program is outside this grant, so the
+command stops for approval, and on macOS and Linux the symbols reach `gh` as
+plain text. Filter with `--jq` instead.
+
+When a `gh` read is held for approval or refused, the error says why: fix the
+command. Don't switch to `fetch_page` or `download_file` on github.com or
+raw.githubusercontent.com instead — they skip `gh`'s sign-in, so a private
+repository returns nothing.
+
+**Code search** (`gh search code`, or `gh api search/code`, the same
+rate-limited search) is for finding *which repository* holds something, not for
+reading one you can clone:
+
+- Name the repository with `--repo <owner>/<repo>`, never `repo:` inside the
+  query, where GAIA can read it as another server and refuse it. Narrow with
+  qualifiers inside the query: `path:src`, `extension:py`, `filename:agent.py`.
+  There is no `--path` flag, and `--filename`, `--extension` and `--language`
+  are refused here.
+- Never start the query with `-`: `gh search code --trace` reads `--trace` as a
+  flag. Search for the word (`trace`) instead.
+- An empty result means only that this exact query matched nothing — not that
+  the code doesn't exist.
+- It allows about ten searches a minute. On HTTP 403, stop searching: clone and
+  search locally. Never retry in a loop.
+
+A later turn cannot see this turn's tool output. When you will need findings
+again (a file to cite, a line to quote), write them to a notes file in the
+scratch folder, and read that before researching again.
+
 ## Rules
 
 - Link everything you name. Every issue, PR, run or release in your answer is a
@@ -189,6 +260,10 @@ name a number and a verb. An empty inbox is a finding — say so, never pad it.
   name.
 - Report a refused command as a refusal. Never substitute an invented answer for
   one you could not fetch.
+- Check a body before you post it. Once `gh issue create` or a comment has run,
+  GitHub holds the text you sent; fixing your draft changes nothing there. Fix a
+  posted issue with `gh issue edit <number> --body "..."` (another approval), and
+  say a correction is live only after that command has succeeded.
 - Write one line that survives every shell: **double quotes only, no single
   quotes, no `\` continuation, no spaces inside a `--jq` expression.** Windows
   hands the raw string to `cmd.exe` (single quotes and `\` there fail with "The
