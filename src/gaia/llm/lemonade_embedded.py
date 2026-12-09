@@ -100,10 +100,10 @@ _MACHINE_ALIASES = {
 # install() fail loudly; tests/integration/test_lemonade_embeddable_assets.py
 # checks them against the live release so CI catches the omission first.
 EMBEDDABLE_SHA256: Dict[str, str] = {
-    "lemonade-embeddable-2026.50.3-windows-x64.zip": "6e008fdb448d0a96454a30e72256c89f0a8ee0bf6794b6956eafcab8fa92c550",
-    "lemonade-embeddable-2026.50.3-ubuntu-x64.tar.gz": "d1704b1b8fd2d8bf5b0f868b3620d7b00cbbc3a9cc1466e5e984e34992609c70",
-    "lemonade-embeddable-2026.50.3-ubuntu-arm64.tar.gz": "e8cb628a95376ffabab8414adc6bbda7386e07a3a8bfe428da79f0564f3608d9",
-    "lemonade-embeddable-2026.50.3-macos-arm64.tar.gz": "c031bed917968775eeb64253d2c2e36970cb5c13f3cc58ca71d95ad4a41ab345",
+    "lemonade-embeddable-2026.50.10-windows-x64.zip": "873fe1fe9cb31bb5c8420223c265a64b77ca805441aa9fb451f93b1295682ba2",
+    "lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz": "56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909",
+    "lemonade-embeddable-2026.50.10-ubuntu-arm64.tar.gz": "e7304dfcfcd21ae0256ed6d3e6d3ad642817adca9b16200b11aea59d9ca4d4d7",
+    "lemonade-embeddable-2026.50.10-macos-arm64.tar.gz": "5a606ad33bb577cde109b882f7d96a9f15cea5a6050df9b3645003092acf69d9",
 }
 
 # lemond reads these from <config_dir>/config.json.
