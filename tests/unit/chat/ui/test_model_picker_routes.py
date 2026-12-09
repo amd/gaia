@@ -883,3 +883,35 @@ def test_a_malformed_model_list_names_itself_for_an_unregistered_model(
     for resp in (get, put):
         assert resp.status_code == 502, resp.text
         assert "model list came back in an unexpected shape" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("owner", ["user", "remote"])
+def test_automatic_is_the_window_loaded_on_the_users_server(client, lemonade, owner):
+    """#10221: Settings said Automatic (64K) while the user's server ran it at 1M."""
+    lemonade.owner = owner
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["automatic"] == 1048576 == body["loaded_ctx"]
+
+
+def test_automatic_on_gaias_own_server_stays_what_gaia_loads(client, lemonade):
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=32768)]
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["automatic"] == body["max_fit"] != 32768
+
+
+def test_a_size_the_user_chose_is_not_replaced_by_the_loaded_one(client, lemonade):
+    lemonade.owner = "user"
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
+    client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    )
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["chosen"] == 131072 and body["loaded_ctx"] == 1048576

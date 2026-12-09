@@ -450,18 +450,21 @@ AgentConfig AgentConfig::fromJson(const json& j) {
         if (!j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
         *field = j.at(key).get<std::string>();
     }
-    if (j.contains("disallowedTools")) {
-        const json& tools = j.at("disallowedTools");
+    for (const auto& [key, field] :
+         {std::pair<const char*, std::vector<std::string>*>{"disallowedTools", &c.disallowedTools},
+          {"allowedTools", &c.allowedTools}}) {
+        if (!j.contains(key)) continue;
+        const json& tools = j.at(key);
         const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const json& t) {
             return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
         });
         if (!ok) {
             throw std::invalid_argument(
-                "config \"disallowedTools\" must be a list of tool names or globs, such as "
+                std::string("config \"") + key + "\" must be a list of tool names or globs, such as "
                 "[\"web_*\", \"bash_execute\"], got " +
                 tools.dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200));
         }
-        c.disallowedTools = tools.get<std::vector<std::string>>();
+        *field = tools.get<std::vector<std::string>>();
     }
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
     c.apiKeyHeader          = j.value("apiKeyHeader",          c.apiKeyHeader);
@@ -542,6 +545,7 @@ json AgentConfig::toJson() const {
         {"skillSet",              skillSet},
         {"skillManifest",         skillManifest},
         {"disallowedTools",       disallowedTools},
+        {"allowedTools",          allowedTools},
         {"apiKeyEnv",             apiKeyEnv},
         {"apiKeyHeader",          apiKeyHeader},
         {"llmRetries",            llmRetries},

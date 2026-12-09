@@ -65,7 +65,7 @@ constexpr const char* kService = "gaia-agent-gaia";
 constexpr const char* kApiVersion = "2.27";
 // The one-shot /query fields of contract 2.32 (the gaia -p flags), advertised apart from the
 // version because the contracts between 2.27 and 2.32 are not all implemented.
-const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "no_web",
+const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
 constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
@@ -334,6 +334,7 @@ struct Session {
     bool noSkills = false;
     bool fullAccess = false;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;
     std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
     std::shared_ptr<ShellSession> shell;  // this chat's folder and exported variables
     std::string shellDir;                 // the working folder the shell was last put in
@@ -551,6 +552,11 @@ public:
             ToolRegistry().withholdTools(opts_.disallowedTools, false);
         } catch (const std::invalid_argument& e) {
             throw std::runtime_error("\"disallowedTools\" in settings file " + opts_.settingsFile + ": " + e.what());
+        }
+        try {
+            if (!opts_.allowedTools.empty()) ToolRegistry().allowOnlyTools(opts_.allowedTools, false);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error("\"allowedTools\" in settings file " + opts_.settingsFile + ": " + e.what());
         }
         if (opts_.confirmTimeout.count() <= 0) {
             throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
@@ -798,6 +804,7 @@ private:
         cfg.skillManifest = opts_.skillManifest;
         cfg.skillSet = opts_.skillSet;
         cfg.disallowedTools = opts_.disallowedTools;
+        cfg.allowedTools = opts_.allowedTools;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
@@ -854,13 +861,31 @@ private:
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
         std::vector<std::string> unmatched;
         s.roleWithheld = agent->applyLaunchConfig({}, "settings file " + opts_.settingsFile, &unmatched);
+        const auto names = [](const std::vector<std::string>& list, const std::string& pattern) {
+            return std::find(list.begin(), list.end(), pattern) != list.end();
+        };
         for (const std::string& pattern : unmatched) {
             std::lock_guard<std::mutex> lock(unmatchedMu_);
             if (!unmatchedSaid_.insert(pattern).second) continue;
-            std::cerr << "gaiacpp: warning: \"disallowedTools\" in settings file " << opts_.settingsFile
-                      << " names '" << pattern << "', which matches no tool of a chat's agent, so it withheld "
-                         "nothing there. Fine when another switch already left those tools out; otherwise "
-                         "check the name.\n";
+            const auto warn = [&](const char* key, const char* outcome) {
+                std::cerr << "gaiacpp: warning: \"" << key << "\" in settings file " << opts_.settingsFile
+                          << " names '" << pattern << "', which matches no tool of a chat's agent, so it "
+                          << outcome << "\n";
+            };
+            if (names(opts_.allowedTools, pattern)) warn("allowedTools", "lets no tool through. Check the name.");
+            if (names(opts_.disallowedTools, pattern)) {
+                warn("disallowedTools",
+                     "withheld nothing there. Fine when another switch already left those tools out; otherwise "
+                     "check the name.");
+            }
+        }
+        if (agent->toolRegistry().size() == 0 &&
+            (!opts_.allowedTools.empty() || !opts_.disallowedTools.empty())) {
+            std::lock_guard<std::mutex> lock(unmatchedMu_);
+            if (unmatchedSaid_.insert(std::string(1, '\0')).second) {
+                std::cerr << "gaiacpp: warning: "
+                          << GaiaAgent::noToolsLeftWarning("settings file " + opts_.settingsFile) << "\n";
+            }
         }
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
@@ -1481,6 +1506,30 @@ private:
         }
     }
 
+    // Keep only the tools a one-shot's allowed_tools globs match.
+    static std::vector<std::string> allowOnlyTools(GaiaAgent& agent, const std::vector<std::string>& patterns) {
+        try {
+            return agent.toolRegistry().allowOnlyTools(patterns);
+        } catch (const std::invalid_argument& e) {
+            throw BadRequest(400, std::string("allowed_tools: ") + e.what());
+        }
+    }
+
+    // A one-shot's list of tool globs: trimmed, deduplicated, none empty.
+    static std::vector<std::string> toolGlobsField(const json& body, const char* key) {
+        std::vector<std::string> out;
+        if (!body.contains(key) || body[key].is_null()) return out;
+        if (!body[key].is_array()) throw BadRequest(422, std::string(key) + " must be a list of tool globs");
+        for (const auto& p : body[key]) {
+            std::string g = p.is_string() ? p.get<std::string>() : "";
+            const size_t a = g.find_first_not_of(" \t\r\n");
+            g = a == std::string::npos ? "" : g.substr(a, g.find_last_not_of(" \t\r\n") - a + 1);
+            if (g.empty()) throw BadRequest(422, std::string(key) + " entries must be non-empty tool globs.");
+            if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+        }
+        return out;
+    }
+
     // What a caller may do with the store, which the Python agent shares.
     static json memoryStoreInfo() {
         return {{"agent", "gaiacpp"},
@@ -1694,16 +1743,10 @@ private:
             }
             timeLimit = static_cast<int>(t.get<long long>());
         }
-        std::vector<std::string> disallowed;
-        if (body.contains("disallowed_tools") && !body["disallowed_tools"].is_null()) {
-            if (!body["disallowed_tools"].is_array()) throw BadRequest(422, "disallowed_tools must be a list of tool globs");
-            for (const auto& p : body["disallowed_tools"]) {
-                std::string g = p.is_string() ? p.get<std::string>() : "";
-                const size_t a = g.find_first_not_of(" \t\r\n");
-                g = a == std::string::npos ? "" : g.substr(a, g.find_last_not_of(" \t\r\n") - a + 1);
-                if (g.empty()) throw BadRequest(422, "disallowed_tools entries must be non-empty tool globs.");
-                if (std::find(disallowed.begin(), disallowed.end(), g) == disallowed.end()) disallowed.push_back(g);
-            }
+        const std::vector<std::string> disallowed = toolGlobsField(body, "disallowed_tools");
+        const std::vector<std::string> allowedTools = toolGlobsField(body, "allowed_tools");
+        if (body.contains("allowed_tools") && body["allowed_tools"].is_array() && allowedTools.empty()) {
+            throw BadRequest(422, "allowed_tools names at least one tool glob; drop it to allow every tool.");
         }
         const bool noWeb = flagField(body, "no_web");
         const bool noSkills = flagField(body, "no_skills");
@@ -1712,6 +1755,7 @@ private:
         {
             std::vector<std::string> sent;
             if (!disallowed.empty()) sent.push_back("disallowed_tools");
+            if (!allowedTools.empty()) sent.push_back("allowed_tools");
             if (fullAccess) sent.push_back("full_access");
             if (noSkills) sent.push_back("no_skills");
             if (noWeb) sent.push_back("no_web");
@@ -1785,6 +1829,7 @@ private:
             s->noSkills = noSkills;
             s->fullAccess = fullAccess;
             s->disallowedTools = disallowed;
+            s->allowedTools = allowedTools;
             s->bypass = fullAccess;
             if (skipPermissions || fullAccess) {
                 std::cerr << "turn " << runId << ": "
@@ -1891,6 +1936,11 @@ private:
                     }
                     if (opts_.noVision) withheld.push_back("analyze_image");
                     withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());
+                    if (!s->allowedTools.empty()) {
+                        for (const auto& n : allowOnlyTools(*s->agent, s->allowedTools)) {
+                            if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
+                        }
+                    }
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
                             if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);

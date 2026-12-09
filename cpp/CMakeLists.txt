@@ -513,6 +513,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
     # The starter skills ride inside the binary, so every install has them.
@@ -683,6 +684,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/result_schema.cpp
+        tests/test_result_schema.cpp
         tests/test_console.cpp
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
@@ -727,6 +730,10 @@ if(GAIA_BUILD_TESTS)
         GTest::gtest_main
         GTest::gmock
     )
+    # The larger test files exceed COFF's default section limit in a Debug build.
+    if(MSVC)
+        target_compile_options(tests_mock PRIVATE /bigobj)
+    endif()
 
     # VLM tests need httplib (mock LLM server) and the fixtures directory.
     if(httplib_FOUND)

@@ -128,6 +128,7 @@ def initialize_lemonade_for_agent(
     base_url: str | None = None,
     model: str | None = None,
     preload: bool = True,
+    raise_errors: bool = False,
 ):
     """
     Initialize Lemonade Server for a specific GAIA agent.
@@ -147,6 +148,8 @@ def initialize_lemonade_for_agent(
         model: Chat model the command will run (e.g. ``--model``); unset means
                this machine's default. A cloud model is never preloaded locally.
         preload: False only reaches the server: nothing is loaded or downloaded.
+        raise_errors: Raise a ``LemonadeClientError`` (a server too old, a
+               refused key) instead of printing it and returning failure.
 
     Returns:
         Tuple of (success: bool, base_url: str | None)
@@ -205,6 +208,8 @@ def initialize_lemonade_for_agent(
                 quiet=quiet, host=host, port=port, model=model, preload=preload
             )
     except LemonadeClientError as e:
+        if raise_errors:
+            raise
         print(f"❌ Error: {_cli_wording(e)}", file=sys.stderr)
         return False, None
 
@@ -1480,6 +1485,49 @@ def build_parser():
         default=None,
         help="With -p on gaiacpp: whether tools are sent as OpenAI tool calls "
         "(default: auto)",
+    )
+    parser.add_argument(
+        "--append-system-prompt",
+        dest="print_append_system_prompt",
+        default=None,
+        metavar="TEXT",
+        help="With -p on gaiacpp: add TEXT to the end of the agent's system prompt",
+    )
+    parser.add_argument(
+        "--append-system-prompt-file",
+        dest="print_append_system_prompt_file",
+        default=None,
+        metavar="FILE",
+        help="With -p on gaiacpp: add FILE's text to the end of the agent's "
+        "system prompt",
+    )
+    parser.add_argument(
+        "--resume",
+        dest="print_resume",
+        default=None,
+        metavar="SESSION_ID",
+        help="With -p on gaiacpp: carry on the saved session SESSION_ID (the "
+        "session_id a json run reports)",
+    )
+    parser.add_argument(
+        "--continue",
+        dest="print_continue",
+        action="store_true",
+        help="With -p on gaiacpp: carry on the newest session saved for this folder",
+    )
+    parser.add_argument(
+        "--no-session-persistence",
+        dest="print_no_session_persistence",
+        action="store_true",
+        help="With -p on gaiacpp: don't save this run as a session",
+    )
+    parser.add_argument(
+        "--json-schema",
+        dest="print_json_schema",
+        default=None,
+        metavar="SCHEMA",
+        help="With -p on gaiacpp: the answer must be JSON that matches SCHEMA "
+        "(inline JSON or a file)",
     )
 
     base_flags_parser = argparse.ArgumentParser(add_help=False)
@@ -5227,6 +5275,12 @@ def main(argv=None):
         "--mcp-config": args.print_mcp_config is not None,
         "--api-key-env": args.print_api_key_env is not None,
         "--native-tools": args.print_native_tools is not None,
+        "--append-system-prompt": args.print_append_system_prompt is not None,
+        "--append-system-prompt-file": args.print_append_system_prompt_file is not None,
+        "--resume": args.print_resume is not None,
+        "--continue": args.print_continue,
+        "--no-session-persistence": args.print_no_session_persistence,
+        "--json-schema": args.print_json_schema is not None,
     }
     if args.print_prompt is None and any(print_only.values()):
         used = ", ".join(flag for flag, given in print_only.items() if given)
@@ -7184,6 +7238,11 @@ def handle_config_command(args):
         # saves True, and confirming "= yes" would leave the user guessing
         # whether the word was understood.
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
+        if args.key == "max_context_tokens":
+            from gaia.llm.context_choice import describe_cap
+
+            for line in describe_cap(cfg.max_context_tokens):
+                print(f"   {line}")
         print(f"   Saved to {config_file}")
         return
 

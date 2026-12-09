@@ -32,6 +32,7 @@ struct SidecarOptions {
     std::string skillManifest;  // absolute; the folder changes with each chat
     std::string skillSet;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;  // a /query's allowed_tools narrows it further, never widens
     std::string settingsFile;  // where they came from, for a message
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;

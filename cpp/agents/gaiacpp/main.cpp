@@ -49,6 +49,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
+#include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
 
@@ -125,6 +126,7 @@ struct Cli {
     std::string resume;                              // --resume ID
     bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
+    std::string jsonSchema;                          // --json-schema FILE|JSON
     bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
     std::string model;
@@ -167,6 +169,9 @@ struct Cli {
     bool acceptEdits = false;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;
+    std::optional<double> maxTurnSeconds;
+    std::optional<long long> maxTurnTokens;
     std::string skillManifest, skillSet;
     bool debug = false;
     bool dev = false;
@@ -229,12 +234,21 @@ void printUsage() {
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
         "  --continue                Carry on the last session saved in this folder\n"
+        "  --json-schema FILE|JSON   The answer must be JSON meeting this JSON Schema (a\n"
+        "                            file, or the schema itself): returned as\n"
+        "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
         "  --max-steps N             Step budget (default 1000; 0 = no limit)\n"
+        "  --max-turn-seconds S      End a turn once it has run S seconds (decimals allowed;\n"
+        "                            0 = no limit; settings \"maxTurnSeconds\"). The result\n"
+        "                            is incomplete, with stop_reason time_limit_reached\n"
+        "  --max-turn-tokens N       End a turn once its model calls have used N tokens\n"
+        "                            (0 = no limit; settings \"maxTurnTokens\"); stop_reason\n"
+        "                            token_limit_reached\n"
         "  --max-helpers N           Read-only helpers delegate_task runs at once. Default:\n"
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
@@ -270,6 +284,11 @@ void printUsage() {
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
         "                            Repeatable. A name that matches no tool is an error\n"
+        "  --allowed-tools TOOLS     The only tools the agent may see or call, written as for\n"
+        "                            --disallowed-tools. Any other tool, including one an MCP\n"
+        "                            server or skill adds later, is withheld; a tool both lists\n"
+        "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
+        "                            the settings file, it narrows that list\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
@@ -362,6 +381,33 @@ int contextSizeFromEnv() {
 
 bool validTemperature(double t) { return std::isfinite(t) && t >= 0.0 && t <= 2.0; }
 
+// --max-turn-seconds: what "maxTurnSeconds" takes, 0 (no limit) to 1e9.
+double toTurnSeconds(const std::string& flag, const std::string& v) {
+    double s = std::numeric_limits<double>::quiet_NaN();
+    try {
+        size_t used = 0;
+        s = std::stod(v, &used);
+        if (used != v.size()) s = std::numeric_limits<double>::quiet_NaN();
+    } catch (const std::exception&) {
+    }
+    // A comparison, not isfinite: it refuses NaN and infinity too.
+    if (!(s >= 0.0 && s <= 1e9)) {
+        usageError(flag + " needs a number of seconds from 0 (no limit) to 1e9, got '" + v + "'");
+    }
+    return s;
+}
+
+// --max-turn-tokens: what "maxTurnTokens" takes, a whole number, 0 for no limit.
+long long toTurnTokens(const std::string& flag, const std::string& v) {
+    try {
+        size_t used = 0;
+        const long long n = std::stoll(v, &used);
+        if (used == v.size() && n >= 0) return n;
+    } catch (const std::exception&) {
+    }
+    usageError(flag + " needs a whole number of tokens, 0 for no limit, got '" + v + "'");
+}
+
 double toTemperature(const std::string& flag, const std::string& v) {
     double t = std::numeric_limits<double>::quiet_NaN();
     try {
@@ -411,7 +457,7 @@ void applyYolo(Cli& cli) {
 }
 
 // Comma- or space-separated tool names or globs, as the Python agent's --disallowed-tools takes.
-void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
+void addToolPatterns(std::vector<std::string>& out, const std::string& value, const std::string& flag) {
     const size_t before = out.size();
     std::string cur;
     for (const char c : value + ",") {
@@ -422,7 +468,7 @@ void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
             cur += c;
         }
     }
-    if (out.size() == before) usageError("--disallowed-tools needs at least one tool name");
+    if (out.size() == before) usageError(flag + " needs at least one tool name");
 }
 
 // --bare: none of the features that reach past the model, the files and the shell. The shell
@@ -492,6 +538,7 @@ Cli parseArgs(int argc, char** argv) {
             cli.resumeGiven = true;
         } else if (a == "--continue") cli.continueLast = true;
         else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
+        else if (a == "--json-schema") cli.jsonSchema = need(i, a);
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
@@ -523,7 +570,10 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--screenshots") cli.screenshots = true;
-        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a));
+        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
+        else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
+        else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
+        else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -565,6 +615,7 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.mode != Cli::Mode::Print && (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
         usageError("--resume, --continue and --no-session-persistence go with -p");
     }
+    if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
@@ -623,12 +674,18 @@ void checkRoleKeys(const gaia::json& j, const std::string& where) {
     for (const char* key : {"skillSet", "skillManifest"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
-    if (!j.contains("disallowedTools")) return;
-    const gaia::json& tools = j["disallowedTools"];
-    const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const gaia::json& t) {
-        return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
-    });
-    if (!ok) fail("disallowedTools", "a list of tool names or globs, such as [\"web_*\"]");
+    for (const char* key : {"disallowedTools", "allowedTools"}) {
+        if (!j.contains(key)) continue;
+        const gaia::json& tools = j[key];
+        const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const gaia::json& t) {
+            return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
+        });
+        if (!ok) fail(key, "a list of tool names or globs, such as [\"web_*\"]");
+    }
+    // An empty allow-list would read as no list at all: said, not guessed.
+    if (j.contains("allowedTools") && j["allowedTools"].empty()) {
+        fail("allowedTools", "at least one tool name or glob (leave the key out to allow every tool)");
+    }
 }
 
 // Edits that turn `a` into `b`, letter case aside.
@@ -829,6 +886,7 @@ void applyRole(gaia::SidecarOptions& so, const Cli& cli) {
     so.skillManifest = role.value("skillManifest", "");
     so.skillSet = role.value("skillSet", "");
     so.disallowedTools = role.value("disallowedTools", std::vector<std::string>{});
+    so.allowedTools = role.value("allowedTools", std::vector<std::string>{});
     so.settingsFile = file.string();
 }
 
@@ -932,6 +990,8 @@ Settings buildSettings(const Cli& cli) {
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
+    if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
+    if (cli.maxTurnTokens) merged["maxTurnTokens"] = *cli.maxTurnTokens;
     if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
@@ -1171,7 +1231,8 @@ void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& s
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         ~ToStderr() { std::cout.rdbuf(saved); }
     } redirect;
-    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file);
+    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
+                            nullptr, cli.allowedTools);
 }
 
 std::string readAll(std::istream& in) {
@@ -1437,6 +1498,101 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
     return {id, store.load(id)};
 }
 
+// --json-schema: the schema itself when the value is JSON text, else a file holding it.
+gaia::json loadResultSchema(const std::string& value) {
+    const std::string text = trimmed(value);
+    std::string where = "--json-schema";
+    gaia::json schema;
+    if (!text.empty() && (text[0] == '{' || text[0] == '[' || text == "true" || text == "false")) {
+        schema = gaia::json::parse(text, nullptr, false);
+        if (schema.is_discarded()) throw std::runtime_error("--json-schema is not valid JSON. Pass a JSON Schema object, or a file that holds one.");
+    } else {
+        std::ifstream in(fs::u8path(value), std::ios::binary);
+        if (!in) throw std::runtime_error("Cannot read --json-schema " + value + ". Pass a JSON Schema file, or the schema itself.");
+        where += " " + value;
+        schema = gaia::json::parse(readAll(in), nullptr, false);
+        if (schema.is_discarded()) throw std::runtime_error(where + " is not valid JSON. Fix the file and run again.");
+    }
+    if (const std::string problem = gaia::resultSchemaProblem(schema); !problem.empty()) {
+        throw std::runtime_error(where + " can't be checked in full: " + problem +
+                                 ". Use only the keywords listed in the gaiacpp guide, then run again.");
+    }
+    return schema;
+}
+
+// The one repair attempt: the answer, the schema and what is wrong, sent to the run's model with no tools.
+// Returns the reply's text, and adds the request to the turn's counters in `result`.
+std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schema, const std::string& answer,
+                           const std::vector<std::string>& problems, gaia::json& result) {
+    std::string listed;
+    for (const auto& p : problems) listed += "- " + p + "\n";
+    gaia::json body = {
+        {"model", cfg.modelId},
+        {"max_tokens", cfg.replyTokenLimit()},
+        {"temperature", 0},
+        {"messages",
+         gaia::json::array(
+             {{{"role", "system"},
+               {"content", "You rewrite an answer as JSON that meets a JSON Schema. Keep the answer's facts; do not "
+                           "add any. Reply with only the JSON value: no other text and no code fence."}},
+              {{"role", "user"},
+               {"content", "JSON Schema:\n" + schema.dump(2) + "\n\nAnswer:\n" + answer +
+                               "\n\nWhy it does not meet the schema:\n" + listed}}})}};
+    if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
+    gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
+    client.setApiKey(gaia::resolveApiKey(cfg));
+    // Counted whether or not it succeeds: it was sent.
+    const auto sent = std::chrono::steady_clock::now();
+    const auto record = [&](const gaia::json& reply, const std::string& error) {
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - sent).count();
+        result["llm_calls"] = result.value("llm_calls", 0) + 1;
+        gaia::json call = {{"step", result.value("steps_taken", 0)}, {"purpose", "schema_repair"},
+                           {"wall_s", std::round(wall * 1000) / 1000}, {"input_tokens", 0}, {"cached_tokens", 0},
+                           {"output_tokens", 0}};
+        if (reply.is_object() && reply.contains("usage") && reply["usage"].is_object()) {
+            call["input_tokens"] = reply["usage"].value("prompt_tokens", 0);
+            call["output_tokens"] = reply["usage"].value("completion_tokens", 0);
+        }
+        if (!error.empty()) call["error"] = error;
+        if (result.contains("telemetry") && result["telemetry"].is_object()) {
+            gaia::json& calls = result["telemetry"]["llm_calls"];
+            if (!calls.is_array()) calls = gaia::json::array();
+            calls.push_back(call);
+        }
+    };
+    gaia::json reply;
+    try {
+        reply = gaia::json::parse(client.chatCompletions(body), nullptr, false);
+    } catch (const std::exception& e) {
+        record(gaia::json(), e.what());
+        throw;
+    }
+    record(reply, "");
+    if (reply.is_object() && reply.contains("usage") && reply["usage"].is_object()) {
+        const gaia::json& u = reply["usage"];
+        gaia::json& total = result["usage"];
+        if (!total.is_object()) total = gaia::json::object();
+        const int in = u.value("prompt_tokens", 0), outTokens = u.value("completion_tokens", 0);
+        total["prompt_tokens"] = total.value("prompt_tokens", 0) + in;
+        total["completion_tokens"] = total.value("completion_tokens", 0) + outTokens;
+        total["total_tokens"] = total.value("total_tokens", 0) + in + outTokens;
+        total["peak_context_tokens"] = (std::max)(total.value("peak_context_tokens", 0), in + outTokens);
+    }
+    if (!reply.is_object() || !reply.contains("choices") || !reply["choices"].is_array() || reply["choices"].empty() ||
+        !reply["choices"][0].contains("message") || !reply["choices"][0]["message"].value("content", gaia::json()).is_string()) {
+        throw std::runtime_error("The model server's reply to the --json-schema repair request had no answer text in it.");
+    }
+    return reply["choices"][0]["message"]["content"].get<std::string>();
+}
+
+// Why an answer does not meet the schema; empty when it does, with the value in `value`.
+std::vector<std::string> schemaProblems(const std::string& answer, const gaia::json& schema, gaia::json& value) {
+    const std::optional<gaia::json> parsed = gaia::answerAsJson(answer);
+    if (!parsed) return {"$: the answer is not a JSON value (it must be only JSON, or one ```json block)"};
+    value = *parsed;
+    return gaia::resultSchemaErrors(value, schema);
+}
+
 // Worded as the Python agent's -p words it, so a script reads one message from either.
 std::string unattendedRefusal(const std::string& tool) {
     const std::string remedy =
@@ -1477,6 +1633,8 @@ int runPrint(const Cli& cli) {
                                      " is empty: put the instructions in it, or drop the flag.");
         }
     }
+    const std::optional<gaia::json> resultSchema =
+        cli.jsonSchema.empty() ? std::nullopt : std::optional<gaia::json>(loadResultSchema(cli.jsonSchema));
     // The interactive session's store (<GAIA home>/sessions), so a -p session is a saved chat too.
     // Not opened for a run that neither saves nor carries on a session.
     std::optional<gaia::SessionStore> sessions;
@@ -1488,6 +1646,7 @@ int runPrint(const Cli& cli) {
     cfg.silentMode = true;  // stdout carries only the answer
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     if (!trimmed(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
+    if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
@@ -1567,6 +1726,33 @@ int runPrint(const Cli& cli) {
     }
 
     const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    // A finished answer must meet --json-schema: one repair request, then a failed run, never free text instead.
+    std::optional<gaia::json> structured;
+    std::vector<std::string> schemaErrors;
+    if (resultSchema && refusal.empty() && result.value("status", "success") == "success") {
+        gaia::json value;
+        const std::string answer = result.value("result", "");
+        schemaErrors = schemaProblems(answer, *resultSchema, value);
+        if (!schemaErrors.empty()) {
+            std::cerr << "gaiacpp: the answer does not meet --json-schema (" << schemaErrors.front()
+                      << "); asking the model once to fix it\n";
+            // A failed repair request fails the run like a bad repair, keeping the record and session.
+            try {
+                const std::string repaired = repairToSchema(cfg, *resultSchema, answer, schemaErrors, result);
+                schemaErrors = schemaProblems(repaired, *resultSchema, value);
+            } catch (const std::exception& e) {
+                schemaErrors = {std::string("$: the repair request failed: ") + e.what()};
+            }
+        }
+        if (schemaErrors.empty()) {
+            structured = value;
+        } else {
+            result["status"] = "error";
+            std::cerr << "gaiacpp: the answer still does not meet --json-schema after one repair attempt:\n";
+            for (const auto& e : schemaErrors) std::cerr << "  " << e << "\n";
+        }
+    }
+
     const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
@@ -1593,6 +1779,8 @@ int runPrint(const Cli& cli) {
         out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
         out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
     }
+    // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
+    if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
@@ -1603,6 +1791,7 @@ int runPrint(const Cli& cli) {
     }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
+    if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
@@ -1621,10 +1810,13 @@ int runPrint(const Cli& cli) {
     }
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
+        if (structured) out["structured_result"] = *structured;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
-    } else {
+    } else if (structured) {
+        std::cout << structured->dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    } else if (!resultSchema) {
         std::cout << result.value("result", "") << std::endl;
-    }
+    }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     return status == "success" ? 0 : 1;
 }
 
@@ -1885,6 +2077,18 @@ int main(int argc, char** argv) {
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");
+            }
+            if (!cli.allowedTools.empty()) {
+                usageError("--allowed-tools doesn't apply to the GAIA daemon's agent: set \"allowedTools\" "
+                           "in its settings file, or send allowed_tools with each /query instead");
+            }
+            if (cli.maxTurnSeconds) {
+                usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "
+                           "send time_limit with each /query instead");
+            }
+            if (cli.maxTurnTokens) {
+                usageError("--max-turn-tokens doesn't apply to the GAIA daemon's agent, which has no per-turn "
+                           "token limit; only a time limit (time_limit on each /query) is available there");
             }
             gaia::SidecarOptions so;
             so.host = cli.host;

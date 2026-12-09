@@ -541,11 +541,11 @@ def _catalog(
                 and (entry is None or model_choice.is_chat_catalog_entry(entry)),
                 "support": None if is_image else model_choice.support_label(model_id),
                 "reads_images": model_choice.reads_images(model_id),
-                # Lemonade's own label: describes the model, never picks it for a job.
                 # An image model already on the server, offered beside SDXL-Turbo.
                 "image_choice": is_image
                 and downloaded
                 and not same(model_id, DEFAULT_IMAGE_MODEL),
+                # Lemonade's own label: describes the model, never picks it for a job.
                 "vision_label": "vision"
                 in {str(label).lower() for label in (entry or {}).get("labels") or []},
                 "feature_tier": model_choice.feature_tier(model_id),

@@ -19,6 +19,34 @@ dependencies:
       every import, which test_unit.yml's unit and import-every-module jobs
       catch; they trigger on all of src/**.
 
+  test_agent_ui_setup_hw.yml:
+    src/gaia/apps/webui/**: >-
+      A real model download on a fresh Strix Halo, hours of a scarce
+      self-hosted machine, so pull requests run it only when they change this
+      workflow. Changes to the setup screens are checked per PR against a fake
+      Lemonade by test_setup_journey.yml, and this lane runs them on real
+      hardware on RC tags, Mondays and main pushes that touch setup.
+    .github/actions/setup-venv/**: >-
+      Same reason as src/gaia/apps/webui/**.
+
+  test_sd.yml:
+    src/gaia/audio/lemonade_asr.py: >-
+      test_sd.yml runs only the Gemma vision test of
+      tests/integration/test_media_live.py. The speech tests in that file, which
+      import these modules, run in test_gaia_cli_windows.yml, which triggers on
+      src/gaia/audio/**.
+    src/gaia/audio/lemonade_tts.py: >-
+      Same reason as src/gaia/audio/lemonade_asr.py.
+    src/gaia/audio/media.py: >-
+      Same reason as src/gaia/audio/lemonade_asr.py.
+
+  flaky_rerun.yml:
+    "**": >-
+      A nightly report, not a pull-request gate. Its pull_request trigger only
+      self-tests a change to the workflow or util/flaky_rerun.py; the tests it
+      re-runs belong to the lanes that gate them (Unit Tests, C++, TUI,
+      Electron).
+
   test_gaia_agent.yml:
     docs/guides/talk.mdx: >-
       tests/unit/test_flagship_ci.py names it as the docs page that must NOT

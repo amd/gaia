@@ -198,7 +198,6 @@ def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
     [
         (["--attempts", "2"], "--attempts"),
         (["--time-limit", "30"], "--time-limit"),
-        (["--disallowed-tools", "search_web"], "--disallowed-tools"),
         (["--output-format", "json", "--verbose"], "--verbose"),
         (["--model", "hybrid"], "--model hybrid"),
     ],
@@ -247,6 +246,76 @@ def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
     ]
 
 
+_GAIACPP_RUN_SWITCHES = [
+    ["--append-system-prompt", "Answer in French."],
+    ["--append-system-prompt-file", "rules.md"],
+    ["--resume", "20261208-abc"],
+    ["--continue"],
+    ["--no-session-persistence"],
+    ["--json-schema", '{"type":"object"}'],
+]
+
+
+@pytest.mark.parametrize("flag", _GAIACPP_RUN_SWITCHES, ids=lambda flag: flag[0])
+def test_each_run_switch_reaches_gaiacpp_as_typed(monkeypatch, gaiacpp, started, flag):
+    assert _main(monkeypatch, ["-p", "hi", *flag]) == 0
+    assert started == [[str(gaiacpp), "-p", *flag, "--", "hi"]]
+
+
+def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
+    monkeypatch, gaiacpp, started
+):
+    flags = [
+        "--config",
+        "role.json",
+        "--append-system-prompt",
+        "Answer in French.",
+        "--append-system-prompt-file",
+        "rules.md",
+        "--resume",
+        "20261208-abc",
+        "--no-session-persistence",
+        "--json-schema",
+        '{"type":"object"}',
+        "--disallowed-tools",
+        "search_web",
+    ]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert len(started) == 1
+    argv = started[0]
+    assert argv[:2] == [str(gaiacpp), "-p"]
+    assert argv[-2:] == ["--", "hi"]
+    options = argv[2:-2]
+    pairs = {
+        "--config": "role.json",
+        "--append-system-prompt": "Answer in French.",
+        "--append-system-prompt-file": "rules.md",
+        "--resume": "20261208-abc",
+        "--json-schema": '{"type":"object"}',
+        "--disallowed-tools": "search_web",
+    }
+    for flag, value in pairs.items():
+        assert options.count(flag) == 1, flag
+        assert options[options.index(flag) + 1] == value, flag
+    assert options.count("--no-session-persistence") == 1
+    assert len(options) == 2 * len(pairs) + 1
+
+
+def test_disallowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
+    flags = ["--disallowed-tools", "search_web browser_*", "--disallowed-tools", "a,b"]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--disallowed-tools",
+            "search_web,browser_*,a,b",
+            "--",
+            "hi",
+        ]
+    ]
+
+
 def test_a_prompt_file_reaches_gaiacpp_in_place_of_a_prompt(
     monkeypatch, gaiacpp, started
 ):
@@ -262,7 +331,9 @@ def test_a_prompt_file_with_a_prompt_is_a_usage_error(
     assert started == []
 
 
-@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+@pytest.mark.parametrize(
+    "flag", _GAIACPP_ONLY + _GAIACPP_RUN_SWITCHES, ids=lambda flag: flag[0]
+)
 def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_python_agent(
     monkeypatch, gaiacpp, started, python_run, capsys, flag
 ):
@@ -275,7 +346,9 @@ def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_python_agent(
     python_run.assert_not_called()
 
 
-@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+@pytest.mark.parametrize(
+    "flag", _GAIACPP_ONLY + _GAIACPP_RUN_SWITCHES, ids=lambda flag: flag[0]
+)
 def test_a_gaiacpp_switch_without_p_is_a_usage_error(monkeypatch, capsys, flag):
     assert _main(monkeypatch, [*flag, "chat"]) == 2
     err = capsys.readouterr().err
