@@ -481,6 +481,9 @@ type ConfirmationModel struct {
 	// riskFromAgent is set when tier came from the agent reading the call,
 	// rather than this client guessing from the tool name.
 	riskFromAgent bool
+	// rerunQuestion says this call repeats an effect the user declined earlier
+	// in the turn (#9855). Empty on an ordinary prompt.
+	rerunQuestion string
 	// modeHint is the line naming the permission mode and the key that changes
 	// it. The chat view owns the mode, so it supplies the words.
 	modeHint string
@@ -533,6 +536,15 @@ func (m ConfirmationModel) WithRisk(risk string) ConfirmationModel {
 		m.tier = tier
 		m.riskFromAgent = true
 	}
+	return m
+}
+
+// WithRerunQuestion says on the card that this call repeats an effect the user
+// declined earlier in the turn. It is answered once or not at all: no scope is
+// on offer, whatever arrived, so "always" stays off the prompt.
+func (m ConfirmationModel) WithRerunQuestion(question string) ConfirmationModel {
+	m.rerunQuestion = strings.TrimSpace(question)
+	m.alwaysScope = ""
 	return m
 }
 
@@ -918,6 +930,10 @@ func (m ConfirmationModel) fullView() string {
 	if m.calendarAccount != "" {
 		lines = append(lines, confirmationBodyStyle.Render(WrapText("Calendar: "+m.calendarAccount, inner)))
 	}
+	if said := m.rerunSaid(); said != "" {
+		// Said first: why this call is unusual, before what it would run.
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
+	}
 
 	// The call itself, once. The title already says what kind of action it is.
 	summary := m.body()
@@ -943,6 +959,17 @@ func (m ConfirmationModel) fullView() string {
 	lines = append(lines, m.resultOrHint(inner))
 
 	return confirmationPanelStyle.Width(m.width - confirmationBorderCols).Render(strings.Join(lines, "\n"))
+}
+
+// rerunSaid is the re-run question without its middle paragraph. The agent sets
+// the call off by blank lines, and the call is the card's own line — shown
+// twice it would read as two things to approve.
+func (m ConfirmationModel) rerunSaid() string {
+	paragraphs := strings.Split(strings.TrimSpace(m.rerunQuestion), "\n\n")
+	if len(paragraphs) <= 2 {
+		return textutil.SanitizeTerminal(strings.TrimSpace(m.rerunQuestion))
+	}
+	return textutil.SanitizeTerminal(strings.TrimSpace(paragraphs[0] + "\n\n" + paragraphs[len(paragraphs)-1]))
 }
 
 // longTurnSummary words the agent's every-N-steps check-in, whose arguments

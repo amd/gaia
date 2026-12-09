@@ -38,6 +38,7 @@ export interface ApiSchemas {
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
+  ContextCapRequest: ContextCapRequest;
   ContextRequest: ContextRequest;
   CpuUsage: CpuUsage;
   CreateScheduleRequest: CreateScheduleRequest;
@@ -572,6 +573,13 @@ export interface ConnectRequest {
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
   base_url?: string | null;
+}
+/**
+ * ``max_context_tokens`` None or 0 removes the cap.
+ */
+export interface ContextCapRequest {
+  max_context_tokens?: number | null;
+  model?: string | null;
 }
 /**
  * ``ctx_size`` None returns the model to GAIA's automatic size.
