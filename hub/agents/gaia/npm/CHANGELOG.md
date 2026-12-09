@@ -52,6 +52,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Fixed
 
+- **Light mode summarizes long chats too.** It used to drop a long chat's
+  oldest turns, so the small PCs that pick it forgot early facts. Older turns
+  are now folded into a summary in every harness mode, at the cost of an
+  occasional summary call; `history_compaction` still turns it off.
 - **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
   A server that answers its model list with an error, such as a 401 from a
   mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status

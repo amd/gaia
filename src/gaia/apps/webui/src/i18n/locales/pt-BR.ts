@@ -2966,7 +2966,6 @@ const messages: Messages = {
     'settings.memory.openFeatures': 'Abrir Recursos',
     'settings.memory.summarize': 'Resumir conversas longas',
     'settings.memory.summarizeHint': 'Quando uma conversa fica maior do que o modelo consegue ler de uma vez, o GAIA condensa as mensagens mais antigas em uma nota curta em vez de descartá-las, para ainda poder responder sobre o início da conversa. Suas mensagens continuam salvas de qualquer forma.',
-    'settings.memory.summarizeLight': 'Não é usado no modo Leve: as mensagens mais antigas saem da visão do modelo, como antes.',
     'settings.memory.summarizeLocked': 'Controlado por GAIA_HISTORY_COMPACTION — remova essa variável de ambiente para alterar aqui.',
     'settings.section.features': 'Recursos',
     'features.lede': 'Escolha quanto do GAIA é executado. Um modo mais leve usa menos memória e inicia mais rápido, com menos habilidades.',

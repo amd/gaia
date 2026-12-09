@@ -1534,12 +1534,10 @@ def _history_compaction_fields() -> Dict[str, bool]:
     """The summarize-older-turns switch as the Settings pane shows it.
 
     ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
-    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    otherwise the saved setting.
     """
-    from gaia import harness_modes
     from gaia.agents.base.history_compaction import (
         CONFIG_KEY,
-        UNSUMMARIZED_MODE,
         compaction_env_override,
     )
     from gaia.config import GaiaConfig
@@ -1555,7 +1553,6 @@ def _history_compaction_fields() -> Dict[str, bool]:
             else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
         ),
         "history_compaction_locked": override is not None,
-        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
     }
 
 

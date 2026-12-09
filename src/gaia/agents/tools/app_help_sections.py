@@ -318,7 +318,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Long chats › Long chats are summarized",
-        "Once a chat nears the model's history budget, GAIA folds its oldest turns into one\nsummary instead of dropping them: your questions quoted in your own words, then a\nshort account of what was found, decided and changed. The chat says \"Summarized N\nearlier turns so this conversation can keep going; the full messages are still\nsaved.\" The summary stays the same until the next fold, many turns later, so the\nturns in between stay fast. If a summary can't be written, the chat says why and\nthe oldest turns drop out of view as described above.\n\nThis is on by default. Turn it off under Settings › Memory (**Summarize long\nchats**). It never runs in Light mode, or when the history budget is under 4K\ntokens (a context window under about 8K), where the oldest turns drop as before.\nA smaller context window, including one you set, makes it fold sooner.",
+        "Once a chat nears the model's history budget, GAIA folds its oldest turns into one\nsummary instead of dropping them: your questions quoted in your own words, then a\nshort account of what was found, decided and changed. The chat says \"Summarized N\nearlier turns so this conversation can keep going; the full messages are still\nsaved.\" The summary stays the same until the next fold, many turns later, so the\nturns in between stay fast. If a summary can't be written, the chat says why and\nthe oldest turns drop out of view as described above.\n\nThis is on by default. Turn it off under Settings › Memory (**Summarize long\nchats**). It runs in every mode, Light included, except when the history budget is\nunder 4K tokens (a context window under about 8K), where the oldest turns drop as\nbefore.\nA smaller context window, including one you set, makes it fold sooner.",
     ),
     (
         "agent_ui",
@@ -853,7 +853,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Memory",
-        "Turn memory on or off. See Memory.\n\n**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It doesn't apply in Light mode (Settings › Features), which always drops them, and the switch says so. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See Long chats.",
+        "Turn memory on or off. See Memory.\n\n**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It applies in every mode, Light included. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See Long chats.",
     ),
     (
         "agent_ui",
