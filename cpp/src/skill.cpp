@@ -982,11 +982,12 @@ std::string firstParagraph(const std::string& body) {
 
 }  // namespace
 
-Skill parseProjectSkillFile(const std::string& path, const std::string& root, bool readOnly) {
+Skill parseProjectSkillFile(const std::string& path, const std::string& root, bool readOnly,
+                            bool checkDirectoryName) {
     const std::string skillFile = resolveSkillFile(path);
     std::string reason;
     try {
-        return parseSkillFile(skillFile, root, readOnly);
+        return parseSkillFile(skillFile, root, readOnly, checkDirectoryName);
     } catch (const SkillValidationError& strict) {
         reason = strict.what();
     }
@@ -1055,8 +1056,9 @@ Skill parseProjectSkillFile(const std::string& path, const std::string& root, bo
     return skill;
 }
 
-Skill parseProjectSkillMetadata(const std::string& path, const std::string& root, bool readOnly) {
-    Skill skill = parseProjectSkillFile(resolveSkillFile(path), root, readOnly);
+Skill parseProjectSkillMetadata(const std::string& path, const std::string& root, bool readOnly,
+                                bool checkDirectoryName) {
+    Skill skill = parseProjectSkillFile(resolveSkillFile(path), root, readOnly, checkDirectoryName);
     skill.body.clear();
     return skill;
 }

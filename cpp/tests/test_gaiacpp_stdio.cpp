@@ -2979,6 +2979,52 @@ TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACal
     EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
 }
 
+TEST_F(GaiacppStdioBinary, StartupStatusListsClaudePluginSkillsAndRunsSlashCommand) {
+    const fs::path fakeHome = dir_ / "fake-home";
+    const fs::path pluginDir = fakeHome / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(fakeHome / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nSTDIO_PSTACK_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(fakeHome / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(fakeHome / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done recalling."));
+
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(fakeHome.u8string());
+    profileEnv.set(fakeHome.u8string());
+
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r =
+        run(mock.baseUrl(), flags, {json{{"gaia_query", "/pstack:recall check status"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    bool listed = false;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") != "status" || !e.contains("skills") || !e["skills"].is_array()) continue;
+        for (const auto& s : e["skills"]) {
+            if (s.value("name", "") == "pstack:recall") {
+                listed = true;
+                EXPECT_EQ(s.value("description", ""), "Rebuild recent working context.");
+            }
+        }
+    }
+    EXPECT_TRUE(listed) << r.stdout_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u) << r.stdout_output;
+    EXPECT_NE(bodies[0].find("STDIO_PSTACK_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
+}
+
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.
 TEST_F(GaiacppStdioBinary, AnMcpServerConnectedInGaiaThatFailsIsReported) {
     fs::create_directories(dir_ / "gaia-home");
