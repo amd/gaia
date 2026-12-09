@@ -4576,7 +4576,7 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
     // "The script ran successfully and reported 31.7": a run told by its result.
     static const std::regex resultRan(
         R"(\b(?:the\s+)?(?:[\w-]+\s+)?(?:script|program|command|code)\s+(?:then\s+|now\s+|also\s+)?)"
-        R"((?:(?:ran|executed|completed|finished)\s+(?:successfully|cleanly|without\s+(?:any\s+)?(?:errors?|issues|problems))"
+        R"((?:(?:ran|executed|completed|finished)\s+(?:successfully|cleanly|without\s+(?:any\s+)?(?:errors?|issues|problems)))"
         R"(|printed|reported|outputted|produced|displayed)\b)",
         std::regex::icase);
     // The user's run, or a crash told back, is not a run of the agent's own.
@@ -4603,7 +4603,7 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
             return true;
         }
         std::smatch m;
-        if (!std::regex_search(sentence, m, resultRan)) continue;
+        if (!expectsCommand || !std::regex_search(sentence, m, resultRan)) continue;
         const std::string lead = sentence.substr(0, static_cast<size_t>(m.position(0)));
         if (std::regex_search(lead, negationOrConditional)) continue;
         if (std::regex_search(std::regex_replace(sentence, cleanRun, " "), otherRun)) continue;
@@ -4627,9 +4627,10 @@ bool claimsChange(const std::string& request, const std::string& answer) {
         R"((?:fixed|corrected|changed|updated|modified|edited|patched|repaired|rewrote|rewritten|refactored)\b)"
         R"((?!\s+(?:nothing|none|no)\b))",
         std::regex::icase);
+    static const std::regex filesChangedLine(
+        R"(\bfiles?\s+(?:changed|modified|updated|edited)\s*:(?!\s*(?:none|nothing|n/?a)\b))", std::regex::icase);
     static const std::regex fileChanged(
-        R"(\bfiles?\s+(?:changed|modified|updated|edited)\s*:)"
-        R"(|[\w./\\-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift|sh|ps1)`?)"
+        R"([\w./\\-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift|sh|ps1)`?)"
         R"(\s+(?:has|have|was|were|is)\s+(?:now\s+)?(?:been\s+)?)"
         R"((?:fixed|corrected|changed|updated|modified|edited|patched)\b)",
         std::regex::icase);
@@ -4642,18 +4643,24 @@ bool claimsChange(const std::string& request, const std::string& answer) {
         R"(n't\b|\b(?:not|never|without|if|unless|would|could|should|might|before|once|suppose|imagine|you)\b)",
         std::regex::icase);
     static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
+    static const std::regex clauseBreak(R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
     if (GaiaAgent::asksForNoAction(request) || !std::regex_search(request, asksForChange) ||
         std::regex_search(request, asksForAdvice)) {
         return false;
     }
     const std::string plain = plainPunctuation(answer, "-");
+    if (std::regex_search(plain, filesChangedLine)) return true;
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
-        std::smatch m;
-        if (!std::regex_search(sentence, m, firstPerson) && !std::regex_search(sentence, m, fileChanged)) continue;
-        const std::string lead = sentence.substr(0, static_cast<size_t>(m.position(0)));
-        if (std::regex_search(lead, negationOrConditional) || std::regex_search(sentence, notAFile)) continue;
-        return true;
+        // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
+        for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
+            const std::string clause = *c;
+            std::smatch m;
+            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged)) continue;
+            const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+            if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
+            return true;
+        }
     }
     return false;
 }

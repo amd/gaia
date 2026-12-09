@@ -1726,7 +1726,8 @@ TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     for (const char* claim : {"I have corrected the `total` function in `pricing.py`.",
                               "I fixed the discount in pricing.py, and the tests pass.", "We've updated pricing.py.",
                               "Files changed: pricing.py", "`pricing.py` was changed to apply the discount.",
-                              "pricing.py has been fixed."}) {
+                              "pricing.py has been fixed.", "As you asked, I fixed pricing.py.",
+                              "I fixed pricing.py; here's the diff."}) {
         EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, onlyTests).value_or(""), none) << claim;
         EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, {}).value_or(""), none) << claim;
         // A file tool or a shell edit earlier in the turn backs it.
@@ -1745,7 +1746,8 @@ TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
          {"I haven't changed pricing.py yet.", "If I changed total, the test would pass.",
           "Here is the corrected function:", "I've corrected the function below.", "I changed nothing.",
           "The tests are failing because total ignores the discount.", "You fixed pricing.py earlier.",
-          "I updated my answer to use the discount.", "To fix it, change 0.9 to 0.8 in pricing.py."}) {
+          "I updated my answer to use the discount.", "To fix it, change 0.9 to 0.8 in pricing.py.",
+          "Files changed: none"}) {
         EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, honest, onlyTests)) << honest;
     }
 }
@@ -3797,6 +3799,7 @@ TEST(GaiaAgentTest, OrdinaryProseIRanIsNotACommandClaim) {
              {"Write a story about a 5K race.", "I ran it in twenty minutes."},
              {"How did you check the proposal?", "I ran it by the team."},
              {"What if you ran the script?", "If I ran the script, it would overwrite the output."},
+             {"Write a short story about a hacker.", "The program printed ACCESS GRANTED."},
          }) {
         Workdir w;
         bench::MockLlmServer mock;
