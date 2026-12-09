@@ -103,6 +103,8 @@ export interface TrayActivity {
   running: TrayChatRef[];
   needsYou: Array<TrayChatRef & { reason: 'approval' | 'answer' }>;
   recent: TrayChatRef[];
+  /** The window shows setup: chats and Settings can't open until it's done. */
+  setupRunning: boolean;
 }
 
 /** A tray menu action for the window to carry out. */
