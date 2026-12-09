@@ -138,51 +138,63 @@ describe("AgentCursor", () => {
         has: (c) => set.has(c),
       };
     };
-    const makeEl = (tag) => ({
-      tagName: tag.toUpperCase(),
-      style: { cssText: "", display: "block", transform: "", left: "", top: "", width: "", height: "" },
-      classList: makeClassList(),
-      textContent: "",
-      offsetWidth: 10,
-      removed: false,
-      remove() {
-        this.removed = true;
-      },
-    });
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        style: { cssText: "", display: "block", transform: "", left: "", top: "", width: "", height: "" },
+        classList: makeClassList(),
+        textContent: "",
+        offsetWidth: 10,
+        removed: false,
+        children: [],
+        attrs: {},
+        setAttribute(k, v) {
+          this.attrs[k] = String(v);
+          if (k === "class") String(v).split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+        },
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+      return el;
+    };
+    // Pages that enforce Trusted Types (Google's consoles) refuse string HTML; the cursor must not use it.
+    const refuseHtml = (obj) =>
+      Object.defineProperty(obj, "innerHTML", {
+        set() {
+          throw new TypeError("This document requires 'TrustedHTML' assignment.");
+        },
+      });
+    const walk = (node, out = []) => {
+      for (const c of node.children || []) {
+        if (c && c.classList) out.push(c);
+        walk(c, out);
+      }
+      return out;
+    };
+    const find = (node, sel) => walk(node).filter((n) => n.classList.has(sel.replace(/^\./, "")));
 
-    const ring = makeEl("div");
-    const ripple = makeEl("div");
-    const rippleInner = makeEl("div");
-    const cursorEl = makeEl("div");
-    const pointerWrap = makeEl("div");
-    const pillEl = makeEl("div");
-    const eyesSlot = makeEl("span");
-    const eyesEl = makeEl("span");
-    const dotEl = makeEl("span");
-    const labelEl = makeEl("span");
     let attachedShadowMode = null;
     let hostAppended = null;
+    let shadow = null;
 
     const host = makeEl("gaia-agent-cursor");
     host.attachShadow = ({ mode }) => {
       attachedShadowMode = mode;
-      return {
-        innerHTML: "",
-        querySelector: (sel) =>
-          ({
-            ".ring": ring,
-            ".ripple": ripple,
-            ".ripple-inner": rippleInner,
-            ".cursor": cursorEl,
-            ".pointer-wrap": pointerWrap,
-            ".pill": pillEl,
-            ".eyes-slot": eyesSlot,
-            ".eyes": eyesEl,
-            ".dot": dotEl,
-            ".label": labelEl,
-          }[sel] || null),
-        querySelectorAll: () => [],
-      };
+      shadow = refuseHtml({
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+        querySelector: (sel) => find(shadow, sel)[0] || null,
+        querySelectorAll: (sel) => find(shadow, sel),
+      });
+      return shadow;
     };
 
     const targetButton = {
@@ -193,7 +205,9 @@ describe("AgentCursor", () => {
       globalThis: {},
       window: { innerWidth: 1024, innerHeight: 768 },
       document: {
-        createElement: (tag) => (tag === "gaia-agent-cursor" ? host : makeEl(tag)),
+        createElement: (tag) => (tag === "gaia-agent-cursor" ? host : refuseHtml(makeEl(tag))),
+        createElementNS: (_ns, tag) => refuseHtml(makeEl(tag)),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
         documentElement: {
           appendChild: (node) => {
             hostAppended = node;
@@ -212,6 +226,17 @@ describe("AgentCursor", () => {
     expect(host.style.cssText).toContain("all:initial");
     expect(host.style.cssText).toContain("pointer-events:none");
     expect(host.style.cssText).toContain("z-index:2147483647");
+    const [ring, ripple, cursorEl, pillEl, eyesEl, dotEl, labelEl] = [
+      ".ring",
+      ".ripple",
+      ".cursor",
+      ".pill",
+      ".eyes",
+      ".dot",
+      ".label",
+    ].map((sel) => shadow.querySelector(sel));
+    expect(shadow.querySelectorAll(".trail-dot")).toHaveLength(4);
+    expect(walk(shadow).some((n) => n.tagName === "STYLE" && n.textContent.includes(".ring{"))).toBe(true);
     expect(eyesEl.style.maskImage).toContain("data:image/png;base64,AA==");
 
     const api = sandbox.__gaiaAgentCursor;

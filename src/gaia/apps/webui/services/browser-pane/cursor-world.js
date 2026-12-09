@@ -40,7 +40,17 @@
   const host = document.createElement("gaia-agent-cursor");
   host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
   const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `<style>
+  // Built node by node: pages that enforce Trusted Types (Google's consoles) refuse innerHTML.
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, children, ns) {
+    const node = ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
+    for (const c of children || []) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    return node;
+  }
+  const svg = (tag, attrs, children) => el(tag, attrs, children, SVG_NS);
+  const style = document.createElement("style");
+  style.textContent = `
     .ring{
       position:fixed;
       box-sizing:border-box;
@@ -258,43 +268,46 @@
       }
       .ring,.cursor,.pointer-wrap{transition:none!important}
     }
-  </style>
-  <div class="ring"></div>
-  <div class="trail-dot"></div>
-  <div class="trail-dot"></div>
-  <div class="trail-dot"></div>
-  <div class="trail-dot"></div>
-  <div class="ripple"></div>
-  <div class="ripple-inner"></div>
-  <div class="cursor">
-    <div class="float-wrap">
-      <div class="pointer-wrap">
-        <svg class="pointer" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <defs>
-            <linearGradient id="gaia-ptr-grad" x1="4" y1="3" x2="19" y2="20" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#F8D286"/>
-              <stop offset="55%" stop-color="#E5B567"/>
-              <stop offset="100%" stop-color="#C89446"/>
-            </linearGradient>
-          </defs>
-          <path d="M4.5 3.2L19.6 10.9C20.2 11.2 20.1 12.1 19.4 12.3L13.1 13.8L10.3 19.9C10.0 20.6 9.0 20.5 8.8 19.8L4.0 4.1C3.8 3.5 4.0 2.9 4.5 3.2Z" fill="url(#gaia-ptr-grad)" stroke="#FFF9EC" stroke-width="1.65" stroke-linejoin="round"/>
-        </svg>
-      </div>
-      <div class="pill">
-        <span class="eyes-slot${eyesSheetUrl ? "" : " fallback"}">
-          <span class="eyes"></span>
-          <svg class="eyes-fallback" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-            <g class="eye-pair">
-              <rect x="3" y="5" width="3.5" height="6" rx="1.4" fill="#45C8DE"/>
-              <rect x="9.5" y="5" width="3.5" height="6" rx="1.4" fill="#45C8DE"/>
-            </g>
-          </svg>
-        </span>
-        <span class="dot"></span>
-        <span class="label">GAIA</span>
-      </div>
-    </div>
-  </div>`;
+`;
+  root.appendChild(style);
+  root.appendChild(el("div", { class: "ring" }));
+  for (let i = 0; i < 4; i += 1) root.appendChild(el("div", { class: "trail-dot" }));
+  root.appendChild(el("div", { class: "ripple" }));
+  root.appendChild(el("div", { class: "ripple-inner" }));
+  const pointerSvg = svg("svg", { class: "pointer", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true" }, [
+    svg("defs", {}, [
+      svg("linearGradient", { id: "gaia-ptr-grad", x1: "4", y1: "3", x2: "19", y2: "20", gradientUnits: "userSpaceOnUse" }, [
+        svg("stop", { offset: "0%", "stop-color": "#F8D286" }),
+        svg("stop", { offset: "55%", "stop-color": "#E5B567" }),
+        svg("stop", { offset: "100%", "stop-color": "#C89446" }),
+      ]),
+    ]),
+    svg("path", {
+      d: "M4.5 3.2L19.6 10.9C20.2 11.2 20.1 12.1 19.4 12.3L13.1 13.8L10.3 19.9C10.0 20.6 9.0 20.5 8.8 19.8L4.0 4.1C3.8 3.5 4.0 2.9 4.5 3.2Z",
+      fill: "url(#gaia-ptr-grad)",
+      stroke: "#FFF9EC",
+      "stroke-width": "1.65",
+      "stroke-linejoin": "round",
+    }),
+  ]);
+  const eyesFallbackSvg = svg("svg", { class: "eyes-fallback", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" }, [
+    svg("g", { class: "eye-pair" }, [
+      svg("rect", { x: "3", y: "5", width: "3.5", height: "6", rx: "1.4", fill: "#45C8DE" }),
+      svg("rect", { x: "9.5", y: "5", width: "3.5", height: "6", rx: "1.4", fill: "#45C8DE" }),
+    ]),
+  ]);
+  root.appendChild(
+    el("div", { class: "cursor" }, [
+      el("div", { class: "float-wrap" }, [
+        el("div", { class: "pointer-wrap" }, [pointerSvg]),
+        el("div", { class: "pill" }, [
+          el("span", { class: eyesSheetUrl ? "eyes-slot" : "eyes-slot fallback" }, [el("span", { class: "eyes" }), eyesFallbackSvg]),
+          el("span", { class: "dot" }),
+          el("span", { class: "label" }, ["GAIA"]),
+        ]),
+      ]),
+    ])
+  );
 
   const ring = root.querySelector(".ring");
   const ripple = root.querySelector(".ripple");
