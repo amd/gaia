@@ -663,6 +663,19 @@ std::vector<std::string> searchEndpoints() {
     return {"https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"};
 }
 
+// One retry after every endpoint turned a search away: a short wait, or what Retry-After asks if that is short.
+constexpr std::chrono::milliseconds kSearchRetryWait{2000};
+constexpr long long kSearchRetryMaxSeconds = 5;
+
+// Retry-After in whole seconds, or -1 when absent or a date.
+long long retryAfterSeconds(const HttpResponse& resp) {
+    const std::string v = trimAscii(resp.header("Retry-After"));
+    if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); })) {
+        return -1;
+    }
+    return std::stoll(v);
+}
+
 constexpr long long kDefaultMaxChars = 12000;
 constexpr size_t kFindContextChars = 300;
 
@@ -1158,9 +1171,25 @@ json WebTools::doWebSearch(const json& args) {
 
     std::string lastBlockReason;
     int lastBlockStatus = 0;
+    long long retryAfter = -1;
+    bool retried = false;
     const CallClock clock;
 
-    for (const std::string& endpoint : searchEndpoints()) {
+    std::vector<std::string> attempts = searchEndpoints();
+    const size_t firstPass = attempts.size();
+    attempts.push_back(attempts.front());
+    for (size_t attempt = 0; attempt < attempts.size(); ++attempt) {
+        const std::string& endpoint = attempts[attempt];
+        if (attempt == firstPass) {
+            if (retryAfter > kSearchRetryMaxSeconds) break;
+            const auto wait = retryAfter >= 0 ? std::chrono::milliseconds(retryAfter * 1000) : kSearchRetryWait;
+            const auto until = std::chrono::steady_clock::now() + wait;
+            const auto ended = clock.check();
+            while (std::chrono::steady_clock::now() < until && !ended()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            retried = true;
+        }
         if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
             return {{"status", "error"}, {"query", query}, {"error", ended}};
         }
@@ -1215,6 +1244,7 @@ json WebTools::doWebSearch(const json& args) {
             if (isSearchBlockStatus(status)) {
                 lastBlockReason = "HTTP " + std::to_string(status);
                 lastBlockStatus = status;
+                retryAfter = -1;
                 continue;
             }
             if (status >= 500) {
@@ -1237,6 +1267,7 @@ json WebTools::doWebSearch(const json& args) {
         if (isSearchBlockStatus(resp.status)) {
             lastBlockReason = "HTTP " + std::to_string(resp.status);
             lastBlockStatus = resp.status;
+            retryAfter = retryAfterSeconds(resp);
             continue;
         }
         if (resp.status != 200) {
@@ -1250,6 +1281,7 @@ json WebTools::doWebSearch(const json& args) {
         if (isDuckDuckGoChallenge(resp.body)) {
             lastBlockReason = "a bot-check page (HTTP 200)";
             lastBlockStatus = 200;
+            retryAfter = -1;
             continue;
         }
 
@@ -1274,14 +1306,23 @@ json WebTools::doWebSearch(const json& args) {
         return out;
     }
 
+    const std::string when = retried ? " and again after a short wait" : "";
+    const std::string asked = retryAfter > kSearchRetryMaxSeconds
+                                  ? " It asked to wait " + std::to_string(retryAfter) + " seconds."
+                                  : "";
+    // Small models answer a failed search by searching again with other words; say plainly not to.
     json err = {
         {"status", "error"},
         {"query", query},
-        {"error", "DuckDuckGo turned the search away (" + lastBlockReason +
-                      "), so no results were read. It is rate-limiting automated searches; "
-                      "try again in a moment, or use web_fetch with a direct URL."},
+        {"rate_limited", true},
+        {"error", "Search is rate-limited: DuckDuckGo turned the search away (" + lastBlockReason + ")" + when +
+                      ", so no results were read. It is rate-limiting automated searches." + asked +
+                      " Do not call web_search again now, even with other words: use web_fetch on a URL you "
+                      "already know, or answer with what you have and say search was unavailable. Search can "
+                      "be tried again later."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
+    if (retryAfter >= 0) err["retry_after_seconds"] = retryAfter;
     return err;
 }
 

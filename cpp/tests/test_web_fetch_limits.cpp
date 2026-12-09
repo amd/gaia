@@ -314,6 +314,103 @@ TEST(WebFetchTimeLimit, StressManyFetchesStoppedAtOnceAllEnd) {
     EXPECT_EQ(stopped.load(), 8);
 }
 
+// ---- web_search rate limits ------------------------------------------------
+// DuckDuckGo answers an automated search it won't serve with HTTP 202 and no results.
+
+namespace {
+
+const char* kOneResult =
+    R"(<html><body><div class="result"><a class="result__a" href="https://example.org/a">A</a>)"
+    R"(<a class="result__snippet">Snippet.</a></div></body></html>)";
+
+/// Answers the first `limited` searches with 202 and `retryAfter` (when not empty), then one result.
+struct RateLimitedSearch : LocalServer {
+    RateLimitedSearch(int limited, std::string retryAfter) {
+        srv.Post("/s", [this, limited, retryAfter](const httplib::Request&, httplib::Response& res) {
+            if (served++ < limited) {
+                res.status = 202;
+                if (!retryAfter.empty()) res.set_header("Retry-After", retryAfter);
+                res.set_content("", "text/html");
+                return;
+            }
+            res.set_content(kOneResult, "text/html");
+        });
+        start();
+    }
+    std::atomic<int> served{0};
+};
+
+json search(const std::string& endpoints) {
+    setEnv("GAIA_WEB_SEARCH_URL", endpoints.c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_search", {{"query", "anything"}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+    return r;
+}
+
+}  // namespace
+
+TEST(WebSearchRateLimit, A202IsRetriedOnceAfterTheWaitRetryAfterAsks) {
+    RateLimitedSearch s(1, "1");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("count", 0), 1) << r.dump();
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_GE(took, 0.9) << "Retry-After: 1 was not waited for";
+    EXPECT_LT(took, 3.0);
+}
+
+TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
+    RateLimitedSearch s(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const json r = search(endpoint + "," + endpoint);
+    EXPECT_EQ(s.served.load(), 3) << "each endpoint once, then one retry";
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("rate_limited", false), true) << r.dump();
+    EXPECT_EQ(r.value("http_status", 0), 202) << r.dump();
+    const std::string error = r.value("error", "");
+    EXPECT_TRUE(has(error, "Search is rate-limited")) << error;
+    EXPECT_TRUE(has(error, "again after a short wait")) << error;
+    EXPECT_TRUE(has(error, "Do not call web_search again now")) << error;
+    EXPECT_TRUE(has(error, "web_fetch")) << error;
+}
+
+TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
+    RateLimitedSearch s(100, "120");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    EXPECT_LT(secondsSince(started), 1.5) << r.dump();
+    EXPECT_EQ(s.served.load(), 1);
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
+    EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
+    RateLimitedSearch s(100, "5");
+    AllowPrivateFetch allow;
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    stopper.join();
+    EXPECT_LT(took, 2.0) << r.dump();
+    EXPECT_EQ(s.served.load(), 1) << "a stopped search is not retried";
+    EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+}
+
 // ---- Address screen -------------------------------------------------------
 
 namespace {
