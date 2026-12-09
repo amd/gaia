@@ -83,11 +83,16 @@ describe('shortcut labels', () => {
         window.gaiaAPI = {} as typeof window.gaiaAPI;
         onPlatform('MacIntel');
         const { unmount: unmountMacDesktop } = render(<Sidebar onNewChat={vi.fn()} />);
-        expect(screen.getByTitle('New chat (⌘N)')).toBeInTheDocument();
+        const macNewChat = screen.getByTitle('New chat (⌘N)');
+        expect(macNewChat).toBeInTheDocument();
+        expect(macNewChat.querySelector('.sb-nav-kbd')).toHaveTextContent('⌘N');
+        expect(macNewChat.querySelector('.sb-nav-kbd')).toHaveAttribute('dir', 'ltr');
         unmountMacDesktop();
 
         onPlatform('Win32');
         render(<Sidebar onNewChat={vi.fn()} />);
-        expect(screen.getByTitle('New chat (Ctrl+N)')).toBeInTheDocument();
+        const winNewChat = screen.getByTitle('New chat (Ctrl+N)');
+        expect(winNewChat).toBeInTheDocument();
+        expect(winNewChat.querySelector('.sb-nav-kbd')).toHaveTextContent('Ctrl+N');
     });
 });
