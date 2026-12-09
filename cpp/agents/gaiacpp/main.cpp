@@ -713,7 +713,8 @@ size_t editDistance(std::string a, std::string b) {
 // On stderr, so a headless run's output stays as it was. A misspelt key gets the nearest real one.
 void warnUnknownSettings(const gaia::json& j, const std::string& where) {
     std::vector<std::string> known = {"apiKey",       "mcpConfig",  "provider",   "embeddingModel", "transcribeModel",
-                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare"};
+                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare",
+                                      "appendSystemPrompt"};
     const gaia::json fields = gaia::AgentConfig().toJson();  // every key AgentConfig::fromJson reads
     for (const auto& item : fields.items()) known.push_back(item.key());
     static std::mutex mu;
@@ -1540,7 +1541,7 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
     if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
-    client.setApiKey(gaia::resolveApiKey(cfg));
+    client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
     const auto sent = std::chrono::steady_clock::now();
     const auto record = [&](const gaia::json& reply, const std::string& error) {
