@@ -4759,8 +4759,12 @@ def _preflight_load(
         # The previous guard ``active_ctx and active_ctx < required``
         # let a 0-ctx state pass through, which is exactly the broken-model
         # state where reload is most needed.
-        ctx_too_small = active_is_expected and (
-            active_ctx == 0 or active_ctx < required_ctx
+        # A server the user runs keeps the window its owner loaded the model at.
+        users_server = is_users_server(base_url)
+        ctx_too_small = (
+            active_is_expected
+            and not users_server
+            and (active_ctx == 0 or active_ctx < required_ctx)
         )
         needs_load = not chat_models or not active_is_expected or ctx_too_small
         if not needs_load:
@@ -4823,7 +4827,7 @@ def _preflight_load(
                     _forget_models_not_loaded(resident_chat_models)
                     if any(
                         _model_ids_match(m.get("model_name"), model_id)
-                        and (entry_ctx_size(m) or 0) >= required_ctx
+                        and (users_server or (entry_ctx_size(m) or 0) >= required_ctx)
                         for m in resident_chat_models
                     ):
                         logger.debug(
@@ -4836,7 +4840,7 @@ def _preflight_load(
                 load_started = _time.monotonic()
                 replaced = []
                 # A server the user runs keeps its models: GAIA only loads there.
-                may_unload = not is_users_server(base_url)
+                may_unload = not users_server
                 if may_unload:
                     # The same model at too small a window is reloaded, not
                     # loaded twice: a copy this UI loaded, or one Lemonade

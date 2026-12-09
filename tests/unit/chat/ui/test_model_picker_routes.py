@@ -298,6 +298,65 @@ def test_choosing_a_size_persists_and_reloads_through_gaia(client, lemonade, job
     assert saved["context_sizes"] == {LARGE_DEFAULT_MODEL_NAME: 131072}
 
 
+@pytest.fixture
+def loads(monkeypatch):
+    """Record the real restart job's load call instead of loading."""
+    from gaia.llm import lemonade_client
+
+    calls = []
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient, "__init__", lambda self, **k: None
+    )
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "_ensure_model_loaded",
+        lambda self, model, auto_download=True, **kw: calls.append((model, kw)),
+    )
+    return calls
+
+
+@pytest.mark.parametrize("ctx_size", [None, 131072])
+def test_a_settings_pick_reloads_past_the_window_already_loaded(
+    client, lemonade, loads, ctx_size
+):
+    """Automatic or a size chosen over a smaller loaded window must grow it (#10271)."""
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=65536)]
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": ctx_size},
+    ).json()
+    assert body["reload"] == {"started": True, "reason": None}
+    _join_restart()
+    assert loads == [(LARGE_DEFAULT_MODEL_NAME, {"force": True, "resize": True})]
+
+
+def test_the_automatic_size_shown_is_the_size_a_settings_reload_loads(
+    client, lemonade, monkeypatch
+):
+    from gaia.llm import lemonade_client as lc
+
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=65536)]
+    monkeypatch.setattr(
+        lc.LemonadeClient,
+        "get_system_info",
+        lambda self, verbose=False, timeout=None: HALO_INFO,
+    )
+    monkeypatch.setattr(
+        lc.LemonadeClient,
+        "health_check",
+        lambda self, timeout=None: {"all_models_loaded": lemonade.loaded},
+    )
+    monkeypatch.setattr(lc, "_CAPACITY_CACHE", {})
+    shown = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()["automatic"]
+    assert shown > 65536
+    loaded = lc.resolve_ctx_size(
+        LARGE_DEFAULT_MODEL_NAME, base_url=BASE, keep_resident=False
+    )
+    assert loaded == shown
+
+
 def test_a_size_change_never_reloads_mid_reply(client, lemonade, jobs):
     lemonade.loaded = [
         {**_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144), "is_busy": True}
@@ -805,7 +864,7 @@ def test_a_second_restart_while_one_runs_is_409(client, lemonade):
 def test_restart_failure_is_shown_in_status(client, lemonade, monkeypatch):
     from gaia.llm import lemonade_client
 
-    def boom(self, model, auto_download=True, *, force=False):
+    def boom(self, model, auto_download=True, *, force=False, resize=False):
         raise lemonade_client.LemonadeClientError("out of memory")
 
     monkeypatch.setattr(lemonade_client.LemonadeClient, "_ensure_model_loaded", boom)
@@ -842,6 +901,32 @@ def test_a_server_that_does_not_start_is_a_restart_error(
         lemonade.down = True
         body = client.get("/api/providers/local/status").json()
         assert "did not start" in body["restart_error"]
+
+
+def test_a_restart_of_a_stopped_server_re_measures_the_window(
+    client, lemonade, monkeypatch
+):
+    from gaia.llm import lemonade_client
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    url = lemonade_client.resolve_lemonade_base_url().rstrip("/")
+    model_id = lemonade_client.find_model_requirement(DEFAULT_MODEL_NAME).model_id
+    monkeypatch.setitem(
+        lemonade_client._FITTED_CTX_CACHE,  # pylint: disable=protected-access
+        (url, model_id, 131072),
+        65536,
+    )
+    seen = []
+
+    def ensure_ready(cls, **_):
+        seen.append(dict(lemonade_client._FITTED_CTX_CACHE))
+        return True
+
+    # pylint: disable=protected-access
+    monkeypatch.setattr(LemonadeManager, "ensure_ready", classmethod(ensure_ready))
+    assert providers._restart_lock.acquire(blocking=False)
+    providers._restart_job(DEFAULT_MODEL_NAME, False)
+    assert seen == [{}]
 
 
 def test_a_cloud_model_size_change_is_refused_before_anything_is_saved(
