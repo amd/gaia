@@ -21,6 +21,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <signal.h>
+#include <unistd.h>
+
+#include "../src/pipe_write.h"
 #endif
 
 using namespace gaia;
@@ -214,6 +221,65 @@ TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
     }
     EXPECT_FALSE(transport.isConnected());
     EXPECT_THROW(transport.sendRequest("tools/list"), std::runtime_error);
+}
+
+#ifndef _WIN32
+namespace {
+/// Puts SIGPIPE back to its default (kill the process) for one test, whatever another test set.
+class DefaultSigpipe {
+public:
+    DefaultSigpipe() : old_(std::signal(SIGPIPE, SIG_DFL)) {}
+    ~DefaultSigpipe() { std::signal(SIGPIPE, old_); }
+
+private:
+    void (*old_)(int);
+};
+
+bool sigpipePending() {
+    sigset_t pending;
+    sigemptyset(&pending);
+    sigpending(&pending);
+    return sigismember(&pending, SIGPIPE) == 1;
+}
+}  // namespace
+#endif
+
+TEST(MCPClientTest, AWriteToAPipeWithNoReaderFailsInsteadOfKillingTheProcess) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no SIGPIPE";
+#else
+    DefaultSigpipe sigpipe;
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    close(fds[0]);
+    const std::string data = "hello\n";
+    for (int i = 0; i < 3; ++i) {
+        errno = 0;
+        EXPECT_FALSE(gaia::writeAllNoSigpipe(fds[1], data.data(), data.size()));
+        EXPECT_EQ(errno, EPIPE);
+    }
+    EXPECT_FALSE(sigpipePending()) << "the SIGPIPE the write raised was left for the next unblock to deliver";
+    close(fds[1]);
+#endif
+}
+
+TEST(MCPClientTest, AServerThatClosedItsInputIsAnErrorNotASignal) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no SIGPIPE";
+#else
+    DefaultSigpipe sigpipe;
+    // Alive, but nothing reads what the client writes.
+    StdioTransport transport("sh", {"-c", "exec 0<&-; exec sleep 30"}, 5, false);
+    ASSERT_TRUE(transport.connect());
+    try {
+        transport.sendRequest("tools/list");
+        FAIL() << "a request to a server that stopped reading must fail";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("its input is closed"), std::string::npos) << e.what();
+    }
+    EXPECT_FALSE(transport.isConnected()) << "the server must be stopped so the next use reconnects";
+    EXPECT_FALSE(sigpipePending());
+#endif
 }
 
 // ---- MCPClient Tests ----
