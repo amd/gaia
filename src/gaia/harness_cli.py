@@ -190,7 +190,9 @@ def conflicting_print_flags(args) -> Optional[str]:
 def _settings_file_names_server(path: str) -> bool:
     """Whether settings file *path* picks the run's model server."""
     try:
-        settings = json.loads(Path(path).read_text(encoding="utf-8"))
+        # utf-8-sig: a file saved with a byte-order mark reads the same, as it
+        # does for gaiacpp.
+        settings = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         # gaiacpp reports a file it can't read; nothing is started for that run.
         return True

@@ -772,6 +772,8 @@ def _other_server_flags(case, tmp_path):
         return ["--base-url", _GATEWAY]
     if case == "config-baseUrl":
         return _settings(tmp_path, json.dumps({"baseUrl": _GATEWAY}))
+    if case == "config-baseUrl-with-bom":
+        return _settings(tmp_path, "﻿" + json.dumps({"baseUrl": _GATEWAY}))
     if case == "config-provider":
         return _settings(tmp_path, json.dumps({"provider": "fireworks"}))
     if case == "config-unreadable":
@@ -790,6 +792,7 @@ def _other_server_flags(case, tmp_path):
         "GAIA_BASE_URL",
         "config-baseUrl",
         "config-provider",
+        "config-baseUrl-with-bom",
         "config-unreadable",
         "config-not-json",
         "provider",
@@ -808,13 +811,19 @@ def test_a_run_on_another_model_server_starts_nothing_of_gaias(
     assert started == [[str(gaiacpp), "-p", "--model", "m", *flags, "--", "hi"]]
 
 
-@pytest.mark.parametrize("case", ["plain", "config-other-keys", "provider-lemonade"])
+@pytest.mark.parametrize(
+    "case", ["plain", "config-other-keys", "config-with-bom", "provider-lemonade"]
+)
 def test_a_run_on_gaias_model_server_still_starts_it(
     monkeypatch, tmp_path, gaiacpp, started, server_step, case
 ):
     flags = []
     if case == "config-other-keys":
         flags = _settings(tmp_path, json.dumps({"provider": "lemonade", "maxSteps": 5}))
+    if case == "config-with-bom":
+        # A byte-order mark (what Windows PowerShell 5.1 writes) is not a
+        # reason to treat the file as unreadable.
+        flags = _settings(tmp_path, "﻿" + json.dumps({"maxSteps": 5}))
     if case == "provider-lemonade":
         flags = ["--provider", "lemonade"]
     daemon, ready = server_step

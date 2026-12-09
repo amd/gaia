@@ -69,7 +69,7 @@ gaia --cli      # Launch interactive CLI chat instead
 | `--cli` | Launch interactive CLI chat, on `gaiacpp` unless `--harness` says otherwise |
 | `-p`, `--print [prompt]` | Run the GAIA agent once on the prompt, print the answer and exit — see [One-shot headless run](#one-shot-headless-run-gaia-p) |
 | `--harness gaiacpp\|gaiapy\|gaiacode` | With `-p` or `--cli`: the [agent program](/reference/harnesses) that runs. `gaiacpp` (default) is the native agent, `gaiapy` the Python one; `gaiacode` is not available yet and is refused |
-| `--base-url <url>` | Use a remote Lemonade server (e.g. `https://host:13305/api/v1`). Also accepted by `-p` and by the subcommands that talk to Lemonade: `chat`, `prompt`, `talk`, `llm`, `api`, `stats`, and `mcp start`. |
+| `--base-url <url>` | Use a remote Lemonade server (e.g. `https://host:13305/api/v1`). Also accepted by `-p` (where it may be any OpenAI-compatible endpoint) and by the subcommands that talk to Lemonade: `chat`, `prompt`, `talk`, `llm`, `api`, `stats`, and `mcp start`. |
 
 **Examples:**
 
@@ -109,7 +109,9 @@ of the address. That is a `--base-url` that isn't GAIA's own server,
 `GAIA_BASE_URL` in the environment, a `baseUrl` (or a `provider` other than
 `lemonade`) in the `--config` settings file, or `--provider` with anything but
 `lemonade`. `gaiacpp` reaches that server itself and says so when it doesn't
-answer, so any OpenAI-compatible endpoint works:
+answer, so any OpenAI-compatible endpoint works. This includes a Lemonade
+server on another machine: GAIA no longer checks its health or version before
+the run.
 
 ```bash
 gaia -p "hi" --base-url https://gateway.example/v1 --model my-model \
