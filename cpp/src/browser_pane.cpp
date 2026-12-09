@@ -906,7 +906,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
             std::lock_guard<std::mutex> lock(mu_);
             touched_ = true;
         }
-        return takeSnapshot();
+        return takeSnapshot("Observing page...");
     }
 
     if (reuseActive) {
@@ -933,7 +933,7 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
-    return takeSnapshot();
+    return takeSnapshot("Observing page...");
 }
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
@@ -954,7 +954,7 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
             // Let takeSnapshot report any bridge/tab error directly.
         }
     }
-    return takeSnapshot(cursorLabel);
+    return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
 }
 
 json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
@@ -2125,8 +2125,32 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         info.name = "browser_snapshot";
         info.description = "Read the active page in GAIA's side browser pane and return its interactive element refs and visible text.";
-        info.policy = ToolPolicy::ALLOW;
+        info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = kBrowserSiteGrantFamily;
+        info.allowAlways = true;
+        info.needsConfirm = [session](const json&) {
+            try {
+                const std::string origin = session->currentOrigin();
+                return !origin.empty() && !session->isOriginAllowed(origin);
+            } catch (...) {
+                return false;
+            }
+        };
+        info.grantScope = [session](const json&) -> std::string {
+            try {
+                const std::string origin = session->currentOrigin();
+                return origin.empty() ? "" : "site:" + origin;
+            } catch (...) {
+                return "";
+            }
+        };
         info.callback = [session](const json&) -> json {
+            try {
+                const std::string origin = session->currentOrigin();
+                if (!origin.empty()) session->allowOrigin(origin);
+            } catch (...) {
+                // Let snapshot() surface any bridge/tab error directly.
+            }
             return session->snapshot();
         };
         registry.registerTool(std::move(info));

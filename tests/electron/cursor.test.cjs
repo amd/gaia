@@ -422,4 +422,55 @@ describe("PaneHost cursor lifecycle", () => {
     expect(evals.some((expr) => expr.includes('.hide({"immediate":true})'))).toBe(true);
     expect(cursor.visible).toBe(false);
   });
+
+  test("concurrent setStatus calls deduplicate injection and keep the latest Thinking status", async () => {
+    let releaseFrameTree;
+    const cdp = {
+      send: jest.fn((method) => {
+        if (method === "Page.getFrameTree") {
+          return new Promise((resolve) => {
+            releaseFrameTree = () => resolve({ frameTree: { frame: { id: "F1" } } });
+          });
+        }
+        if (method === "Page.createIsolatedWorld") return Promise.resolve({ executionContextId: 9 });
+        return Promise.resolve({ result: { value: true } });
+      }),
+    };
+    const cursor = new AgentCursor(cdp, { glideMs: 0, pulseMs: 0 });
+    const p1 = cursor.setStatus("Observing page...", { thinking: true, eyes: "read" });
+    const p2 = cursor.setStatus("Thinking...", { thinking: true, eyes: "think" });
+    releaseFrameTree();
+    await Promise.all([p1, p2]);
+
+    expect(cdp.send.mock.calls.filter(([m]) => m === "Page.createIsolatedWorld")).toHaveLength(1);
+    const statusEvals = cdp.send.mock.calls
+      .filter(([m, p]) => m === "Runtime.evaluate" && p.expression.includes(".setStatus("))
+      .map(([, p]) => p.expression);
+    expect(statusEvals).toHaveLength(1);
+    expect(statusEvals[0]).toContain('"label":"Thinking..."');
+    expect(statusEvals[0]).toContain('"eyes":"think"');
+  });
+
+  test("agentEvaluate with label transitions cursor to Thinking and lingers for ACT_LINGER_MS", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc, cursor } = makeHost();
+      const setStatusSpy = jest.spyOn(cursor, "setStatus").mockResolvedValue(undefined);
+      const hideSpy = jest.spyOn(cursor, "hide").mockResolvedValue(undefined);
+      wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+
+      await host.agentEvaluate("chat-1", tab.state.id, "() => ({ ok: true })", null, "main", ["http://127.0.0.1:5000"], "Observing page...");
+      expect(setStatusSpy).toHaveBeenNthCalledWith(1, "Observing page...", { thinking: true, eyes: "read" });
+      expect(setStatusSpy).toHaveBeenNthCalledWith(2, "Thinking...", { thinking: true, eyes: "think" });
+
+      // Does not hide after 1.5s BUSY_LINGER_MS; lingers for ACT_LINGER_MS while LLM thinks.
+      jest.advanceTimersByTime(ACT_LINGER_MS - 1);
+      expect(hideSpy).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(hideSpy).toHaveBeenCalledWith({ immediate: false });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

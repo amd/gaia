@@ -70,6 +70,7 @@
     "browser_browse",
     "browser_click",
     "browser_open",
+    "browser_snapshot",
     "browser_type",
     "browser_upload",
     "browser_wait_for_login",

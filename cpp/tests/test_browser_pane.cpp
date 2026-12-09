@@ -3286,6 +3286,26 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     ASSERT_EQ(actBodies[0]["action"]["files"].size(), 1u);
     EXPECT_EQ(actBodies[0]["action"]["files"][0].get<std::string>(), allowedCanon);
 
+    // 7. On a fresh session with NO standing grant (e.g. Full Access after restart),
+    //    browser_snapshot goes through the site gate once, approves the origin, and doesn't re-prompt.
+    auto freshSession = std::make_shared<gaia::BrowserPaneSession>("chat-fresh-snap");
+    auto emptyStore = std::make_shared<gaia::AllowedToolsStore>("");
+    gaia::ToolRegistry freshReg;
+    freshReg.setAllowedToolsStore(emptyStore);
+    int freshConfirms = 0;
+    freshReg.setConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        EXPECT_EQ(tool, "browser_snapshot");
+        ++freshConfirms;
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+    gaia::BrowserPaneSession::registerTools(freshReg, freshSession);
+    auto freshSnap1 = freshReg.executeTool("browser_snapshot", gaia::json::object());
+    EXPECT_EQ(freshSnap1.value("status", ""), "ok");
+    EXPECT_EQ(freshConfirms, 1);
+    auto freshSnap2 = freshReg.executeTool("browser_snapshot", gaia::json::object());
+    EXPECT_EQ(freshSnap2.value("status", ""), "ok");
+    EXPECT_EQ(freshConfirms, 1);
+
     std::error_code ec;
     fs::remove_all(tmpDir, ec);
 }

@@ -479,6 +479,7 @@ class TestEveryGaiacppToolHasWords:
             "web_fetch",
             "take_screenshot",
             "browser_open",
+            "browser_snapshot",
             "browser_wait_for_login",
         }
         unmarked = [

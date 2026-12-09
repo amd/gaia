@@ -1609,10 +1609,13 @@ class PaneHost {
         }
       }
       this.requirePage(tab, allowedOrigins);
+      if (tab.cursor && tab.state.control === "shared") {
+        tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+      }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
       return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
-    });
+    }, { acting: Boolean(label) });
   }
 
   /** @param {string} sessionId @param {TabId | null} id */
