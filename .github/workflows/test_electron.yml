@@ -134,8 +134,15 @@ jobs:
           retention-days: 7
 
   test-webui-vitest:
-    name: Test Agent UI Components (Vitest)
-    runs-on: ubuntu-latest
+    # #10120: one lane per platform. The component tests read the real
+    # navigator.platform, so a macOS or Linux assumption only shows up when
+    # they run there.
+    name: Test Agent UI Components (Vitest, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
     steps:
@@ -170,6 +177,8 @@ jobs:
       # Main pushes and dispatches measure coverage; a PR skips the cost.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
+        # The script is bash on every runner; Windows would otherwise run it in pwsh.
+        shell: bash
         env:
           COVERAGE: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: |
@@ -200,10 +209,21 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Install Playwright browser
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install chromium
+
+      # --with-deps/install-deps is Linux-only; Windows and macOS need none.
+      - name: Install Playwright OS dependencies
+        if: runner.os == 'Linux'
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install-deps chromium
+
       - name: Check right-to-left layout
         working-directory: src/gaia/apps/webui
         run: |
-          npx playwright install --with-deps chromium
           npm run test:rtl
 
       - name: Check auto-scroll in a real browser
