@@ -198,6 +198,8 @@ class AgentSDK:
 
         # Store conversation history
         self.chat_history = deque(maxlen=self.config.max_history_length * 2)
+        # Cloud models whose window this client already looked up in the catalog.
+        self._catalog_read_for: set = set()
 
         # RAG support
         self.rag = None
@@ -1383,9 +1385,11 @@ class AgentSDK:
             else cloud_model_provider(model)
         )
         if cloud:
-            if lemonade and cloud_model_info(model) is None:
-                # This process may not have read the catalog yet; its window is there.
+            read = self._catalog_read_for
+            if lemonade and model not in read and cloud_model_info(model) is None:
+                # Read once: an id the catalog never lists would re-read it every turn.
                 backend.refresh_cloud_models()
+                read.add(model)
             # The same window the agent's own history budget is admitted with.
             return cloud_context_window(model), "cloud"
         if lemonade:
