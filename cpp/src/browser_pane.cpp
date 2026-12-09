@@ -101,6 +101,20 @@ constexpr const char* kSnapshotJs = R"JS(
   ].join(',');
   const squash = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const clean = (s) => squash(s).slice(0, maxNameChars);
+  const closestDeep = (el, sel) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && typeof cur.closest === 'function') {
+        const hit = cur.closest(sel);
+        if (hit) return hit;
+      }
+      const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  };
+  const isDisabled = (el) =>
+    Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || closestDeep(el, 'fieldset[disabled]'));
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return false;
@@ -229,7 +243,7 @@ constexpr const char* kSnapshotJs = R"JS(
       const ref = 'g' + gen + 'e' + (++n);
       el.setAttribute(attr, ref);
       const rec = { ref, role, name, href };
-      if (el.disabled) rec.disabled = true;
+      if (isDisabled(el)) rec.disabled = true;
       elements.push(rec);
       seenLinkKey.set(linkKey, { el, ref, area });
       continue;
@@ -239,7 +253,7 @@ constexpr const char* kSnapshotJs = R"JS(
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
     if (href) rec.href = href;
-    if (el.disabled) rec.disabled = true;
+    if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);

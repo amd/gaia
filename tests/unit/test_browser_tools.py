@@ -1583,3 +1583,93 @@ class TestSnapshotHrefRendering:
         assert "mailto:" in _SNAPSHOT_JS
         assert "startsWith('#')" in _SNAPSHOT_JS
         assert "rec.href" in _SNAPSHOT_JS
+
+    def test_snapshot_js_marks_aria_disabled_and_fieldset_disabled(self):
+        import json as _json
+        import shutil
+        import subprocess
+        from gaia.browser.snapshot import _SNAPSHOT_JS, render, snapshot_args
+
+        assert "aria-disabled" in _SNAPSHOT_JS
+        assert "fieldset[disabled]" in _SNAPSHOT_JS
+        assert "closestDeep" in _SNAPSHOT_JS
+
+        node = shutil.which("node")
+        if node:
+            # Execute the real _SNAPSHOT_JS against a minimal DOM + open Shadow DOM mock.
+            driver = f"""
+const fn = {_SNAPSHOT_JS};
+const makeEl = (opts) => {{
+  const attrs = opts.attrs || {{}};
+  const el = {{
+    nodeType: 1,
+    tagName: (opts.tag || 'DIV').toUpperCase(),
+    disabled: Boolean(opts.disabled),
+    checked: false,
+    innerText: opts.text || '',
+    textContent: opts.text || '',
+    children: opts.children || [],
+    shadowRoot: opts.shadowRoot || null,
+    parentElement: null,
+    _root: null,
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    getBoundingClientRect() {{ return {{ width: 100, height: 30, top: 10, left: 10, right: 110, bottom: 40 }}; }},
+    matches(sel) {{
+      if (sel === 'fieldset[disabled]') return el.tagName === 'FIELDSET' && el.disabled;
+      if (sel.includes('[role=option]') && attrs.role === 'option') return true;
+      if (sel.includes('button') && el.tagName === 'BUTTON') return true;
+      return false;
+    }},
+    closest(sel) {{
+      let cur = el;
+      while (cur) {{
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }}
+      return null;
+    }},
+    getRootNode() {{ return el._root || document; }},
+    querySelectorAll() {{ return []; }},
+  }};
+  return el;
+}};
+const prod = makeEl({{ tag: 'LI', text: 'Productivity', attrs: {{ role: 'option', 'aria-disabled': 'true' }} }});
+const tools = makeEl({{ tag: 'LI', text: 'Developer Tools', attrs: {{ role: 'option', 'aria-disabled': 'false' }} }});
+const shadowBtn = makeEl({{ tag: 'BUTTON', text: 'Shadow Action' }});
+const host = makeEl({{ tag: 'DIV' }});
+const shadowRoot = {{ host, querySelectorAll: () => [shadowBtn], children: [shadowBtn] }};
+shadowBtn._root = shadowRoot;
+host.shadowRoot = shadowRoot;
+const fieldset = makeEl({{ tag: 'FIELDSET', disabled: true, children: [host] }});
+host.parentElement = fieldset;
+
+global.window = {{
+  location: {{ href: 'https://chrome.google.com/webstore/devconsole/edit' }},
+  getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1' }}),
+}};
+global.location = global.window.location;
+global.document = {{
+  title: 'Store Listing',
+  body: {{ innerText: 'Productivity Developer Tools Shadow Action', children: [prod, tools, fieldset] }},
+  querySelectorAll(sel) {{
+    if (sel.includes('data-gaia-ref')) return [];
+    if (sel === 'table') return [];
+    if (sel === '*') return [prod, tools, fieldset, host];
+    return [prod, tools];
+  }},
+}};
+const snap = fn({_json.dumps(snapshot_args(1))});
+process.stdout.write(JSON.stringify(snap));
+"""
+            out = subprocess.check_output([node, "-e", driver], text=True)
+            snap = _json.loads(out)
+            by_name = {e["name"]: e for e in snap["elements"]}
+            assert by_name["Productivity"].get("disabled") is True
+            assert not by_name["Developer Tools"].get("disabled")
+            assert by_name["Shadow Action"].get("disabled") is True
+            rendered = render(snap, include_text=False)
+            assert 'option "Productivity" (disabled)' in rendered
+            assert 'option "Developer Tools" (disabled)' not in rendered
+            assert 'button "Shadow Action" (disabled)' in rendered

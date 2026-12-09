@@ -271,6 +271,10 @@ TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
 
     // Repetitive identical-label button cap.
     EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
+
+    // ARIA-disabled and fieldset-disabled detection matches input.cjs actionability checks.
+    EXPECT_NE(snapJs.find("aria-disabled"), std::string::npos);
+    EXPECT_NE(snapJs.find("fieldset[disabled]"), std::string::npos);
 }
 
 TEST(BrowserPanePhase1Test, DestructiveLabelClassifierMatchesWholeWords) {

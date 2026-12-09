@@ -358,7 +358,7 @@ async function locate(ctx, frame, selector) {
     throw new BridgeError("not_actionable", "That element is not visible on the page, so it can't be clicked. Call browser_snapshot() to see what is there now.");
   }
   if (found.fail === "disabled") {
-    throw new BridgeError("not_actionable", "That element is disabled (greyed out). Fill in what the page still needs first, then try again.");
+    throw new BridgeError("not_actionable", "That element is disabled (greyed out or a non-selectable heading). Pick an enabled option or fill in what the page still needs first, then try again.");
   }
   if (found.fail === "covered") {
     throw new BridgeError("not_actionable", `That element is covered by ${found.by}. Close or dismiss that first, then try again.`, { coveredBy: found.by });

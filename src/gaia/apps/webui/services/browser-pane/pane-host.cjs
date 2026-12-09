@@ -771,10 +771,7 @@ class PaneHost {
   /** Start loading an already-allowed URL; resolves when the page loads, rejects if it doesn't. */
   load(tab, url) {
     const view = this.ensureView(tab, url);
-    if (tab.cdp && isAuthHostUrl(url)) {
-      if (typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
-      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
-    }
+    if (isAuthHostUrl(url)) this.suspendAuthCdp(tab, { inFlight: true });
     tab.leaving = () => this.load(tab, url);
     tab.state.notice = null;
     tab.state.url = url;
@@ -1284,7 +1281,31 @@ class PaneHost {
         origin: originOf(url) || url,
       });
     }
+    if (isAuthHostUrl(url) || isAuthHostUrl(tab.state.url || "")) {
+      this.suspendAuthCdp(tab);
+    } else {
+      const loading = typeof wc.isLoading === "function" && wc.isLoading();
+      this.reconcileAuthCdp(tab, url, { allowResume: !loading });
+    }
     return wc;
+  }
+
+  /** Detach CDP for an identity-provider page or an in-flight navigation to one. */
+  suspendAuthCdp(tab, { inFlight = false } = {}) {
+    if (!tab) return;
+    if (inFlight) tab.authNavInFlight = true;
+    if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+    if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+  }
+
+  /** Keep CDP auth suspension aligned with a committed main-frame URL. */
+  reconcileAuthCdp(tab, url, { allowResume = true } = {}) {
+    if (!tab || !tab.cdp || !url) return;
+    if (isAuthHostUrl(url)) {
+      this.suspendAuthCdp(tab);
+    } else if (allowResume && !tab.authNavInFlight && tab.cdp.suspendedForAuth && typeof tab.cdp.resumeAfterAuth === "function") {
+      tab.cdp.resumeAfterAuth();
+    }
   }
 
   /**
@@ -2123,6 +2144,7 @@ class PaneHost {
     this.tabs.set(id, {
       chat,
       view: null,
+      authNavInFlight: false,
       /** Set while the page is discarded: its history, to load again when its chat shows. */
       saved: null,
       state: {
@@ -2238,6 +2260,7 @@ class PaneHost {
     this.destroyView(tab.view);
     tab.view = null;
     tab.cdp = null;
+    tab.authNavInFlight = false;
     tab.state.loading = false;
     tab.state.devToolsOpen = false;
   }
@@ -2387,6 +2410,9 @@ class PaneHost {
     wc.on("did-start-loading", update(() => { s.loading = true; }));
     wc.on("did-stop-loading", update(() => {
       s.loading = false;
+      tab.authNavInFlight = false;
+      const cur = typeof wc.getURL === "function" ? wc.getURL() : "";
+      if (cur) this.reconcileAuthCdp(tab, cur);
       this.readNavigation(tab);
     }));
     const isMainFrameNav = (event, arg4) => {
@@ -2395,11 +2421,11 @@ class PaneHost {
       return true;
     };
     const suspendIfAuth = (event, url, _isInPlace, isMainFrame) => {
+      if (event && event.defaultPrevented) return;
       if (!isMainFrameNav(event, isMainFrame)) return;
       const targetUrl = url || (event && event.url) || "";
       if (!live() || !isAuthHostUrl(targetUrl)) return;
-      if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
-      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+      this.suspendAuthCdp(tab, { inFlight: true });
     };
     wc.on("will-navigate", suspendIfAuth);
     wc.on("will-redirect", suspendIfAuth);
@@ -2411,11 +2437,7 @@ class PaneHost {
       if (s.dialog && s.dialog.type === "beforeunload") this.dropDialog(tab);
       if (this.picker && this.picker.tabId === s.id) this.stopPicking();
       s.notice = null;
-      if (isAuthHostUrl(details.url || "")) {
-        if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
-      } else if (tab.cdp && tab.cdp.suspendedForAuth && typeof tab.cdp.resumeAfterAuth === "function") {
-        tab.cdp.resumeAfterAuth();
-      }
+      if (isAuthHostUrl(details.url || "")) this.suspendAuthCdp(tab, { inFlight: true });
       tab.cdp.onNavigationStarted();
       if (tab.cursor) tab.cursor.onNavigationStarted();
     }));
@@ -2428,7 +2450,9 @@ class PaneHost {
       tab.frameGen += 1;
     });
     wc.on("did-navigate", update((_event, url) => {
+      tab.authNavInFlight = false;
       s.url = url;
+      this.reconcileAuthCdp(tab, url);
       if (isGoogleSigninRejectedUrl(url)) {
         s.notice = { kind: "auth-blocked", url };
       }
@@ -2438,6 +2462,7 @@ class PaneHost {
     wc.on("did-navigate-in-page", update((_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       s.url = url;
+      this.reconcileAuthCdp(tab, url);
       if (isGoogleSigninRejectedUrl(url)) {
         s.notice = { kind: "auth-blocked", url };
       } else if (s.notice && s.notice.kind === "auth-blocked") {
@@ -2450,11 +2475,14 @@ class PaneHost {
       if (s.url) this.remember(tab.chat, s.url, title);
     }));
     wc.on("did-fail-load", update((_event, code, description, url, isMainFrame) => {
-      if (!isMainFrame || code === ERR_ABORTED) return;
+      if (!isMainFrame) return;
+      tab.authNavInFlight = false;
+      if (code === ERR_ABORTED) return;
       s.notice = { kind: "load-failed", url, message: `${description} (${code})` };
     }));
     wc.on("render-process-gone", update((_event, details) => {
       s.loading = false;
+      tab.authNavInFlight = false;
       this.dropDialog(tab);
       s.notice = {
         kind: "load-failed",
