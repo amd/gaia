@@ -818,7 +818,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Image creation",
-        'The model GAIA makes pictures with, the size and the number of steps (more\nsteps add detail and time). The models are the image models downloaded in\nLemonade, plus the older SD models that download the first time you use them;\neach offers only the sizes it handles well. **Automatic** keeps the model\'s own\nsize or steps. Asking for a size or a model in the chat still overrides these.\nOn a chat model too small to be offered image creation (Gemma 4 E4B), the\nsection says so and links to **Settings → Agent & model**. A created image shows in the\nchat, and the activity line reads "Created an image". The\nterminal app uses the same settings.',
+        "The model GAIA makes pictures with, the size and the number of steps (more\nsteps add detail and time). The models are the image models downloaded in\nLemonade, plus the older SD models that download the first time you use them;\neach offers only the sizes it handles well. **Automatic** keeps the model's own\nsize or steps. Asking for a size or a model in the chat still overrides these.\nWhen the chosen model isn't downloaded yet, the section says so and offers\n**Download now**, showing the progress; if the download fails it shows why and\noffers **Download again**.\nOn a chat model too small to be offered image creation (Gemma 4 E4B), the\nsection says so and links to **Settings → Agent & model**. A created image shows in the\nchat, and the activity line reads \"Created an image\". The\nterminal app uses the same settings.",
     ),
     (
         "agent_ui",
