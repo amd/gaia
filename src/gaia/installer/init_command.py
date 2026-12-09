@@ -2133,7 +2133,9 @@ class InitCommand:
                         "   Skipped: nothing local can run without the backend."
                     )
                 elif not self._download_models():
-                    if not self.skip_chat_model:
+                    # A refused --force-models is a wrong command, not a download
+                    # that failed, so it still stops the run.
+                    if not self.skip_chat_model or self._force_models_refused():
                         return self._fail_before_agent(has_hub_agent_check)
                     self._continue_without_local_models("the embedding model")
 
@@ -3196,6 +3198,10 @@ class InitCommand:
         )
         self.events.emit("retrying", model=model_id, until=int(until))
 
+    def _force_models_refused(self) -> bool:
+        """``--force-models`` against the user's own server, which GAIA won't do."""
+        return self.force_models and self._uses_saved_server()
+
     def _download_models(self) -> bool:
         """
         Download models for the selected profile.
@@ -3207,7 +3213,7 @@ class InitCommand:
         Returns:
             True if all models downloaded, False on failure
         """
-        if self.force_models and self._uses_saved_server():
+        if self._force_models_refused():
             self._print_error(
                 "--force-models deletes models, and GAIA doesn't delete models "
                 "from your own Lemonade Server. Delete them there, then re-run "
@@ -4630,6 +4636,11 @@ class InitCommand:
             )
         elif agent_missing:
             headline = "GAIA initialization complete - no chat agent installed"
+        elif self._local_models_off:
+            headline = (
+                "GAIA initialization complete, except memory and document search: "
+                "the local backend or embedding model is missing (see above)"
+            )
         else:
             headline = "GAIA initialization complete!"
         color = "red" if setup_incomplete else "green"
