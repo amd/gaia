@@ -2239,8 +2239,8 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     flat = npu_default_ctx(model_id) if runs_on_npu(model_id) else GPU_CTX_SIZE
     name = display_name(model_id)
     automatic = span["automatic"] if span else flat
-    # GAIA doesn't reload on a server it doesn't own, so the loaded window is the one in force.
-    if loaded_ctx and chosen is None and _server_owner(_base_url()) != "gaia":
+    # GAIA doesn't reload on the user's server, so the loaded window is the one in force.
+    if loaded_ctx and chosen is None and _uses_users_server():
         automatic = loaded_ctx
     return {
         "model": model_id,
@@ -2302,7 +2302,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
         if view["loaded_ctx"] == (view["chosen"] or view["automatic"]):
             # Already loaded at that size: a reload would only stall chat.
             reload = {"started": False, "reason": "already_loaded"}
-        elif _server_owner(_base_url()) != "gaia":
+        elif _uses_users_server():
             reload = {"started": False, "reason": "not_gaias_server"}
         elif busy_reason in ("warm_up", "request"):
             # Applied once the model is free: nothing else would shrink a window.
@@ -2478,11 +2478,13 @@ def apply_pending_context_reload() -> List[str]:
 
     if _active_sse_handlers or _warming_up():
         return []
+    from gaia.llm.lemonade_choice import is_users_server
+
     health = _read_health()
-    if _server_owner(_base_url()) != "gaia":
+    if is_users_server(_base_url()):
         logger.info(
-            "Not reloading %s for a new context size: the model server isn't "
-            "GAIA's. The size applies the next time the model loads.",
+            "Not reloading %s for a new context size: GAIA is set to use your "
+            "own Lemonade. The size applies the next time the model loads.",
             ", ".join(sorted(_pending_context_reload)),
         )
         _pending_context_reload.clear()
