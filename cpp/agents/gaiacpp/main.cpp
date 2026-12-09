@@ -713,7 +713,8 @@ size_t editDistance(std::string a, std::string b) {
 // On stderr, so a headless run's output stays as it was. A misspelt key gets the nearest real one.
 void warnUnknownSettings(const gaia::json& j, const std::string& where) {
     std::vector<std::string> known = {"apiKey",       "mcpConfig",  "provider",   "embeddingModel", "transcribeModel",
-                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare"};
+                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare",
+                                      "appendSystemPrompt"};
     const gaia::json fields = gaia::AgentConfig().toJson();  // every key AgentConfig::fromJson reads
     for (const auto& item : fields.items()) known.push_back(item.key());
     static std::mutex mu;

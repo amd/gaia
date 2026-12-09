@@ -950,6 +950,8 @@ TEST_F(GaiacppCli, AppendSystemPromptFromAFileOrTheSettingsFileIsSentAsWritten) 
     std::ofstream(settings) << json{{"appendSystemPrompt", "From the settings file."}}.dump();
     const gaia::ProcessResult fromSettings = run(mock, "", " --config \"" + settings.string() + "\"");
     ASSERT_EQ(fromSettings.exitCode, 0) << fromSettings.stderr_output;
+    EXPECT_EQ(fromSettings.stderr_output.find("is not one gaiacpp reads"), std::string::npos)
+        << "a key gaiacpp reads was reported as unread: " << fromSettings.stderr_output;
     const gaia::ProcessResult flagWins =
         run(mock, "", " --config \"" + settings.string() + "\" --append-system-prompt \"From the flag.\"");
     ASSERT_EQ(flagWins.exitCode, 0) << flagWins.stderr_output;
