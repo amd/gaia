@@ -353,9 +353,10 @@ def _read_master_key(
     except ConnectorsError:
         cacheable = False  # Callers raise on it; a fixed entry is read next time.
     with _master_key_cache_lock:
-        if cacheable:
+        # A delete-path read skips the weak-backend refusal, so never remember it.
+        if cacheable and not for_delete:
             _master_key_cache[path] = raw
-        else:
+        elif not cacheable:
             _master_key_cache.pop(path, None)
     return raw
 
