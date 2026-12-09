@@ -1046,6 +1046,34 @@ jobs:
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
 
+      # A scenario tagged requires_asr, requires_sd or requires_music records
+      # SKIPPED_NO_MODEL unless its model is on the server, and transcription
+      # also needs ffmpeg. Give the lanes that hold them what they need.
+      - name: Setup FFmpeg (transcription scenarios)
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        uses: ./.github/actions/setup-ffmpeg
+
+      - name: Pull the speech, image and music models this lane needs
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        timeout-minutes: 45
+        env:
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          $want = @('Whisper-Large-v3-Turbo')
+          if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
+          $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
+          foreach ($model in $want) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $body = @{ model_name = $model } | ConvertTo-Json
+            try {
+              Invoke-RestMethod "$base/api/v1/pull" -Method POST -ContentType "application/json" -Body $body -TimeoutSec 1800 | Out-Null
+            } catch {
+              throw "Could not pull $model into Lemonade at $base : $($_.Exception.Message). The scenarios that need it would skip, so the lane stops here. Check the runner's network and disk, then re-run."
+            }
+            Write-Host "Pulled $model in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
+          }
+
       # Before any scenario, prove on this machine that the large default loads
       # at GAIA's window, chats, calls a tool, reads an image and follows its
       # thinking switch (tests/integration/test_large_default_model_live.py).

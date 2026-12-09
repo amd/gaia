@@ -1220,6 +1220,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
     }
+    // Also when theirs answered only after GAIA's own came up: its own Continue is the one on screen.
+    const choosingServer = !!lemonadeFound && (!lemonadeSettled || (lemonadeFound.status !== 'too_old' && !lemonadeChoice));
     if (lemonadeFound) {
         checkNotes.push(`Found your Lemonade${lemonadeFound.version ? ` ${lemonadeFound.version}` : ''} at ${lemonadeFound.url}`);
         checkNotes.push(lemonadeChoice === 'external' ? 'You chose your own Lemonade'
@@ -1393,7 +1395,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 </>
                             )}
                             {checksDone && plan && <DetectedSummary plan={plan} hardware={hardware} onChangeMemory={showGpu && viewing == null ? () => openGpu('check') : undefined} />}
-                            {checksDone && viewing == null && !(lemonadeFound && !lemonadeSettled) && (
+                            {checksDone && viewing == null && !choosingServer && (
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>

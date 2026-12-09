@@ -30,6 +30,8 @@ const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'scre
 /** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
 export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
+/** How long one setup step may take. Real downloads on real hardware set GAIA_E2E_STEP_MINUTES. */
+export const STEP_TIMEOUT_MS = Number(process.env.GAIA_E2E_STEP_MINUTES || 5) * 60_000;
 
 const uiToken = createRequire(import.meta.url)('../services/ui-token.cjs') as { uiTokenPath: (opts?: { env?: NodeJS.ProcessEnv }) => string };
 const { taskkillExe } = createRequire(import.meta.url)('../services/process-tree.cjs') as { taskkillExe: () => string };
@@ -513,20 +515,27 @@ export const stepTitle = (page: Page) => page.locator('#setup-title');
 
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
-    await expect(page.getByRole('region', { name: say('setup.found.title') })).toBeVisible({ timeout });
+    const found = page.getByRole('region', { name: say('setup.found.title') });
+    // A Lemonade already on this PC is offered before the checks finish or after,
+    // whichever it answers; its Continue keeps GAIA's own, as that user would.
+    const offer = page.getByRole('form', { name: say('setup.offer.label') });
     const next = page.getByRole('button', { name: say('setup.continue') });
-    await next.click();
-    // A Lemonade already on this PC's port 13305 is offered first, and that Continue
-    // only keeps GAIA's own; one more moves on, as it would for that user.
-    const keptOwn = page.getByRole('status').filter({ hasText: say('setup.offer.usingOwn') });
-    let pressed = false;
-    await expect(async () => {
-        if (!pressed && (await keptOwn.isVisible())) {
-            pressed = true;
-            await next.click();
-        }
-        await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(found.or(offer).first()).toBeVisible({ timeout });
+    let most = 0;
+    const onePlace = () => expect(most, 'Continue buttons on screen at once').toBeLessThanOrEqual(1);
+    try {
+        await expect(async () => {
+            const shown = await next.count();
+            most = Math.max(most, shown);
+            // A click can land as the button goes; the next pass looks again.
+            if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
+            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+        }).toPass({ timeout });
+    } catch (err) {
+        onePlace();
+        throw err;
+    }
+    onePlace();
 }
 
 /** From the plan: press Download and start, watch the bar move, end on Ready. */
@@ -562,12 +571,12 @@ export async function watchDownload(page: Page, say: Say, shot: (name: string) =
 /** The Test step runs for real, and Ready comes only when it passed. */
 export async function testToReady(page: Page, say: Say, shot: (name: string) => Promise<void>): Promise<void> {
     // The Download step stays up for as long as the models take.
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: STEP_TIMEOUT_MS });
     await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').first()).toBeVisible();
     await shot('testing');
     const ready = page.getByRole('button', { name: say('setup.ready.start') });
     const failed = page.locator('.setup-failure');
-    await expect(ready.or(failed)).toBeVisible({ timeout: 5 * 60_000 });
+    await expect(ready.or(failed)).toBeVisible({ timeout: STEP_TIMEOUT_MS });
     if (await failed.count()) {
         // A run that stops before a test row fails keeps its reason in the collapsed Details.
         const why = [
