@@ -5613,7 +5613,9 @@ Do NOT wrap conversational replies in JSON.
                 self.console.confirm_tool_execution(PATH_ACCESS_PROMPT_TOOL, args)
                 is True
             )
-            if not granted:
+            if granted:
+                self._adopt_granted_folder(target)
+            else:
                 refused.append((turn, target))
             timed_out = getattr(self.console, "confirmation_timed_out", None)
             note = getattr(self._read_validator(), "note_access_answer", None)
@@ -5631,6 +5633,26 @@ Do NOT wrap conversational replies in JSON.
             if clock is not None:
                 clock.end()
             self._confirmation_wait_s += time.perf_counter() - started
+
+    def _adopt_granted_folder(self, folder: Path) -> None:
+        """Work in *folder*, a folder the user just allowed, if the chat had none.
+
+        A chat with no folder of its own works in GAIA's documents folder, so
+        without this ``"."`` and the shell's starting folder stay there.
+        """
+        from gaia.config import gaia_home
+
+        config = getattr(self, "config", None)
+        if config is None or not hasattr(config, "working_directory"):
+            return
+        if not folder.is_dir():
+            return
+        current = config.working_directory
+        documents = (gaia_home() / "documents").resolve()
+        if not current or Path(current).expanduser().resolve() != documents:
+            return
+        config.working_directory = str(folder)
+        logger.info("Chat now works in %s, the folder the user allowed", folder)
 
     def _write_target_outside_scope(
         self, tool_name: str, prompt_args: Any
