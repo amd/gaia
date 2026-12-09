@@ -404,8 +404,12 @@ calling a change to the Agent UI, the Electron shell, or a user-facing backend s
 done, follow the [`reviewing-agent-ui`](.claude/skills/reviewing-agent-ui/SKILL.md)
 skill: run `npm run test:rtl`, then open the screenshots and read them.
 
-- **Check every screen you touched in English and Arabic, in its real states:** empty,
-  running, failed, long content, and with a modal open.
+- **Check every screen you touched in English, in its real states:** empty, running,
+  failed, long content, and with a modal open. English is the primary language: it
+  gets the screenshots and the closest look.
+- **Arabic comes second.** `npm run test:rtl` checks right-to-left layout in CI, so a
+  fix doesn't need its own Arabic screenshots. Look at Arabic by hand only when the
+  change is about translation or layout direction; release testing covers the rest.
 - **Shell work needs the packaged app.** The browser preview has no window controls,
   tray or installer. Say which one you tested.
 - **A bug a person finds is a gap in the checks.** Add a rule to
