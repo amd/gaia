@@ -107,8 +107,8 @@ def test_the_context_meter_shows_the_providers_window():
     )
     usage = turn_insights.measure_context(agent, [], CLOUD)
     assert usage["model_window"] == WINDOW
-    # History is fitted to the provider's window, up to GAIA's ceiling.
-    assert usage["window"] == history.CLOUD_MAX_CTX
+    # History is fitted to the provider's whole window.
+    assert usage["window"] == WINDOW
 
 
 def test_gateway_models_carry_the_providers_window():
@@ -134,15 +134,33 @@ def test_a_cloud_turn_is_never_budgeted_from_lemonades_4096():
             config=SimpleNamespace(max_tokens=8192),
         ),
     )
-    assert history.context_window(agent) == history.CLOUD_MAX_CTX
+    assert history.context_window(agent) == WINDOW
     assert history.history_budget(agent, "hi") > 4096 * 4
     assert Agent._truncation_budget(agent) == truncation_budget(None)
     assert Agent._truncation_budget(agent) != budget_for_ctx(4096)
 
 
-def test_a_cloud_window_smaller_than_the_ceiling_is_used_as_listed():
-    record_cloud_models({"data": [{**USED, "max_context_window": 32768}]})
-    assert history.cloud_context_window(CLOUD) == 32768
+@pytest.mark.parametrize("listed", [32768, 262144, 1048576, 10_000_000])
+def test_a_cloud_window_is_used_as_listed_however_large(listed):
+    record_cloud_models({"data": [{**USED, "max_context_window": listed}]})
+    assert history.cloud_context_window(CLOUD) == listed
+    # History takes at most half, so the reply always keeps the other half.
+    assert history.relayed_history_budget(CLOUD, "hi", cloud=True) <= listed // 2
+
+
+@pytest.mark.parametrize("listed", [0, -1, None, True, "1048576", 1.5e6])
+def test_an_unusable_cloud_window_gets_the_default(listed):
+    entry = {**USED, "max_context_window": listed}
+    if listed is None:
+        del entry["max_context_window"]
+    record_cloud_models({"data": [entry]})
+    assert history.cloud_context_window(CLOUD) == history.CLOUD_DEFAULT_CTX
+
+
+def test_an_unlisted_cloud_model_gets_the_default():
+    assert history.cloud_context_window("fireworks.never-listed") == (
+        history.CLOUD_DEFAULT_CTX
+    )
 
 
 def test_a_cloud_model_the_catalogue_lists_no_window_for_gets_the_default():

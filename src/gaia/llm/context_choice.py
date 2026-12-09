@@ -11,11 +11,15 @@ kept per model in ``config.json``'s ``context_sizes`` and used for every load of
 that model. A saved size that no longer fits — another PC, less memory — or
 that can't be checked because the PC's memory can't be read, is refused at load
 with how to fix it, never loaded into an out-of-memory crash.
+
+``max_context_tokens`` in ``config.json`` caps every window GAIA picks on its
+own (:func:`context_cap`), local and cloud alike; 0 is no cap. It never takes a
+local model below its floor, and a size chosen for one model wins over it.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 #: Sizes offered between a model's floor and the most that fits.
 CONTEXT_STEPS = (32768, 65536, 131072, 262144, 524288, 1048576)
@@ -26,6 +30,53 @@ UNREGISTERED_MIN_CTX = 32768
 
 class ContextChoiceError(ValueError):
     """A context size cannot be chosen or used for a model, with the remedy."""
+
+
+def context_cap() -> Optional[int]:
+    """The user's ``max_context_tokens``, or None when windows are not capped."""
+    from gaia.config import GaiaConfig
+
+    return GaiaConfig.load().max_context_tokens or None
+
+
+def capped(window: int, floor: int = 0) -> int:
+    """*window* limited to :func:`context_cap`, never below *floor*."""
+    cap = context_cap()
+    return window if cap is None else max(floor, min(window, cap))
+
+
+def cap_below_floor(cap: Optional[int], floor: int, model_name: str) -> Optional[str]:
+    """Why *cap* does not apply to a model whose smallest window is *floor*, or None."""
+    if cap is None or cap >= floor:
+        return None
+    return (
+        f"Your context cap ({cap:,} tokens) is below {model_name}'s smallest "
+        f"window, so it still uses {floor:,}."
+    )
+
+
+def describe_cap(cap: int) -> List[str]:
+    """What ``max_context_tokens`` = *cap* does, for ``gaia config set`` to print."""
+    if not cap:
+        return ["No cap: each model gets its full window where memory allows."]
+    from gaia.llm.lemonade_client import MODELS, ModelType
+
+    lines = [
+        f"GAIA gives no model a window above {cap:,} tokens on its own. A size "
+        "chosen for one model in Settings › Agent & model, and GAIA_CTX_SIZE, "
+        "still win over it."
+    ]
+    above: Dict[str, int] = {}
+    for req in MODELS.values():
+        if req.model_type is ModelType.LLM and req.min_ctx_size > cap:
+            above.setdefault(req.display_name, req.min_ctx_size)
+    if above:
+        names = "; ".join(f"{n} at {f:,}" for n, f in sorted(above.items()))
+        lines.append(
+            "These models can't run below their smallest window, so they still "
+            f"use it: {names}."
+        )
+    return lines
 
 
 def _k(tokens: int) -> str:
@@ -52,16 +103,21 @@ def _unregistered_range(
     return {
         "min": UNREGISTERED_MIN_CTX,
         "max_fit": trained_max,
-        "automatic": min(flat, trained_max),
+        "automatic": capped(min(flat, trained_max), UNREGISTERED_MIN_CTX),
         "options": _steps(UNREGISTERED_MIN_CTX, trained_max),
         "fit_checked": False,
+        "cap": context_cap(),
     }
 
 
 def context_range(
     model_id: str, capacity, trained_max: Optional[int] = None
 ) -> Optional[Dict[str, Any]]:
-    """``{min, max_fit, automatic, options, fit_checked}`` for *model_id* on *capacity*.
+    """``{min, max_fit, automatic, options, fit_checked, cap}`` for *model_id*.
+
+    ``automatic`` is the size GAIA picks on *capacity*, already limited by
+    :func:`context_cap`; ``cap`` is that cap, or None. ``options`` still run to
+    ``max_fit``: a size chosen for one model wins over the cap.
 
     A model with no MODELS entry is offered 32K up to *trained_max*, the window
     Lemonade's catalog reports for it, unchecked against memory. None when that
@@ -101,6 +157,7 @@ def context_range(
         "automatic": context_for_capacity(req, capacity),
         "options": _steps(floor, top),
         "fit_checked": fit_checked,
+        "cap": context_cap(),
     }
 
 
