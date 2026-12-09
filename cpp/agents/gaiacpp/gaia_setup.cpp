@@ -751,13 +751,9 @@ InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& o
             const std::string cp =
                 entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
             if (!modelIdsMatch(name, modelId) && !modelIdsMatch(cp, modelId)) continue;
-            const auto opts = entry.find("recipe_options");
-            if (opts != entry.end() && opts->is_object()) {
-                const auto ctx = opts->find("ctx_size");
-                if (ctx != opts->end() && ctx->is_number_integer() && ctx->get<int>() > 0) {
-                    out.ctxSize = ctx->get<int>();
-                    break;
-                }
+            if (const int ctx = loadedContextSize(entry); ctx > 0) {
+                out.ctxSize = ctx;
+                break;
             }
         }
     }

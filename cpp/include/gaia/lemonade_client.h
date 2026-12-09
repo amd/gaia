@@ -77,6 +77,11 @@ struct GAIA_API LemonadeStatus {
 
 // ---- Client ----
 
+/// The window a loaded /health entry runs at, or 0 when it reports none:
+/// recipe_options.ctx_size, or for a recipe whose bundle fixes the window
+/// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
+GAIA_API int loadedContextSize(const json& entry);
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:

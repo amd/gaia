@@ -65,7 +65,11 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
-from gaia.llm.model_server_info import EMBEDDER_ON_CPU_WITH_ROCM, embedder_avoids_rocm
+from gaia.llm.model_server_info import (
+    EMBEDDER_ON_CPU_WITH_ROCM,
+    embedder_avoids_rocm,
+    entry_ctx_size,
+)
 from gaia.llm.retry import (
     HOSTED_REPLY_TIMEOUT_ENV,
     LOAD_WAIT_ENV,
@@ -963,8 +967,8 @@ def loaded_ctx_size(
                 continue
         elif not is_llm_model_entry(entry):
             continue
-        ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-        if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        ctx = entry_ctx_size(entry)
+        if ctx is not None:
             return ctx
         if model is not None:
             return None
@@ -1475,8 +1479,7 @@ def _free_memory_snapshot(url: str):
     for entry in health.get("all_models_loaded") or []:
         name = entry.get("model_name") or entry.get("id")
         if name:
-            options = entry.get("recipe_options") or {}
-            resident[name] = int(options.get("ctx_size") or 0)
+            resident[name] = entry_ctx_size(entry) or 0
             if entry.get("type") in ("llm", "vlm") and entry.get("recipe") != "cloud":
                 chat.append(name)
     if (health.get("max_models") or {}).get("llm") == 1:
@@ -10273,7 +10276,7 @@ class LemonadeClient:
                 observed = [
                     {
                         "model": _m.get("model_name") or _m.get("id"),
-                        "ctx_size": _m.get("recipe_options", {}).get("ctx_size"),
+                        "ctx_size": entry_ctx_size(_m),
                     }
                     for _m in status.loaded_models
                 ]
@@ -10307,7 +10310,7 @@ class LemonadeClient:
         status = self.get_status()
         entry = self._find_loaded_entry(status, model)
         if entry is not None:
-            loaded_ctx = entry.get("recipe_options", {}).get("ctx_size", 0) or 0
+            loaded_ctx = entry_ctx_size(entry) or 0
             if loaded_ctx == pin:
                 self.log.debug(
                     f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -10333,7 +10336,7 @@ class LemonadeClient:
         settled = self._wait_model_state(
             model, present=True, deadline_s=PIN_LOAD_SETTLE_DEADLINE_S
         )
-        settled_ctx = settled.get("recipe_options", {}).get("ctx_size", 0) or 0
+        settled_ctx = entry_ctx_size(settled) or 0
         if settled_ctx != pin:
             raise LemonadeClientError(
                 f"ctx pin failed for '{model}': requested ctx_size={pin} but "
@@ -10566,9 +10569,7 @@ class LemonadeClient:
                 loaded_entry = self._find_loaded_entry(status, model)
 
                 if loaded_entry is not None:
-                    loaded_ctx = (
-                        loaded_entry.get("recipe_options", {}).get("ctx_size", 0) or 0
-                    )
+                    loaded_ctx = entry_ctx_size(loaded_entry) or 0
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
                             f"Model '{model}' already loaded at ctx={loaded_ctx} "
