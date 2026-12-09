@@ -2315,7 +2315,27 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
             reload = {"started": True, "reason": None}
         else:
             reload = {"started": False, "reason": "restarting"}
+    else:
+        reload = _wait_for_first_load(model_id)
     return {**view, "reload": reload}
+
+
+def _wait_for_first_load(model_id: str) -> Optional[Dict[str, Any]]:
+    """Queue a size picked while the boot preload, a warm-up or a turn loads the model.
+
+    That load lists no model yet and finishes at the size it started with; the
+    warm-up that follows a boot preload, or the turn's end, applies the queue.
+    """
+    from .._chat_helpers import _active_sse_handlers, model_load_lock
+
+    if _warming_up() or model_load_lock.locked():
+        reason = "warm_up"
+    elif _active_sse_handlers:
+        reason = "busy"
+    else:
+        return None
+    _pending_context_reload.add(model_id)
+    return {"started": False, "reason": reason}
 
 
 _CLOUD_THINKING_DETAIL = (
