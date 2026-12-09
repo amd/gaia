@@ -69,13 +69,16 @@ export function ChatContextSize({ sessionId, busy }: { sessionId: string; busy: 
         setCompacted(null);
         return read();
     }, [read]);
-    // Re-read once each reply ends: the history it measures just grew.
+    // Re-read once each reply ends: the history just grew, and a reload may have finished.
     const wasBusy = useRef(busy);
+    const refreshChoice = choice.refresh;
     useEffect(() => {
         const ended = wasBusy.current && !busy;
         wasBusy.current = busy;
-        return ended ? read() : undefined;
-    }, [busy, read]);
+        if (!ended) return undefined;
+        void refreshChoice();
+        return read();
+    }, [busy, read, refreshChoice]);
 
     const switchTo = useCallback(async (value: string) => {
         setPending(null);

@@ -296,7 +296,8 @@ context size**. It lists the same sizes as Settings › Agent & model:
 **Automatic** and every size up to the largest that fits this PC, 1M tokens
 included where it fits. Under it, the panel says how many tokens this chat's
 history takes and how much of it the model keeps in view at the current size.
-A size you pick is kept for that model, and GAIA reloads the model to apply it.
+A size you pick is kept for that model, and GAIA reloads the model to apply it;
+the panel says so until the model is back at the new size.
 
 A larger size, or a smaller one the history still fits, applies at once. A
 smaller size the history doesn't fit asks first, saying how much the chat uses
@@ -322,7 +323,8 @@ an agent that doesn't report it, the figure is only in the session panel's
 **Context & performance** section. Click the meter for the breakdown: system prompt, tools,
 documents, conversation, and the room kept free for the reply. As the window
 fills, a one-line note above the message box says the oldest turns will soon
-drop out of the model's view; **Details** names them by their question, and you
+be summarized, or, where summaries are off or can't run, that they will drop
+out of the model's view; **Details** names them by their question, and you
 can dismiss the note until another turn reaches the edge. They stay saved, and
 you can ask GAIA to recall them.
 

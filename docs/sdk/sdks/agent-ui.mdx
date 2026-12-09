@@ -1443,7 +1443,7 @@ Deleting a chat deletes its copies.
     they were dropped rather than summarized. The budget uses the agent's own
     formula; `overhead_measured` is false until the chat's agent has measured
     its prompt and tools since GAIA started, and the budget then leaves them
-    out. A cloud model answers `{model, local: false}`. 404: unknown chat.
+    out. A cloud model answers `{model, local: false, summaries}`. 404: unknown chat.
   </Accordion>
 
   <Accordion title="POST /api/chat/compact/{session_id}">

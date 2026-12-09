@@ -166,11 +166,12 @@ def context_fit(db, session_id: str, ctx_size: Optional[int] = None) -> Dict[str
     )
 
     session, agent, model = _target(db, session_id)
+    blocker = summaries_blocker(session.get("agent_type") or "chat")
+    summaries = {"available": blocker is None, "blocker": blocker}
     if not _local(model):
-        return {"model": model, "local": False}
+        return {"model": model, "local": False, "summaries": summaries}
     turns = _chat_turns(db, session_id, agent, model)
     overhead, measured = _overhead(session_id, agent)
-    blocker = summaries_blocker(session.get("agent_type") or "chat")
     try:
         window = model_context_window(model)
         history = replayed_cost(f"session:{session_id}", turns)
@@ -189,7 +190,7 @@ def context_fit(db, session_id: str, ctx_size: Optional[int] = None) -> Dict[str
         "history_tokens": history,
         "history_budget": budget_now,
         "overhead_measured": measured,
-        "summaries": {"available": blocker is None, "blocker": blocker},
+        "summaries": summaries,
     }
     if ctx_size is not None:
         if ctx_size <= 0:

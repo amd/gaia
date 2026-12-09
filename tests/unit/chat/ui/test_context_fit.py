@@ -197,6 +197,7 @@ async def test_a_cloud_model_has_no_window_to_fit(db, monkeypatch):
     assert await chat.get_context_fit(sid, ctx_size=32768, db=db) == {
         "model": MODEL,
         "local": False,
+        "summaries": {"available": True, "blocker": None},
     }
 
 

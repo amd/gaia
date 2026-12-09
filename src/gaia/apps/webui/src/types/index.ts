@@ -1237,7 +1237,7 @@ export interface ContextChoice {
 export type SummaryBlocker = 'harness' | 'locked' | 'light' | 'off';
 
 /** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
-export type ContextFit = { model: string | null; local: false } | {
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
     model: string;
     local: true;
     window: number;

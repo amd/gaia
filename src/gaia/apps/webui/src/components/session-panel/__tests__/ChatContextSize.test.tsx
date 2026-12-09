@@ -3,9 +3,10 @@
 
 /** The chat's context size: growing applies at once, shrinking below the history asks first. */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatContextSize } from '../ChatContextSize';
+import { RELOAD_POLL_MS, RELOAD_POLLS } from '../../settings/useContextChoice';
 import { tEn } from '../../../i18n/useT';
 import type { ContextChoice, ContextFit } from '../../../types';
 import { SID, stubPanelApi } from './testUtils';
@@ -68,6 +69,62 @@ describe('ChatContextSize', () => {
         await waitFor(() => expect(mocked.setContextChoice).toHaveBeenCalledWith(MODEL, MiB));
         expect(mocked.getContextFit).not.toHaveBeenCalledWith(SID, MiB);
         expect(await screen.findByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
+    });
+
+    describe('after a reload starts', () => {
+        const reloading: ContextChoice = { ...CHOICE, chosen: MiB, loaded_ctx: 131072, reload: { started: true, reason: null } };
+        const back: ContextChoice = { ...CHOICE, chosen: MiB, loaded_ctx: MiB };
+        const loaded = (size: string) => new RegExp(`Loaded now at [^0-9]*${size}`);
+
+        afterEach(() => vi.useRealTimers());
+
+        it('clears the reload note and shows the new size once the model is back', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            mocked.setContextChoice.mockResolvedValue(reloading);
+            mocked.getContextChoice
+                .mockResolvedValueOnce(CHOICE)
+                .mockResolvedValueOnce({ ...back, loaded_ctx: null })
+                .mockResolvedValue(back);
+            const select = await renderReady();
+            fireEvent.change(select, { target: { value: String(MiB) } });
+            expect(await screen.findByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
+
+            await act(() => vi.advanceTimersByTimeAsync(RELOAD_POLL_MS));
+            expect(screen.getByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
+            await act(() => vi.advanceTimersByTimeAsync(RELOAD_POLL_MS));
+            expect(screen.queryByText(/Reloading Gemma 4 E4B/)).not.toBeInTheDocument();
+            expect(screen.getByText(loaded('1M'))).toBeInTheDocument();
+            const calls = mocked.getContextChoice.mock.calls.length;
+            await act(() => vi.advanceTimersByTimeAsync(RELOAD_POLL_MS * 3));
+            expect(mocked.getContextChoice).toHaveBeenCalledTimes(calls);
+        });
+
+        it('stops checking after a bounded number of tries and says the size is unconfirmed', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            mocked.setContextChoice.mockResolvedValue(reloading);
+            mocked.getContextChoice.mockResolvedValueOnce(CHOICE).mockResolvedValue({ ...reloading, reload: undefined });
+            const select = await renderReady();
+            fireEvent.change(select, { target: { value: String(MiB) } });
+            await screen.findByText(/Reloading Gemma 4 E4B/);
+            await act(() => vi.advanceTimersByTimeAsync(RELOAD_POLL_MS * (RELOAD_POLLS + 5)));
+            expect(mocked.getContextChoice).toHaveBeenCalledTimes(1 + RELOAD_POLLS);
+            expect(screen.queryByText(/Reloading Gemma 4 E4B/)).not.toBeInTheDocument();
+            expect(screen.getByText(/reported back at [^0-9]*1M/)).toBeInTheDocument();
+            expect(screen.getByText(loaded('128K'))).toBeInTheDocument();
+        });
+
+        it('reads the size again when a reply ends', async () => {
+            mocked.setContextChoice.mockResolvedValue(reloading);
+            mocked.getContextChoice.mockResolvedValueOnce(CHOICE).mockResolvedValue(back);
+            const { rerender } = render(<ChatContextSize sessionId={SID} busy={false} />);
+            const select = await screen.findByLabelText(tEn('settings.ctx.label'));
+            fireEvent.change(select, { target: { value: String(MiB) } });
+            await screen.findByText(/Reloading Gemma 4 E4B/);
+            rerender(<ChatContextSize sessionId={SID} busy />);
+            rerender(<ChatContextSize sessionId={SID} busy={false} />);
+            await waitFor(() => expect(screen.queryByText(/Reloading Gemma 4 E4B/)).not.toBeInTheDocument());
+            expect(screen.getByText(loaded('1M'))).toBeInTheDocument();
+        });
     });
 
     it('applies a smaller size the history still fits', async () => {
@@ -158,7 +215,7 @@ describe('ChatContextSize', () => {
     });
 
     it('shows only a note for a cloud model', async () => {
-        mocked.getContextFit.mockResolvedValue({ model: 'fireworks.deepseek-v4', local: false });
+        mocked.getContextFit.mockResolvedValue({ model: 'fireworks.deepseek-v4', local: false, summaries: { available: true, blocker: null } });
         render(<ChatContextSize sessionId={SID} busy={false} />);
         expect(await screen.findByText(tEn('ctx.size.cloud'))).toBeInTheDocument();
         expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
