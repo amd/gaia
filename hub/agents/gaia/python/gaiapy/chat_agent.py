@@ -2381,9 +2381,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
 **FILE SEARCH AND AUTO-INDEX WORKFLOW:**
 - Use 1-2 distinctive keywords, not full phrases. WRONG: find_files("Acme Corp API reference"). RIGHT: find_files("api").
-- First call must NOT use `deep_search=true`. Quick search covers CWD, Documents, Downloads, Desktop.
+- Search working folder only (`scope="cwd"` / `deep_search=false`); widen only if asked.
 - 1 hit + content question (any "what / how / who / when / where") → index + query + answer in one turn, no confirmation.
-- Multiple hits → numbered list, user picks. Zero hits → try a synonym, then `browse_directory`.
+- Multiple hits → list, user picks. Zero hits → report missing + close matches; only search elsewhere if asked.
 - Always surface tool `display_message` fields to the user.
 
 **DIRECTORY BROWSING WORKFLOW:** "what's in my Documents?" → `browse_directory`. "show me the project structure" → `tree`. Specific-file metadata → `file_info`. Save a frequently-used path → `bookmark`.
