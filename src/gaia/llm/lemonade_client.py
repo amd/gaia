@@ -4488,6 +4488,10 @@ class LemonadeAuthError(LemonadeClientError):
     ``admin_required`` (the request needs the server's admin key)."""
 
 
+class AdminKeyRequiredError(LemonadeAuthError):
+    """Lemonade's 403 ``admin_required``: only its admin key may send these load options."""
+
+
 class ModelListShapeError(LemonadeClientError):
     """The server answered ``/models``, but not with a list of model objects."""
 
@@ -12083,7 +12087,7 @@ class LemonadeClient:
             if response.status_code >= 400:
                 body = http_body_text(response)
                 if _admin_key_required(response.status_code, body):
-                    raise LemonadeAuthError(ADMIN_KEY_REQUIRED)
+                    raise AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
                 raise LemonadeClientError(
                     f"Request failed with status {response.status_code}: "
                     f"{_brief_body(body, self.base_url)}"

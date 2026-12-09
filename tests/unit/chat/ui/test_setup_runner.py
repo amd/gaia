@@ -2901,3 +2901,10 @@ def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
     assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
     assert client.unloaded == ["Qwen3-0.6B-GGUF"]
     assert speak_calls == [VOICE, VOICE, VOICE]
+
+
+def test_a_refused_key_asks_for_the_admin_key_and_retries_without_downloading():
+    """#10220: a 403 admin_required isn't a damaged file, so Retry tests again."""
+    kind, said = sr._test_failure("m", "refused", "HTTP 403, admin_required")
+    assert kind == "refused" and kind in sr.TEST_KINDS
+    assert "admin key" in said and "nothing is downloaded again" in said

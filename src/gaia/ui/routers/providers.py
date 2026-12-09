@@ -2238,11 +2238,15 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     # A model GAIA has no entry for loads at its device's flat window.
     flat = npu_default_ctx(model_id) if runs_on_npu(model_id) else GPU_CTX_SIZE
     name = display_name(model_id)
+    automatic = span["automatic"] if span else flat
+    # GAIA doesn't reload on a server it doesn't own, so the loaded window is the one in force.
+    if loaded_ctx and chosen is None and _server_owner(_base_url()) != "gaia":
+        automatic = loaded_ctx
     return {
         "model": model_id,
         "display_name": name,
         "chosen": chosen,
-        "automatic": span["automatic"] if span else flat,
+        "automatic": automatic,
         "min": span["min"] if span else None,
         "max_fit": span["max_fit"] if span else None,
         "options": span["options"] if span else [],
