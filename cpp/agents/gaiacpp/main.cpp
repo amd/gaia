@@ -713,7 +713,8 @@ size_t editDistance(std::string a, std::string b) {
 // On stderr, so a headless run's output stays as it was. A misspelt key gets the nearest real one.
 void warnUnknownSettings(const gaia::json& j, const std::string& where) {
     std::vector<std::string> known = {"apiKey",       "mcpConfig",  "provider",   "embeddingModel", "transcribeModel",
-                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare"};
+                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare",
+                                      "appendSystemPrompt"};
     const gaia::json fields = gaia::AgentConfig().toJson();  // every key AgentConfig::fromJson reads
     for (const auto& item : fields.items()) known.push_back(item.key());
     static std::mutex mu;
@@ -1371,10 +1372,6 @@ int runStdio(const Cli& cli) {
     // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
-#ifndef _WIN32
-    // A host that closed stdout shows up as a failed write, not as a signal that kills.
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
     // stdout is the wire; anything else printed goes to stderr.
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
@@ -1540,7 +1537,7 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
     if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
-    client.setApiKey(gaia::resolveApiKey(cfg));
+    client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
     const auto sent = std::chrono::steady_clock::now();
     const auto record = [&](const gaia::json& reply, const std::string& error) {
@@ -2059,6 +2056,10 @@ int runModels(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    // In every mode, a closed stdout, socket or server pipe shows up as a failed write, not a signal that kills.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     try {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);

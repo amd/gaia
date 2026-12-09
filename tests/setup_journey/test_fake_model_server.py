@@ -398,6 +398,45 @@ class TestAsGaiasOwnServer:
         ]
         assert "the-key" not in log.read_text()
 
+    def test_only_the_admin_key_may_send_llamacpp_flags(self, tmp_path):
+        """Lemonade's admin key: the API key may load, but not with GAIA's flags (#10220)."""
+        proc, url = _start(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--api-key",
+            "the-key",
+            "--admin-key",
+            "admin",
+        )
+
+        def load(key: str, **extra) -> tuple:
+            request = urllib.request.Request(
+                f"{url}/load",
+                data=json.dumps({"model_name": GEMMA, **extra}).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    return reply.status, json.loads(reply.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        try:
+            flags = {"llamacpp_args": "--no-mmap"}
+            assert load("the-key")[0] == 200
+            status, body = load("the-key", **flags)
+            assert (status, body["code"]) == (403, "admin_required")
+            assert load("admin", **flags)[0] == 200
+            assert load("wrong", **flags)[0] == 401
+        finally:
+            proc.kill()
+            proc.wait()
+
     def test_a_chat_is_logged_with_how_it_opens(self, tmp_path):
         """The harness suite tells the Agent UI's background titles apart by this."""
         log = tmp_path / "requests.jsonl"

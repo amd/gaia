@@ -8,6 +8,7 @@ import * as api from '../../services/imageApi';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { displayModelName, useModelNames } from '../../stores/modelStore';
+import { VisionSetting } from './VisionSetting';
 import { useT } from '../../i18n/useT';
 
 /** Step counts offered beside a model's own; capped by the server's maximum. */
@@ -96,6 +97,7 @@ export function ImageSettings() {
         <div className="settings-pane">
             {title}
             <p className="settings-pane-lede">{t('images.settings.lede')}</p>
+            <VisionSetting />
 
             {!settings.chat_model_creates_images && (
                 <div className="settings-notice" role="status">

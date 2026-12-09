@@ -129,7 +129,8 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 
 /// The key a request to `url` carries when no flag or settings file names one,
 /// in resolveApiKey's order: GAIA_API_KEY; else `lemonadeKey` (the user's
-/// LEMONADE_API_KEY) to a loopback address only; else, when the user set
+/// LEMONADE_API_KEY) to a loopback address or the server LEMONADE_BASE_URL
+/// names, never another host (lemonadeKeyGoesTo); else, when the user set
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);

@@ -3503,17 +3503,35 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     Remember a context size for a model in `~/.gaia/config.json`
     (`context_sizes`); every load of it uses that size. Body:
     `{"model", "ctx_size"}`, with `ctx_size: null` for Automatic. If the model
-    is loaded, GAIA reloads it in the background through its normal load path
+    is loaded, or still loading (at startup, for a warm-up or for a reply), GAIA
+    reloads it in the background through its normal load path
     (free-memory check included); `reload` says `{"started": true}`, or
     `started: false` with `reason` `already_loaded` (it is loaded at that size
     already), `busy` (a reply is running), `warm_up` (GAIA is preparing a new
-    chat), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
+    chat, or the model is still loading at startup), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
     server it doesn't run). After `busy` or `warm_up`, GAIA reloads the model
     once the reply or warm-up ends; after the other two the size applies on the
     next load. **422** for a size not offered on this PC, or for a cloud model
     (nothing is saved then). A saved size that stops
     fitting, or that can't be checked because this PC's memory can't be read,
     is refused at load with how to fix it; `GAIA_CTX_SIZE` still overrides it.
+  </Accordion>
+
+  <Accordion title="GET /api/providers/context-cap">
+    The context cap: `max_context_tokens`, the largest window GAIA picks on
+    its own for any model, local or cloud (`null` when there is none), with the
+    `min` and `max` it may be set to and the `options` the card offers. With the
+    `model` query parameter, `note` says when the cap is below that local
+    model's smallest window, which it keeps; it is `null` otherwise. **503**
+    when `~/.gaia/config.json` can't be read.
+  </Accordion>
+
+  <Accordion title="PUT /api/providers/context-cap">
+    Save the cap in `~/.gaia/config.json` (`max_context_tokens`). Body:
+    `{"max_context_tokens", "model"}`, with `null` or `0` for no cap; the reply
+    is the same as the GET for `model`. It applies the next time a model loads,
+    and a size chosen for one model still wins over it. **422** for a value
+    outside 8,192 to 16,777,216 (nothing is saved then).
   </Accordion>
 
   <Accordion title="GET /api/providers/local/thinking">

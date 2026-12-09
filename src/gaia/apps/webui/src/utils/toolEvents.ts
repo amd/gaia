@@ -23,6 +23,14 @@ export function showPermissionRequest(event: StreamEvent, sessionId: string): vo
     }
     const isPathAccess = toolName === PATH_ACCESS_TOOL;
     const followUp = isPathAccess && isPathAccessFollowUp(notifications, sessionId, event.args);
+    // A re-run of a call the user declined (#9855): the backend writes what the card
+    // asks. Blank is no question, so an ordinary prompt stays ordinary.
+    const rerunQuestion = typeof event.rerun_question === 'string' && event.rerun_question.trim()
+        ? event.rerun_question
+        : undefined;
+    // A re-run is allowed once or not at all. The backend withholds the scope;
+    // the card does not offer it either, so it never depends on that.
+    const scope = rerunQuestion ? undefined : event.always_scope;
     addNotif({
         id: event.confirm_id ?? `perm-${Date.now()}`,
         type: 'permission_request',
@@ -34,9 +42,10 @@ export function showPermissionRequest(event: StreamEvent, sessionId: string): vo
             : toolName === PROJECT_TRUST_TOOL ? "Trust this folder's instructions and skills?" : `Allow ${toolLabel}?`,
         message: isPathAccess
             ? pathAccessQuestion(event.args, followUp)
-            : toolName === PROJECT_TRUST_TOOL
-                ? "GAIA would put this folder's CLAUDE.md, AGENTS.md and skills in the model's prompt, now and every time you work in it."
-                : `GAIA needs your OK before ${toolLabel}.`,
+            : rerunQuestion
+                ?? (toolName === PROJECT_TRUST_TOOL
+                    ? "GAIA would put this folder's CLAUDE.md, AGENTS.md and skills in the model's prompt, now and every time you work in it."
+                    : `GAIA needs your OK before ${toolLabel}.`),
         timestamp: Date.now(),
         read: false,
         dismissed: false,
@@ -44,10 +53,14 @@ export function showPermissionRequest(event: StreamEvent, sessionId: string): vo
         tool: toolName,
         toolArgs: event.args as Record<string, unknown> | undefined,
         confirmId: event.confirm_id,
-        alwaysScope: typeof event.always_scope === 'string' ? event.always_scope : undefined,
-        alwaysLabel: typeof event.always_label === 'string' && event.always_label ? event.always_label : undefined,
+        alwaysScope: typeof scope === 'string' ? scope : undefined,
+        // Nor is the label for a scope that is not on offer.
+        alwaysLabel: rerunQuestion || !(typeof event.always_label === 'string' && event.always_label)
+            ? undefined
+            : event.always_label,
         toolLabel: event.tool_label || undefined,
         risk: typeof event.risk === 'string' ? event.risk : undefined,
+        rerunQuestion,
         // A relayed agent sends a summary of the call instead of its args.
         summary: typeof event.summary === 'string' && event.summary ? event.summary : undefined,
         pathFollowUp: followUp || undefined,

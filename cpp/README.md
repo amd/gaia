@@ -194,7 +194,7 @@ The agent will:
 | `GAIA_CONTEXT_SIZE` | _(unset)_ | Context window in tokens. Overrides `AgentConfig::contextSize` (default 16384). `GAIA_CPP_CTX_SIZE` is the old name. |
 | `GAIA_MAX_STEPS`, `GAIA_MAX_TOKENS` | _(unset)_ | Override `maxSteps` (0 = no limit) and `maxTokens`. |
 | `GAIA_REASONING_EFFORT` | _(unset)_ | Sent as `reasoning_effort` with every request. |
-| `GAIA_API_KEY`, `LEMONADE_API_KEY` | _(unset)_ | The endpoint's key when `AgentConfig::apiKeyEnv` names none. `LEMONADE_API_KEY` is sent only to a loopback address. |
+| `GAIA_API_KEY`, `LEMONADE_API_KEY` | _(unset)_ | The endpoint's key when `AgentConfig::apiKeyEnv` names none. `LEMONADE_API_KEY` is sent only to a loopback address or the server `LEMONADE_BASE_URL` names. |
 | `GAIA_STREAMING` | _(unset)_ | Set to `1` to enable token streaming without changing code. Overrides the default for `AgentConfig::streaming`. |
 
 **Example — enable streaming for a single run:**

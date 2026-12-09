@@ -370,9 +370,9 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "`turns` is the whole chat, its first turn first, not a window of "
-            "it (contract >= 2.34). With chat summaries on (the default, never "
-            "in Light mode), the agent then summarizes older turns that no longer "
-            "fit instead of dropping them, and keeps that summary for later turns. "
+            "it (contract >= 2.34). With chat summaries on (the default), the "
+            "agent then summarizes older turns that no longer fit instead of "
+            "dropping them, and keeps that summary for later turns. "
             "Needs `turns` and `session_id`, else 422."
         ),
     )
@@ -2065,7 +2065,8 @@ _QUERY_SSE_RESPONSES = {
             "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
-            "prompt_context?} | needs_input {run_id, request_id, question, "
+            "prompt_context?, rerun_question?, needs_person?} | "
+            "needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "

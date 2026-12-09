@@ -500,8 +500,7 @@ std::string keyForNamedServer(const GaiaServer& own, const std::string& url, con
         return usersKey;
     }
     if (!lemonadeKey.empty() && !own.envKeyForeign) {
-        // The local Lemonade's key never goes to another host.
-        if (!isLoopbackUrl(url)) return "";
+        if (!lemonadeKeyGoesTo(url)) return "";
         origin.keyVar = "LEMONADE_API_KEY";
         return lemonadeKey;
     }
@@ -530,7 +529,7 @@ void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey) {
     if (gaiaKey || !cfg.apiKey.empty()) return;
     if (!cfg.apiKeyEnv.empty()) origin.keyVar = cfg.apiKeyEnv;
     else if (!getEnvVar("GAIA_API_KEY").empty()) origin.keyVar = "GAIA_API_KEY";
-    // resolveApiKey sends LEMONADE_API_KEY to a loopback address only.
+    // resolveApiKey sends LEMONADE_API_KEY only where lemonadeKeyGoesTo allows.
     else if (!resolveApiKey(cfg).empty()) origin.keyVar = "LEMONADE_API_KEY";
 }
 
@@ -752,13 +751,9 @@ InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& o
             const std::string cp =
                 entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
             if (!modelIdsMatch(name, modelId) && !modelIdsMatch(cp, modelId)) continue;
-            const auto opts = entry.find("recipe_options");
-            if (opts != entry.end() && opts->is_object()) {
-                const auto ctx = opts->find("ctx_size");
-                if (ctx != opts->end() && ctx->is_number_integer() && ctx->get<int>() > 0) {
-                    out.ctxSize = ctx->get<int>();
-                    break;
-                }
+            if (const int ctx = loadedContextSize(entry); ctx > 0) {
+                out.ctxSize = ctx;
+                break;
             }
         }
     }

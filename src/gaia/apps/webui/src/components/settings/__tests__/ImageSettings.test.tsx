@@ -10,6 +10,11 @@ import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { useModelStore } from '../../../stores/modelStore';
 
+// Reading images has its own tests; here it stays empty.
+vi.mock('../../../services/api', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../services/api')>()),
+    getSetupPlan: vi.fn(() => new Promise(() => undefined)),
+}));
 vi.mock('../../../services/imageApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../../../services/imageApi')>();
     return { ...actual, getImageSettings: vi.fn(), updateImageSettings: vi.fn() };

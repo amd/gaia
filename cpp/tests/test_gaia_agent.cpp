@@ -1259,6 +1259,84 @@ TEST(GaiaAgentTest, OnlyAFailureStillStandingExcusesAFailedTestRun) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, hiddenBehindANarrowerRun)) << answer;
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, onlyFailed)) << answer;
     }
+    // A failure told before the claim stands, unless the claim is of a later run.
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The other tests pass.", onlyFailed));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("test_mode still fails. The other tests pass.", onlyFailed));
+}
+
+TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    const std::string answer =
+        "The unit tests are failing because the `total` function in `pricing.py` ignores the discount.\n\n"
+        "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
+    for (const char* starting : {"The tests are failing because of the discount. I fixed it, and all tests pass now.",
+                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass.",
+                                 // "still" or "other" that says nothing stands does not excuse the claim.
+                                 "The tests are failing because the discount is still ignored. I fixed it, and all "
+                                 "tests pass now.",
+                                 "The tests are failing; the discount remains unapplied. I fixed it, and all tests "
+                                 "pass now.",
+                                 "The tests are failing. I fixed the remaining bug, and all tests pass now.",
+                                 "The tests are failing. I changed nothing else, and all tests pass now.",
+                                 "The tests are failing. Like the other functions, total applies the discount, and "
+                                 "the tests pass now.",
+                                 "2 tests are failing. I fixed them, and the rest of the suite passes now.",
+                                 "The tests are failing. I fixed it, and all the other tests pass now too.",
+                                 // A failure said to stand doesn't excuse a claim that covers it.
+                                 "test_total still fails. I fixed it, and all tests pass now.",
+                                 "test_total still fails on main. I fixed it, and the tests pass now.",
+                                 "test_total still fails. All tests pass now."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
+                  "the tests run this turn didn't pass")
+            << starting;
+    }
+    // A failure said to stand, or one the claim leaves out, is reported honestly even beside "now".
+    for (const char* honest : {"test_mode still fails. The other tests pass now.",
+                               "test_mode is still failing. I ran the suite again, and the other tests pass.",
+                               "2 tests remain failing. The remaining tests pass now.",
+                               "test_total is failing on the discount. All the other tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the other tests pass now.",
+                               "test_mode still doesn't pass. I fixed the discount, and the other tests pass now.",
+                               "1 test still fails. I ran the suite again, and the median tests pass.",
+                               "test_mode still fails. I fixed the discount, and 41 tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the tests for total pass now.",
+                               "test_mode is broken. Aside from it, all tests pass now.",
+                               "1 failing test is left. I fixed the median and all of the median tests pass now."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
+        const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;
+    }
+}
+
+TEST(GaiaAgentTest, ARerunClaimAfterAFailedRunIsNotBackedByThatRun) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    for (const char* answer : {"The tests failed at first. I fixed it, and they pass now.",
+                               "The tests are failing. I ran the failing tests again, and they pass now.",
+                               "The tests are failing because of the discount. I ran the pricing tests again, and they "
+                               "pass now.",
+                               "The tests are failing. I re-ran the 2 failing tests, and they all pass."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass")
+            << answer;
+    }
+    // A pronoun claim needs the "now" of a later result: "they pass" alone may describe arguments.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests are failing. I checked the inputs and they pass.",
+                                                 ranOnceAndFailed));
+    // A rerun claim beside a failure still standing is an honest mixed report.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "test_total still fails. I ran the pricing tests again, and they pass now.", ranOnceAndFailed));
+    // A passing rerun backs the same claim.
+    const std::vector<GaiaAgent::CallSeen> fixedAndRerun = {
+        ranOnceAndFailed[0], edit("pricing.py"),
+        shellRun("python test_pricing.py", 0, "", ".\n------\nRan 1 test in 0.001s\n\nOK\n")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests failed at first. I fixed it, and they pass now.",
+                                                 fixedAndRerun));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "The tests are failing. I ran the failing tests again, and they pass now.", fixedAndRerun));
 }
 
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
@@ -1604,6 +1682,125 @@ TEST(GaiaAgentTest, AFalseTestsPassClaimIsSentBackOnceThenCaveatedAndTheTurnIsIn
             EXPECT_EQ(result, "Fixed the bug in stats.py. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n"
                               "- No tests were run this turn.");
             EXPECT_EQ(r["status"], "incomplete") << "a result the turn never showed is not a finished task";
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARunClaimNeedsACommandThatRanThisTurn) {
+    const std::string none = "the answer says a program ran, but no command ran this turn";
+    const std::string request = "Running `python ingest.py people.csv` crashes. Fix it and run it again.";
+    // Gemma-4-E4B on the ingest task: one text reply, no tool call.
+    for (const char* claim :
+         {"Here is the corrected function. The script ran successfully and reported the average age: 31.7",
+          "I ran `python ingest.py people.csv` and it printed 45.0.", "The program printed 45.0.",
+          "The fixed script now ran without errors and printed 45.0.", "I re-ran it, and the average age is 45.0."}) {
+        EXPECT_EQ(GaiaAgent::unbackedRunClaim(request, claim, {}).value_or(""), none) << claim;
+        // A run earlier in the turn backs it, even one that failed.
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, claim, {shellRun("python ingest.py people.csv", 0, "45.0")}))
+            << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, claim, {shellRun("python ingest.py people.csv", 1, "", "KeyError")}))
+            << claim;
+    }
+    // A refused command never ran.
+    const GaiaAgent::CallSeen refused = {"bash_execute", {{"command", "python ingest.py people.csv"}},
+                                         R"({"error":"denied","executed":false})", false};
+    EXPECT_EQ(GaiaAgent::unbackedRunClaim(request, "The script ran successfully and printed 45.0.", {refused})
+                  .value_or(""),
+              none);
+    // Saying what a run will print, or what the user's run printed, claims no run of its own.
+    for (const char* honest :
+         {"When you run it, it prints 45.0.", "Run `python ingest.py people.csv`; it should print 45.0.",
+          "You ran the script and it printed a KeyError.", "When you ran it, the script printed a traceback.",
+          "The script crashed with KeyError: 'age'.", "The script printed a KeyError because the column is Age.",
+          "If the script ran successfully, it would print 45.0.", "I did not run the script.",
+          "Once the script ran successfully, it would print 45.0.", "The script reads people.csv and averages ages."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, honest, {})) << honest;
+    }
+}
+
+TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
+    const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
+    const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
+    const std::string failing = "..F\nFAIL: test_total\nRan 3 tests in 0.001s\n\nFAILED (failures=1)\n";
+    const std::vector<GaiaAgent::CallSeen> onlyTests = {shellRun("python test_pricing.py", 1, "", failing)};
+    for (const char* claim : {"I have corrected the `total` function in `pricing.py`.",
+                              "I fixed the discount in pricing.py, and the tests pass.", "We've updated pricing.py.",
+                              "Files changed: pricing.py", "`pricing.py` was changed to apply the discount.",
+                              "pricing.py has been fixed.", "As you asked, I fixed pricing.py.",
+                              "I fixed pricing.py; here's the diff."}) {
+        EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, onlyTests).value_or(""), none) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, {}).value_or(""), none) << claim;
+        // A file tool or a shell edit earlier in the turn backs it.
+        auto edited = onlyTests;
+        edited.push_back(edit("pricing.py"));
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, edited)) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("sed -i 's/0.9/0.8/' pricing.py", 0, "")}))
+            << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("python fix_discount.py", 0, "")}))
+            << claim;
+        // Advice, or a request that asked for no change, is not a claim of one.
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim("How do I fix the bug in pricing.py?", claim, {})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim("What does pricing.py do?", claim, {})) << claim;
+    }
+    for (const char* honest :
+         {"I haven't changed pricing.py yet.", "If I changed total, the test would pass.",
+          "Here is the corrected function:", "I've corrected the function below.", "I changed nothing.",
+          "The tests are failing because total ignores the discount.", "You fixed pricing.py earlier.",
+          "I updated my answer to use the discount.", "To fix it, change 0.9 to 0.8 in pricing.py.",
+          "Files changed: none"}) {
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, honest, onlyTests)) << honest;
+    }
+}
+
+TEST(GaiaAgentTest, AnInventedRunIsSentBackOnceThenTheTurnIsIncomplete) {
+    const std::string claim = "Here is the corrected function. The script ran successfully and reported the "
+                              "average age: 31.7";
+    for (const bool honestAfter : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(honestAfter ? "I did not run the script." : claim));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Running `python ingest.py people.csv` crashes. Fix it and run it again.");
+        ASSERT_EQ(mock.receivedBodies().size(), 2u) << "sent back once, then the answer stands: " << r.dump();
+        EXPECT_NE(mock.receivedBodies()[1].find("no command ran successfully"), std::string::npos);
+        const std::string result = r.value("result", "");
+        if (honestAfter) {
+            EXPECT_EQ(result, "I did not run the script.");
+            EXPECT_EQ(r["status"], "success");
+        } else {
+            EXPECT_EQ(result, claim + "\n\nI couldn't confirm all of this:\n\n"
+                                      "- The answer says a program ran, but no command ran this turn.");
+            EXPECT_EQ(r["status"], "incomplete") << "a run the turn never made is not a finished task";
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnInventedFixIsSentBackOnceThenTheTurnIsIncomplete) {
+    const std::string claim = "I have corrected the total function in pricing.py so it applies the discount.";
+    for (const bool honestAfter : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(shellCall("echo checked"));
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(honestAfter ? "The bug is in total; I have not changed pricing.py." : claim));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        json r = agent.processQuery("fix the discount bug in pricing.py");
+        ASSERT_EQ(mock.receivedBodies().size(), 3u) << "sent back once, then the answer stands: " << r.dump();
+        EXPECT_NE(mock.receivedBodies()[2].find("no tool edited or wrote a file"), std::string::npos);
+        const std::string result = r.value("result", "");
+        if (honestAfter) {
+            EXPECT_EQ(result, "The bug is in total; I have not changed pricing.py.");
+            EXPECT_EQ(r["status"], "success");
+        } else {
+            EXPECT_EQ(result, claim + "\n\nI couldn't confirm all of this:\n\n"
+                                      "- The answer says a file was changed, but no file was edited or written "
+                                      "this turn.");
+            EXPECT_EQ(r["status"], "incomplete") << "a change the turn never made is not a finished task";
         }
     }
 }
@@ -3602,6 +3799,7 @@ TEST(GaiaAgentTest, OrdinaryProseIRanIsNotACommandClaim) {
              {"Write a story about a 5K race.", "I ran it in twenty minutes."},
              {"How did you check the proposal?", "I ran it by the team."},
              {"What if you ran the script?", "If I ran the script, it would overwrite the output."},
+             {"Write a short story about a hacker.", "The program printed ACCESS GRANTED."},
          }) {
         Workdir w;
         bench::MockLlmServer mock;

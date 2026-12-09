@@ -695,16 +695,16 @@ describe('sidebar destinations', () => {
     it('opens Scheduled tasks over the chat, and Documents in its place', async () => {
         vi.mocked(scheduleApi).listSchedules.mockResolvedValue({ schedules: [], total: 0 });
         render(<App />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Scheduled tasks' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Scheduled' }));
 
-        expect(await screen.findByRole('dialog', { name: 'Scheduled tasks' })).toBeInTheDocument();
+        expect(await screen.findByRole('dialog', { name: 'Scheduled' })).toBeInTheDocument();
         expect(screen.getByLabelText('Message')).toBeInTheDocument();
 
         // The backdrop covers the sidebar for a pointer, not for a screen reader or voice control.
         fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
 
         expect(await screen.findByRole('dialog', { name: 'Document library' })).toBeInTheDocument();
-        expect(screen.queryByRole('dialog', { name: 'Scheduled tasks' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Scheduled' })).not.toBeInTheDocument();
     });
 });
 
