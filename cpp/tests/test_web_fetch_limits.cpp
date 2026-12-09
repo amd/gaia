@@ -371,7 +371,7 @@ TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
     const json r = search(endpoint + "," + endpoint);
     EXPECT_EQ(s.served.load(), 3) << "each endpoint once, then one retry";
     EXPECT_EQ(r.value("status", ""), "error") << r.dump();
-    EXPECT_EQ(r.value("rate_limited", false), true) << r.dump();
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
     EXPECT_EQ(r.value("http_status", 0), 202) << r.dump();
     const std::string error = r.value("error", "");
     EXPECT_TRUE(has(error, "Search is rate-limited")) << error;

@@ -1314,7 +1314,7 @@ json WebTools::doWebSearch(const json& args) {
     json err = {
         {"status", "error"},
         {"query", query},
-        {"rate_limited", true},
+        {"search_unavailable", true},
         {"error", "Search is rate-limited: DuckDuckGo turned the search away (" + lastBlockReason + ")" + when +
                       ", so no results were read. It is rate-limiting automated searches." + asked +
                       " Do not call web_search again now, even with other words: use web_fetch on a URL you "
