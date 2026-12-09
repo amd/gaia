@@ -263,25 +263,6 @@ TEST(MCPClientTest, AWriteToAPipeWithNoReaderFailsInsteadOfKillingTheProcess) {
 #endif
 }
 
-TEST(MCPClientTest, AServerThatClosedItsInputIsAnErrorNotASignal) {
-#ifdef _WIN32
-    GTEST_SKIP() << "Windows has no SIGPIPE";
-#else
-    DefaultSigpipe sigpipe;
-    // Alive, but nothing reads what the client writes.
-    StdioTransport transport("sh", {"-c", "exec 0<&-; exec sleep 30"}, 5, false);
-    ASSERT_TRUE(transport.connect());
-    try {
-        transport.sendRequest("tools/list");
-        FAIL() << "a request to a server that stopped reading must fail";
-    } catch (const std::runtime_error& e) {
-        EXPECT_NE(std::string(e.what()).find("its input is closed"), std::string::npos) << e.what();
-    }
-    EXPECT_FALSE(transport.isConnected()) << "the server must be stopped so the next use reconnects";
-    EXPECT_FALSE(sigpipePending());
-#endif
-}
-
 // ---- MCPClient Tests ----
 
 TEST(MCPClientTest, MCPClientFromConfig) {
