@@ -202,7 +202,7 @@ def test_cap_below_the_floor_is_explained():
 def test_a_load_below_the_floor_warns_once(monkeypatch, caplog):
     _cap(16384)
     monkeypatch.setattr(lc, "_model_ctx_size", lambda req, url: req.min_ctx_size)
-    monkeypatch.setattr(lc, "fit_ctx_to_free_memory", lambda m, ctx, url: ctx)
+    monkeypatch.setattr(lc, "fit_ctx_to_free_memory", lambda m, ctx, url, **_: ctx)
     with caplog.at_level(logging.WARNING):
         assert lc.resolve_ctx_size(lc.DEFAULT_MODEL_NAME) == 65536
         lc.resolve_ctx_size(lc.DEFAULT_MODEL_NAME)
