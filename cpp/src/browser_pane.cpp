@@ -1341,8 +1341,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        auto it = frameByRef_.find(ref);
-        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
