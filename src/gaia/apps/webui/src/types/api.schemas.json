@@ -2705,6 +2705,16 @@
         "title": "Default Steps",
         "type": "integer"
       },
+      "download_progress": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DownloadProgress"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "downloaded": {
         "title": "Downloaded",
         "type": "boolean"
@@ -4161,6 +4171,24 @@
       }
     },
     "title": "ModelStatus",
+    "type": "object"
+  },
+  "ModelsFolderRequest": {
+    "description": "A folder of models another Lemonade downloaded, or null for the default.",
+    "properties": {
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      }
+    },
+    "title": "ModelsFolderRequest",
     "type": "object"
   },
   "NetworkUsage": {

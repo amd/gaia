@@ -3,16 +3,20 @@
 
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { ApiError } from '../../services/api';
+import { ApiError, downloadModel } from '../../services/api';
 import * as api from '../../services/imageApi';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { displayModelName, useModelNames } from '../../stores/modelStore';
 import { VisionSetting } from './VisionSetting';
 import { useT } from '../../i18n/useT';
+import { setVisibleInterval } from '../../utils/visibleInterval';
 
 /** Step counts offered beside a model's own; capped by the server's maximum. */
 const STEP_CHOICES = [4, 8, 12, 20, 30, 50];
+
+/** How often the pane re-reads the models while one downloads. */
+const DOWNLOAD_POLL_MS = 2000;
 
 /** Text inside <option> can't hold <bdi>, so isolate marks keep "1024x768" in order. */
 const ltr = (text: string) => `⁦${text}⁩`;
@@ -31,6 +35,7 @@ export function ImageSettings() {
     const [loadError, setLoadError] = useState<{ unreachable: boolean; detail: string } | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    const [downloadError, setDownloadError] = useState<string | null>(null);
 
     const load = () => {
         setLoadError(null);
@@ -50,6 +55,24 @@ export function ImageSettings() {
             .then(setSettings)
             .catch((err) => setSaveError(errorText(err)))
             .finally(() => setSaving(false));
+    };
+
+    const anyDownloading = !!settings?.models.some(
+        (m) => m.download_progress?.state === 'starting' || m.download_progress?.state === 'downloading',
+    );
+    useEffect(() => {
+        if (!anyDownloading) return;
+        return setVisibleInterval(() => {
+            api.getImageSettings().then(setSettings).catch((err) => setDownloadError(errorText(err)));
+        }, DOWNLOAD_POLL_MS);
+    }, [anyDownloading]);
+
+    const download = (model: string) => {
+        setDownloadError(null);
+        downloadModel(model)
+            .then(() => api.getImageSettings())
+            .then(setSettings)
+            .catch((err) => setDownloadError(errorText(err)));
     };
 
     const title = <h2 className="settings-pane-title">{t('settings.section.images')}</h2>;
@@ -87,6 +110,9 @@ export function ImageSettings() {
     }
 
     const current = settings.models.find((m) => m.id === settings.model);
+    const progress = current?.download_progress;
+    const downloading = progress?.state === 'starting' || progress?.state === 'downloading';
+    const failed = progress?.state === 'error' ? progress.message || t.bare('images.settings.downloadFailedUnknown') : null;
     const steps = current
         ? [...new Set([...STEP_CHOICES, current.default_steps, ...(settings.steps ? [settings.steps] : [])])]
             .filter((n) => n <= settings.max_steps)
@@ -133,6 +159,31 @@ export function ImageSettings() {
                             ))}
                         </select>
                     </div>
+                    {current && !current.downloaded && (
+                        <div className="model-action-row" role="status">
+                            <div className="model-action-info">
+                                <span className="model-action-label">
+                                    {downloading
+                                        ? t('images.settings.downloading', { model: current.id, percent: ltr(`${Math.round(progress?.percent ?? 0)}%`) })
+                                        : t('images.settings.notDownloaded', { model: current.id, size: ltr(`${current.size_gb ?? '?'} GB`) })}
+                                </span>
+                                {!downloading && <span className="model-action-desc">{t('images.settings.downloadHint')}</span>}
+                            </div>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={downloading}
+                                onClick={() => download(current.id)}
+                            >
+                                {downloading
+                                    ? <><Loader2 size={13} className="btn-spinner" /> {t('images.settings.downloadingShort')}</>
+                                    : failed ? t('images.settings.retryDownload') : t('images.settings.download')}
+                            </button>
+                        </div>
+                    )}
+                    {current && !current.downloaded && (failed || downloadError) && (
+                        <p className="settings-error" role="alert">{t('images.settings.downloadFailed', { reason: downloadError ?? failed ?? '' })}</p>
+                    )}
 
                     {current && (
                         <>
