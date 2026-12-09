@@ -21,10 +21,11 @@ from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
 from gaia.llm import create_client
 from gaia.llm.base_client import LLMClient
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
+from gaia.llm.context_choice import cloud_context_window
 from gaia.llm.exceptions import NotSupportedError
 from gaia.llm.lemonade_client import (
-    GPU_CTX_SIZE,
     LemonadeClient,
+    cloud_model_info,
     cloud_model_provider,
     resolve_ctx_size,
     resolve_local_chat_model,
@@ -86,6 +87,7 @@ _TROUBLESHOOTING_URL = "https://amd-gaia.ai/docs/reference/troubleshooting"
 _LARGER_WINDOW_HINT = {
     "local": ", or load the model with a larger window (GAIA_CTX_SIZE)",
     "pin": ", or raise the client's ctx_size_override",
+    "cloud": ", or raise max_context_tokens if you capped it (gaia config set)",
 }
 
 
@@ -1381,8 +1383,11 @@ class AgentSDK:
             else cloud_model_provider(model)
         )
         if cloud:
-            # Remote admission policy, as for the agent's own history budget.
-            return GPU_CTX_SIZE, "cloud"
+            if lemonade and cloud_model_info(model) is None:
+                # This process may not have read the catalog yet; its window is there.
+                backend.refresh_cloud_models()
+            # The same window the agent's own history budget is admitted with.
+            return cloud_context_window(model), "cloud"
         if lemonade:
             pin = backend.ctx_size_override
             if isinstance(pin, int) and not isinstance(pin, bool) and pin > 0:

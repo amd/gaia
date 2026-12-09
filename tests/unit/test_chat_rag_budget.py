@@ -11,10 +11,41 @@ from unittest.mock import Mock, patch
 import pytest
 
 from gaia.chat.sdk import AgentConfig, AgentSDK, RAGContextError
-from gaia.llm.lemonade_client import GPU_CTX_SIZE, LemonadeClient
+from gaia.config import GaiaConfig
+from gaia.llm.context_choice import CLOUD_DEFAULT_CTX
+from gaia.llm.lemonade_client import (
+    GPU_CTX_SIZE,
+    LemonadeClient,
+    record_cloud_models,
+)
 from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
 CHUNK = "relevant passage " * 50
+
+
+GATEWAY = "amd.DeepSeek-V4.1-Flash"
+
+
+@pytest.fixture(autouse=True)
+def cold_cloud_catalog():
+    record_cloud_models({"data": []})
+    GaiaConfig.save_key("max_context_tokens", 0)
+    yield
+    record_cloud_models({"data": []})
+    GaiaConfig.save_key("max_context_tokens", 0)
+
+
+def _list_cloud(model, window):
+    entry = {
+        "id": model,
+        "recipe": "cloud",
+        "labels": ["tool-calling"],
+        "context_length": 4096,
+        "max_context_window": window,
+    }
+    if window is None:
+        del entry["max_context_window"]
+    record_cloud_models({"data": [entry]})
 
 
 def _response(chunks=(CHUNK,)):
@@ -123,25 +154,106 @@ def test_client_ctx_pin_wins():
 
 
 def test_pin_does_not_shrink_a_cloud_model():
+    _list_cloud("fireworks.some-model", 131072)
     chat = _pinned(_sdk(model="fireworks.some-model"), 16384)
     with _window(4096):
         _, meta = chat._enhance_with_rag("q")
 
-    assert meta["context_window"] == GPU_CTX_SIZE
+    assert meta["context_window"] == 131072
 
 
-def test_cloud_model_uses_the_admission_window():
-    chat = _sdk(model="fireworks.some-model")
+@pytest.mark.parametrize("window", [131072, 262144, 1048576])
+def test_cloud_model_gets_its_listed_window(window):
+    _list_cloud(GATEWAY, window)
+    chat = _sdk(model=GATEWAY)
     with _window(4096) as resolve:
         _, meta = chat._enhance_with_rag("q")
 
     resolve.assert_not_called()
-    assert meta["context_window"] == GPU_CTX_SIZE
+    assert meta["context_window"] == window
+    assert meta["context_window"] > GPU_CTX_SIZE
     # The reply lands in the provider's own window, not this input budget.
-    assert (
-        meta["available_tokens"]
-        == GPU_CTX_SIZE - 150 - len(str(chat.chat_history)) // 4
+    assert meta["available_tokens"] == window - 150 - len(str(chat.chat_history)) // 4
+
+
+def test_cloud_budget_matches_the_agent_history_window():
+    from gaia.agents.base.history import cloud_context_window
+
+    _list_cloud(GATEWAY, 262144)
+    _, meta = _sdk(model=GATEWAY)._enhance_with_rag("q")
+    assert meta["context_window"] == cloud_context_window(GATEWAY)
+
+
+@pytest.mark.parametrize("listed", [None, 0, -1, True, "131072", 1.5e6])
+def test_cloud_model_with_no_usable_window_gets_the_documented_default(listed):
+    _list_cloud(GATEWAY, listed)
+    _, meta = _sdk(model=GATEWAY)._enhance_with_rag("q")
+
+    assert meta["context_window"] == CLOUD_DEFAULT_CTX
+
+
+def test_unlisted_cloud_model_gets_the_documented_default():
+    _, meta = _sdk(model="fireworks.never-listed")._enhance_with_rag("q")
+
+    assert meta["context_window"] == CLOUD_DEFAULT_CTX
+
+
+def test_absurd_cloud_window_is_used_as_listed_and_capped_by_the_user():
+    _list_cloud(GATEWAY, 10_000_000)
+    _, meta = _sdk(model=GATEWAY)._enhance_with_rag("q")
+    assert meta["context_window"] == 10_000_000
+
+    GaiaConfig.save_key("max_context_tokens", 65536)
+    _, meta = _sdk(model=GATEWAY)._enhance_with_rag("q")
+    assert meta["context_window"] == 65536
+
+
+def test_cloud_window_lookup_is_case_exact():
+    """Lemonade ids are case-sensitive: another casing is an unlisted model."""
+    _list_cloud(GATEWAY, 262144)
+    _, listed = _sdk(model=GATEWAY)._enhance_with_rag("q")
+    _, other_case = _sdk(model=GATEWAY.lower())._enhance_with_rag("q")
+
+    assert listed["context_window"] == 262144
+    assert other_case["context_window"] == CLOUD_DEFAULT_CTX
+
+
+def test_unread_catalog_is_read_once_for_a_cloud_window():
+    """A fresh SDK process has not read Lemonade's catalog yet."""
+    chat = _pinned(_sdk(model=GATEWAY), 16384)
+    backend = chat.llm_client._backend
+    backend.cloud_model_provider = Mock(return_value="amd")
+    backend.refresh_cloud_models = Mock(
+        side_effect=lambda: _list_cloud(GATEWAY, 1_000_000)
     )
+
+    _, first = chat._enhance_with_rag("q")
+    _, second = chat._enhance_with_rag("q")
+
+    backend.refresh_cloud_models.assert_called_once_with()
+    assert first["context_window"] == second["context_window"] == 1_000_000
+
+
+def test_unreadable_catalog_fails_loudly():
+    chat = _pinned(_sdk(model=GATEWAY), 16384)
+    backend = chat.llm_client._backend
+    backend.cloud_model_provider = Mock(return_value="amd")
+    backend.refresh_cloud_models = Mock(side_effect=ConnectionError("refused"))
+
+    with pytest.raises(ConnectionError):
+        chat._enhance_with_rag("q")
+    chat._generate_conversation.assert_not_called()
+
+
+def test_cloud_window_smaller_than_the_system_prompt_raises():
+    _list_cloud(GATEWAY, 8192)
+    chat = _sdk(model=GATEWAY, system_prompt="s" * 4 * 16_000)
+    with pytest.raises(RAGContextError) as exc:
+        chat._enhance_with_rag("q")
+
+    assert "8192-token window" in str(exc.value)
+    assert "max_context_tokens" in str(exc.value)
+    chat._generate_conversation.assert_not_called()
 
 
 @pytest.mark.parametrize("stream", [False, True])
