@@ -3457,6 +3457,12 @@ def ladder_verdict(
     if not above:
         judged = replace(judged, disk_free_gb=None)
     verdict = check_fit(size, judged, kv_cache_for(mr, judged))
+    if not verdict.fits and judged.disk_free_gb is not None and client is not None:
+        # A model already on disk needs no room to download.
+        no_disk = replace(judged, disk_free_gb=None)
+        no_disk_verdict = check_fit(size, no_disk, kv_cache_for(mr, no_disk))
+        if no_disk_verdict.fits and client.check_model_available(model_id):
+            judged, verdict = no_disk, no_disk_verdict
     if not verdict.fits:
         return False, verdict.reason
     if not (above and judge_free_memory):
