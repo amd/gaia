@@ -41,6 +41,7 @@ from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
+from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
     LemonadeModelUnavailableError,
@@ -4749,7 +4750,7 @@ def _preflight_load(
         active_ctx = 0
         for m in chat_models:
             if _model_ids_match(m.get("model_name"), model_id):
-                active_ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                active_ctx = entry_ctx_size(m) or 0
                 break
         # Reload conditions:
         #   - no chat model active
@@ -4822,8 +4823,7 @@ def _preflight_load(
                     _forget_models_not_loaded(resident_chat_models)
                     if any(
                         _model_ids_match(m.get("model_name"), model_id)
-                        and (m.get("recipe_options", {}).get("ctx_size") or 0)
-                        >= required_ctx
+                        and (entry_ctx_size(m) or 0) >= required_ctx
                         for m in resident_chat_models
                     ):
                         logger.debug(
@@ -4846,7 +4846,7 @@ def _preflight_load(
                     for m in resident_chat_models:
                         if not _model_ids_match(m.get("model_name"), model_id):
                             continue
-                        window = (m.get("recipe_options") or {}).get("ctx_size") or 0
+                        window = entry_ctx_size(m) or 0
                         # No window reported is the broken state #1030 needs
                         # a reload for, whoever loaded it.
                         nobody_chose = window == 0 or window in _auto_load_windows()
