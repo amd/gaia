@@ -389,7 +389,8 @@ export type ActAction =
   | { kind: "click" }
   | { kind: "fill"; text: string; pressEnter: boolean }
   | { kind: "press"; key: AllowedKey }
-  | { kind: "scroll"; deltaY: number };
+  | { kind: "scroll"; deltaY: number }
+  | { kind: "upload"; files: string[] };
 
 /** Built by Python from its snapshot ref table, never from model text. frameId null is the main frame; any frame, cross-site too. */
 export interface ActTarget {

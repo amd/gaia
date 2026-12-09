@@ -29,6 +29,7 @@
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/secrets.h"
 #include "gaia/security.h"
 
 namespace gaia {
@@ -881,16 +882,31 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
                                ? listing["activeTabId"].get<std::string>()
                                : "";
     bool reuseActive = false;
+    bool alreadyOnUrl = false;
     if (!activeId.empty() && listing.contains("tabs") && listing["tabs"].is_array()) {
         for (const auto& t : listing["tabs"]) {
             if (t.value("id", "") == activeId) {
-                const bool blank = !t.contains("url") || t["url"].is_null();
+                const std::string activeUrl =
+                    t.contains("url") && t["url"].is_string() ? t["url"].get<std::string>() : "";
+                alreadyOnUrl = !activeUrl.empty() && activeUrl == url;
+                const bool blank = activeUrl.empty();
                 const bool mine = t.contains("openedBy") && t["openedBy"].is_string() &&
                                   t["openedBy"].get<std::string>() == sid;
                 reuseActive = blank || mine;
                 break;
             }
         }
+    }
+
+    if (alreadyOnUrl) {
+        // Tab is already on this exact URL: approve origin and snapshot without reloading,
+        // so unsaved form fields on the page are preserved.
+        allowOrigin(origin);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            touched_ = true;
+        }
+        return takeSnapshot();
     }
 
     if (reuseActive) {
@@ -922,9 +938,21 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
 
 json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     requireSessionId();
+    std::function<bool(const std::string&)> grantCheck;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
+        grantCheck = isOriginAlwaysAllowed_;
+    }
+    if (grantCheck) {
+        try {
+            const std::string cur = currentOrigin();
+            if (!cur.empty() && !isOriginAllowed(cur) && grantCheck(cur)) {
+                allowOrigin(cur);
+            }
+        } catch (...) {
+            // Let takeSnapshot report any bridge/tab error directly.
+        }
     }
     return takeSnapshot(cursorLabel);
 }
@@ -1248,6 +1276,89 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
             "Use the current page below to continue with a visible item directly.";
         return freshSnap;
     }
+}
+
+json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::string>& paths,
+                                const std::string& cursorLabel) {
+    const std::string sid = requireSessionId();
+    if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
+    if (paths.empty() || paths.size() > 10) {
+        throw std::invalid_argument("paths must contain 1 to 10 file paths.");
+    }
+
+    std::function<std::string(const std::string&)> pathCheck;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pathCheck = checkFilePath_;
+    }
+
+    std::vector<std::string> resolvedFiles;
+    resolvedFiles.reserve(paths.size());
+    for (const std::string& raw : paths) {
+        const std::string trimmed = trimCopy(raw);
+        if (trimmed.empty() || trimmed.find('\0') != std::string::npos) {
+            throw std::invalid_argument("Upload file path must be a non-empty path.");
+        }
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::u8path(trimmed);
+        if (!p.is_absolute()) p = std::filesystem::absolute(p, ec);
+        if (ec) {
+            throw std::runtime_error("Cannot resolve upload file path: " + trimmed);
+        }
+        const std::filesystem::path canon = std::filesystem::canonical(p, ec);
+        if (ec || !std::filesystem::is_regular_file(canon, ec)) {
+            throw std::runtime_error("Upload file does not exist or is not a regular file: " + trimmed);
+        }
+        const std::string canonStr = canon.u8string();
+        if (const std::string credErr = credentialFileReason(canonStr); !credErr.empty()) {
+            throw std::runtime_error(credErr);
+        }
+        if (pathCheck) {
+            const std::string err = pathCheck(canonStr);
+            if (!err.empty()) throw std::runtime_error(err);
+        }
+        resolvedFiles.push_back(canonStr);
+    }
+
+    std::function<bool(const std::string&)> grantCheck;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        grantCheck = isOriginAlwaysAllowed_;
+    }
+    const std::string activeOrigin = currentOrigin();
+    if (!activeOrigin.empty() && !isOriginAllowed(activeOrigin)) {
+        if (grantCheck && grantCheck(activeOrigin)) {
+            allowOrigin(activeOrigin);
+        } else {
+            throw std::runtime_error(
+                "Active page origin " + activeOrigin +
+                " is not approved for file upload; open or snapshot the target page first.");
+        }
+    }
+
+    json frameId = nullptr;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        auto it = frameByRef_.find(ref);
+        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        lastClickUrl_.clear();
+        lastClickSlot_.clear();
+        sameSlotClickStreak_ = 0;
+    }
+
+    json act = {{"kind", "upload"}, {"files", resolvedFiles}};
+    if (!cursorLabel.empty()) act["label"] = cursorLabel;
+    postBridge("act", {
+        {"sessionId", sid},
+        {"tabId", nullptr},
+        {"action", std::move(act)},
+        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
+        {"allowedOrigins", json(origins)},
+    });
+    return takeSnapshot("Observing page...");
 }
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
@@ -1952,9 +2063,24 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
     }
 }
 
+void BrowserPaneSession::setOriginGrantCheck(std::function<bool(const std::string& origin)> check) {
+    std::lock_guard<std::mutex> lock(mu_);
+    isOriginAlwaysAllowed_ = std::move(check);
+}
+
+void BrowserPaneSession::setFilePathCheck(std::function<std::string(const std::string& path)> check) {
+    std::lock_guard<std::mutex> lock(mu_);
+    checkFilePath_ = std::move(check);
+}
+
 void BrowserPaneSession::registerTools(ToolRegistry& registry,
                                        std::shared_ptr<BrowserPaneSession> session,
-                                       std::function<bool(const std::string& origin)> isOriginApproved) {
+                                       std::function<bool(const std::string& origin)> isOriginApproved,
+                                       std::function<std::string(const std::string& path)> checkFilePath) {
+    if (session) {
+        session->setOriginGrantCheck(isOriginApproved);
+        session->setFilePathCheck(std::move(checkFilePath));
+    }
     auto originScope = [](const std::string& rawUrl) -> std::string {
         try {
             const std::string origin = browserOriginOf(normalizeBrowserUrl(rawUrl));
@@ -2061,6 +2187,43 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             return session->type(args.at("ref").get<std::string>(),
                                  args.at("text").get<std::string>(),
                                  args.value("press_enter", false));
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    // 4b. browser_upload
+    {
+        ToolInfo info;
+        info.name = "browser_upload";
+        info.description =
+            "Upload 1 to 10 local files using a file input or upload button ref from browser_snapshot "
+            "and return the updated snapshot. Handles both direct file inputs and styled upload buttons/dropzones.";
+        json pathsSchema = {
+            {"type", "array"},
+            {"description", "1 to 10 local file paths to upload (e.g. [\"/path/to/image.png\"])."},
+            {"items", {{"type", "string"}}},
+            {"minItems", 1},
+            {"maxItems", 10},
+        };
+        info.parameters = {
+            {"ref", ToolParamType::STRING, true,
+             "Element ref from browser_snapshot of the upload button, dropzone, or file input (e.g. g1e9)."},
+            {"paths", ToolParamType::ARRAY, true,
+             "1 to 10 local file paths to upload (e.g. [\"/path/to/image.png\"]).", std::move(pathsSchema)},
+        };
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = false;
+        info.callback = [session](const json& args) -> json {
+            const std::string ref = args.at("ref").get<std::string>();
+            if (!args.contains("paths") || !args["paths"].is_array()) {
+                throw std::invalid_argument("paths must be an array of file paths.");
+            }
+            std::vector<std::string> paths;
+            for (const auto& item : args["paths"]) {
+                if (!item.is_string()) throw std::invalid_argument("each entry in paths must be a string.");
+                paths.push_back(item.get<std::string>());
+            }
+            return session->upload(ref, paths);
         };
         registry.registerTool(std::move(info));
     }

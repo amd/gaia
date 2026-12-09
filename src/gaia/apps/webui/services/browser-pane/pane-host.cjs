@@ -1734,7 +1734,7 @@ class PaneHost {
           const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
             ...baseCtx,
-            send: (method, params) => {
+            send: (method, params, sessionId) => {
               if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
                 this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
               } else if (
@@ -1744,7 +1744,7 @@ class PaneHost {
               ) {
                 this.recordAgentEcho(tab, { type: params.type });
               }
-              return baseCtx.send(method, params);
+              return baseCtx.send(method, params, sessionId);
             },
             // Checked in the browser, not by the page's scripts: where a click lands and where keys go.
             landing: (x, y) => tab.cdp.landingOrigin(x, y),

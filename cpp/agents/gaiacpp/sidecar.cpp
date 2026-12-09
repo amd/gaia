@@ -374,7 +374,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"},
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
-        {"browser_type", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
+        {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
         {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
         {"index_document", "rag"}, {"query_documents", "rag"},
@@ -983,6 +983,29 @@ private:
             browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
         } else if (tool == "browser_type") {
             browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_upload") {
+            std::string names;
+            if (args.contains("paths") && args["paths"].is_array()) {
+                size_t count = 0;
+                for (const auto& item : args["paths"]) {
+                    if (!item.is_string()) continue;
+                    const std::string base = fs::u8path(item.get<std::string>()).filename().u8string();
+                    if (!names.empty()) names += ", ";
+                    names += visible(base.empty() ? item.get<std::string>() : base, Shown::Name);
+                    if (++count >= 3) break;
+                }
+                if (args["paths"].size() > 3) names += " (+" + std::to_string(args["paths"].size() - 3) + " more)";
+            }
+            std::string destOrigin;
+            if (s.agent && s.agent->browserPane()) {
+                try {
+                    destOrigin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
+                } catch (...) {
+                    destOrigin.clear();
+                }
+            }
+            const std::string dest = destOrigin.empty() ? "in GAIA Browser" : ("to " + destOrigin + " in GAIA Browser");
+            browserSummary = names.empty() ? ("Upload files " + dest) : ("Upload " + names + " " + dest);
         } else if (tool == "browser_browse") {
             const std::string startUrl = visible(args.value("start_url", ""), Shown::Line);
             const std::string goal = visible(args.value("goal", ""), Shown::Line);

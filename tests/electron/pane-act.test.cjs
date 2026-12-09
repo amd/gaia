@@ -933,6 +933,175 @@ describe("shadow DOM piercing", () => {
     expect(hit2.tag).toBe("a");
     expect(hit2.y).toBeLessThanOrEqual(100);
   });
+
+  test("upload attaches files directly to <input type=file> and via intercepted file chooser on styled upload buttons", async () => {
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-upload-test-"));
+    const f1 = path.join(tmpDir, "shot1.png");
+    const f2 = path.join(tmpDir, "shot2.png");
+    fs.writeFileSync(f1, "png1");
+    fs.writeFileSync(f2, "png2");
+    const realF1 = fs.realpathSync(f1);
+    const realF2 = fs.realpathSync(f2);
+
+    try {
+      // 1. Direct <input type="file"> path (even when hidden).
+      const directSent = [];
+      const mainFrame = {
+        parent: null,
+        url: "https://chrome.google.com/webstore/devconsole/edit",
+        executeJavaScript: jest.fn(async () => ({ found: true, isFile: true, multiple: true, disabled: false })),
+      };
+      const directCtx = {
+        mainFrame,
+        allowed: ["https://chrome.google.com"],
+        send: jest.fn(async (method, params) => {
+          directSent.push({ method, params });
+          if (method === "Runtime.evaluate") return { result: { objectId: "obj-1" } };
+          return {};
+        }),
+        rawSend: jest.fn(async (method, params) => {
+          directSent.push({ method, params, raw: true });
+          return {};
+        }),
+        exec: (frame, code) => frame.executeJavaScript(code, false),
+        onPageEvent: jest.fn(() => () => {}),
+      };
+      await perform({
+        ctx: directCtx,
+        action: { kind: "upload", files: [f1, f2] },
+        frame: mainFrame,
+        selector: '[data-gaia-ref="g1e9"]',
+      });
+      expect(directSent).toContainEqual({
+        method: "DOM.setFileInputFiles",
+        params: { objectId: "obj-1", files: [realF1, realF2] },
+      });
+
+      // 2. Single-file <input type="file"> rejects multiple files cleanly.
+      mainFrame.executeJavaScript.mockResolvedValueOnce({ found: true, isFile: true, multiple: false, disabled: false });
+      await expect(
+        perform({
+          ctx: directCtx,
+          action: { kind: "upload", files: [f1, f2] },
+          frame: mainFrame,
+          selector: '[data-gaia-ref="g1e9"]',
+        })
+      ).rejects.toThrow(/only one file/);
+
+      // 3. Styled upload button ("Drop image here") triggers Page.fileChooserOpened interception.
+      const btnSent = [];
+      let chooserListener = null;
+      const btnFrame = {
+        parent: null,
+        url: "https://chrome.google.com/webstore/devconsole/edit",
+        executeJavaScript: jest.fn(async (code) => {
+          if (code.includes("isFile")) return { found: true, isFile: false };
+          return { x: 100, y: 200, tag: "button", type: "", editable: false };
+        }),
+      };
+      let nextFrameOrigin = "https://chrome.google.com";
+      let failGuardedSendAfterClick = false;
+      const btnCtx = {
+        mainFrame: btnFrame,
+        allowed: ["https://chrome.google.com"],
+        landing: jest.fn(async () => "https://chrome.google.com"),
+        frameSite: jest.fn(() => "https://chrome.google.com"),
+        send: jest.fn((method, params, sessionId) => {
+          if (failGuardedSendAfterClick) throw new Error("dialog_open");
+          btnSent.push({ method, params, sessionId });
+          if (method === "Page.getFrameTree") {
+            return Promise.resolve({
+              frameTree: {
+                frame: { id: "F-main", securityOrigin: nextFrameOrigin, url: `${nextFrameOrigin}/edit` },
+                childFrames: [],
+              },
+            });
+          }
+          if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased" && chooserListener) {
+            setImmediate(() => chooserListener({ frameId: "F-main", backendNodeId: 777, mode: "selectSingle" }));
+          }
+          return Promise.resolve({});
+        }),
+        rawSend: jest.fn((method, params, sessionId) => {
+          btnSent.push({ method, params, sessionId, raw: true });
+          return Promise.resolve({});
+        }),
+        exec: (frame, code) => frame.executeJavaScript(code, false),
+        onPageEvent: jest.fn((method, fn) => {
+          if (method === "Page.fileChooserOpened") chooserListener = fn;
+          return () => { if (chooserListener === fn) chooserListener = null; };
+        }),
+      };
+      await perform({
+        ctx: btnCtx,
+        action: { kind: "upload", files: [f1] },
+        frame: btnFrame,
+        selector: '[data-gaia-ref="g9e29"]',
+      });
+      expect(btnSent.some((c) => c.method === "Page.setInterceptFileChooserDialog" && c.params.enabled === true)).toBe(true);
+      expect(btnSent.some((c) => c.method === "DOM.setFileInputFiles" && c.params.backendNodeId === 777 && c.params.files[0] === realF1)).toBe(true);
+      expect(btnSent[btnSent.length - 1]).toMatchObject({
+        method: "Page.setInterceptFileChooserDialog",
+        params: { enabled: false },
+        raw: true,
+      });
+
+      // 4. Rejects chooser opened by an unapproved frame origin AND still disables intercept via rawSend.
+      nextFrameOrigin = "https://evil.example";
+      btnSent.length = 0;
+      await expect(
+        perform({
+          ctx: btnCtx,
+          action: { kind: "upload", files: [f1] },
+          frame: btnFrame,
+          selector: '[data-gaia-ref="g9e29"]',
+        })
+      ).rejects.toThrow(/unapproved site/);
+      expect(btnSent.some((c) => c.method === "DOM.setFileInputFiles")).toBe(false);
+      expect(btnSent[btnSent.length - 1]).toMatchObject({
+        method: "Page.setInterceptFileChooserDialog",
+        params: { enabled: false },
+        raw: true,
+      });
+
+      // 5. Even when guarded ctx.send throws synchronously (dialog opened mid-upload), rawSend still disables intercept.
+      nextFrameOrigin = "https://chrome.google.com";
+      btnSent.length = 0;
+      btnCtx.send.mockImplementationOnce(() => Promise.resolve({})) // Page.enable
+        .mockImplementationOnce(() => Promise.resolve({})) // DOM.enable
+        .mockImplementationOnce(() => Promise.resolve({})) // setIntercept true
+        .mockImplementationOnce(() => { failGuardedSendAfterClick = true; throw new Error("dialog_open"); });
+      await expect(
+        perform({
+          ctx: btnCtx,
+          action: { kind: "upload", files: [f1] },
+          frame: btnFrame,
+          selector: '[data-gaia-ref="g9e29"]',
+        })
+      ).rejects.toThrow(/dialog_open/);
+      failGuardedSendAfterClick = false;
+      expect(btnSent[btnSent.length - 1]).toMatchObject({
+        method: "Page.setInterceptFileChooserDialog",
+        params: { enabled: false },
+        raw: true,
+      });
+
+      // 6. Rejects missing file or directory before touching the page.
+      await expect(
+        perform({
+          ctx: btnCtx,
+          action: { kind: "upload", files: [tmpDir] },
+          frame: btnFrame,
+          selector: '[data-gaia-ref="g9e29"]',
+        })
+      ).rejects.toThrow(/not a regular file/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("settle waits for SPA in-page hydration", () => {

@@ -138,6 +138,8 @@ class TabCdp {
     this.detachReason = this.suspendedForAuth ? "sign-in" : null;
     /** @type {Set<(params: any) => void>} */
     this.bindingListeners = new Set();
+    /** @type {Map<string, Set<(params: any) => void>>} */
+    this.eventListeners = new Map();
     /** Child sessions for out-of-process frames: sessionId -> the session that attached it. */
     this.sessions = new Map();
     this._onMessage = (_event, method, params, sessionId) => {
@@ -228,6 +230,27 @@ class TabCdp {
     return () => this.bindingListeners.delete(fn);
   }
 
+  /** Calls `fn` with each CDP event matching `method`; returns its unsubscribe. */
+  onPageEvent(method, fn) {
+    let set = this.eventListeners.get(method);
+    if (!set) {
+      set = new Set();
+      this.eventListeners.set(method, set);
+    }
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+      if (set.size === 0) this.eventListeners.delete(method);
+    };
+  }
+
+  emitEvent(method, params, sessionId) {
+    const set = this.eventListeners.get(method);
+    if (!set) return;
+    const payload = sessionId ? { ...params, sessionId } : params;
+    for (const fn of [...set]) fn(payload);
+  }
+
   onMessage(method, params) {
     if (method === "Target.attachedToTarget" || method === "Target.detachedFromTarget") {
       this.onChildMessage(method, params, null);
@@ -237,6 +260,7 @@ class TabCdp {
       for (const fn of this.bindingListeners) fn(params);
       return;
     }
+    this.emitEvent(method, params, null);
     const entry = consoleEntry(method, params);
     if (entry) {
       this.console.push(entry);
@@ -328,6 +352,8 @@ class TabCdp {
       });
     } else if (method === "Target.detachedFromTarget") {
       this.sessions.delete(params.sessionId);
+    } else {
+      this.emitEvent(method, params, parentSession);
     }
   }
 

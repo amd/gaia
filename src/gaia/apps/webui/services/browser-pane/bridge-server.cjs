@@ -36,6 +36,7 @@ const MAX_SCRIPT_CHARS = 512 * 1024;
 const MAX_LOG_LIMIT = 500;
 const MAX_SHOT_WIDTH = 4096;
 const MAX_TYPED_CHARS = 10000;
+const MAX_UPLOAD_FILES = 10;
 const MAX_EXPRESSION_CHARS = 2000;
 const VIEWPORT_MIN = 200;
 const VIEWPORT_MAX = 4000;
@@ -130,12 +131,24 @@ function element(value, key) {
 function action(body) {
   const a = body.action;
   if (typeof a !== "object" || a === null) throw bad('"action" must be { kind, ... }.');
-  const kind = oneOf(a, "kind", ["click", "fill", "press", "scroll"]);
+  const kind = oneOf(a, "kind", ["click", "fill", "press", "scroll", "upload"]);
   const label = typeof a.label === "string" && a.label.trim() ? a.label.trim().slice(0, 80) : undefined;
   const withLabel = (obj) => (label ? { ...obj, label } : obj);
   if (kind === "click") return withLabel({ kind });
   if (kind === "press") return withLabel({ kind, key: oneOf(a, "key", Object.keys(KEYS)) });
   if (kind === "scroll") return withLabel({ kind, deltaY: int(a, "deltaY", SCROLL_MIN, SCROLL_MAX) });
+  if (kind === "upload") {
+    if (!Array.isArray(a.files) || a.files.length === 0 || a.files.length > MAX_UPLOAD_FILES) {
+      throw bad(`"action.files" must be 1 to ${MAX_UPLOAD_FILES} absolute file paths.`);
+    }
+    const files = a.files.map((p, i) => {
+      if (typeof p !== "string" || !p || p.length > 4096 || p.includes("\0") || !path.isAbsolute(p)) {
+        throw bad(`"action.files[${i}]" must be an absolute file path.`);
+      }
+      return p;
+    });
+    return withLabel({ kind, files });
+  }
   if (typeof a.text !== "string" || a.text.length > MAX_TYPED_CHARS) throw bad(`"action.text" must be text of at most ${MAX_TYPED_CHARS} characters.`);
   return withLabel({ kind, text: a.text, pressEnter: bool(a, "pressEnter") });
 }

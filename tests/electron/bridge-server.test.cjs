@@ -744,6 +744,28 @@ describe("agent ops", () => {
     // Invalid reason fails at parseRequest boundary.
     expect(() => parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", reason: 123 })).toThrow(/"reason"/);
     expect(() => parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", reason: "x".repeat(501) })).toThrow(/"reason"/);
+
+    // act upload parsing: accepts 1..10 absolute paths, rejects empty/relative/NUL/>10.
+    const uploadReq = parseRequest("act", {
+      sessionId: "chat-1",
+      tabId: null,
+      target: { frameId: null, selector: '[data-gaia-ref="g1e9"]' },
+      action: { kind: "upload", files: ["/tmp/screenshot.png"] },
+      allowedOrigins: ["https://chrome.google.com"],
+    });
+    expect(uploadReq.req.action).toEqual({ kind: "upload", files: ["/tmp/screenshot.png"] });
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: [] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/action\.files/);
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: ["relative/file.png"] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/absolute file path/);
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: ["/tmp/bad\0.png"] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/absolute file path/);
   });
 
   test("CDP auth-host detach skips initial attach on auth URLs, handles attach races, ignores subframe redirects, and surfaces Google rejected notice", async () => {

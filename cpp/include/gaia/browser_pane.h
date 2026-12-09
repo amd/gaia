@@ -95,6 +95,10 @@ public:
     json type(const std::string& ref, const std::string& text, bool pressEnter = false,
               const std::string& cursorLabel = "");
 
+    /// Upload 1..10 local files to a file input or upload button by ref and return a fresh snapshot.
+    json upload(const std::string& ref, const std::vector<std::string>& paths,
+                const std::string& cursorLabel = "");
+
     /// Scroll the active page down or up by `pages` viewports and return a fresh snapshot.
     json scroll(const std::string& direction = "down", double pages = 0.8,
                 const std::string& cursorLabel = "");
@@ -145,7 +149,11 @@ public:
     /// Register browser-pane tools on `registry`.
     static void registerTools(ToolRegistry& registry,
                               std::shared_ptr<BrowserPaneSession> session,
-                              std::function<bool(const std::string& origin)> isOriginApproved = nullptr);
+                              std::function<bool(const std::string& origin)> isOriginApproved = nullptr,
+                              std::function<std::string(const std::string& path)> checkFilePath = nullptr);
+
+    void setOriginGrantCheck(std::function<bool(const std::string& origin)> check);
+    void setFilePathCheck(std::function<std::string(const std::string& path)> check);
 
 private:
     struct RefMeta {
@@ -165,6 +173,8 @@ private:
     std::string sessionId_;
     std::shared_ptr<std::atomic<bool>> internetOff_;
     std::function<bool()> cancelCheck_;
+    std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;
+    std::function<std::string(const std::string& path)> checkFilePath_;
 
     mutable std::mutex mu_;
     int generation_ = 0;

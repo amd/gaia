@@ -13,6 +13,7 @@
 
 "use strict";
 
+const fs = require("fs");
 const { BridgeError } = require("./bridge-error.cjs");
 
 /** @typedef {import("./contract").ActAction} ActAction */
@@ -194,6 +195,17 @@ const VIEWPORT_CENTER_JS = `() => ({ x: Math.round((window.innerWidth || 0) / 2)
 
 const SCROLL_JS = `(deltaY) => { window.scrollBy({ top: deltaY, behavior: "instant" }); return true; }`;
 
+const FILE_INPUT_PROBE_JS = `(sel) => {
+  ${DEEP_QUERY_JS}
+  ${CLOSEST_DEEP_JS}
+  const el = deepQuery(sel);
+  if (!el) return { found: false };
+  const isFile = el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file";
+  if (!isFile) return { found: true, isFile: false };
+  const disabled = Boolean(el.disabled || closestDeep(el, "fieldset[disabled]") || el.getAttribute("aria-disabled") === "true");
+  return { found: true, isFile: true, multiple: Boolean(el.multiple), disabled };
+}`;
+
 // Scrolls an element into view in its frame and returns its box there; no actionability checks.
 const BOX_JS = `async (sel) => {
   ${DEEP_QUERY_JS}
@@ -299,14 +311,16 @@ function context(cdp, stop = { reason: null }) {
     if (stop.reason) throw new BridgeError("dialog_open", stop.reason);
   };
   return {
-    send: (method, params) => {
+    send: (method, params, sessionId) => {
       guard();
-      return cdp.send(method, params);
+      return cdp.send(method, params, sessionId);
     },
+    rawSend: (method, params, sessionId) => cdp.send(method, params, sessionId),
     exec: (frame, code, what = "Reading the page") => {
       guard();
       return withTimeout(frame.executeJavaScript(code, false), what);
     },
+    onPageEvent: typeof cdp.onPageEvent === "function" ? (method, fn) => cdp.onPageEvent(method, fn) : null,
   };
 }
 
@@ -462,6 +476,147 @@ function checkFocus(ctx, frame) {
   }
 }
 
+function findFrameInTree(tree, frameId) {
+  if (!tree || !tree.frame) return null;
+  if (!frameId || tree.frame.id === frameId) return tree.frame;
+  for (const child of tree.childFrames || []) {
+    const hit = findFrameInTree(child, frameId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function originFromCdpFrame(cdpFrame) {
+  if (!cdpFrame) return null;
+  if (typeof cdpFrame.securityOrigin === "string" && /^https?:\/\/[^/]+$/.test(cdpFrame.securityOrigin)) {
+    return cdpFrame.securityOrigin;
+  }
+  if (typeof cdpFrame.url === "string") {
+    try {
+      const u = new URL(cdpFrame.url);
+      return u.protocol === "http:" || u.protocol === "https:" ? u.origin : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function cleanupCdp(ctx, method, params, sessionId) {
+  const fn = typeof ctx.rawSend === "function" ? ctx.rawSend : ctx.send;
+  try {
+    await Promise.resolve(fn(method, params, sessionId));
+  } catch {
+    // Best-effort cleanup after dialog/detach/timeout; never mask the primary error.
+  }
+}
+
+/**
+ * Attach local files to a file input directly or via a clicked upload button's
+ * intercepted file chooser dialog, using Chromium's trusted CDP file-input API.
+ */
+async function upload(ctx, frame, selector, files, label = "Uploading") {
+  const realFiles = [];
+  for (const raw of files) {
+    let real;
+    try {
+      real = fs.realpathSync(raw);
+      if (!fs.statSync(real).isFile()) {
+        throw new BridgeError("bad_request", `Upload path is not a regular file: ${raw}`);
+      }
+    } catch (err) {
+      if (err instanceof BridgeError) throw err;
+      throw new BridgeError("bad_request", `Upload file does not exist or cannot be read: ${raw}`);
+    }
+    realFiles.push(real);
+  }
+
+  const probe = await ctx.exec(frame, call(FILE_INPUT_PROBE_JS, selector), "Checking upload target");
+  if (!probe || !probe.found) {
+    throw new BridgeError("element_not_found", "That element is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
+  }
+
+  if (probe.isFile && frame === ctx.mainFrame) {
+    if (probe.disabled) {
+      throw new BridgeError("not_actionable", "That file input is disabled and cannot accept files right now.");
+    }
+    if (!probe.multiple && realFiles.length > 1) {
+      throw new BridgeError("bad_request", "That file input accepts only one file at a time. Upload one file per call.");
+    }
+    await ctx.send("DOM.enable");
+    const evalRes = await ctx.send("Runtime.evaluate", {
+      expression: `(() => { ${DEEP_QUERY_JS} return deepQuery(${JSON.stringify(selector)}); })()`,
+      returnByValue: false,
+    });
+    const objectId = evalRes && evalRes.result && evalRes.result.objectId;
+    if (!objectId) {
+      throw new BridgeError("element_not_found", "That file input is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
+    }
+    try {
+      await ctx.send("DOM.setFileInputFiles", { objectId, files: realFiles });
+    } finally {
+      await cleanupCdp(ctx, "Runtime.releaseObject", { objectId });
+    }
+    return;
+  }
+
+  if (typeof ctx.onPageEvent !== "function") {
+    throw new BridgeError("unsupported", "File chooser interception is not available on this tab.");
+  }
+
+  await ctx.send("Page.enable");
+  await ctx.send("DOM.enable");
+  await ctx.send("Page.setInterceptFileChooserDialog", { enabled: true });
+
+  let resolveChooser = null;
+  let earlyChooser = null;
+  let unsub = null;
+  let timer = null;
+  unsub = ctx.onPageEvent("Page.fileChooserOpened", (params) => {
+    if (unsub) {
+      unsub();
+      unsub = null;
+    }
+    clearTimeout(timer);
+    if (resolveChooser) resolveChooser(params);
+    else earlyChooser = params;
+  });
+
+  try {
+    const at = await locate(ctx, frame, selector);
+    await clickIn(ctx, frame, at, label);
+    const chooser = earlyChooser || (await new Promise((resolve, reject) => {
+      resolveChooser = resolve;
+      timer = setTimeout(() => {
+        reject(new BridgeError("not_actionable", "Clicking that element did not open a file picker. Pass the ref of the upload button or file input."));
+      }, 5000);
+    }));
+    if (chooser && chooser.mode === "selectSingle" && realFiles.length > 1) {
+      throw new BridgeError("bad_request", "That upload control accepts only one file at a time. Upload one file per call.");
+    }
+    if (!chooser || typeof chooser.backendNodeId !== "number") {
+      throw new BridgeError("internal", "The browser opened a file picker without a file input node.");
+    }
+    if (Array.isArray(ctx.allowed)) {
+      const treeRes = await ctx.send("Page.getFrameTree", {}, chooser.sessionId || null);
+      const cdpFrame = findFrameInTree(treeRes && treeRes.frameTree, chooser.frameId || null);
+      const chooserOrigin = originFromCdpFrame(cdpFrame);
+      if (!chooserOrigin || !ctx.allowed.includes(chooserOrigin)) {
+        throw new BridgeError("off_scope", "The file picker opened from an unapproved site; upload cancelled.");
+      }
+    }
+    await ctx.send(
+      "DOM.setFileInputFiles",
+      { backendNodeId: chooser.backendNodeId, files: realFiles },
+      chooser.sessionId || null
+    );
+  } finally {
+    clearTimeout(timer);
+    if (unsub) unsub();
+    await cleanupCdp(ctx, "Page.setInterceptFileChooserDialog", { enabled: false });
+  }
+}
+
 /**
  * Carry out one agent action as trusted input. The caller has already
  * checked the tab is the agent's to act in, and the frame's site.
@@ -504,6 +659,7 @@ async function perform({ ctx, action, frame, selector }) {
   }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
   if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector), action.label || "Clicking");
+  else if (action.kind === "upload") await upload(ctx, frame, selector, action.files, action.label || "Uploading");
   else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
 
