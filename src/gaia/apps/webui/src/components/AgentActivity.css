@@ -1090,3 +1090,17 @@
         transition: none;
     }
 }
+
+/* Full access ran these calls without asking: one chip per group, the list on click. */
+.flow-auto-approved .quiet-note-chip svg {
+    color: var(--accent-yellow);
+}
+.flow-auto-approved ul {
+    margin: 2px 0 0;
+    padding-inline-start: 16px;
+    max-block-size: 200px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    word-break: break-all;
+}
