@@ -71,6 +71,8 @@ SUMMARY_MAX_TOKENS = 2048
 REQUESTS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
+#: A request quoted when the list runs short of room; a fact the user states fits.
+CLIPPED_REQUEST_CHARS = 100
 #: Characters of one message a summary call reads, head and tail.
 MESSAGE_EXCERPT_CHARS = 2000
 MIN_EXCERPT_CHARS = 300
@@ -453,22 +455,49 @@ def _request_line(text: str) -> str:
     return text
 
 
-def compose_summary(requests: List[str], notes: str, cap: int) -> str:
-    """The summary text: quoted requests (newest kept first), then the notes."""
-    budget = int(cap * REQUESTS_SHARE)
-    shown: List[str] = []
-    used = 0
-    for request in reversed(requests):
-        line = f'- "{request}"'
-        cost = count_tokens(line)
-        if shown and used + cost > budget:
+def _clip_request(text: str, chars: int) -> str:
+    return text if len(text) <= chars else text[: chars - 1].rstrip() + "…"
+
+
+def _fit_requests(requests: List[str], budget: int) -> List[Optional[str]]:
+    """*requests* within *budget* tokens; None marks one left out.
+
+    The longest go short first and then go first, oldest of equals first, so a
+    long paste gives way before a short fact the user stated.
+    """
+    kept: List[Optional[str]] = list(requests)
+    costs = [count_tokens(f'- "{r}"') for r in requests]
+    total = sum(costs)
+    while total > budget:
+        index = max(
+            (i for i, r in enumerate(kept) if r is not None),
+            key=lambda i: len(kept[i] or ""),
+            default=None,
+        )
+        if index is None or sum(r is not None for r in kept) == 1:
             break
-        shown.append(line)
-        used += cost
-    shown.reverse()
+        text = kept[index] or ""
+        if len(text) > CLIPPED_REQUEST_CHARS:
+            kept[index] = _clip_request(text, CLIPPED_REQUEST_CHARS)
+            cost = count_tokens(f'- "{kept[index]}"')
+        else:
+            kept[index] = None
+            cost = 0
+        total += cost - costs[index]
+        costs[index] = cost
+    return kept
+
+
+def compose_summary(requests: List[str], notes: str, cap: int) -> str:
+    """The summary text: quoted requests (shortest kept), then the notes."""
+    kept = _fit_requests(requests, int(cap * REQUESTS_SHARE))
+    shown = [f'- "{r}"' for r in kept if r is not None]
     lines = ["What the user asked, in their own words (oldest first):"]
     if len(requests) > len(shown):
-        lines.append(f"- ({len(requests) - len(shown)} earlier request(s) not shown)")
+        lines.append(
+            f"- ({len(requests) - len(shown)} longer request(s) not shown; "
+            "see the notes)"
+        )
     lines.extend(shown)
     lines += ["", "What happened:", notes.strip() or "- (nothing recorded)"]
     return _clean("\n".join(lines))
@@ -526,10 +555,12 @@ def _summary_prompt(previous_notes: str, transcript: str, words: int) -> str:
         f"Write the updated notes, at most {words} words, as short bullet lines. "
         "Keep facts and figures found, decisions made, names of files, folders, "
         "documents, URLs and commands with their outcomes, what GAIA created or "
-        "changed, and what is still open or was promised. Keep exact numbers, "
-        "names and paths. Drop greetings and anything later corrected or "
-        "superseded. Never add anything the text does not say. The user's "
-        "requests are recorded separately, so don't restate them."
+        "changed, and what is still open or was promised. Keep every fact the "
+        "user told GAIA (codes, names, dates, amounts, places) with its exact "
+        "value, and only the latest value of one they corrected: their "
+        "requests are quoted separately, but that list gets shortened. Keep "
+        "exact numbers, names and paths. Drop greetings and anything later "
+        "corrected or superseded. Never add anything the text does not say."
     )
 
 
