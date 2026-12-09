@@ -451,4 +451,12 @@ describe('MCP connector configure panel', () => {
         expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Personalize/ })).not.toBeInTheDocument();
     });
+
+    it('tells where Cloudish will save the API key before it is connected', async () => {
+        await openTile(
+            mcpRow({ id: 'mcp-cloudish', display_name: 'Cloudish' }),
+        );
+
+        expect(screen.getByText(/cloudish\/key/)).toBeInTheDocument();
+    });
 });

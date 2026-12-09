@@ -3422,6 +3422,12 @@ const messages: Messages = {
     'guide.tavily.key': 'احصل على مفتاح Tavily API',
     'guide.tavily.keyBody': 'سجّل الدخول وانسخ المفتاح من لوحة التحكم. يبدأ بـ tvly-.',
     'guide.tavily.keyLink': 'افتح Tavily',
+    'guide.cloudish.deploy': 'انشر على Cloudish',
+    'guide.cloudish.deployBody': 'اطلب من GAIA أن ينشر تطبيقك على Cloudish، مثلًا: «انشر هذا التطبيق على Cloudish». يحتاج المجلد إلى Dockerfile في جذره، أو أعطه صورة جاهزة. يحفظ GAIA مفتاح API في ~/.cloudish/key.',
+    'guide.cloudish.status': 'تحقّق منه',
+    'guide.cloudish.statusBody': 'اطلب حالة التطبيق أو سجلاته — كلاهما يعمل دون موافقة.',
+    'guide.cloudish.storage': 'اختياري: أبقِ البيانات بعد إعادة التشغيل',
+    'guide.cloudish.storageBody': 'اطلب تخزينًا دائمًا ليبقى أي قاعدة بيانات أو ملفات مرفوعة بعد إعادة التشغيل.',
     'settings.connectors.firstSetup': 'الإعداد الأول — أدخل بيانات عميل OAuth أدناه. تُخزَّن مشفرة في سلسلة مفاتيح النظام ويُعاد استخدامها للاتصالات القادمة.',
     'settings.connectors.grantOnConnect': 'امنح هؤلاء الوكلاء حق الوصول عند الاتصال:',
     'settings.connectors.grantLater': 'يمكنك تغيير ذلك في أي وقت من أذونات الوكلاء أدناه.',
@@ -3527,8 +3533,6 @@ const messages: Messages = {
     'connectors.mcp-notion.NOTION_TOKEN.help': 'أنشئ تكاملًا داخليًا من [notion.so/profile/integrations](https://www.notion.so/profile/integrations)، ثم شارك معه الصفحات التي يُسمح لـ GAIA باستخدامها.',
     'connectors.mcp-brave-search.BRAVE_API_KEY.label': 'مفتاح واجهة Brave Search البرمجية',
     'connectors.mcp-brave-search.BRAVE_API_KEY.help': 'احصل على مفتاح من [لوحة تحكم Brave Search](https://api-dashboard.search.brave.com/).',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'مفتاح واجهة Cloudish البرمجية',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'أنشئ مفتاحًا في [cloudish.ai](https://cloudish.ai). المفتاح المجاني يكفي لتجربة نشر.',
 
     // The connection banner
     'banner.serverStopped': 'خادم النماذج لا يستجيب.',

@@ -1202,7 +1202,7 @@ function MCPServerConfigureBody({
 
     // Servers like Git and Memory take no keys: connecting just registers them.
     const keyless = connector.mcp_env_keys.length === 0;
-    const mcpGuided = !connector.configured && !keyless && hasConnectorGuide(connector.id);
+    const mcpGuided = hasConnectorGuide(connector.id) && (!connector.configured || keyless);
     const nothingTyped = Object.values(values).every((v) => v.trim() === '');
 
     const handleSave = async () => {

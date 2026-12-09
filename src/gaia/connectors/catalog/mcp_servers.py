@@ -286,19 +286,7 @@ _CLOUDISH = ConnectorSpec(
     docs_url="https://amd-gaia.ai/docs/connectors/cloudish",
     product_url="https://cloudish.ai",
     mcp_command="npx",
-    mcp_args=("-y", "cloudish-mcp@0.1.2"),
-    mcp_env_keys=("CLOUDISH_API_KEY",),
-    config_schema=(
-        ConfigField(
-            key="CLOUDISH_API_KEY",
-            label="Cloudish API key",
-            kind="secret",
-            placeholder="cld_…",
-            prefix="cld_",
-            help_md="Create a key at [cloudish.ai](https://cloudish.ai). The free key is enough to try a deploy.",
-            secret=True,
-        ),
-    ),
+    mcp_args=("-y", "cloudish-mcp@0.1.9"),
 )
 
 # ---------------------------------------------------------------------------

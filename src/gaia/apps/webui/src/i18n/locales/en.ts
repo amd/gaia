@@ -3425,6 +3425,12 @@ export const enMessages = {
     'guide.tavily.key': 'Get a Tavily API key',
     'guide.tavily.keyBody': 'Sign in and copy the key from the dashboard. It starts with tvly-.',
     'guide.tavily.keyLink': 'Open Tavily',
+    'guide.cloudish.deploy': 'Deploy to Cloudish',
+    'guide.cloudish.deployBody': 'Ask GAIA, for example: “deploy the app in ./my-app to Cloudish”. The folder needs a Dockerfile at its root, or give it a prebuilt image. GAIA saves the API key to ~/.cloudish/key.',
+    'guide.cloudish.status': 'Check it',
+    'guide.cloudish.statusBody': 'Ask for the app’s status or logs — both run without approval.',
+    'guide.cloudish.storage': 'Optional: keep data across restarts',
+    'guide.cloudish.storageBody': 'Ask for persistent storage so a database or uploads survive a restart.',
     'settings.connectors.firstSetup': 'First-time setup — provide your OAuth client credentials below. They’re stored encrypted in your OS keyring and reused for future connections.',
     'settings.connectors.grantOnConnect': 'Grant access to these agents when you connect:',
     'settings.connectors.grantLater': 'You can change these any time under Per-agent grants below.',
@@ -3529,8 +3535,6 @@ export const enMessages = {
     'connectors.mcp-notion.NOTION_TOKEN.help': 'Create an internal integration at [notion.so/profile/integrations](https://www.notion.so/profile/integrations), then share the pages GAIA may use with it.',
     'connectors.mcp-brave-search.BRAVE_API_KEY.label': 'Brave Search API Key',
     'connectors.mcp-brave-search.BRAVE_API_KEY.help': 'Get a key from the [Brave Search API dashboard](https://api-dashboard.search.brave.com/).',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Cloudish API key',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'Create a key at [cloudish.ai](https://cloudish.ai). The free key is enough to try a deploy.',
 
     // The connection banner
     'banner.serverStopped': "The model server isn't answering.",
