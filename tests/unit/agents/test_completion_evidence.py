@@ -2423,3 +2423,19 @@ def test_a_real_save_claim_is_still_checked(tmp_path, answer, path):
     ledger = CompletionEvidence("summarize this", str(tmp_path))
     gaps = ledger.gaps(answer, _claims_file_write, soft=[])
     assert any(f"`{path}`" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "answer, saved, other",
+    [
+        ("I saved `notes.md`; read it to `check.txt` later.", "notes.md", "check.txt"),
+        ("I saved it to `a.txt` - copy it to `b.txt` if needed.", "a.txt", "b.txt"),
+        ("I saved it to `a.txt` and then send it to `out.md`.", "a.txt", "out.md"),
+    ],
+)
+def test_the_save_clause_still_ends_at_the_next_action(tmp_path, answer, saved, other):
+    """A name after a ';', a dash or 'and then <verb>' is not the save's target."""
+    ledger = CompletionEvidence("summarize this", str(tmp_path))
+    gaps = ledger.gaps(answer, _claims_file_write, soft=[])
+    assert any(f"`{saved}`" in gap for gap in gaps), gaps
+    assert not any(f"`{other}`" in gap for gap in gaps), gaps

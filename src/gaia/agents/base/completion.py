@@ -504,11 +504,15 @@ _ASIDE = re.compile(r",\s*which\b", re.I)
 
 def claimed_clause(sentence: str, claims: Callable[[str], bool]) -> str:
     """*sentence* from the first clause that makes the save claim on its own."""
-    clauses = _CLAUSE_BREAK.split(sentence)
-    for index, clause in enumerate(clauses):
-        if claims(clause):
+    start = 0
+    for brk in [*_CLAUSE_BREAK.finditer(sentence), None]:
+        end = brk.start() if brk else len(sentence)
+        if claims(sentence[start:end]):
+            # Keep the original breaks so destination_paths still stops at them.
             # ", which needs `x.py`" describes another thing, not the save.
-            return _ASIDE.split(" ".join(clauses[index:]), maxsplit=1)[0]
+            return _ASIDE.split(sentence[start:], maxsplit=1)[0]
+        if brk:
+            start = brk.end()
     return sentence
 
 
