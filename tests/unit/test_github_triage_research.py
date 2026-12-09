@@ -126,7 +126,7 @@ def test_findings_survive_to_the_next_turn(skill):
 def test_a_posted_body_is_fixed_on_github_not_in_the_draft(skill):
     assert "fixing your draft changes nothing there" in skill
     assert 'gh issue edit <number> --body "..."' in skill
-    assert "never tell the user a correction is live until that command has" in (skill)
+    assert "say a correction is live only after that command has succeeded" in skill
     argv = _argv('gh issue edit <number> --repo <owner>/<repo> --body "fixed"')
     assert classify_invocation(BINARY_POLICIES["gh"], argv).outcome == CONFIRM
 

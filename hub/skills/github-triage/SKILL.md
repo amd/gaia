@@ -263,7 +263,7 @@ scratch folder, and read that before researching again.
 - Check a body before you post it. Once `gh issue create` or a comment has run,
   GitHub holds the text you sent; fixing your draft changes nothing there. Fix a
   posted issue with `gh issue edit <number> --body "..."` (another approval), and
-  never tell the user a correction is live until that command has succeeded.
+  say a correction is live only after that command has succeeded.
 - Write one line that survives every shell: **double quotes only, no single
   quotes, no `\` continuation, no spaces inside a `--jq` expression.** Windows
   hands the raw string to `cmd.exe` (single quotes and `\` there fail with "The
