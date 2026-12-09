@@ -8,7 +8,11 @@ Used by CI and can be run locally for consistency.
 """
 
 import argparse
+import contextlib
+import io
+import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -57,6 +61,114 @@ FORMAT_DIRS = LINT_DIRS + HUB_DIRS
 # backlog. Keep checking them for every other Flake8 error without turning this
 # coverage fix into a mass rewrite of published agent tests.
 HUB_FLAKE8_IGNORES = "F401,E201,E202,E731"
+
+
+def _in_dirs(path: str, dirs: list[str]) -> bool:
+    """True when the repo-relative *path* is one of *dirs* or inside one."""
+    return any(path == d or path.startswith(d.rstrip("/") + "/") for d in dirs)
+
+
+def _scoped(paths: Optional[list[str]], dirs: list[str]) -> list[str]:
+    """What a check runs on: *dirs* for a whole-tree run, else the files of
+    *paths* inside *dirs*.
+
+    Each check keeps to its own CI scope, so ``--files`` reports what the full
+    run reports for those files: pylint and mypy still only look at src/gaia.
+    """
+    if paths is None:
+        return list(dirs)
+    return [p for p in paths if _in_dirs(p, dirs)]
+
+
+def _skipped(name: str, dirs: list[str]) -> None:
+    print(f"[SKIP] {name}: none of the files are in {', '.join(dirs)}")
+
+
+def repo_relative(path: str) -> str:
+    """*path* as a repo-relative POSIX path, for ``--files``.
+
+    Raises ValueError naming the file when it is not a Python file in a
+    directory the full run lints.
+    """
+    file = Path(path)
+    if file.suffix != ".py":
+        raise ValueError(f"{path}: --files takes Python (.py) files")
+    if not file.is_file():
+        raise ValueError(f"{path}: no such file")
+    try:
+        relative = file.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        raise ValueError(
+            f"{path}: outside this checkout; run util/lint.py from the repo root"
+        ) from None
+    if not _in_dirs(relative, FORMAT_DIRS):
+        raise ValueError(
+            f"{path}: not in a directory the lint run covers "
+            f"({', '.join(FORMAT_DIRS)})"
+        )
+    return relative
+
+
+#: One finding per line of a tool's output, with the rule to use when the
+#: line names none. flake8 and pylint print ``file:line:col: CODE message``,
+#: mypy ``file:line: error: message  [code]``; black and isort name only the
+#: file.
+_DIAGNOSTIC_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"^(?P<file>.+?\.py):(?P<line>\d+):(?P<column>\d+): "
+            r"(?P<rule>[A-Z]+\d+):? (?P<message>.+)$"
+        ),
+        "",
+    ),
+    (
+        re.compile(
+            r"^(?P<file>.+?\.py):(?P<line>\d+): error: (?P<message>.+?)"
+            r"(?:\s+\[(?P<rule>[\w-]+)\])?$"
+        ),
+        "mypy",
+    ),
+    (re.compile(r"^would reformat (?P<file>.+\.py)$"), "black"),
+    (re.compile(r"^ERROR: (?P<file>.+?\.py) (?P<message>Imports are .+)$"), "isort"),
+]
+
+_DEFAULT_MESSAGES = {
+    "black": "not formatted with black; fix with: python util/lint.py --black --fix",
+    "isort": "imports not sorted; fix with: python util/lint.py --isort --fix",
+}
+
+
+def parse_diagnostics(output: str) -> list[dict]:
+    """The findings in a check's *output*, one dict per finding.
+
+    Each has ``file``, ``line`` and ``column`` (``None`` when the tool names
+    only the file), ``rule`` and ``message``.
+    """
+    root = Path.cwd().resolve()
+    found = []
+    for raw in output.splitlines():
+        text = raw.strip()
+        for pattern, default_rule in _DIAGNOSTIC_PATTERNS:
+            match = pattern.match(text)
+            if not match:
+                continue
+            groups = match.groupdict()
+            rule = groups.get("rule") or default_rule
+            file = Path(groups["file"])
+            if file.is_absolute() and file.is_relative_to(root):
+                # isort names files by absolute path; the others as given.
+                file = file.relative_to(root)
+            found.append(
+                {
+                    "file": file.as_posix(),
+                    "line": int(groups["line"]) if groups.get("line") else None,
+                    "column": int(groups["column"]) if groups.get("column") else None,
+                    "rule": rule,
+                    "message": groups.get("message") or _DEFAULT_MESSAGES[rule],
+                }
+            )
+            break
+    return found
 
 
 def run_command(cmd: list[str], check: bool = False) -> tuple[int, str]:
@@ -128,8 +240,14 @@ def uvx(tool: str, *args: str) -> list[str]:
         return [tool, *args]
 
 
-def check_black(fix: bool = False) -> CheckResult:
+def check_black(
+    fix: bool = False, paths: Optional[list[str]] = None
+) -> Optional[CheckResult]:
     """Check code formatting with Black."""
+    targets = _scoped(paths, FORMAT_DIRS)
+    if not targets:
+        _skipped("Black", FORMAT_DIRS)
+        return None
     if fix:
         print("\n[1/2] Fixing code formatting with Black...")
     else:
@@ -137,7 +255,7 @@ def check_black(fix: bool = False) -> CheckResult:
     print("-" * 40)
 
     if fix:
-        cmd = uvx("black", *FORMAT_DIRS, "--config", "pyproject.toml")
+        cmd = uvx("black", *targets, "--config", "pyproject.toml")
         print(f"[CMD] {' '.join(cmd)}")
         exit_code, output = run_command(cmd)
 
@@ -161,9 +279,7 @@ def check_black(fix: bool = False) -> CheckResult:
             print("[OK] No files needed reformatting.")
             return CheckResult("Code Formatting (Black)", True, False, 0, output)
     else:
-        cmd = uvx(
-            "black", "--check", "--diff", *FORMAT_DIRS, "--config", "pyproject.toml"
-        )
+        cmd = uvx("black", "--check", "--diff", *targets, "--config", "pyproject.toml")
 
     print(f"[CMD] {' '.join(cmd)}")
     exit_code, output = run_command(cmd)
@@ -202,8 +318,14 @@ def check_black(fix: bool = False) -> CheckResult:
     return CheckResult("Code Formatting (Black)", True, False, 0, output)
 
 
-def check_isort(fix: bool = False) -> CheckResult:
+def check_isort(
+    fix: bool = False, paths: Optional[list[str]] = None
+) -> Optional[CheckResult]:
     """Check import sorting with isort."""
+    targets = _scoped(paths, FORMAT_DIRS)
+    if not targets:
+        _skipped("isort", FORMAT_DIRS)
+        return None
     if fix:
         print("\n[2/2] Fixing import sorting with isort...")
     else:
@@ -211,7 +333,7 @@ def check_isort(fix: bool = False) -> CheckResult:
     print("-" * 40)
 
     if fix:
-        cmd = uvx("isort", *FORMAT_DIRS, "--settings-path", "pyproject.toml")
+        cmd = uvx("isort", *targets, "--settings-path", "pyproject.toml")
         print(f"[CMD] {' '.join(cmd)}")
         exit_code, output = run_command(cmd)
 
@@ -237,7 +359,7 @@ def check_isort(fix: bool = False) -> CheckResult:
             "isort",
             "--check-only",
             "--diff",
-            *FORMAT_DIRS,
+            *targets,
             "--settings-path",
             "pyproject.toml",
         )
@@ -262,13 +384,17 @@ def check_isort(fix: bool = False) -> CheckResult:
     return CheckResult("Import Sorting (isort)", True, False, 0, output)
 
 
-def check_pylint() -> CheckResult:
+def check_pylint(paths: Optional[list[str]] = None) -> Optional[CheckResult]:
     """Run Pylint (errors only)."""
+    targets = _scoped(paths, [SRC_DIR])
+    if not targets:
+        _skipped("Pylint", [SRC_DIR])
+        return None
     print("\n[3/12] Running Pylint (errors only)...")
     print("-" * 40)
 
     cmd = uvx(
-        "pylint", SRC_DIR, "--rcfile", PYLINT_CONFIG, "--disable", DISABLED_CHECKS
+        "pylint", *targets, "--rcfile", PYLINT_CONFIG, "--disable", DISABLED_CHECKS
     )
 
     print(f"[CMD] {' '.join(cmd)}")
@@ -288,14 +414,19 @@ def check_pylint() -> CheckResult:
     return CheckResult("Critical Errors (Pylint)", True, False, 0, output)
 
 
-def check_flake8() -> CheckResult:
+def check_flake8(paths: Optional[list[str]] = None) -> Optional[CheckResult]:
     """Run Flake8."""
+    core = _scoped(paths, LINT_DIRS)
+    hub = _scoped(paths, HUB_DIRS)
+    if not core and not hub:
+        _skipped("Flake8", LINT_DIRS + HUB_DIRS)
+        return None
     print("\n[4/12] Running Flake8...")
     print("-" * 40)
 
     cmd = uvx(
         "flake8",
-        *LINT_DIRS,
+        *core,
         f"--exclude={EXCLUDE_DIRS}",
         "--count",
         "--statistics",
@@ -304,7 +435,7 @@ def check_flake8() -> CheckResult:
     )
     hub_cmd = uvx(
         "flake8",
-        *HUB_DIRS,
+        *hub,
         f"--exclude={EXCLUDE_DIRS}",
         "--count",
         "--statistics",
@@ -312,12 +443,14 @@ def check_flake8() -> CheckResult:
         f"--extend-ignore=E203,W503,E501,F541,W291,W293,E402,F841,E722,{HUB_FLAKE8_IGNORES}",
     )
 
-    print(f"[CMD] {' '.join(cmd)}")
-    exit_code, output = run_command(cmd)
-    print(f"[CMD] {' '.join(hub_cmd)}")
-    hub_exit_code, hub_output = run_command(hub_cmd)
-    exit_code = exit_code or hub_exit_code
-    output += hub_output
+    exit_code, output = 0, ""
+    for targets, command in ((core, cmd), (hub, hub_cmd)):
+        if not targets:
+            continue
+        print(f"[CMD] {' '.join(command)}")
+        part_exit_code, part_output = run_command(command)
+        exit_code = exit_code or part_exit_code
+        output += part_output
 
     if exit_code != 0:
         # Count violation lines
@@ -334,12 +467,19 @@ def check_flake8() -> CheckResult:
     return CheckResult("Style Compliance (Flake8)", True, False, 0, output)
 
 
-def check_mypy() -> CheckResult:
+def check_mypy(paths: Optional[list[str]] = None) -> Optional[CheckResult]:
     """Run MyPy type checking (warning only)."""
+    targets = _scoped(paths, [SRC_DIR])
+    if not targets:
+        _skipped("MyPy", [SRC_DIR])
+        return None
     print("\n[5/12] Running MyPy type checking (warning only)...")
     print("-" * 40)
 
-    cmd = uvx("mypy", SRC_DIR, "--ignore-missing-imports")
+    cmd = uvx("mypy", *targets, "--ignore-missing-imports")
+    if paths is not None:
+        # Report the named files only, not every module they import.
+        cmd.append("--follow-imports=silent")
 
     print(f"[CMD] {' '.join(cmd)}")
     exit_code, output = run_command(cmd)
@@ -375,8 +515,12 @@ MYPY_CLEAN_MODULES = [
 ]
 
 
-def check_mypy_ratchet() -> CheckResult:
+def check_mypy_ratchet(paths: Optional[list[str]] = None) -> Optional[CheckResult]:
     """Run MyPy on the modules in MYPY_CLEAN_MODULES (blocking)."""
+    modules = [m for m in MYPY_CLEAN_MODULES if paths is None or m in paths]
+    if not modules:
+        print("[SKIP] MyPy Ratchet: none of the files are in MYPY_CLEAN_MODULES")
+        return None
     print("\n[5b/12] Running MyPy on already-clean modules (blocking)...")
     print("-" * 40)
 
@@ -384,7 +528,7 @@ def check_mypy_ratchet() -> CheckResult:
     # errors in the not-yet-clean modules they import.
     cmd = uvx(
         "mypy",
-        *MYPY_CLEAN_MODULES,
+        *modules,
         "--ignore-missing-imports",
         "--follow-imports=silent",
     )
@@ -923,7 +1067,7 @@ def count_python_files() -> tuple[int, int]:
     return total_files, total_lines
 
 
-def print_summary(results: list[CheckResult]) -> int:
+def print_summary(results: list[CheckResult], paths: Optional[list[str]] = None) -> int:
     """Print summary table and return exit code."""
     print("\n")
     print("=" * 64)
@@ -931,12 +1075,17 @@ def print_summary(results: list[CheckResult]) -> int:
     print("=" * 64)
 
     # Print statistics
-    total_files, total_lines = count_python_files()
     print()
-    print("[STATS] Project Statistics:")
-    print(f"   - Python Files: {total_files}")
-    print(f"   - Lines of Code: {total_lines:,}")
-    print(f"   - Directories: {', '.join(FORMAT_DIRS)}")
+    if paths is not None:
+        print("[STATS] Files Checked:")
+        for path in paths:
+            print(f"   - {path}")
+    else:
+        total_files, total_lines = count_python_files()
+        print("[STATS] Project Statistics:")
+        print(f"   - Python Files: {total_files}")
+        print(f"   - Lines of Code: {total_lines:,}")
+        print(f"   - Directories: {', '.join(FORMAT_DIRS)}")
 
     # Build results
     pass_count = 0
@@ -1090,7 +1239,54 @@ def main():
     parser.add_argument(
         "--fix", action="store_true", help="Auto-fix issues where possible"
     )
+    parser.add_argument(
+        "--files",
+        nargs="+",
+        metavar="FILE",
+        help=(
+            "Check only these Python files with black, isort, pylint, flake8 "
+            "and mypy, each within the directories CI runs it on"
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Print one JSON report, with each finding as file, line, column, "
+            "rule and message, instead of the text report"
+        ),
+    )
     args = parser.parse_args()
+
+    paths: Optional[list[str]] = None
+    if args.files:
+        repo_wide = [
+            flag
+            for flag, on in (
+                ("--bandit", args.bandit),
+                ("--security", args.security),
+                ("--imports", args.imports),
+                ("--agents", args.agents),
+                ("--dependabot", args.dependabot),
+                ("--workflow-triggers", args.workflow_triggers),
+                ("--workflow-ancestor-skip", args.workflow_ancestor_skip),
+                ("--test-lanes", args.test_lanes),
+                ("--ci-paths", args.ci_paths),
+                ("--tool-descriptions", args.tool_descriptions),
+                ("--doc-versions", args.doc_versions),
+                ("--release-versions", args.release_versions),
+            )
+            if on
+        ]
+        if repo_wide:
+            parser.error(
+                f"{', '.join(repo_wide)} checks the whole repo and cannot run "
+                "with --files"
+            )
+        try:
+            paths = [repo_relative(f) for f in args.files]
+        except ValueError as e:
+            parser.error(str(e))
 
     # Determine if we're in fix-only mode (--fix without specific checks)
     specific_checks = any(
@@ -1120,6 +1316,16 @@ def main():
     # If no specific checks are requested and not fix-only, run all
     run_all = args.all or (not specific_checks and not fix_only)
 
+    if args.json and fix_only:
+        parser.error("--json reports checks; run --fix without it")
+
+    if args.json:
+        # The checks print as they go; keep stdout for the report alone.
+        with contextlib.redirect_stdout(io.StringIO()):
+            results = run_checks(args, run_all, paths)
+        print(json.dumps(json_report(results), indent=2))
+        sys.exit(0 if all(r.passed or r.is_warning for r in results) else 1)
+
     print("=" * 40)
     if fix_only:
         print("Fixing Code Formatting Issues")
@@ -1127,30 +1333,67 @@ def main():
         print("Running Code Quality Checks")
     print("=" * 40)
 
-    results: list[CheckResult] = []
-
     if fix_only:
         # Only run Black and isort when --fix is used alone
-        results.append(check_black(args.fix))
-        results.append(check_isort(args.fix))
+        check_black(args.fix, paths)
+        check_isort(args.fix, paths)
         print_fix_summary()
         sys.exit(0)
 
+    results = run_checks(args, run_all, paths)
+    exit_code = print_summary(results, paths)
+    sys.exit(exit_code)
+
+
+def json_report(results: list[CheckResult]) -> dict:
+    """The ``--json`` report: every check that ran, with its findings.
+
+    A failed check whose output holds no finding (the tool is missing, or it
+    crashed) carries that output, so the failure still says why.
+    """
+    checks = []
+    for r in results:
+        check = {
+            "name": r.name,
+            "passed": r.passed,
+            "blocking": not r.is_warning,
+            "issues": r.issues,
+            "diagnostics": [] if r.passed else parse_diagnostics(r.output),
+        }
+        if not r.passed and not check["diagnostics"]:
+            check["output"] = r.output
+        checks.append(check)
+    return {
+        "passed": all(r.passed or r.is_warning for r in results),
+        "checks": checks,
+    }
+
+
+def run_checks(
+    args: argparse.Namespace, run_all: bool, paths: Optional[list[str]]
+) -> list[CheckResult]:
+    """Run the requested checks; with *paths*, only the file-scoped ones."""
+    results: list[Optional[CheckResult]] = []
+
     if args.black or run_all:
-        results.append(check_black(args.fix))
+        results.append(check_black(args.fix, paths))
 
     if args.isort or run_all:
-        results.append(check_isort(args.fix))
+        results.append(check_isort(args.fix, paths))
 
     if args.pylint or run_all:
-        results.append(check_pylint())
+        results.append(check_pylint(paths))
 
     if args.flake8 or run_all:
-        results.append(check_flake8())
+        results.append(check_flake8(paths))
 
     if args.mypy or run_all:
-        results.append(check_mypy())
-        results.append(check_mypy_ratchet())
+        results.append(check_mypy(paths))
+        results.append(check_mypy_ratchet(paths))
+
+    if paths is not None:
+        # The rest check the repo as a whole.
+        return [r for r in results if r is not None]
 
     if args.imports or run_all:
         results.append(check_imports())
@@ -1188,8 +1431,7 @@ def main():
     if args.release_versions or run_all:
         results.append(check_release_versions())
 
-    exit_code = print_summary(results)
-    sys.exit(exit_code)
+    return [r for r in results if r is not None]
 
 
 if __name__ == "__main__":
