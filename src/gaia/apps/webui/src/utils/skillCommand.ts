@@ -69,3 +69,62 @@ export function commandAtCaret(text: string, caret: number): TypedCommand | null
     if (start === caret || !TYPING_COMMAND.test(text.slice(start, end))) return null;
     return { start, end, typed: text.slice(start, caret) };
 }
+
+/**
+ * How well a skill name matches what was typed after `/` (lower ranks higher,
+ * null = no match):
+ *   0: exact full name (`/pdf` -> `pdf`, `/pstack:bro` -> `pstack:bro`)
+ *   1: exact skill name after a plugin prefix (`/bro` -> `pstack:bro`)
+ *   2: prefix of full name, or plugin prefix + exact skill (`/pd` -> `pdf`, `/ps:bro` -> `pstack:bro`)
+ *   3: prefix of skill name after a plugin prefix (`/br` -> `pstack:bro`, `/ps:br` -> `pstack:bro`)
+ *   4: prefix of a hyphen-separated word (`/report` -> `research-report`, `/words` -> `pstack:in-your-own-words`)
+ *   5: substring anywhere in the name (`/teto` -> `pstack:poteto-mode`, `/stack` -> `pstack:bro`)
+ */
+export function matchSkillCommandRank(skillName: string, typed: string): number | null {
+    const query = (typed.startsWith('/') ? typed.slice(1) : typed).toLowerCase();
+    if (!query) return 0;
+    const lower = skillName.toLowerCase();
+    const colon = lower.indexOf(':');
+    const bare = colon >= 0 ? lower.slice(colon + 1) : lower;
+
+    if (lower === query) return 0;
+
+    const queryColon = query.indexOf(':');
+    if (queryColon >= 0) {
+        if (colon < 0) return null;
+        const plugin = lower.slice(0, colon);
+        const qPlugin = query.slice(0, queryColon);
+        const qSkill = query.slice(queryColon + 1);
+        if (!plugin.startsWith(qPlugin)) return null;
+        if (!qSkill) return plugin === qPlugin ? 2 : 3;
+        if (bare === qSkill) return 2;
+        if (bare.startsWith(qSkill)) return plugin === qPlugin ? 2 : 3;
+        if (bare.includes(`-${qSkill}`)) return 4;
+        if (bare.includes(qSkill)) return 5;
+        return null;
+    }
+
+    if (colon >= 0 && bare === query) return 1;
+    if (lower.startsWith(query)) return 2;
+    if (colon >= 0 && bare.startsWith(query)) return 3;
+    if (lower.includes(`-${query}`)) return 4;
+    if (lower.includes(query)) return 5;
+    return null;
+}
+
+/**
+ * Filter and rank skills for a `/` word at the caret, keeping each rank in its
+ * original order so exact and prefix matches appear before partial matches.
+ */
+export function filterSkillCommands<T extends { readonly name: string }>(
+    skills: Iterable<T>,
+    typed: string,
+): T[] {
+    const ranked: { readonly item: T; readonly rank: number }[] = [];
+    for (const item of skills) {
+        const rank = matchSkillCommandRank(item.name, typed);
+        if (rank !== null) ranked.push({ item, rank });
+    }
+    ranked.sort((a, b) => a.rank - b.rank);
+    return ranked.map((entry) => entry.item);
+}

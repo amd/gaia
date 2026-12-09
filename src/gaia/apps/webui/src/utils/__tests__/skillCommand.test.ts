@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { commandAtCaret, findSkillCommand, namesASkill } from '../skillCommand';
+import { commandAtCaret, filterSkillCommands, findSkillCommand, matchSkillCommandRank, namesASkill } from '../skillCommand';
 
 const INSTALLED = new Set(['pdf', 'humanizer', 'garden-kit:plant-care']);
 
@@ -76,5 +76,51 @@ describe('commandAtCaret', () => {
         expect(commandAtCaret('say /pdf', 4)).toBeNull();
         expect(commandAtCaret('say /pdf ', 9)).toBeNull();
         expect(commandAtCaret('plain words', 5)).toBeNull();
+    });
+});
+
+describe('filterSkillCommands', () => {
+    const names = (list: string[], typed: string) =>
+        filterSkillCommands(list.map((name) => ({ name })), typed).map((s) => s.name);
+
+    it('matches a plugin skill by its bare name, bare prefix, word boundary, or substring', () => {
+        const list = ['brand', 'research-report', 'pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode'];
+        expect(names(list, '/bro')).toEqual(['pstack:bro']);
+        expect(names(list, '/br')).toEqual(['brand', 'pstack:bro']);
+        expect(names(list, '/words')).toEqual(['pstack:in-your-own-words']);
+        expect(names(list, '/report')).toEqual(['research-report']);
+        expect(names(list, '/teto')).toEqual(['pstack:poteto-mode']);
+    });
+
+    it('ranks exact full names above bare plugin names, prefixes, word boundaries, and substrings', () => {
+        const list = [
+            'subbro',
+            'my-bro',
+            'pstack:bro-mode',
+            'bro-guide',
+            'pstack:bro',
+            'bro',
+        ];
+        expect(names(list, '/bro')).toEqual([
+            'bro',
+            'pstack:bro',
+            'bro-guide',
+            'pstack:bro-mode',
+            'my-bro',
+            'subbro',
+        ]);
+    });
+
+    it('supports narrowing by plugin prefix with a colon', () => {
+        const list = ['bro', 'other:bro', 'pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode'];
+        expect(names(list, '/pstack:words')).toEqual(['pstack:in-your-own-words']);
+        expect(names(list, '/ps:bro')).toEqual(['pstack:bro']);
+        expect(names(list, '/pstack:')).toEqual(['pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode']);
+        expect(matchSkillCommandRank('bro', '/pstack:bro')).toBeNull();
+    });
+
+    it('preserves original order when only / is typed', () => {
+        const list = ['zeta', 'alpha', 'pstack:bro'];
+        expect(names(list, '/')).toEqual(list);
     });
 });
