@@ -11,6 +11,7 @@ import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
 import { runModesView } from '../../../test/runModes';
+import { translate } from '../../../i18n/registry';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
@@ -246,4 +247,32 @@ describe('RunModeSettings', () => {
             expect(within(section).getAllByRole('button', { name: 'Change' })).toHaveLength(1);
         }
     });
+    // #10120: the agent in use changes what this pane offers, so both run.
+    it.each(['gaiapy', 'gaiacpp'] as const)(
+        'marks what Fast and light cannot run, with %s in use',
+        async (agent) => {
+            useActiveAgentStore.setState({ current: agent });
+            const view = runModesView('local', { local: GEMMA, cloud: DEEPSEEK });
+            mockedApi.getRunModes.mockResolvedValue(view);
+            render(<RunModeSettings />);
+            const local = await card('Local');
+            for (const capability of view.modes[0].capabilities) {
+                const row = within(local)
+                    .getByText(translate('en', `runMode.cap.${capability.id}`))
+                    .closest('.run-mode-row') as HTMLElement;
+                if (row.textContent?.includes('Not available on Fast and light')) {
+                    expect(agent).toBe('gaiacpp');
+                    expect(row).not.toHaveTextContent(capability.display_name as string);
+                } else if (agent === 'gaiacpp' && capability.id === 'documents') {
+                    // Fast and light searches by keyword, so it names no search model.
+                    expect(row).toHaveTextContent('Word search');
+                } else {
+                    expect(row).toHaveTextContent(capability.display_name as string);
+                }
+            }
+            if (agent === 'gaiacpp') {
+                expect(within(local).queryAllByText('Not available on Fast and light').length).toBeGreaterThan(0);
+            }
+        },
+    );
 });

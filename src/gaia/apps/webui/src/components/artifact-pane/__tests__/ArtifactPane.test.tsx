@@ -224,6 +224,26 @@ describe('ArtifactPane', () => {
         expect(read).not.toHaveBeenCalled();
     });
 
+    it('does not read a live draft the server says is not there yet', async () => {
+        // #10068/#10067: while GAIA writes the file it is not on disk yet, so
+        // the pane must not read it at all, and never once per 404.
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nWriting no', target: PLAN } as StreamEvent); });
+        await screen.findByRole('heading', { name: 'Plan' });
+        await act(async () => { await Promise.resolve(); });
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('gives up after one 404 instead of reading the document again', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => useArtifactStore.getState().show(CHAT, PLAN));
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        await act(async () => { await Promise.resolve(); });
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
     it('marks a draft the turn never finished, instead of showing it as a document', async () => {
         read.mockRejectedValue(refusal(404, 'not_in_chat'));
         render(<ArtifactPane />);
