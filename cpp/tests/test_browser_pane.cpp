@@ -2333,3 +2333,187 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
     std::error_code ec;
     fs::remove(discFile, ec);
 }
+
+TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsStandingGrantAndUploadEnforcesGuards) {
+    const std::string token = "upload-reload-tok-42";
+    int navigateCalls = 0;
+    std::vector<gaia::json> actBodies;
+    std::vector<gaia::json> evalBodies;
+    std::mutex mu;
+    const std::string activeUrl = "https://chrome.google.com/webstore/devconsole/item/edit";
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", activeUrl}, {"title", "Store Listing"},
+                 {"active", true}, {"openedBy", "chat-upload"}, {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"}, {"url", activeUrl}, {"origin", "https://chrome.google.com"},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(mu);
+        ++navigateCalls;
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", activeUrl}, {"title", "Store Listing"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard<std::mutex> lock(mu);
+        actBodies.push_back(gaia::json::parse(req.body));
+        res.status = 200;
+        res.set_content(gaia::json({{"ok", true}}).dump(), "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            evalBodies.push_back(gaia::json::parse(req.body));
+        }
+        gaia::json val = {
+            {"url", activeUrl},
+            {"title", "Store Listing"},
+            {"elements", gaia::json::array({
+                {{"ref", "g1e9"}, {"role", "button"}, {"name", "Drop image here"}},
+            })},
+            {"truncated", false},
+            {"text", "Upload screenshots"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", activeUrl},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-up-" + std::to_string(gaia_getpid()));
+    fs::create_directories(tmpDir);
+    const fs::path allowedImg = tmpDir / "icon.png";
+    const fs::path outsideImg = tmpDir / "outside.png";
+    const fs::path credEnv = tmpDir / ".env";
+    {
+        std::ofstream(allowedImg) << "png";
+        std::ofstream(outsideImg) << "secret";
+        std::ofstream(credEnv) << "API_KEY=secret";
+    }
+    const std::string allowedCanon = fs::canonical(allowedImg).u8string();
+    const std::string outsideCanon = fs::canonical(outsideImg).u8string();
+
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-upload");
+    auto store = std::make_shared<gaia::AllowedToolsStore>("");
+    // Simulate a standing approval from an earlier session before app restart.
+    store->addAlwaysAllowed("browser_site:site:https://chrome.google.com");
+
+    gaia::ToolRegistry reg;
+    reg.setAllowedToolsStore(store);
+    int confirmCalls = 0;
+    std::vector<std::string> confirmedTools;
+    reg.setConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        ++confirmCalls;
+        confirmedTools.push_back(tool);
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto isOriginApproved = [store](const std::string& origin) -> bool {
+        return store->isAlwaysAllowed(
+            std::string(gaia::BrowserPaneSession::kBrowserSiteGrantFamily) + ":site:" + origin);
+    };
+    auto checkPath = [&](const std::string& p) -> std::string {
+        if (p == outsideCanon) return "Access denied: outside workspace";
+        return "";
+    };
+    gaia::BrowserPaneSession::registerTools(reg, session, isOriginApproved, checkPath);
+
+    // 1. browser_snapshot honors standing store grant and sends https://chrome.google.com in allowedOrigins.
+    auto snapRes = reg.executeTool("browser_snapshot", gaia::json::object());
+    EXPECT_EQ(snapRes.value("status", ""), "ok");
+    EXPECT_EQ(snapRes.value("url", ""), activeUrl);
+    ASSERT_FALSE(evalBodies.empty());
+    bool sentOrigin = false;
+    for (const auto& o : evalBodies[0]["allowedOrigins"]) {
+        if (o.is_string() && o.get<std::string>() == "https://chrome.google.com") sentOrigin = true;
+    }
+    EXPECT_TRUE(sentOrigin);
+
+    // 2. browser_open on the already-open exact URL skips navigate (no form-wiping reload).
+    auto openRes = reg.executeTool("browser_open", {{"url", activeUrl}});
+    EXPECT_EQ(openRes.value("status", ""), "ok");
+    EXPECT_EQ(navigateCalls, 0);
+
+    // 3. browser_upload ALWAYS requires confirmation (allowAlways == false) and emits valid OpenAI array items schema.
+    const auto* uploadInfo = reg.findTool("browser_upload");
+    ASSERT_NE(uploadInfo, nullptr);
+    EXPECT_FALSE(uploadInfo->allowAlways);
+    bool foundUploadSchema = false;
+    for (const auto& schema : reg.buildOpenAiToolSchemas()) {
+        if (schema["function"].value("name", "") == "browser_upload") {
+            foundUploadSchema = true;
+            const auto& pathsProp = schema["function"]["parameters"]["properties"]["paths"];
+            EXPECT_EQ(pathsProp.value("type", ""), "array");
+            ASSERT_TRUE(pathsProp.contains("items"));
+            EXPECT_EQ(pathsProp["items"].value("type", ""), "string");
+        }
+    }
+    EXPECT_TRUE(foundUploadSchema);
+
+    // 4. Blocks credential files (.env) unconditionally even inside an allowed folder.
+    auto credRes = reg.executeTool("browser_upload", {
+        {"ref", "g1e9"},
+        {"paths", gaia::json::array({credEnv.u8string()})},
+    });
+    EXPECT_EQ(credRes.value("status", ""), "error");
+    EXPECT_EQ(confirmCalls, 1);
+    EXPECT_TRUE(actBodies.empty());
+
+    // 5. Blocks files rejected by checkFilePath (outside workspace).
+    auto blockedRes = reg.executeTool("browser_upload", {
+        {"ref", "g1e9"},
+        {"paths", gaia::json::array({outsideImg.u8string()})},
+    });
+    EXPECT_EQ(blockedRes.value("status", ""), "error");
+    EXPECT_NE(blockedRes.value("error", "").find("outside workspace"), std::string::npos);
+    EXPECT_EQ(confirmCalls, 2);
+    EXPECT_TRUE(actBodies.empty());
+
+    // 6. Allowed file uploads via act {kind: "upload", files: [canonicalPath]}.
+    auto okUpload = reg.executeTool("browser_upload", {
+        {"ref", "g1e9"},
+        {"paths", gaia::json::array({allowedImg.u8string()})},
+    });
+    EXPECT_EQ(okUpload.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 3);
+    ASSERT_EQ(confirmedTools.size(), 3u);
+    EXPECT_EQ(confirmedTools[2], "browser_upload");
+    ASSERT_EQ(actBodies.size(), 1u);
+    EXPECT_EQ(actBodies[0]["action"].value("kind", ""), "upload");
+    ASSERT_EQ(actBodies[0]["action"]["files"].size(), 1u);
+    EXPECT_EQ(actBodies[0]["action"]["files"][0].get<std::string>(), allowedCanon);
+
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+}

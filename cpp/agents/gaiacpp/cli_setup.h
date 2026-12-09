@@ -77,7 +77,7 @@ inline bool changesLearnedSkills(const std::string& tool) {
 
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
 inline bool needsPersonToApprove(const std::string& tool) {
-    return tool == "install_cli" || changesLearnedSkills(tool);
+    return tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool);
 }
 
 }  // namespace gaia

@@ -22,6 +22,7 @@ import base64
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import (
     Any,
     Callable,
@@ -379,6 +380,14 @@ class PaneDriver:
         """Type into a field (replacing what it held), or pick a dropdown option by label."""
         action = {"kind": "fill", "text": text, "pressEnter": press_enter}
         self._act(action, self._target(ref))
+        return self.snapshot() if read else None
+
+    def upload(
+        self, ref: str, files: Sequence[str], *, read: bool = True
+    ) -> Optional[Dict[str, Any]]:
+        """Upload 1 to 10 local files via a file input or upload button ref."""
+        resolved = [str(Path(p).resolve()) for p in files]
+        self._act({"kind": "upload", "files": resolved}, self._target(ref))
         return self.snapshot() if read else None
 
     def press(

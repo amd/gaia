@@ -389,7 +389,10 @@ void GaiaAgent::registerTools() {
             auto store = allowedToolsStore();
             return store && store->isAlwaysAllowed(
                 std::string(BrowserPaneSession::kBrowserSiteGrantFamily) + ":site:" + origin);
-        });
+        },
+        ws ? std::function<std::string(const std::string&)>(
+                 [ws](const std::string& p) { return ws->checkPath(p); })
+           : std::function<std::string(const std::string&)>());
     toolRegistry().registerTool(browserBrowseTool());
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
