@@ -604,6 +604,14 @@ def context_window(agent: Any) -> int:
     if not (claude or cloud):
         chat = getattr(agent, "chat", None)
         backend = getattr(getattr(chat, "llm_client", None), "_backend", None)
+        model = getattr(chat, "effective_model", None)
+        if not (isinstance(model, str) and model):
+            model = getattr(agent, "model_id", None)
+        # GAIA never reloads on the user's server, so its loaded window is the budget.
+        if isinstance(backend, LemonadeClient) and isinstance(model, str) and model:
+            loaded = backend.users_server_window(model)
+            if isinstance(loaded, int) and not isinstance(loaded, bool) and loaded > 0:
+                return loaded
         # A client pinned to an exact window loads every model at that size.
         pin = getattr(backend, "ctx_size_override", None)
         if (
@@ -614,9 +622,11 @@ def context_window(agent: Any) -> int:
         ):
             return pin
         # The model actually sent, so a mid-session switch is sized correctly.
-        model = getattr(chat, "effective_model", None)
-        if isinstance(model, str) and model:
-            return model_context_window(model, device=getattr(agent, "device", None))
+        effective = getattr(chat, "effective_model", None)
+        if isinstance(effective, str) and effective:
+            return model_context_window(
+                effective, device=getattr(agent, "device", None)
+            )
     return model_context_window(
         getattr(agent, "model_id", None),
         device=getattr(agent, "device", None),
