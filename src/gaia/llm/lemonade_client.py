@@ -2304,6 +2304,10 @@ class AgentProfile:
     description: str = ""
 
 
+#: How long a window read from the user's server is trusted before re-reading.
+_USERS_WINDOW_TTL_S = 5.0
+
+
 @dataclass
 class LemonadeStatus:
     """Status of Lemonade Server"""
@@ -10493,6 +10497,9 @@ class LemonadeClient:
         # failures PROPAGATE — never the best-effort debug-swallow below (a
         # silently unpinned eval run would measure the wrong window).
         if self.ctx_size_override is not None:
+            if self._users_server_entry(model) is not None:
+                self.log.debug(f"'{model}' is loaded on your server; left as it is")
+                return
             _pin_load_start = time.monotonic()
             self._ensure_pinned_load(model)
             self._last_model_load_seconds = time.monotonic() - _pin_load_start
@@ -10570,6 +10577,14 @@ class LemonadeClient:
 
                 if loaded_entry is not None:
                     loaded_ctx = entry_ctx_size(loaded_entry) or 0
+                    # The user's server keeps the window its owner loaded the
+                    # model at; even a forced recovery never reloads it there.
+                    if self.is_users_server():
+                        self.log.debug(
+                            f"Model '{model}' is loaded on your server at "
+                            f"ctx={loaded_ctx}; not reloading it."
+                        )
+                        return
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
                             f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -12047,6 +12062,36 @@ class LemonadeClient:
         from gaia.llm.lemonade_choice import is_users_server
 
         return is_users_server(self.base_url)
+
+    def _users_server_entry(self, model: str) -> Optional[dict]:
+        """*model*'s /health entry when it is loaded on the user's own server."""
+        if not self.is_users_server():
+            return None
+        status = self.get_status(include_catalog=False)
+        return self._find_loaded_entry(status, model) if status.running else None
+
+    def users_server_window(self, model: str) -> Optional[int]:
+        """The window *model* is loaded at on the user's own server, else None.
+
+        GAIA never reloads a model there, so that window is the one in force.
+        None on GAIA's own server, when the model isn't loaded, or when its
+        entry reports no window.
+        """
+        if not self.is_users_server():
+            return None
+        # History reads this several times a step; one /health per few seconds.
+        cache = self.__dict__.setdefault("_users_window_cache", {})
+        hit = cache.get(model)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < _USERS_WINDOW_TTL_S:
+            return hit[1]
+        status = self.get_status(include_catalog=False)
+        if not status.running:
+            return None
+        entry = self._find_loaded_entry(status, model)
+        window = entry_ctx_size(entry) if entry is not None else None
+        cache[model] = (now, window)
+        return window
 
     def _auth_headers(self) -> Dict[str, str]:
         """Authorization headers for this client's configured API key."""
