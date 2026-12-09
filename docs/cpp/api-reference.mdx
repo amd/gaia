@@ -20,7 +20,7 @@ The framework handles failures at every layer — LLM connection, JSON parsing, 
 
 ### LLM Connection Failures
 
-A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
+A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
 
 ```
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
@@ -887,7 +887,9 @@ public:
 Every failure — connection refused, timeout, TLS unavailable, or a non-2xx
 status — throws `HttpError` (a `std::runtime_error`) naming the URL and the
 failure mode; the client never returns an empty response instead. `HttpError`
-also exposes `status()` and `body()` for programmatic handling.
+also exposes `status()` and `body()` for programmatic handling, and
+`certificateRejected()`, true when the server's TLS certificate failed
+verification, a failure that sending the request again can't fix.
 
 ```cpp
 gaia::HttpClient http({"https://api.example.com"});

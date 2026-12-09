@@ -18,6 +18,7 @@ struct SidecarOptions {
     std::string host = "127.0.0.1";
     int port = 0;
     std::string defaultModel;  // used when a /query names none
+    std::string baseUrl;       // --base-url; beats GAIA_BASE_URL. "" = that variable, else GAIA's own server
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
     std::string featureTier;   // "", "auto", "full", or "compact"
     // Off for every chat; a request can't turn them back on.
