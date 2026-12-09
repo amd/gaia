@@ -864,6 +864,45 @@ describe("agent ops", () => {
     ).rejects.toThrow();
     expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
     expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 5. Security invariant: did-start-navigation to a non-auth URL while on an auth host
+    //    must NOT resume CDP before did-navigate commits.
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://chrome.google.com/webstore/devconsole/123/edit" });
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 6. Security invariant: while an auth navigation is in flight (will-redirect fired,
+    //    wc.getURL() still shows prior non-auth page, wc.isLoading() === true), neither
+    //    did-navigate-in-page nor agentAct/agentEvaluate may resume CDP.
+    appWc.emit("did-navigate", {}, "https://chrome.google.com/webstore/devconsole/123/edit");
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.getURL = jest.fn(() => "https://chrome.google.com/webstore/devconsole/123/edit");
+    appWc.isLoading = jest.fn(() => true);
+    appWc.emit("will-redirect", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, preventDefault: jest.fn() });
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    appWc.emit("did-navigate-in-page", {}, "https://chrome.google.com/webstore/devconsole/123/edit#step2", true);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    appWc.mainFrame.executeJavaScript = jest.fn(async () => ({ ok: true }));
+    await host.agentEvaluate("chat-1", appTabId, "() => ({ ok: true })", null, "main", ["https://chrome.google.com"]);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 7. Aborted auth navigation recovers cleanly on did-stop-loading when still on non-auth URL.
+    appWc.isLoading = jest.fn(() => false);
+    appWc.emit("did-stop-loading");
+    expect(appTab.cdp.resumeAfterAuth).toHaveBeenCalledTimes(1);
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+
+    // 8. A defaultPrevented will-navigate to an auth host does not suspend CDP.
+    appTab.cdp.suspendForAuth.mockClear();
+    appWc.emit("will-navigate", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, defaultPrevented: true });
+    expect(appTab.cdp.suspendForAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
   });
 
   test("releaseDialogs and busy linger hide the agent cursor so Observing page never sticks", async () => {

@@ -79,6 +79,20 @@ _SNAPSHOT_JS = """
   const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const clean = (s) => squash(s).slice(0, maxNameChars);
 
+  const closestDeep = (el, sel) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && typeof cur.closest === 'function') {
+        const hit = cur.closest(sel);
+        if (hit) return hit;
+      }
+      const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  };
+  const isDisabled = (el) =>
+    Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || closestDeep(el, 'fieldset[disabled]'));
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return false;
@@ -191,7 +205,7 @@ _SNAPSHOT_JS = """
       const around = squash(holder.innerText || '');
       if (around && around !== rec.name && around.length <= 160) rec.context = around;
     }
-    if (el.disabled) rec.disabled = true;
+    if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
     const tag = el.tagName.toLowerCase();
     const role = rec.role;
