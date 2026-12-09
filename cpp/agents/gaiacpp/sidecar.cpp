@@ -979,6 +979,16 @@ private:
         if (tool == "browser_open") {
             const std::string url = visible(args.value("url", ""), Shown::Line);
             browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
+        } else if (tool == "browser_snapshot") {
+            std::string origin;
+            if (s.agent && s.agent->browserPane()) {
+                try {
+                    origin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
+                } catch (...) {
+                    origin.clear();
+                }
+            }
+            browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
         } else if (tool == "browser_click") {
             browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
         } else if (tool == "browser_type") {

@@ -48,6 +48,8 @@ class AgentCursor {
     this.lastPos = null;
     this.visible = false;
     this.hideEpoch = 0;
+    this.statusSeq = 0;
+    this.injectingPromise = null;
     this.disposed = false;
   }
 
@@ -55,23 +57,29 @@ class AgentCursor {
   async ensureInjected() {
     if (this.disposed || !this.cdp || typeof this.cdp.send !== "function") return false;
     if (this.contextId !== null) return true;
-    try {
-      const tree = await this.cdp.send("Page.getFrameTree");
-      const frameId = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id;
-      if (!frameId) return false;
-      const world = await this.cdp.send("Page.createIsolatedWorld", {
-        frameId,
-        worldName: this.worldName,
-        grantUniveralAccess: false,
-      });
-      if (!world || typeof world.executionContextId !== "number") return false;
-      this.contextId = world.executionContextId;
-      await this.evalInWorld(`(${WORLD_SOURCE})(${JSON.stringify({ eyesSheetUrl: EYES_SHEET_DATA_URL })})`);
-      return true;
-    } catch {
-      this.contextId = null;
-      return false;
-    }
+    if (this.injectingPromise) return this.injectingPromise;
+    this.injectingPromise = (async () => {
+      try {
+        const tree = await this.cdp.send("Page.getFrameTree");
+        const frameId = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id;
+        if (!frameId) return false;
+        const world = await this.cdp.send("Page.createIsolatedWorld", {
+          frameId,
+          worldName: this.worldName,
+          grantUniveralAccess: false,
+        });
+        if (!world || typeof world.executionContextId !== "number") return false;
+        this.contextId = world.executionContextId;
+        await this.evalInWorld(`(${WORLD_SOURCE})(${JSON.stringify({ eyesSheetUrl: EYES_SHEET_DATA_URL })})`);
+        return true;
+      } catch {
+        this.contextId = null;
+        return false;
+      } finally {
+        this.injectingPromise = null;
+      }
+    })();
+    return this.injectingPromise;
   }
 
   async evalInWorld(expression) {
@@ -166,6 +174,14 @@ class AgentCursor {
   async setStatus(label, { thinking = false, eyes } = {}) {
     if (this.disposed) return;
     const epoch = this.hideEpoch;
+    const seq = ++this.statusSeq;
+    const ready = await this.ensureInjected();
+    if (!ready) return;
+    if (this.hideEpoch !== epoch || this.disposed) {
+      await this.evalInWorld('globalThis.__gaiaAgentCursor && globalThis.__gaiaAgentCursor.hide({"immediate":true})').catch(() => {});
+      return;
+    }
+    if (this.statusSeq !== seq) return;
     const ok = await this.invoke("setStatus", {
       label: label || "GAIA",
       thinking: Boolean(thinking),
