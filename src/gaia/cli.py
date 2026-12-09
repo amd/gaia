@@ -1399,9 +1399,10 @@ def build_parser():
         type=_positive_int,
         default=None,
         metavar="SECONDS",
-        help="With -p: wall-clock seconds the turn may take. The agent is told "
-        "when time is running short, wraps up before the limit, and is stopped "
-        "at it, so the answer is still printed (default: no limit)",
+        help="With -p: wall-clock seconds the turn may take (default: no limit). "
+        "The Python agent is told when time is running short and wraps up "
+        "before the limit, so an answer is still printed; gaiacpp stops the "
+        "turn at the limit with status incomplete",
     )
     parser.add_argument(
         "--attempts",
