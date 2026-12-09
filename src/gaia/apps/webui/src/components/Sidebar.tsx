@@ -25,6 +25,7 @@ import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
 import { Popover } from './Popover';
+import { newChatShortcut } from './ShortcutsDialog';
 import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
@@ -692,7 +693,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             : t.plural('sidebar.matchCount', results.length)
                         : ''}
                 </p>
-                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}>
+                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
                     <SquarePen size={16} aria-hidden="true" />
                     {!isCollapsed && <span>{t('sidebar.newChat')}</span>}
                 </button>

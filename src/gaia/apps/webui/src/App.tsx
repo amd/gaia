@@ -825,9 +825,10 @@ function App() {
                 if (e.key === '/') { e.preventDefault(); setShowShortcuts(false); }
                 return;
             }
-            if (e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
+            const key = e.key.toLowerCase();
+            if ((e.shiftKey && key === 'o') || (!e.shiftKey && !e.altKey && key === 'n')) { e.preventDefault(); newChat(); }
+            else if (!e.shiftKey && key === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
+            else if (!e.shiftKey && key === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
             else if (!e.shiftKey && e.key === ',') { e.preventDefault(); openSettings(); }
             else if (e.key === '/') { e.preventDefault(); setShowShortcuts((v) => !v); }
         };

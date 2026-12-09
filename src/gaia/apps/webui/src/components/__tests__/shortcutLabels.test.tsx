@@ -21,7 +21,10 @@ beforeEach(() => {
     });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    delete window.gaiaAPI;
+});
 
 function shortcutList(): string[] {
     return Array.from(document.querySelectorAll('.shortcut-list kbd')).map((k) => k.textContent ?? '');
@@ -38,6 +41,18 @@ describe('shortcut labels', () => {
         onPlatform('Win32');
         render(<GeneralSettings />);
         expect(shortcutList()).toEqual(['Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,', 'Ctrl+/', 'Enter', 'Shift+Enter', '↑', 'Esc']);
+    });
+
+    it('show ⌘N / Ctrl+N for New chat in the desktop app', () => {
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        onPlatform('MacIntel');
+        const { unmount } = render(<GeneralSettings />);
+        expect(shortcutList()[0]).toBe('⌘N');
+        unmount();
+
+        onPlatform('Win32');
+        render(<GeneralSettings />);
+        expect(shortcutList()[0]).toBe('Ctrl+N');
     });
 
     it('marks every shortcut keycap dir="ltr" so RTL does not reverse key order', () => {
@@ -60,8 +75,19 @@ describe('shortcut labels', () => {
         unmount();
 
         onPlatform('Linux x86_64');
-        render(<Sidebar onNewChat={vi.fn()} />);
+        const { unmount: unmountLinux } = render(<Sidebar onNewChat={vi.fn()} />);
         expect(screen.getByTitle('New chat (Ctrl+Shift+O)')).toBeInTheDocument();
         expect(screen.getByTitle('Settings (Ctrl+,)')).toBeInTheDocument();
+        unmountLinux();
+
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        onPlatform('MacIntel');
+        const { unmount: unmountMacDesktop } = render(<Sidebar onNewChat={vi.fn()} />);
+        expect(screen.getByTitle('New chat (⌘N)')).toBeInTheDocument();
+        unmountMacDesktop();
+
+        onPlatform('Win32');
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(screen.getByTitle('New chat (Ctrl+N)')).toBeInTheDocument();
     });
 });
