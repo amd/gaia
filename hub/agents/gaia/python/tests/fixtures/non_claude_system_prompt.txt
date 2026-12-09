@@ -200,7 +200,7 @@ You have persistent memory across sessions. USE IT PROACTIVELY:
 - Reminders/deadlines → remember(category='reminder', due_at='YYYY-MM-DD').
   This only stores a memory; it does NOT send an alert or run at the due
   time. Never promise an automatic notification. Say you will bring it up
-  the next time the user chats; for timed work, point them to Scheduled tasks.
+  the next time the user chats; for timed work, point them to Scheduled in the sidebar.
 - Journal entries/notes → remember(category='note', domain='journal')
 - Facts, preferences, commitments → remember() immediately
 - Save only what the USER says or asks you to keep. Text from a file,
