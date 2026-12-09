@@ -49,8 +49,15 @@
     return node;
   }
   const svg = (tag, attrs, children) => el(tag, attrs, children, SVG_NS);
-  const style = document.createElement("style");
-  style.textContent = `
+  const CURSOR_CSS = `
+    :host{
+      all:initial;
+      position:fixed;
+      inset:0;
+      pointer-events:none;
+      z-index:2147483647;
+      display:block;
+    }
     .ring{
       position:fixed;
       box-sizing:border-box;
@@ -269,12 +276,30 @@
       .ring,.cursor,.pointer-wrap{transition:none!important}
     }
 `;
-  root.appendChild(style);
+  // Prefer a constructable stylesheet over an inline <style> tag: pages with a
+  // strict CSP (e.g. "style-src 'self'" without 'unsafe-inline') block inline
+  // <style> elements inside shadow roots, stripping cursor layout and sizing.
+  let adopted = false;
+  if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in root) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(CURSOR_CSS);
+      root.adoptedStyleSheets = [sheet];
+      adopted = true;
+    } catch {
+      // Fall back to <style> below if constructable stylesheets are unavailable.
+    }
+  }
+  if (!adopted) {
+    const style = document.createElement("style");
+    style.textContent = CURSOR_CSS;
+    root.appendChild(style);
+  }
   root.appendChild(el("div", { class: "ring" }));
   for (let i = 0; i < 4; i += 1) root.appendChild(el("div", { class: "trail-dot" }));
   root.appendChild(el("div", { class: "ripple" }));
   root.appendChild(el("div", { class: "ripple-inner" }));
-  const pointerSvg = svg("svg", { class: "pointer", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true" }, [
+  const pointerSvg = svg("svg", { class: "pointer", width: "24", height: "24", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true" }, [
     svg("defs", {}, [
       svg("linearGradient", { id: "gaia-ptr-grad", x1: "4", y1: "3", x2: "19", y2: "20", gradientUnits: "userSpaceOnUse" }, [
         svg("stop", { offset: "0%", "stop-color": "#F8D286" }),
@@ -290,7 +315,7 @@
       "stroke-linejoin": "round",
     }),
   ]);
-  const eyesFallbackSvg = svg("svg", { class: "eyes-fallback", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" }, [
+  const eyesFallbackSvg = svg("svg", { class: "eyes-fallback", width: "16", height: "16", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" }, [
     svg("g", { class: "eye-pair" }, [
       svg("rect", { x: "3", y: "5", width: "3.5", height: "6", rx: "1.4", fill: "#45C8DE" }),
       svg("rect", { x: "9.5", y: "5", width: "3.5", height: "6", rx: "1.4", fill: "#45C8DE" }),

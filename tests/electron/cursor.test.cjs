@@ -276,6 +276,127 @@ describe("AgentCursor", () => {
     expect(host.removed).toBe(true);
     expect(sandbox.__gaiaAgentCursor).toBeUndefined();
   });
+
+  test("cursor-world.js avoids inline <style> tags via adoptedStyleSheets and sets explicit SVG dimensions for strict style-src CSP", () => {
+    const makeClassList = () => {
+      const set = new Set();
+      return {
+        add: (c) => set.add(c),
+        remove: (c) => set.delete(c),
+        toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : force ? set.add(c) : set.delete(c)),
+        has: (c) => set.has(c),
+      };
+    };
+    const styleAttrCalls = [];
+    const makeEl = (tag) => ({
+      tagName: tag.toUpperCase(),
+      style: { cssText: "", display: "block", transform: "", left: "", top: "", width: "", height: "" },
+      classList: makeClassList(),
+      textContent: "",
+      offsetWidth: 10,
+      removed: false,
+      children: [],
+      attrs: {},
+      setAttribute(k, v) {
+        if (k.toLowerCase() === "style") styleAttrCalls.push({ tag, v });
+        this.attrs[k] = String(v);
+        if (k === "class") String(v).split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      remove() {
+        this.removed = true;
+      },
+    });
+    const walk = (node, out = []) => {
+      for (const c of node.children || []) {
+        if (c && c.classList) out.push(c);
+        walk(c, out);
+      }
+      return out;
+    };
+    const find = (node, sel) => walk(node).filter((n) => n.classList.has(sel.replace(/^\./, "")));
+
+    class FakeCSSStyleSheet {
+      constructor() {
+        this.cssText = "";
+      }
+      replaceSync(css) {
+        this.cssText = String(css);
+      }
+    }
+
+    let shadow = null;
+    const host = makeEl("gaia-agent-cursor");
+    host.attachShadow = () => {
+      shadow = {
+        children: [],
+        adoptedStyleSheets: [],
+        appendChild(child) {
+          // Simulate strict "style-src 'self'" CSP where inline <style> tags are blocked.
+          this.children.push(child);
+          return child;
+        },
+        querySelector: (sel) => find(shadow, sel)[0] || null,
+        querySelectorAll: (sel) => find(shadow, sel),
+      };
+      return shadow;
+    };
+
+    const sandbox = {
+      globalThis: {},
+      CSSStyleSheet: FakeCSSStyleSheet,
+      window: { innerWidth: 1024, innerHeight: 768 },
+      document: {
+        createElement: (tag) => (tag === "gaia-agent-cursor" ? host : makeEl(tag)),
+        createElementNS: (_ns, tag) => makeEl(tag),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        documentElement: { appendChild: () => {} },
+        body: {},
+        elementFromPoint: () => null,
+      },
+    };
+    sandbox.globalThis = sandbox;
+
+    const ok = vm.runInNewContext(`(${WORLD_SOURCE})({ eyesSheetUrl: "" })`, sandbox);
+    expect(ok).toBe(true);
+
+    // Adopted constructable stylesheet is used instead of an inline <style> tag.
+    expect(walk(shadow).filter((n) => n.tagName === "STYLE")).toHaveLength(0);
+    expect(styleAttrCalls).toHaveLength(0);
+    expect(shadow.adoptedStyleSheets).toHaveLength(1);
+    const css = shadow.adoptedStyleSheets[0].cssText;
+    expect(css).toContain(":host{");
+    expect(css).toContain("pointer-events:none");
+    expect(css).toContain("z-index:2147483647");
+    expect(css).toContain(".pointer{");
+    expect(css).toContain("width:24px");
+    expect(css).toContain("height:24px");
+    expect(css).toContain(".pill{");
+
+    // Both SVGs carry explicit width/height attributes so they can never blow up to viewport width.
+    const pointerSvg = shadow.querySelector(".pointer");
+    const eyesFallbackSvg = shadow.querySelector(".eyes-fallback");
+    expect(pointerSvg.attrs).toMatchObject({ width: "24", height: "24", viewBox: "0 0 24 24" });
+    expect(eyesFallbackSvg.attrs).toMatchObject({ width: "16", height: "16", viewBox: "0 0 16 16" });
+
+    // Positioning, status, visibility, and teardown still work under strict CSP.
+    const api = sandbox.__gaiaAgentCursor;
+    const cursorEl = shadow.querySelector(".cursor");
+    const labelEl = shadow.querySelector(".label");
+    api.move({ x: 200, y: 120, label: "Inspecting" });
+    expect(cursorEl.classList.has("visible")).toBe(true);
+    expect(cursorEl.style.transform).toBe("translate3d(200px, 120px, 0)");
+    expect(labelEl.textContent).toBe("Inspecting");
+    api.setVisible(false);
+    expect(host.style.display).toBe("none");
+    api.setVisible(true);
+    expect(host.style.display).toBe("block");
+    api.destroy();
+    expect(host.removed).toBe(true);
+  });
 });
 
 describe("PaneHost cursor lifecycle", () => {
