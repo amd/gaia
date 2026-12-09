@@ -197,7 +197,6 @@ def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
     "flags, named",
     [
         (["--attempts", "2"], "--attempts"),
-        (["--time-limit", "30"], "--time-limit"),
         (["--output-format", "json", "--verbose"], "--verbose"),
         (["--model", "hybrid"], "--model hybrid"),
     ],
@@ -253,6 +252,8 @@ _GAIACPP_RUN_SWITCHES = [
     ["--continue"],
     ["--no-session-persistence"],
     ["--json-schema", '{"type":"object"}'],
+    ["--allowed-tools", "file_read"],
+    ["--max-turn-tokens", "5000"],
 ]
 
 
@@ -279,6 +280,12 @@ def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
         '{"type":"object"}',
         "--disallowed-tools",
         "search_web",
+        "--allowed-tools",
+        "file_*",
+        "--time-limit",
+        "90",
+        "--max-turn-tokens",
+        "20000",
     ]
     assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
     assert len(started) == 1
@@ -293,12 +300,51 @@ def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
         "--resume": "20261208-abc",
         "--json-schema": '{"type":"object"}',
         "--disallowed-tools": "search_web",
+        "--allowed-tools": "file_*",
+        "--max-turn-seconds": "90",
+        "--max-turn-tokens": "20000",
     }
     for flag, value in pairs.items():
         assert options.count(flag) == 1, flag
         assert options[options.index(flag) + 1] == value, flag
     assert options.count("--no-session-persistence") == 1
     assert len(options) == 2 * len(pairs) + 1
+
+
+def test_allowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
+    flags = ["--allowed-tools", "file_read mcp_github_get_*", "--allowed-tools", "a,b"]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--allowed-tools",
+            "file_read,mcp_github_get_*,a,b",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_time_limit_reaches_gaiacpp_as_its_turn_seconds(monkeypatch, gaiacpp, started):
+    assert _main(monkeypatch, ["-p", "hi", "--time-limit", "120"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--max-turn-seconds", "120", "--", "hi"]]
+
+
+def test_max_turn_tokens_zero_reaches_gaiacpp_to_lift_a_settings_limit(
+    monkeypatch, gaiacpp, started
+):
+    assert _main(monkeypatch, ["-p", "hi", "--max-turn-tokens", "0"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--max-turn-tokens", "0", "--", "hi"]]
+
+
+@pytest.mark.parametrize("value", ["-1", "lots", "1.5"])
+def test_a_bad_max_turn_tokens_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys, value
+):
+    assert _main(monkeypatch, ["-p", "hi", "--max-turn-tokens", value]) == 2
+    assert "--max-turn-tokens" in capsys.readouterr().err
+    assert started == []
 
 
 def test_disallowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):

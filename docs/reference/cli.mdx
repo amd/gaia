@@ -107,13 +107,18 @@ there is nothing to launch first.
 `gaiacpp -p` with the flags below; `gaia` is `gaiacpp`'s alias for agent runs.
 `gaiapy -p` (installed with the `gaiapy` package) and `gaia -p --harness gaiapy`
 run the Python agent, with every flag below. On `gaiacpp`, `--attempts`,
-`--time-limit`, `--verbose` and `--model hybrid` are a usage error (exit `2`)
+`--verbose` and `--model hybrid` are a usage error (exit `2`)
 that names the Python agent, never a flag dropped quietly. `--prompt-file`,
 `--cwd`, `--config`, `--mcp-config`, `--api-key-env`, `--native-tools`,
 `--append-system-prompt`, `--append-system-prompt-file`, `--resume`,
-`--continue`, `--no-session-persistence` and `--json-schema` go the other way:
+`--continue`, `--no-session-persistence`, `--json-schema`, `--allowed-tools`
+and `--max-turn-tokens` go the other way:
 `gaia -p` hands them to `gaiacpp`, and with `--harness gaiapy` or `gaiapy -p`
-they are a usage error that names the flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
+they are a usage error that names the flag. `--time-limit` works on both: on
+`gaiacpp` it becomes `--max-turn-seconds`, which stops the turn at the limit,
+ending a model call or command in flight, with `status: incomplete` and
+`stop_reason` `time_limit_reached`. Unlike the Python agent, `gaiacpp` doesn't
+warn the model as the limit nears. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
 (`gaia agent-program download`, or Settings in the GAIA app); it never runs the
 Python agent instead. GAIA runs the same `gaiacpp` the apps run, by its path:
 `GAIA_GAIACPP_PATH`, then `~/.gaia/bin`, then, in an installed GAIA, beside
@@ -195,6 +200,8 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--continue` | `gaiacpp` only. Carry on the newest session saved for the folder the agent works in |
 | `--no-session-persistence` | `gaiacpp` only. Don't save this run as a session, so it can't be resumed |
 | `--json-schema <schema>` | `gaiacpp` only. The answer must be JSON that matches `<schema>` (inline JSON, or a file). An answer that still doesn't match after one repair request fails the run (exit `1`) |
+| `--allowed-tools <tools>` | `gaiacpp` only. The only tools the agent may see or call, written as for `--disallowed-tools`. Repeatable. Any tool the list doesn't name, including one a server adds later, is withheld, and a call to it is refused |
+| `--max-turn-tokens <n>` | `gaiacpp` only. Stop the turn once it has used `<n>` tokens, with `status: incomplete` and `stop_reason` `token_limit_reached` (exit `1`). `0` means no limit, which also lifts one set in the settings file |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)
@@ -234,7 +241,8 @@ subcommand instead.
 `gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
 `type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
 that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
-and `--model hybrid` come from the Python agent only.
+and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
+or token limit in `stop_reason` instead.
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
 than `success`), when the model server could not be started, or when no prompt was
