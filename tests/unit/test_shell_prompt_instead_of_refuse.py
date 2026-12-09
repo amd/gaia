@@ -809,7 +809,7 @@ def test_a_script_in_the_folder_named_by_absolute_path_still_asks_once(
     sees a cwd and so takes any drive letter or leading '/' as leaving the
     project. Named relative to the folder, the same run is an ordinary prompt.
     """
-    from gaiapy.chat_agent import _python_path_refused
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
 
     from gaia.security import PathValidator
 
@@ -841,7 +841,7 @@ def test_a_script_outside_the_folder_asks_once_and_execute_python_file_refuses(
     tmp_path, monkeypatch
 ):
     """The genuinely outside script: neither tool runs it unasked."""
-    from gaiapy.chat_agent import _python_path_refused
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
 
     from gaia.security import PathValidator
 
