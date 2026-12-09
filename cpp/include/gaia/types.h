@@ -464,6 +464,17 @@ struct AgentConfig {
     bool maxTokensFromWindow = false;
     /// The window the model is really loaded with, when larger than contextSize; 0 = unknown.
     int loadedContextSize = 0;
+    /// Evict old tool results from the request once it passes half the loaded window:
+    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
+    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    std::string contextEviction = "auto";
+    /// The latest step's results always stay whole; the ones before, back this many steps,
+    /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
+    int evictKeepSteps = 3;
+    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
+    long evictThresholdTokens = 0;
+    long evictMinBatchTokens = 0;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1

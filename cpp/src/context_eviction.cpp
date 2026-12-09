@@ -1,0 +1,163 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#include "gaia/context_eviction.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace gaia {
+
+namespace {
+
+const char* const kResultPrefix = "[Result from ";
+
+// cached / uncached input price, by bare model id; mirrors gaia.llm.cache_pricing.
+double cachedInputPriceRatio(const std::string& modelId) {
+    std::string bare = modelId;
+    if (bare.rfind("fireworks.", 0) == 0) bare = bare.substr(10);
+    static const std::pair<const char*, double> kRatios[] = {
+        {"kimi-k2p7-code", 0.20},       {"kimi-k3", 0.10},
+        {"glm-5p3-flash", 0.20},        {"glm-5p3", 0.19},
+        {"deepseek-v4p1-flash", 0.02},  {"deepseek-v4-pro-0813", 0.03},
+    };
+    for (const auto& [id, ratio] : kRatios) {
+        if (bare == id) return ratio;
+    }
+    return -1.0;
+}
+
+constexpr double kAutoEvictionMinRatio = 0.1;
+
+long positiveFromEnv(const char* name) {
+    const std::string raw = getEnvVar(name);
+    if (raw.empty()) return 0;
+    size_t used = 0;
+    long value = 0;
+    try {
+        value = std::stol(raw, &used);
+    } catch (const std::exception&) {
+        used = 0;
+    }
+    if (used != raw.size() || value < 1) {
+        throw std::invalid_argument(std::string(name) + " must be a whole number of tokens of at least 1, got '" +
+                                    raw + "'. Fix or unset it.");
+    }
+    return value;
+}
+
+// A worker's answer is the parent's only view of it. A read_tool_output page ages out
+// like any result, so a model that re-reads every evicted output still fits.
+bool neverEvicted(const Message& m) {
+    // History replays a prompt-JSON result as text naming its tool.
+    return m.name.value_or("") == "delegate_task" || m.content.rfind("[Result from delegate_task]", 0) == 0;
+}
+
+}  // namespace
+
+EvictionLimits evictionLimits(int window, long thresholdTokens, long minBatchTokens) {
+    if (window < 1) {
+        throw std::invalid_argument(
+            "Context eviction needs the model's loaded context window in tokens, got " + std::to_string(window) +
+            ". Set GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH, or GAIA_CONTEXT_EVICTION=off.");
+    }
+    EvictionLimits limits;
+    limits.threshold = thresholdTokens > 0 ? thresholdTokens : static_cast<long>(window * kEvictThresholdFraction);
+    limits.minBatch = minBatchTokens > 0 ? minBatchTokens : static_cast<long>(window * kEvictMinBatchFraction);
+    limits.keepBudget = static_cast<long>(limits.threshold * kEvictKeepBudgetOfThreshold);
+    return limits;
+}
+
+long estimateTokens(const std::string& text) {
+    return static_cast<long>(std::ceil(static_cast<double>(text.size()) / 3.6));
+}
+
+std::string parseContextEvictionMode(const std::string& value, const std::string& source) {
+    std::string v = value;
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    v.erase(0, v.find_first_not_of(" \t\r\n"));
+    v.erase(v.find_last_not_of(" \t\r\n") + 1);
+    if (v == "off" || v == "on" || v == "auto") return v;
+    throw std::invalid_argument(source + " must be off, on or auto, got '" + value + "'.");
+}
+
+bool resolveContextEviction(const std::string& mode, const std::string& modelId, bool hosted) {
+    const std::string m = parseContextEvictionMode(mode, "contextEviction");
+    if (m != "auto") return m == "on";
+    if (!hosted) return true;
+    return cachedInputPriceRatio(modelId) >= kAutoEvictionMinRatio;
+}
+
+void applyContextEvictionEnv(AgentConfig& cfg) {
+    const std::string mode = getEnvVar("GAIA_CONTEXT_EVICTION");
+    if (!mode.empty()) cfg.contextEviction = parseContextEvictionMode(mode, "GAIA_CONTEXT_EVICTION");
+    if (const long v = positiveFromEnv("GAIA_EVICT_THRESHOLD")) cfg.evictThresholdTokens = v;
+    if (const long v = positiveFromEnv("GAIA_EVICT_KEEP")) cfg.evictKeepSteps = static_cast<int>(v);
+    if (const long v = positiveFromEnv("GAIA_EVICT_MIN_BATCH")) cfg.evictMinBatchTokens = v;
+}
+
+size_t resultBodyOffset(const Message& m) {
+    if (m.role != MessageRole::USER || m.content.rfind(kResultPrefix, 0) != 0) return 0;
+    const size_t close = m.content.find("]: ");
+    return close == std::string::npos ? 0 : close + 3;
+}
+
+bool isToolResultMessage(const Message& m) {
+    if (m.parts.has_value()) return false;
+    if (m.role == MessageRole::TOOL) return true;
+    return m.role == MessageRole::USER && m.content.rfind(kResultPrefix, 0) == 0;
+}
+
+bool isEvictedStub(const std::string& body) {
+    return body.rfind("[evicted: ", 0) == 0 || body.rfind("[earlier output of ", 0) == 0;
+}
+
+ContextEvictor::ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens)
+    : keepSteps_(keepSteps), thresholdTokens_(thresholdTokens), minBatchTokens_(minBatchTokens) {
+    if (keepSteps_ < 1) {
+        throw std::invalid_argument("evictKeepSteps must be at least 1, got " + std::to_string(keepSteps_) + ".");
+    }
+}
+
+void ContextEvictor::beginTurn() { resultStep_.clear(); }
+
+std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages, int step, long liveTokens,
+                                           int window) {
+    const EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);
+    struct Live {
+        size_t index;
+        int age;
+        long tokens;
+    };
+    std::vector<Live> live;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const Message& m = messages[i];
+        if (!isToolResultMessage(m)) continue;
+        // Position too: some backends reuse call ids across responses.
+        const std::string key = m.toolCallId.value_or("") + "#" + std::to_string(i);
+        const auto [it, added] = resultStep_.emplace(key, step - 1);
+        (void)added;
+        const std::string body = m.content.substr(resultBodyOffset(m));
+        // A stub would be longer than a short result.
+        if (neverEvicted(m) || isEvictedStub(body) || body.size() <= 400) continue;
+        live.push_back({i, step - it->second, estimateTokens(body)});
+    }
+    if (liveTokens <= limits.threshold || live.empty()) return {};
+    // Newest first, so recent steps claim the keep budget before older ones.
+    std::vector<size_t> chosen;
+    long kept = 0, batch = 0;
+    for (auto r = live.rbegin(); r != live.rend(); ++r) {
+        if (r->age <= 1 || (r->age <= keepSteps_ && kept + r->tokens <= limits.keepBudget)) {
+            kept += r->tokens;
+            continue;
+        }
+        chosen.push_back(r->index);
+        batch += r->tokens;
+    }
+    if (chosen.empty() || batch < limits.minBatch) return {};
+    std::reverse(chosen.begin(), chosen.end());
+    return chosen;
+}
+
+}  // namespace gaia

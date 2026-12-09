@@ -624,6 +624,19 @@ private:
     /// keeping the newest `keepRecent`. Returns the characters freed.
     size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent);
 
+    /// Replace the results at `indices` with a stub naming the read_tool_output call
+    /// that returns them whole, recording each stub's whole result in `originals`.
+    /// Returns the tokens freed (estimated).
+    long evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
+                          std::map<std::string, std::string>& originals);
+
+    /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
+    bool runsOnHostedProvider(const AgentConfig& cfg) const;
+
+    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or a
+    /// hosted provider's.
+    int turnWindow(const AgentConfig& cfg, bool hosted) const;
+
     // ---- Execution Helpers ----
 
     /// Execute a single tool call.

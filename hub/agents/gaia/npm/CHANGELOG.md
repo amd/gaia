@@ -10,6 +10,12 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
+  prompt passes half the loaded window, older tool results are archived out of it in one
+  batch, each leaving a stub that names the `read_tool_output` call that reads it back;
+  the latest steps stay whole. On by default for local models in both harnesses
+  (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
+  `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
 - **A web call carrying private text asks first.** After a request reads mail, memory,
   past chats, the clipboard, documents, a connected service or a file outside the chat's
   folders, a search, fetch, typed text or MCP call that holds text from that read (also

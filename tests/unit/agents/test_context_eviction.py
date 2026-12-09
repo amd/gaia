@@ -5,7 +5,8 @@
 Off by default. When on, results older than ``keep_steps`` are evicted in one
 batch once the last measured prompt is over the threshold and the batch is
 worth a cache break; each is archived whole and its stub names the handle.
-``auto`` follows the cached-input price table and never guesses.
+``auto`` is on for local models; for cloud ones it follows the cached-input
+price table and never guesses. Limits are shares of the loaded window.
 """
 
 # pylint: disable=protected-access
@@ -41,8 +42,11 @@ _ANSWER = "Done: every file was read."
 #: 3000 chars is ~834 tokens: one result is under this batch, two are over.
 _MIN_BATCH = 1000
 _KEEP = 2
-_THRESHOLD = 1000
+#: Half of it is the keep budget, which must hold the two kept results.
+_THRESHOLD = 4000
 _LIVE = 5000
+#: Large enough that the keep budget never binds in the fixed-limit tests.
+_WINDOW = 1_000_000
 
 
 @pytest.fixture(autouse=True)
@@ -301,23 +305,92 @@ def _hot_evictor() -> ContextEvictor:
     return evictor
 
 
-def test_read_tool_output_and_delegate_results_are_never_evicted():
+def test_a_reused_call_id_does_not_age_the_newer_result():
     store = ArtifactStore()
     messages = [
         {"role": "user", "content": "go"},
-        _tool_msg("read_tool_output", "c1", "page " * 100),
+        _tool_msg("read_file", "call_0", "first " * 100),
+    ]
+    evictor = _hot_evictor()
+    evictor.evict(messages, step=2, store=store, window=_WINDOW)
+    messages.append(_tool_msg("read_file", "call_0", "second " * 100))
+
+    evictor.evict(messages, step=7, store=store, window=_WINDOW)
+
+    assert messages[1]["content"][0]["text"].startswith("[evicted: read_file")
+    assert messages[2]["content"][0]["text"] == "second " * 100
+
+
+def test_a_short_result_is_left_alone_since_its_stub_is_no_smaller():
+    store = ArtifactStore()
+    messages = [
+        {"role": "user", "content": "go"},
+        _tool_msg("write_file", "c1", '{"status": "ok"}'),
+        _tool_msg("read_file", "c2", "source " * 100),
+    ]
+    evictor = _hot_evictor()
+    evictor.evict(messages, step=1, store=store, window=_WINDOW)
+
+    assert evictor.evict(messages, step=5, store=store, window=_WINDOW)
+    assert messages[1]["content"][0]["text"] == '{"status": "ok"}'
+    assert messages[2]["content"][0]["text"].startswith("[evicted: read_file")
+
+
+def test_a_server_that_reports_no_usage_is_measured_from_the_text():
+    store = ArtifactStore()
+    messages = [
+        {"role": "user", "content": "go"},
+        _tool_msg("read_file", "c1", "source " * 100),
+        _tool_msg("read_file", "c2", "source " * 100),
+    ]
+    evictor = ContextEvictor(threshold_tokens=10, keep_steps=1, min_batch_tokens=1)
+    evictor.evict(messages, step=1, store=store, window=_WINDOW)
+
+    assert evictor.evict(messages, step=5, store=store, window=_WINDOW)
+
+
+def test_delegate_results_are_never_evicted():
+    store = ArtifactStore()
+    messages = [
+        {"role": "user", "content": "go"},
         _tool_msg("delegate_task", "c2", "worker answer " * 100),
         _tool_msg("read_file", "c3", "source " * 100),
     ]
     evictor = _hot_evictor()
-    evictor.evict(messages, step=1, store=store)  # registers them at step 0
+    evictor.evict(
+        messages, step=1, store=store, window=_WINDOW
+    )  # registers them at step 0
 
-    fired = evictor.evict(messages, step=5, store=store)
+    fired = evictor.evict(messages, step=5, store=store, window=_WINDOW)
 
     assert fired == {"evicted_results": 1, "evicted_tokens_est": 195}
-    assert messages[1]["content"][0]["text"] == "page " * 100
-    assert messages[2]["content"][0]["text"] == "worker answer " * 100
-    assert messages[3]["content"][0]["text"].startswith("[evicted: read_file;")
+    assert messages[1]["content"][0]["text"] == "worker answer " * 100
+    assert messages[2]["content"][0]["text"].startswith("[evicted: read_file;")
+
+
+def test_an_aged_page_is_evicted_and_points_back_at_its_range():
+    """A model that re-reads every evicted result must not refill the window."""
+    store = ArtifactStore()
+    original = "abcdefghij" * 500
+    handle = store.put_result(original)
+    page = json.dumps(
+        {"artifact": handle, "offset": 100, "content": original[100:2100]}
+    )
+    messages = [
+        {"role": "user", "content": "go"},
+        _assistant_call("c1", "read_tool_output", {"artifact": handle}),
+        _tool_msg("read_tool_output", "c1", page),
+    ]
+    evictor = _hot_evictor()
+    evictor.evict(messages, step=1, store=store, window=_WINDOW)
+
+    assert evictor.evict(messages, step=3, store=store, window=_WINDOW)
+    stub = messages[2]["content"][0]["text"]
+    assert stub.startswith("[evicted: read_tool_output")
+    call = f"read_tool_output(artifact={handle}, offset=100, limit=2000)"
+    assert call in stub
+    # No second copy: the stub reads the same bytes from the original archive.
+    assert store.read(handle, 100, 2000)["content"] == original[100:2100]
 
 
 def test_condensed_result_keeps_its_handle_and_index():
@@ -326,7 +399,7 @@ def test_condensed_result_keeps_its_handle_and_index():
     handle = store.put(original)
     store.set_index(handle, [{"offset": 100, "length": 50}])
     condensed = json.dumps(
-        {"shown": [{"offset": 0, "text": "line 0"}], "artifact": handle}
+        {"shown": [{"offset": 0, "text": original[:600]}], "artifact": handle}
     )
     messages = [
         {"role": "user", "content": "go"},
@@ -334,9 +407,12 @@ def test_condensed_result_keeps_its_handle_and_index():
         _tool_msg("read_file", "c1", condensed),
     ]
     evictor = _hot_evictor()
-    evictor.evict(messages, step=1, store=store)
+    evictor.evict(messages, step=1, store=store, window=_WINDOW)
 
-    assert evictor.evict(messages, step=3, store=store)["evicted_results"] == 1
+    assert (
+        evictor.evict(messages, step=3, store=store, window=_WINDOW)["evicted_results"]
+        == 1
+    )
     stub = messages[2]["content"][0]["text"]
     assert stub == (
         f"[evicted: read_file path=a.py; {len(condensed)} chars; "
@@ -356,8 +432,8 @@ def test_user_and_assistant_messages_are_untouched():
     ]
     before = copy.deepcopy(messages[:3])
     evictor = _hot_evictor()
-    evictor.evict(messages, step=1, store=store)
-    evictor.evict(messages, step=3, store=store)
+    evictor.evict(messages, step=1, store=store, window=_WINDOW)
+    evictor.evict(messages, step=3, store=store, window=_WINDOW)
 
     assert messages[:3] == before
     assert messages[3]["content"][0]["text"].startswith(
@@ -388,8 +464,8 @@ def test_auto_follows_the_cached_price_ratio(model_id, expected, caplog):
         assert "no cached-input price ratio known" in caplog.text
 
 
-def test_auto_is_off_for_a_local_model():
-    assert resolve_context_eviction("auto", DEFAULT_MODEL_NAME, cloud=False) is False
+def test_auto_is_on_for_a_local_model():
+    assert resolve_context_eviction("auto", DEFAULT_MODEL_NAME, cloud=False) is True
     assert resolve_context_eviction("on", DEFAULT_MODEL_NAME, cloud=False) is True
     assert bare_model_id("fireworks.glm-5p3") == "glm-5p3"
 
@@ -402,8 +478,12 @@ def test_agent_resolves_auto_from_its_model():
     assert not _make_agent(
         "fireworks.deepseek-v4p1-flash", context_eviction="auto"
     ).context_eviction_enabled
-    assert not _make_agent(
+    assert _make_agent(
         DEFAULT_MODEL_NAME, context_eviction="auto"
+    ).context_eviction_enabled
+    # A Claude id reads as local to the Lemonade catalog; use_claude marks it cloud.
+    assert not _make_agent(
+        "claude-sonnet-5", context_eviction="auto", use_claude=True
     ).context_eviction_enabled
 
 

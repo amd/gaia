@@ -1,0 +1,80 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// Evict stale tool results from the request sent to the model, before the
+// window fills. The Python harness's twin is gaia/agents/base/context_eviction.py:
+// both take their limits as shares of the window the model is loaded with and
+// read the same GAIA_EVICT_* variables as absolute overrides.
+
+#pragma once
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "gaia/export.h"
+#include "gaia/types.h"
+
+namespace gaia {
+
+/// Start evicting once the measured prompt passes this share of the window.
+inline constexpr double kEvictThresholdFraction = 0.5;
+/// Evict only when the batch frees this share: a cache break must pay for itself.
+inline constexpr double kEvictMinBatchFraction = 0.15;
+/// Recent steps stay whole only up to this share of the threshold; the latest always does.
+inline constexpr double kEvictKeepBudgetOfThreshold = 0.5;
+
+struct EvictionLimits {
+    long threshold = 0;
+    long minBatch = 0;
+    long keepBudget = 0;
+};
+
+/// The limits for a `window`-token model; a positive override replaces its share. The keep
+/// budget is half the threshold, so an explicit threshold alone behaves like a smaller window.
+/// Throws std::invalid_argument when the window is not a positive count.
+GAIA_API EvictionLimits evictionLimits(int window, long thresholdTokens = 0, long minBatchTokens = 0);
+
+/// Token estimate for text the backend has not measured (3.6 characters a token).
+GAIA_API long estimateTokens(const std::string& text);
+
+/// "off", "on" or "auto"; anything else throws std::invalid_argument naming `source`.
+GAIA_API std::string parseContextEvictionMode(const std::string& value, const std::string& source);
+
+/// Whether eviction runs: on/off as said; auto is on for a local model and, for a
+/// hosted one, only when its cached/uncached input price ratio is known and at least 0.1.
+GAIA_API bool resolveContextEviction(const std::string& mode, const std::string& modelId, bool hosted);
+
+/// Applies GAIA_CONTEXT_EVICTION, GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
+/// GAIA_EVICT_MIN_BATCH to `cfg`; a malformed value throws std::invalid_argument.
+GAIA_API void applyContextEvictionEnv(AgentConfig& cfg);
+
+/// The text a result's message holds after the "[Result from X]: " prefix, if any.
+GAIA_API size_t resultBodyOffset(const Message& m);
+
+/// Whether `m` is a tool result: a tool message, or one replayed from history as text.
+GAIA_API bool isToolResultMessage(const Message& m);
+
+/// Whether a result body is already a stub left by eviction or the overflow retry.
+GAIA_API bool isEvictedStub(const std::string& body);
+
+/// Per-turn eviction state: which results arrived at which step.
+class GAIA_API ContextEvictor {
+public:
+    ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens);
+
+    /// Steps restart each turn.
+    void beginTurn();
+
+    /// The indices of the results to evict at the head of `step`, oldest first, or none.
+    /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens.
+    std::vector<size_t> select(const std::vector<Message>& messages, int step, long liveTokens, int window);
+
+private:
+    int keepSteps_;
+    long thresholdTokens_;
+    long minBatchTokens_;
+    std::unordered_map<std::string, int> resultStep_;
+};
+
+}  // namespace gaia

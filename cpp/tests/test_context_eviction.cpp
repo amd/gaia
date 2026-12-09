@@ -1,0 +1,289 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// Old tool results leave the request before the window fills, measured
+// against the loaded window, and stay readable through read_tool_output.
+
+#include <gtest/gtest.h>
+
+#include <gaia/agent.h>
+#include <gaia/context_eviction.h>
+#include <gaia/tool_registry.h>
+
+#include <deque>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "support/env.h"
+#include "support/mock_llm_server.h"
+
+using namespace gaia;
+
+namespace {
+
+constexpr const char* kEnvVars[] = {"GAIA_CONTEXT_EVICTION", "GAIA_EVICT_THRESHOLD", "GAIA_EVICT_KEEP",
+                                    "GAIA_EVICT_MIN_BATCH"};
+
+struct CleanEvictionEnv {
+    std::deque<testsupport::EnvGuard> guards;  // not copyable, so never reallocated
+    CleanEvictionEnv() {
+        for (const char* name : kEnvVars) {
+            guards.emplace_back(name);
+            testsupport::unsetEnv(name);
+        }
+    }
+};
+
+std::string secretOf(int n) { return "SECRET-" + std::to_string(n * 7919); }
+
+std::string fileText(int n) {
+    std::string head = "file" + std::to_string(n) + ".py holds " + secretOf(n) + "\n";
+    return head + std::string(6000 - head.size(), 'y');
+}
+
+Message result(const std::string& id, const std::string& text) {
+    Message m;
+    m.role = MessageRole::TOOL;
+    m.name = "read_file";
+    m.toolCallId = id;
+    m.content = text;
+    return m;
+}
+
+// `count` results, each registered one step after the last, oldest first.
+std::vector<Message> agedResults(ContextEvictor& evictor, int count, size_t chars) {
+    std::vector<Message> messages;
+    for (int step = 1; step <= count; ++step) {
+        messages.push_back(result("c" + std::to_string(step), std::string(chars, 'z')));
+        (void)evictor.select(messages, step + 1, 0, 1 << 30);
+    }
+    return messages;
+}
+
+}  // namespace
+
+TEST(ContextEviction, LimitsAreSharesOfTheLoadedWindow) {
+    const struct {
+        int window;
+        long threshold, minBatch, keep;
+    } cases[] = {{32768, 16384, 4915, 8192}, {65536, 32768, 9830, 16384}, {131072, 65536, 19660, 32768}};
+    for (const auto& c : cases) {
+        const EvictionLimits l = evictionLimits(c.window);
+        EXPECT_EQ(l.threshold, c.threshold) << c.window;
+        EXPECT_EQ(l.minBatch, c.minBatch) << c.window;
+        EXPECT_EQ(l.keepBudget, c.keep) << c.window;
+    }
+    const EvictionLimits explicitCounts = evictionLimits(32768, 500, 7);
+    EXPECT_EQ(explicitCounts.threshold, 500);
+    EXPECT_EQ(explicitCounts.minBatch, 7);
+    EXPECT_EQ(explicitCounts.keepBudget, 250);  // half the threshold: it stands in for a window
+}
+
+TEST(ContextEviction, AnUnknownWindowFailsLoudly) {
+    for (int window : {0, -1}) {
+        try {
+            evictionLimits(window);
+            FAIL() << "no error for window " << window;
+        } catch (const std::invalid_argument& e) {
+            EXPECT_NE(std::string(e.what()).find("GAIA_EVICT_THRESHOLD"), std::string::npos);
+        }
+    }
+}
+
+TEST(ContextEviction, TheSamePromptEvictsOnASmallWindowOnly) {
+    for (const auto& [window, fires] : {std::pair{32768, true}, {65536, false}, {131072, false}}) {
+        ContextEvictor evictor(3, 0, 0);
+        std::vector<Message> messages = agedResults(evictor, 8, 20000);
+        EXPECT_EQ(!evictor.select(messages, 10, 20000, window).empty(), fires) << window;
+    }
+}
+
+TEST(ContextEviction, TheLatestStepStaysWholePastTheKeepBudget) {
+    ContextEvictor evictor(3, 0, 0);
+    std::vector<Message> messages = agedResults(evictor, 3, 40000);
+    // Budget 8192 tokens: the latest (~11K) stays anyway, both older ones go.
+    EXPECT_EQ(evictor.select(messages, 4, 30000, 32768), (std::vector<size_t>{0, 1}));
+}
+
+TEST(ContextEviction, RecentStepsStayWholeWhileTheyFitTheKeepBudget) {
+    ContextEvictor evictor(3, 0, 0);
+    std::vector<Message> messages = agedResults(evictor, 8, 3600);
+    // ~1000 tokens each fits the budget: the last three steps stay.
+    EXPECT_EQ(evictor.select(messages, 9, 30000, 32768), (std::vector<size_t>{0, 1, 2, 3, 4}));
+}
+
+TEST(ContextEviction, WorkerAnswersAndStubsAreNeverChosenButAgedPagesAre) {
+    ContextEvictor evictor(1, 10, 1);
+    std::vector<Message> messages = {result("a", std::string(5000, 'p')), result("b", std::string(5000, 'q')),
+                                     result("c", "[evicted: read_file; 5000 chars]"),
+                                     result("d", std::string(5000, 'r'))};
+    messages[0].name = "read_tool_output";
+    messages[1].name = "delegate_task";
+    (void)evictor.select(messages, 1, 0, 32768);
+    EXPECT_EQ(evictor.select(messages, 5, 100, 32768), (std::vector<size_t>{0, 3}));
+}
+
+TEST(ContextEviction, AReusedCallIdDoesNotAgeTheNewerResult) {
+    ContextEvictor evictor(1, 10, 1);
+    std::vector<Message> messages = {result("call_0", std::string(5000, 'a'))};
+    (void)evictor.select(messages, 2, 0, 32768);
+    messages.push_back(result("call_0", std::string(5000, 'b')));
+    EXPECT_EQ(evictor.select(messages, 7, 100, 32768), (std::vector<size_t>{0}));
+}
+
+TEST(ContextEviction, AutoIsOnLocallyAndByPriceWhenHosted) {
+    EXPECT_TRUE(resolveContextEviction("auto", "Gemma-4-E4B-it-GGUF", false));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.kimi-k2p7-code", true));
+    EXPECT_FALSE(resolveContextEviction("auto", "fireworks.deepseek-v4p1-flash", true));
+    EXPECT_FALSE(resolveContextEviction("auto", "amd.DeepSeek-V4.1-Flash", true));
+    EXPECT_TRUE(resolveContextEviction("on", "amd.DeepSeek-V4.1-Flash", true));
+    EXPECT_FALSE(resolveContextEviction("off", "Gemma-4-E4B-it-GGUF", false));
+    EXPECT_THROW(resolveContextEviction("sometimes", "x", false), std::invalid_argument);
+}
+
+TEST(ContextEviction, EnvCountsAreAbsoluteOverridesAndMalformedFails) {
+    CleanEvictionEnv clean;
+    testsupport::setEnv("GAIA_CONTEXT_EVICTION", "OFF");
+    testsupport::setEnv("GAIA_EVICT_THRESHOLD", "900");
+    testsupport::setEnv("GAIA_EVICT_KEEP", "2");
+    testsupport::setEnv("GAIA_EVICT_MIN_BATCH", "11");
+    AgentConfig cfg;
+    applyContextEvictionEnv(cfg);
+    EXPECT_EQ(cfg.contextEviction, "off");
+    EXPECT_EQ(cfg.evictThresholdTokens, 900);
+    EXPECT_EQ(cfg.evictKeepSteps, 2);
+    EXPECT_EQ(cfg.evictMinBatchTokens, 11);
+
+    for (const auto& [name, value] : {std::pair{"GAIA_EVICT_THRESHOLD", "lots"},
+                                      {"GAIA_EVICT_KEEP", "0"},
+                                      {"GAIA_EVICT_MIN_BATCH", "-1"},
+                                      {"GAIA_CONTEXT_EVICTION", "maybe"}}) {
+        CleanEvictionEnv fresh;
+        testsupport::setEnv(name, value);
+        AgentConfig bad;
+        try {
+            applyContextEvictionEnv(bad);
+            FAIL() << name << "=" << value << " was accepted";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_NE(std::string(e.what()).find(name), std::string::npos) << e.what();
+        }
+    }
+}
+
+// ---- A whole turn on a 16K window ----
+
+namespace {
+
+class FileAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "read_file", "Read a file",
+            [](const json& args) -> json { return fileText(args.value("n", 0)); },
+            {{"n", ToolParamType::INTEGER, true, "Which file"}});
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+std::string callTool(const std::string& id, const std::string& name, const json& args) {
+    return json{{"choices",
+                 json::array({{{"message",
+                                {{"role", "assistant"},
+                                 {"content", nullptr},
+                                 {"tool_calls", json::array({{{"id", id},
+                                                              {"type", "function"},
+                                                              {"function", {{"name", name}, {"arguments", args.dump()}}}}})}}}}})}}
+        .dump();
+}
+
+std::string answerWith(const std::string& text) {
+    return json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})}}.dump();
+}
+
+std::vector<std::string> toolTexts(const json& messages) {
+    std::vector<std::string> out;
+    for (const auto& m : messages) {
+        if (m.value("role", "") == "tool" && m["content"].is_string()) out.push_back(m["content"]);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
+    CleanEvictionEnv clean;
+    constexpr int kWindow = 16384;
+    constexpr int kReads = 20;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    // The first eviction parks file 1 first, as output 1.
+    mock.pushResponse(callTool("recall", "read_tool_output", {{"output_id", 1}}));
+    mock.pushResponse(answerWith("file1.py holds " + secretOf(1)));
+
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = kWindow;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;  // whole results, so only eviction keeps the request small
+    FileAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("read every file, then tell me file1's secret");
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 2000);
+    EXPECT_NE(r.value("result", "").find(secretOf(1)), std::string::npos);
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), static_cast<size_t>(kReads + 2));
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        // Three bytes a token leans high, so this bounds the real count.
+        EXPECT_LT(bodies[i].size() / 3, static_cast<size_t>(kWindow)) << "request " << i + 1;
+    }
+    // Each request carries the newest output whole.
+    for (int n = 1; n < kReads; ++n) {
+        const auto texts = toolTexts(json::parse(bodies[n])["messages"]);
+        ASSERT_FALSE(texts.empty());
+        EXPECT_NE(texts.back().find(fileText(n)), std::string::npos) << "request " << n + 1;
+    }
+    // By the recall, file 1's text is gone from the request, but its stub names it.
+    const auto beforeRecall = toolTexts(json::parse(bodies[kReads])["messages"]);
+    EXPECT_EQ(beforeRecall.front().rfind("[evicted: read_file", 0), 0u) << beforeRecall.front();
+    EXPECT_NE(beforeRecall.front().find("read_tool_output(output_id=1)"), std::string::npos);
+    EXPECT_EQ(bodies[kReads].find(secretOf(1)), std::string::npos);
+    // read_tool_output returns it verbatim.
+    const auto afterRecall = toolTexts(json::parse(bodies[kReads + 1])["messages"]);
+    EXPECT_NE(afterRecall.back().find(secretOf(1)), std::string::npos) << afterRecall.back().substr(0, 300);
+    // Saved history keeps results whole: an output id means nothing to a resumed process.
+    for (const Message& m : agent.history()) {
+        EXPECT_EQ(m.content.find("[evicted: "), std::string::npos) << m.content.substr(0, 200);
+    }
+}
+
+TEST(ContextEviction, OffSendsEveryResultWhole) {
+    CleanEvictionEnv clean;
+    testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= 6; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 16384;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("read six files");
+    const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
+    ASSERT_EQ(last.size(), 6u);
+    for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
+}

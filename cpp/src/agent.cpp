@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent.h"
+#include "gaia/context_eviction.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
@@ -1504,7 +1505,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
 // ---- Tool output store ----
 
 namespace {
-constexpr size_t kMaxStoredToolOutputs = 64;
+// Eviction parks results here too, so a long turn can still read its early ones back.
+constexpr size_t kMaxStoredToolOutputs = 256;
 constexpr int kReadToolOutputDefaultChars = 12000;
 } // namespace
 
@@ -1575,6 +1577,54 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
         m.content = stub;
     }
     return freed;
+}
+
+long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
+                             std::map<std::string, std::string>& originals) {
+    std::map<std::string, std::string> argsById;
+    for (const auto& m : messages) {
+        for (const auto& call : m.toolCalls) argsById[call.id] = call.arguments;
+    }
+    long freed = 0;
+    for (const size_t i : indices) {
+        Message& m = messages.at(i);
+        const size_t at = resultBodyOffset(m);
+        const std::string body = m.content.substr(at);
+        const int id = storeToolOutput(body);
+        std::string what = m.name.value_or("");
+        if (what.empty() && at > 0) what = m.content.substr(13, at - 16);  // "[Result from X]: "
+        if (what.empty()) what = "tool";
+        if (m.toolCallId) {
+            const auto it = argsById.find(*m.toolCallId);
+            if (it != argsById.end() && !it->second.empty()) {
+                std::string args = it->second;
+                for (char& c : args) {
+                    if (c == '\n' || c == '\r') c = ' ';
+                }
+                what += " " + (args.size() > 100 ? utf8Clip(args, 99) + "..." : args);
+            }
+        }
+        // Say outright the text is absent: a small model otherwise answers from the stub.
+        const std::string stub = "[evicted: " + what + "; " + std::to_string(body.size()) +
+                                 " chars, not shown to save context; read_tool_output(output_id=" +
+                                 std::to_string(id) + ") returns it]";
+        freed += estimateTokens(body) - estimateTokens(stub);
+        std::string stubbed = m.content.substr(0, at) + stub;
+        originals[stubbed] = std::move(m.content);
+        m.content = std::move(stubbed);
+    }
+    return freed;
+}
+
+bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
+    return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
+           lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
+}
+
+int Agent::turnWindow(const AgentConfig& cfg, bool hosted) const {
+    const int window = std::max(cfg.contextSize, cfg.loadedContextSize);
+    // A hosted model has its provider's window, not a local one.
+    return hosted ? std::max(window, 131072) : window;
 }
 
 void Agent::registerBuiltinTools() {
@@ -2702,6 +2752,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         cfg.maxTokens = localMaxOutputTokens(std::max(cfg.contextSize, cfg.loadedContextSize));
     }
 
+    applyContextEvictionEnv(cfg);
+    const bool hostedModel = runsOnHostedProvider(cfg);
+    const int evictWindow = turnWindow(cfg, hostedModel);
+    std::optional<ContextEvictor> evictor;
+    // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
+    std::map<std::string, std::string> evictedOriginals;
+    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedModel)) {
+        evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
+        evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
+    }
+
     int stepsLimit = (maxSteps > 0) ? maxSteps : cfg.maxSteps;
 
     // Accept mid-turn follow-ups only while this turn can still run another step.
@@ -3002,6 +3063,27 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // from the turn's config snapshot — the same one callLlm() uses to
         // decide whether to send `tools`.
         const std::string turnSystemPrompt = composeSystemPromptFor(cfg);
+
+        if (evictor) {
+            long live = 0;
+            if (!llmCallLog.empty()) {
+                const json& last = llmCallLog.back();
+                live = last.value("input_tokens", 0L) + last.value("output_tokens", 0L);
+            }
+            // A server that reports no usage is measured from the text, leaning high.
+            if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
+            const std::vector<size_t> stale = evictor->select(messages, stepsTaken, live, evictWindow);
+            if (!stale.empty()) {
+                const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+                if (stepLogger_) {
+                    stepLogger_({{"kind", "context_evict"},
+                                 {"step", stepsTaken},
+                                 {"evicted_results", stale.size()},
+                                 {"evicted_tokens_est", freed},
+                                 {"window", evictWindow}});
+                }
+            }
+        }
 
         const int stepsLeft = stepsLimit - stepsTaken + 1;
         if (cfg.stepBudgetNotices && stepsTaken > 1 && stepsLimit >= kMinStepsForBudgetNotices) {
@@ -3627,6 +3709,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                   }),
                    messages.end());
 
+    long restoredTokens = 0;
+    if (!evictedOriginals.empty()) {
+        for (auto& m : messages) {
+            const auto it = evictedOriginals.find(m.content);
+            if (it == evictedOriginals.end()) continue;
+            restoredTokens += estimateTokens(it->second) - estimateTokens(m.content);
+            m.content = it->second;
+        }
+    }
+
     // Store conversation history for session persistence.
     // Prompt-JSON tool results are converted to USER messages so the LLM server
     // can replay them without tool_call_id / tool_calls pairing. Native tool
@@ -3659,14 +3751,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmCallLog.empty()) {
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            if (counted > 0) tokens = counted;
+            if (counted > 0) tokens = counted + restoredTokens;
         }
-        int window = cfg.contextSize;
-        // A hosted model has its provider's window, not a local one.
-        if (cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
-            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty()) {
-            window = std::max(window, 131072);
-        }
+        // Asked again: the first model call can reveal a hosted provider.
+        int window = runsOnHostedProvider(cfg) ? std::max(cfg.contextSize, 131072) : cfg.contextSize;
         if (window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
