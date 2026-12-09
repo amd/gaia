@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
+from gaia.llm import lemonade_choice
 from gaia.llm.gpu_memory import GB_PER_GIB
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, LARGE_DEFAULT_MODEL_NAME
 from gaia.ui import warmup
@@ -61,6 +62,8 @@ class Lemonade:
     def __init__(self):
         self.down = False
         self.owner = "gaia"
+        #: Saved "Use mine": the one test GAIA's chat path uses to leave a server alone.
+        self.users_server = False
         self.loaded = []
         self.models = [
             {
@@ -106,6 +109,9 @@ def lemonade(monkeypatch):
     monkeypatch.setattr(providers, "_lemonade", fake)
     monkeypatch.setattr(providers, "_base_url", lambda: BASE)
     monkeypatch.setattr(providers, "_server_owner", lambda base: fake.owner)
+    monkeypatch.setattr(
+        lemonade_choice, "is_users_server", lambda url: fake.users_server
+    )
     return fake
 
 
@@ -320,6 +326,24 @@ def test_a_size_chosen_mid_reply_applies_once_the_reply_ends(client, lemonade, j
     _join_restart()
     assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
     assert providers.apply_pending_context_reload() == [], "applied once"
+
+
+def test_a_queued_size_is_dropped_once_gaia_uses_the_users_server(
+    client, lemonade, jobs
+):
+    lemonade.loaded = [
+        {**_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144), "is_busy": True}
+    ]
+    client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    )
+    lemonade.users_server = True
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == []
+    lemonade.users_server = False
+    assert providers.apply_pending_context_reload() == [], "dropped, not kept"
+    assert jobs == []
 
 
 def test_a_size_change_waits_for_the_new_chat_warm_up(
@@ -896,6 +920,7 @@ def test_gaia_never_starts_a_server_it_does_not_run(client, lemonade, jobs, owne
 
 def test_a_size_change_never_reloads_the_users_server(client, lemonade, jobs):
     lemonade.owner = "user"
+    lemonade.users_server = True
     lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
     body = client.put(
         "/api/providers/local/context",
@@ -949,11 +974,38 @@ def test_a_malformed_model_list_names_itself_for_an_unregistered_model(
 def test_automatic_is_the_window_loaded_on_the_users_server(client, lemonade, owner):
     """#10221: Settings said Automatic (64K) while the user's server ran it at 1M."""
     lemonade.owner = owner
+    lemonade.users_server = True
     lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
     body = client.get(
         "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
     ).json()
     assert body["automatic"] == 1048576 == body["loaded_ctx"]
+
+
+@pytest.mark.parametrize("owner", ["user", "remote"])
+def test_automatic_is_gaias_window_where_gaia_reloads_anyway(client, lemonade, owner):
+    """#10282: without "Use mine", chat reloads to GAIA's window on any server."""
+    lemonade.owner = owner
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=32768)]
+    body = client.get(
+        "/api/providers/local/context", params={"model": LARGE_DEFAULT_MODEL_NAME}
+    ).json()
+    assert body["automatic"] == body["max_fit"] != 32768
+
+
+def test_a_size_change_reloads_a_server_gaia_does_not_run_without_use_mine(
+    client, lemonade, jobs, monkeypatch
+):
+    monkeypatch.setattr(warmup, "warm_up_status", lambda: {"state": warmup.READY})
+    lemonade.owner = "remote"
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    ).json()
+    assert body["reload"] == {"started": True, "reason": None}
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
 
 
 def test_automatic_on_gaias_own_server_stays_what_gaia_loads(client, lemonade):
@@ -966,6 +1018,7 @@ def test_automatic_on_gaias_own_server_stays_what_gaia_loads(client, lemonade):
 
 def test_a_size_the_user_chose_is_not_replaced_by_the_loaded_one(client, lemonade):
     lemonade.owner = "user"
+    lemonade.users_server = True
     lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=1048576)]
     client.put(
         "/api/providers/local/context",
