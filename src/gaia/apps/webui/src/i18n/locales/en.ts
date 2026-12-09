@@ -3020,7 +3020,6 @@ export const enMessages = {
     'settings.memory.openFeatures': 'Open Features',
     'settings.memory.summarize': 'Summarize long chats',
     'settings.memory.summarizeHint': 'When a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them, so it can still answer about the start of the chat. Your messages stay saved either way.',
-    'settings.memory.summarizeLight': 'Not used in Light mode: older messages leave the model\'s view, as before.',
     'settings.memory.summarizeLocked': 'Controlled by GAIA_HISTORY_COMPACTION — unset that environment variable to change this here.',
     'settings.section.features': 'Features',
     'features.lede': 'Choose how much of GAIA runs. Lighter uses less memory and starts faster, with fewer abilities.',

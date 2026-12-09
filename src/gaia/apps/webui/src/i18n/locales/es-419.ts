@@ -2965,7 +2965,6 @@ const messages: Messages = {
     'settings.memory.openFeatures': 'Abrir Funciones',
     'settings.memory.summarize': 'Resumir chats largos',
     'settings.memory.summarizeHint': 'Cuando un chat supera lo que el modelo puede leer de una vez, GAIA condensa sus mensajes más antiguos en una nota breve en lugar de descartarlos, para que pueda seguir respondiendo sobre el inicio del chat. Tus mensajes quedan guardados en cualquier caso.',
-    'settings.memory.summarizeLight': 'No se usa en el modo Ligero: los mensajes más antiguos salen de la vista del modelo, como antes.',
     'settings.memory.summarizeLocked': 'Controlado por GAIA_HISTORY_COMPACTION: quita esa variable de entorno para cambiarlo aquí.',
     'settings.section.features': 'Funciones',
     'features.lede': 'Elige cuánto de GAIA se ejecuta. Un modo más ligero usa menos memoria y arranca más rápido, con menos capacidades.',

@@ -5937,11 +5937,6 @@
         "title": "History Compaction",
         "type": "boolean"
       },
-      "history_compaction_light": {
-        "default": false,
-        "title": "History Compaction Light",
-        "type": "boolean"
-      },
       "history_compaction_locked": {
         "default": false,
         "title": "History Compaction Locked",
@@ -6106,7 +6101,7 @@
             "type": "null"
           }
         ],
-        "description": "Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.",
+        "description": "Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.",
         "title": "History Compaction"
       },
       "network_policy": {
