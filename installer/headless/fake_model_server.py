@@ -17,11 +17,15 @@ runs. That needs hardware and is the job of the eval and hardware lanes.
     # then LEMONADE_BASE_URL=http://127.0.0.1:<port>/api/v1
 
 Every request is appended to --log, so a turn that fails shows which endpoint
-the client wanted and what it was told.
+the client wanted and what it was told. A chat request's line also carries the
+start of its first message (``opening``), so a test can tell what asked.
 
 With --api-key it is a server that has a key, as GAIA's own Lemonade does: a
 request without ``Authorization: Bearer <key>`` gets 401, and each log line
 says whether the key was ``ok``, ``missing`` or ``wrong`` (never the key).
+With --admin-key as well it has Lemonade's separate admin key: that key works
+for every request, and a /load that sets llama.cpp options without it gets
+Lemonade's 403 ``admin_required``.
 With --api-key-header NAME as well it plays an API gateway that checks
 ``NAME: <key>`` instead, and refuses a request that also sends Authorization.
 
@@ -189,6 +193,7 @@ _pull_failures_left = 0
 #: --api-key: the bearer token every request must carry; empty means none.
 _api_key = ""
 _api_key_header = ""
+_admin_key = ""
 _script_path: Optional[Path] = None
 
 
@@ -498,6 +503,12 @@ def _text(content: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _opening(body: Dict[str, Any]) -> str:
+    """The first 80 characters of a chat request's first message."""
+    first = (body.get("messages") or [None])[0]
+    return _text(first.get("content") if isinstance(first, dict) else None)[:80]
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
@@ -641,6 +652,9 @@ class Handler(BaseHTTPRequestHandler):
                 "status": status,
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
+                **(
+                    {"opening": _opening(body)} if body and body.get("messages") else {}
+                ),
                 **({"auth": self._auth()} if _api_key else {}),
                 **(
                     {"llamacpp_args": body["llamacpp_args"]}
@@ -662,11 +676,13 @@ class Handler(BaseHTTPRequestHandler):
         sent = (self.headers.get("Authorization") or "").strip()
         if not sent:
             return "missing"
+        if _admin_key and sent == f"Bearer {_admin_key}":
+            return "admin"
         return "ok" if sent == f"Bearer {_api_key}" else "wrong"
 
     def _refused_for_key(self) -> bool:
         """Answer 401 when --api-key is set and this request lacks it."""
-        if not _api_key or self._auth() == "ok":
+        if not _api_key or self._auth() in ("ok", "admin"):
             return False
         self._json(401, {"error": {"message": "Invalid or missing API key"}})
         return True
@@ -743,6 +759,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/load":
             time.sleep(_env_float("FAKE_LEMONADE_LOAD_SECONDS", 0))
+        if (
+            path == "/load"
+            and _admin_key
+            and body.get("llamacpp_args")
+            and self._auth() != "admin"
+        ):
+            self._json(
+                403,
+                {
+                    "error": "The request changes backend arguments or a collection "
+                    "manifest source without admin authorization",
+                    "code": "admin_required",
+                },
+            )
+            return
         if (
             path == "/load"
             and os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu"
@@ -1043,13 +1074,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv: Optional[List[str]] = None) -> int:
     global _log_path, _lemonade_version, _pull_failures_left, _api_key, _script_path
-    global _api_key_header
+    global _api_key_header, _admin_key
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--port-file", help="write the bound port here once listening")
+    # A venv's python.exe on Windows runs the server as its child: the caller's pid isn't it.
+    ap.add_argument("--pid-file", help="write this process's pid here once listening")
     ap.add_argument("--log", help="append one JSON line per request here")
     ap.add_argument(
         "--lemonade-version",
@@ -1068,6 +1101,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--api-key", default="", help="refuse requests without this bearer token"
     )
     ap.add_argument(
+        "--admin-key",
+        default="",
+        help="Lemonade's admin key: only it may send llama.cpp options to /load",
+    )
+    ap.add_argument(
         "--api-key-header",
         default="",
         help="check --api-key in this header (e.g. api-key) instead of a bearer token",
@@ -1078,6 +1116,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     _api_key = args.api_key
     _api_key_header = args.api_key_header
+    _admin_key = args.admin_key
     _script_path = Path(args.script) if args.script else None
     fail = os.environ.get("FAKE_LEMONADE_PULL_FAIL")
     if fail and fail not in PULL_ERRORS:
@@ -1118,6 +1157,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         _also_on_ipv6(port)
     if args.port_file:
         Path(args.port_file).write_text(str(port), encoding="utf-8")
+    if args.pid_file:
+        Path(args.pid_file).write_text(str(os.getpid()), encoding="utf-8")
     print(
         f"fake Lemonade {version} listening on http://{args.host}:{port}/api/v1",
         flush=True,

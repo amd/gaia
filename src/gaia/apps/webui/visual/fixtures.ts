@@ -355,7 +355,20 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+const VISION_PLAN = {
+    profile: 'gaia',
+    lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
+    chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: true },
+    vision_model: 'Qwen3-VL-4B-Instruct-GGUF',
+    catalog: [
+        { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
+        { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
+    ],
+};
+
 const ROUTES: Record<string, unknown> = {
+    'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
@@ -559,6 +572,10 @@ export const MODEL_CONTEXT = {
     max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
     options: ['low', 'high', 'xhigh'],
@@ -617,6 +634,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
         'GET /providers/local/thinking': MODEL_THINKING,
+        'GET /providers/context-cap': CONTEXT_CAP,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,

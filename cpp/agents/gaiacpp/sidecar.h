@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 namespace gaia {
 
@@ -27,6 +28,12 @@ struct SidecarOptions {
     bool noDocuments = false;  // no document or code search, and no embedding model
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
+    // The settings file's role, for every chat: a /query adds to disallowedTools, never removes.
+    std::string skillManifest;  // absolute; the folder changes with each chat
+    std::string skillSet;
+    std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;  // a /query's allowed_tools narrows it further, never widens
+    std::string settingsFile;  // where they came from, for a message
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts

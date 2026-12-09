@@ -3351,6 +3351,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="images"]').click();
         await expect(page.locator('#image-size')).toHaveValue('1280x720');
+        await expect(page.locator('#vision-model')).toHaveValue('Qwen3-VL-4B-Instruct-GGUF');
         const notice = page.locator('.settings-notice');
         await expect(notice).toBeVisible();
         // The notice hugs its two lines and button, never a stretched empty box.
@@ -4788,8 +4789,26 @@ const wrappedPills = (page: Page): Promise<string[]> => page.locator('.features-
     })
     .map((el) => el.textContent ?? ''));
 
+/** Sizes ("128 GB") split across two lines: the number and its unit must stay together. */
+const brokenSizes = (page: Page): Promise<string[]> => page.locator('.features-pane bdi[dir="ltr"]').evaluateAll((sizes) => sizes
+    .filter((el) => /^\d[\d.,]*\s*[KMGT]B$/.test((el.textContent ?? '').trim()))
+    .filter((el) => new Set(Array.from(el.getClientRects(), (r) => Math.round(r.top))).size > 1)
+    .map((el) => el.textContent ?? ''));
+
 for (const locale of ['ar', 'en']) {
     test.describe(`settings features (${locale})`, () => {
+        // The Recommended tag ends on its size, so a narrow card breaks it there first.
+        for (const width of [1440, 1024, 390]) {
+            test(`a size never splits from its unit on a 128 GB PC at ${width}px`, async ({ page }) => {
+                await page.setViewportSize({ width, height: 900 });
+                await openFeatures(page, locale, harness('balanced', {}, { recommended: 'full', ram_gb: 128 }));
+                await expect(page.locator('.features-tag.is-recommended bdi[dir="ltr"]')).toHaveText('128 GB');
+                expect(await brokenSizes(page)).toEqual([]);
+                await scrollPane(page, 'bottom');
+                expect(await brokenSizes(page)).toEqual([]);
+            });
+        }
+
         test('Light picked: what each mode saves, sizes kept whole', async ({ page }) => {
             await openFeatures(page, locale, harness('light'));
             await expect(page.locator('.features-mode[data-mode="light"]')).toHaveAttribute('aria-checked', 'true');

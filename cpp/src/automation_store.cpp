@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/automation_store.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
 #include "gaia/visible_text.h"
 #include "path_utils.h"
@@ -304,7 +305,7 @@ std::vector<Automation> loadUnlocked(const fs::path& path) {
     }
     json root;
     try {
-        in >> root;
+        root = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error(path.u8string() + " is not valid JSON: " + e.what() +
                                  ". Delete it to clear your automations.");
@@ -1301,7 +1302,7 @@ bool AutomationStore::discordPaired(const std::string& storePath) const {
     if (!fs::is_regular_file(bridge, ec)) return false;
     std::ifstream in(bridge, std::ios::binary);
     if (!in) return false;
-    const json j = json::parse(in, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(in);
     if (!j.is_object() || !j.contains("owner_id") || !j["owner_id"].is_string()) return false;
     return !trim(j["owner_id"].get<std::string>()).empty();
 }
@@ -1321,7 +1322,7 @@ void AutomationStore::dropWaitingFor(const std::string& storePath, const std::st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1362,7 +1363,7 @@ std::optional<Automation> AutomationStore::dropWaitingById(const std::string& st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1408,7 +1409,7 @@ std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& 
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");

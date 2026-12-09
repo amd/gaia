@@ -1875,3 +1875,22 @@ def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     flm = _entry(plan, FLM)
     assert flm["vision_label"] is True and flm["reads_images"] is False
     assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_a_downloaded_large_model_needs_no_free_disk(running):
+    """Qwen4 already on disk stays the pick on a nearly full drive."""
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk, downloaded={LARGE_DEFAULT_MODEL_NAME})
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert options[LARGE_DEFAULT_MODEL_NAME]["fits"] is True
+
+
+def test_an_undownloaded_large_model_still_needs_free_disk(running):
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk)
+    plan = sp.build_plan()
+    assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]

@@ -35,7 +35,6 @@ def unsupported_print_flags(args) -> List[str]:
     given = (
         ("--attempts", args.print_attempts is not None),
         ("--time-limit", args.print_time_limit is not None),
-        ("--disallowed-tools", bool(args.print_disallowed_tools)),
         ("--verbose", args.print_verbose),
         ("--model hybrid", is_hybrid_model(args.print_model)),
     )
@@ -51,6 +50,15 @@ def native_only_print_flags(args) -> List[str]:
         ("--mcp-config", args.print_mcp_config is not None),
         ("--api-key-env", args.print_api_key_env is not None),
         ("--native-tools", args.print_native_tools is not None),
+        ("--append-system-prompt", args.print_append_system_prompt is not None),
+        (
+            "--append-system-prompt-file",
+            args.print_append_system_prompt_file is not None,
+        ),
+        ("--resume", args.print_resume is not None),
+        ("--continue", args.print_continue),
+        ("--no-session-persistence", args.print_no_session_persistence),
+        ("--json-schema", args.print_json_schema is not None),
     )
     return [flag for flag, used in given if used]
 
@@ -88,6 +96,21 @@ def print_argv(binary: Path, args) -> List[str]:
         argv += ["--cwd", args.print_cwd]
     if args.print_prompt_file:
         argv += ["--prompt-file", args.print_prompt_file]
+    if args.print_append_system_prompt is not None:
+        argv += ["--append-system-prompt", args.print_append_system_prompt]
+    if args.print_append_system_prompt_file is not None:
+        argv += ["--append-system-prompt-file", args.print_append_system_prompt_file]
+    if args.print_resume is not None:
+        argv += ["--resume", args.print_resume]
+    if args.print_continue:
+        argv.append("--continue")
+    if args.print_no_session_persistence:
+        argv.append("--no-session-persistence")
+    if args.print_json_schema is not None:
+        argv += ["--json-schema", args.print_json_schema]
+    if args.print_disallowed_tools:
+        # gaiacpp reads the same comma- or space-separated names and globs.
+        argv += ["--disallowed-tools", ",".join(args.print_disallowed_tools)]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
     if args.print_max_steps is not None:

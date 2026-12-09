@@ -5,11 +5,15 @@
 #include "gaia/http_client.h"
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
+#include "gaia/run_budget.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 
 namespace gaia {
@@ -95,7 +99,7 @@ json ToolCall::parsedArgs() const {
     }
     json parsed;
     try {
-        parsed = json::parse(arguments);
+        parsed = parseBoundedJson(arguments);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Model returned tool call '" + name + "' (id " + id +
@@ -308,6 +312,7 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
+    RunBudget::validate(maxTurnTokens, maxTurnSeconds);
     if (!apiKeyHeader.empty()) (void)apiKeyHeaderFor("", apiKeyHeader);
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
@@ -361,6 +366,23 @@ std::string resolveApiKey(const AgentConfig& config) {
     return key;
 }
 
+namespace {
+std::string wrongType(const json& j, const char* key, const char* expected) {
+    return std::string("config \"") + key + "\" must be " + expected + ", got " +
+           j.at(key).dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200);
+}
+
+// A whole number that fits an int: 2.5, true and "3" would otherwise be converted or refused unnamed.
+void requireInt(const json& j, const char* key) {
+    if (!j.contains(key)) return;
+    const json& v = j.at(key);
+    const bool fits = v.is_number_unsigned()
+                          ? v.get<unsigned long long>() <= static_cast<unsigned long long>((std::numeric_limits<int>::max)())
+                          : v.is_number_integer() && v.get<long long>() >= (std::numeric_limits<int>::min)() &&
+                                v.get<long long>() <= (std::numeric_limits<int>::max)();
+    if (!fits) throw std::invalid_argument(wrongType(j, key, "a whole number"));
+}
+}  // namespace
 bool validApiKeyHeader(const std::string& name) {
     if (name.empty()) return false;
     static const std::string kSymbols = "!#$%&'*+-.^_`|~";
@@ -386,6 +408,24 @@ std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key, cons
 }
 
 AgentConfig AgentConfig::fromJson(const json& j) {
+    for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
+                            "maxHistoryMessages", "maxSteps", "contextSize", "maxTokens"}) {
+        requireInt(j, key);
+    }
+    for (const char* key : {"cardSampling", "stepBudgetNotices", "debug", "showPrompts", "streaming", "silentMode",
+                            "structuredEvents"}) {
+        if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
+    }
+    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
+                            "nativeToolCalls"}) {
+        if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+    }
+    if (j.contains("temperature") && !j.at("temperature").is_number()) {
+        throw std::invalid_argument(wrongType(j, "temperature", "a number"));
+    }
+    if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
+        throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
+    }
     AgentConfig c;
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
     c.modelId               = j.value("modelId",               c.modelId);
@@ -404,14 +444,52 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
-    c.skillSet              = j.value("skillSet",              c.skillSet);
-    c.skillManifest         = j.value("skillManifest",         c.skillManifest);
+    for (const auto& [key, field] : {std::pair<const char*, std::string*>{"skillSet", &c.skillSet},
+                                     {"skillManifest", &c.skillManifest}}) {
+        if (!j.contains(key)) continue;
+        if (!j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+        *field = j.at(key).get<std::string>();
+    }
+    for (const auto& [key, field] :
+         {std::pair<const char*, std::vector<std::string>*>{"disallowedTools", &c.disallowedTools},
+          {"allowedTools", &c.allowedTools}}) {
+        if (!j.contains(key)) continue;
+        const json& tools = j.at(key);
+        const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const json& t) {
+            return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
+        });
+        if (!ok) {
+            throw std::invalid_argument(
+                std::string("config \"") + key + "\" must be a list of tool names or globs, such as "
+                "[\"web_*\", \"bash_execute\"], got " +
+                tools.dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200));
+        }
+        *field = tools.get<std::vector<std::string>>();
+    }
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
     c.apiKeyHeader          = j.value("apiKeyHeader",          c.apiKeyHeader);
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    if (j.contains("maxTurnTokens")) {
+        const json& v = j.at("maxTurnTokens");
+        // A whole number only: 0.9 would read as 0, which means no limit.
+        const bool tooBig = v.is_number_unsigned() &&
+                            v.get<unsigned long long>() >
+                                static_cast<unsigned long long>((std::numeric_limits<long long>::max)());
+        if (!v.is_number_integer() || tooBig) {
+            throw std::invalid_argument(wrongType(j, "maxTurnTokens", "a whole number of tokens (0 = no limit)"));
+        }
+        c.maxTurnTokens = v.get<long long>();
+    }
+    if (j.contains("maxTurnSeconds")) {
+        const json& v = j.at("maxTurnSeconds");
+        if (!v.is_number()) {
+            throw std::invalid_argument(wrongType(j, "maxTurnSeconds", "a number of seconds (0 = no limit)"));
+        }
+        c.maxTurnSeconds = v.get<double>();
+    }
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "
@@ -435,8 +513,8 @@ AgentConfig AgentConfig::fromJsonFile(const std::string& path) {
     }
     json j;
     try {
-        file >> j;
-    } catch (const json::parse_error& e) {
+        j = parseConfigJson(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    } catch (const std::runtime_error& e) {
         throw std::runtime_error(
             std::string("Failed to parse config file '") + path + "': " + e.what());
     }
@@ -466,12 +544,16 @@ json AgentConfig::toJson() const {
         {"toolChoice",            toolChoice},
         {"skillSet",              skillSet},
         {"skillManifest",         skillManifest},
+        {"disallowedTools",       disallowedTools},
+        {"allowedTools",          allowedTools},
         {"apiKeyEnv",             apiKeyEnv},
         {"apiKeyHeader",          apiKeyHeader},
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier}
+        {"featureTier",           featureTier},
+        {"maxTurnTokens",         maxTurnTokens},
+        {"maxTurnSeconds",        maxTurnSeconds}
     };
 }
 
