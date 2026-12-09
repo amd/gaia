@@ -1969,6 +1969,8 @@ const messages: Messages = {
     'ctx.meter.inView.other': '{n} etapas anteriores estão visíveis',
     'ctx.meter.hidden.one': '; {n} mais antiga está fora da visão',
     'ctx.meter.hidden.other': '; {n} mais antigas estão fora da visão',
+    'ctx.meter.summarized.one': '; {n} mais antiga está resumida',
+    'ctx.meter.summarized.other': '; {n} mais antigas estão resumidas',
     'ctx.meter.exact': 'Contado com o tokenizador do modelo.',
     'ctx.meter.estimates': 'Estimativas.',
     'ctx.meter.saved': 'Etapas antigas continuam salvas e podem ser relembradas.',

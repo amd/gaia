@@ -1080,3 +1080,64 @@ def test_compact_now_needs_a_chat_id_and_a_usable_budget(twelve):
         hc.compact_now(make_agent(scope=None), twelve, 12000)
     with pytest.raises(hc.CompactionError, match="under the"):
         hc.compact_now(make_agent(), twelve, hc.MIN_BUDGET - 1)
+
+
+# ---------------------------------------------------------------- the meter
+
+
+@pytest.fixture
+def meter(monkeypatch):
+    """``context_usage`` at a fixed history budget."""
+
+    def measure(agent, turns, budget):
+        monkeypatch.setattr(history_module, "context_window", lambda _a: WINDOW)
+        monkeypatch.setattr(history_module, "history_budget", lambda _a, _q: budget)
+        monkeypatch.setattr(history_module, "_reply_reserve", lambda _a: 1024)
+        agent.system_prompt = "You are GAIA."
+        agent._openai_tools = []
+        return history_module.context_usage(agent, turns)
+
+    return measure
+
+
+def test_the_meter_counts_a_stored_summary_not_the_turns_it_covers(meter, twelve):
+    agent = make_agent()
+    small = 12000
+    hc.compact_now(agent, twelve, small)
+    record = hc.SummaryStore("session:abc").records()[-1]
+    calls = len(agent.chat.calls)
+
+    usage = meter(agent, twelve, small)
+
+    assert agent.chat.calls[calls:] == [], "measuring must never fold"
+    assert usage["turns_summarized"] == record.boundary
+    assert usage["turns_hidden"] == 0
+    assert usage["turns_in_view"] == len(twelve) - record.boundary
+    assert usage["history_used"] == hc.replayed_cost("session:abc", twelve)
+    assert usage["history_used"] <= small
+    # The same view the next turn replays.
+    assert usage["history_used"] == cost(hc.compact_turns(agent, twelve, small))
+    assert len(agent.chat.calls) == calls
+
+
+def test_the_meter_is_unchanged_with_summaries_off(meter, monkeypatch, twelve):
+    agent = make_agent()
+    small = 12000
+    hc.compact_now(agent, twelve, small)
+    before = meter(make_agent(scope=None), twelve, small)
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
+
+    usage = meter(agent, twelve, small)
+
+    keys = ("history_used", "turns_in_view", "turns_hidden", "turns_summarized")
+    assert {k: usage[k] for k in keys} == {k: before[k] for k in keys}
+    assert usage["turns_summarized"] == 0
+    assert usage["turns_hidden"] > 0
+    assert usage["turns_in_view"] + usage["turns_hidden"] == len(twelve)
+
+
+def test_the_meter_ignores_another_chats_summary(meter, twelve):
+    hc.compact_now(make_agent(), twelve, 12000)
+    usage = meter(make_agent(scope="session:other"), twelve, 12000)
+    assert usage["turns_summarized"] == 0
+    assert usage["turns_hidden"] > 0

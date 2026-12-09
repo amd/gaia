@@ -365,6 +365,14 @@ describe('ContextMeter entry point', () => {
         expect(screen.getByRole('button', { name: /^Context 18% full/ })).toHaveClass('is-warning');
     });
 
+    it('counts summarized turns apart from hidden ones', () => {
+        render(<ContextMeter usage={full({ turns_in_view: 2, turns_hidden: 0, turns_summarized: 3 })} sessionId="s1" />);
+        fireEvent.click(screen.getByRole('button', { name: /^Context \d+% full/ }));
+        const note = stripIsolates(document.querySelector('.context-meter-note')?.textContent ?? '');
+        expect(note).toContain('2 earlier turns are in view; 3 older are summarized.');
+        expect(note).not.toContain('out of view');
+    });
+
     it('shows nothing, not a dash, when the agent cannot report usage', () => {
         const { container } = render(<ContextMeter usage={null} sessionId="s1" />);
         expect(container).toBeEmptyDOMElement();

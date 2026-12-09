@@ -134,6 +134,7 @@ type CanonicalContextUsageEvent struct {
 	HistoryUsed     int      `json:"history_used"`
 	TurnsInView     int      `json:"turns_in_view"`
 	TurnsHidden     int      `json:"turns_hidden"`
+	TurnsSummarized int      `json:"turns_summarized"`
 	AtRisk          []string `json:"at_risk"`
 	AtRiskTokens    int      `json:"at_risk_tokens"`
 	Used            int      `json:"used"`

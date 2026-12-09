@@ -2011,6 +2011,8 @@ const messages: Messages = {
     'ctx.meter.inView.other': 'الأدوار السابقة في نطاق الرؤية: {n}',
     'ctx.meter.hidden.one': '؛ والأقدم خارج نطاق الرؤية: {n}',
     'ctx.meter.hidden.other': '؛ والأقدم خارج نطاق الرؤية: {n}',
+    'ctx.meter.summarized.one': '؛ والأقدم الملخَّصة: {n}',
+    'ctx.meter.summarized.other': '؛ والأقدم الملخَّصة: {n}',
     'ctx.meter.exact': 'عُدّت بمُرمِّز النموذج نفسه.',
     'ctx.meter.estimates': 'تقديرات.',
     'ctx.meter.saved': 'تبقى الأدوار الأقدم محفوظة ويمكن استرجاعها.',

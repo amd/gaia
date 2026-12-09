@@ -1969,6 +1969,8 @@ const messages: Messages = {
     'ctx.meter.inView.other': '{n} turnos anteriores están a la vista',
     'ctx.meter.hidden.one': '; {n} más antiguo está fuera de la vista',
     'ctx.meter.hidden.other': '; {n} más antiguos están fuera de la vista',
+    'ctx.meter.summarized.one': '; {n} más antiguo está resumido',
+    'ctx.meter.summarized.other': '; {n} más antiguos están resumidos',
     'ctx.meter.exact': 'Contado con el tokenizador del modelo.',
     'ctx.meter.estimates': 'Estimaciones.',
     'ctx.meter.saved': 'Los turnos más antiguos siguen guardados y se pueden recordar.',

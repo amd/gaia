@@ -116,6 +116,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                     <p className="context-meter-note">
                         {t.compose((say) => [
                             say(pluralKey('ctx.meter.inView', usage.turns_in_view), { n: usage.turns_in_view }),
+                            usage.turns_summarized ? say(pluralKey('ctx.meter.summarized', usage.turns_summarized), { n: usage.turns_summarized }) : '',
                             usage.turns_hidden > 0 ? say(pluralKey('ctx.meter.hidden', usage.turns_hidden), { n: usage.turns_hidden }) : '',
                             '. ',
                             say(usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),

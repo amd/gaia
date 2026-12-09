@@ -371,6 +371,7 @@ indistinguishable from a dead one.
     "used":          { "type": "integer" },  // what the next call holds, by kind
     "turns_in_view": { "type": "integer" },  // earlier turns the model still sees
     "turns_hidden":  { "type": "integer" },  // earlier turns it no longer sees
+    "turns_summarized": { "type": "integer" },  // earlier turns a stored summary stands in for
     "model":         { "type": "string" }    // present on the `final.context` copy
   } }  // carries the whole breakdown; a meter reads these keys and ignores the rest
 

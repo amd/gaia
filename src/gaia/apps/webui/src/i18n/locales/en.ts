@@ -2012,6 +2012,8 @@ export const enMessages = {
     'ctx.meter.inView.other': '{n} earlier turns are in view',
     'ctx.meter.hidden.one': '; {n} older is out of view',
     'ctx.meter.hidden.other': '; {n} older are out of view',
+    'ctx.meter.summarized.one': '; {n} older is summarized',
+    'ctx.meter.summarized.other': '; {n} older are summarized',
     'ctx.meter.exact': 'Counted with the model\'s tokenizer.',
     'ctx.meter.estimates': 'Estimates.',
     'ctx.meter.saved': 'Older turns stay saved and can be recalled.',

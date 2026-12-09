@@ -10,6 +10,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
 - **A web call carrying private text asks first.** After a request reads mail, memory,
   past chats, the clipboard, documents, a connected service or a file outside the chat's
   folders, a search, fetch, typed text or MCP call that holds text from that read (also

@@ -1406,7 +1406,8 @@ Deleting a chat deletes its copies.
     Tokens the chat's next message would carry, against the model's window:
     `system`, `tools`, `documents` (results of document-reading tools),
     `history`, `reply_reserve`, `used`, `window`, plus `turns_in_view`,
-    `turns_hidden` and `at_risk`, the questions of the oldest turns that leave
+    `turns_hidden`, `turns_summarized` (turns a stored summary stands in for;
+    the history counts the summary instead) and `at_risk`, the questions of the oldest turns that leave
     the model's view at the next overflow. `skills` and `memory` are the parts
     of `system` those prompt sections take, and `tool_definitions` the part of
     `tools` the tool schemas take. `categories` lists system prompt, tool

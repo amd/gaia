@@ -949,8 +949,31 @@ def compact_turns(
 def _view_cost(
     turns: List[List[Dict[str, Any]]], record: Optional[SummaryRecord]
 ) -> int:
-    rest = turns[record.boundary :] if record else turns
-    return _cost(rest) + _block_cost(record)
+    if record is None:
+        return _cost(turns)
+    # Costed as replayed: the block inside the question that carries it.
+    return _cost(with_summary(turns[record.boundary :], record.text))
+
+
+def stored_summary(
+    agent: Any, turns: List[List[Dict[str, Any]]], budget: int
+) -> Optional[SummaryRecord]:
+    """The stored summary *agent*'s next turn replays for *turns*; never folds.
+
+    None wherever :func:`compact_turns` would not use one: summaries off, no
+    chat id, a budget under :data:`MIN_BUDGET`, or none matching *turns*.
+    """
+    scope = history_scope(agent)
+    if not turns or scope is None or budget < MIN_BUDGET:
+        return None
+    if not compaction_enabled():
+        return None
+    return matching(SummaryStore(scope).records(), chain_keys(turns))
+
+
+def summary_cost(record: SummaryRecord) -> int:
+    """Tokens the summary block takes in the question that carries it."""
+    return _block_cost(record)
 
 
 def replayed_cost(scope: str, turns: List[List[Dict[str, Any]]]) -> int:
