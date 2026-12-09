@@ -46,6 +46,7 @@ import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
+import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -655,7 +656,35 @@ function isTurnError(row: ActivityRow): boolean {
 
 /** A warning the agent raised mid-turn ("Execution paused"); it carries no phase for the live line, and stays with the turn. */
 function isWarning(row: ActivityRow): boolean {
-    return row.type === 'status' && row.success === false;
+    return row.type === 'status' && row.success === false && !autoApprovalMode(row);
+}
+
+const AUTO_APPROVAL = /^(Full access|Accept edits) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+
+/** Which permission mode ran this call without asking, for the status the server sends before each one. */
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | null {
+    if (row.type !== 'status') return null;
+    const m = AUTO_APPROVAL.exec(row.label);
+    return m ? (m[1] === 'Full access' ? 'full' : 'edits') : null;
+}
+
+/** One chip for a group's calls Full access ran without asking, instead of a line before each. */
+function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
+    const t = useT();
+    const auto = rows.filter((r) => autoApprovalMode(r) === 'full');
+    if (auto.length === 0) return null;
+    return (
+        <QuietNote
+            className="flow-auto-approved"
+            icon={<ShieldAlert size={12} aria-hidden="true" />}
+            label={t.plural('activity.autoApproved', auto.length)}
+            text={t('live.fullAccessAuto', { action: '' }).trim()}
+        >
+            <ul>
+                {auto.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
+            </ul>
+        </QuietNote>
+    );
 }
 
 /** A finished step the user waited on (a download); it stays with the turn, unlike a passing status. */
@@ -796,7 +825,10 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             // While the turn runs, the live checklist below stands in for it.
             return step === livePlan ? null : <PlanChecklist key={step.id} step={step} />;
         }
-        if (step.type === 'status') return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        if (step.type === 'status') {
+            if (autoApprovalMode(step)) return null;
+            return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        }
         if (step.type === 'error') return <FlowError key={step.id} step={step} />;
         if (step.type === 'policy_alert') return <FlowPolicyAlert key={step.id} step={step} />;
         return null;
@@ -835,7 +867,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     // A lone row is already one line; folding it would only add a click.
                     if (visible.length === 1 && !live) {
                         return keep(visible[0])
-                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}</div>
+                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}<AutoApprovedNote rows={item.rows} /></div>
                             : null;
                     }
                     const open = openGroups.get(item.id) ?? (live || failed);
@@ -869,6 +901,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                             {open && <div className="flow-steps-rows">{shown.map(renderRow)}</div>}
                             {/* A warning never hides behind the fold. */}
                             {!open && visible.filter(isWarning).map(renderRow)}
+                            <AutoApprovedNote rows={item.rows} />
                             {/* Nor does the download an image step asked for. */}
                             {!open && !live && visible.some(needsVision) && <VisionOffer />}
                         </div>

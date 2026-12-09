@@ -1438,12 +1438,19 @@ async function withUntrackedCommands(page: Page): Promise<void> {
 for (const locale of ['ar', 'en']) {
     test(`the undo footer says what Undo cannot reverse, in the UI language (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
-        const warning = page.locator('.turn-changes-warning');
+        // A quiet chip by default; the full sentence opens on click.
+        const chip = page.locator('.turn-changes-warning .quiet-note-chip');
+        await expect(chip).toContainText(locale === 'en' ? '2 commands outside Undo' : 'خارج التراجع');
+        await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
+        await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
+        await chip.click();
+        const warning = page.locator('.turn-changes');
         await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
         const dir = process.env.GAIA_VISUAL_SHOTS;
+        if (dir) await page.locator('.msg-assistant').screenshot({ path: `${dir}/undo-footer-answer-${locale}.png` });
         if (dir) await warning.screenshot({ path: `${dir}/undo-footer-${locale}.png` });
     });
 }
@@ -1488,7 +1495,9 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
-        await expect(answer.locator('.flow-warning')).toBeVisible();
+        // One quiet chip for the calls Full access ran without asking, not a warning line each.
+        await expect(answer.locator('.flow-auto-approved .quiet-note-chip')).toBeVisible();
+        await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-assistant')).toEqual([]);
@@ -1531,6 +1540,9 @@ for (const locale of ['ar', 'en']) {
         const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
         await expect(note).toBeVisible();
         await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
+        await shot(page, `native-no-undo-chip-${locale}`);
+        await note.locator('.quiet-note-chip').click();
+        await expect(note.locator('.quiet-note-detail')).toContainText(locale === 'ar' ? 'لا يسجّل' : "doesn't record");
         await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
         if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
         await shot(page, `native-no-undo-${locale}`);
