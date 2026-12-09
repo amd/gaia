@@ -5290,7 +5290,7 @@ def main(argv=None):
         parser.error(str(e))
     args = parser.parse_args(argv)
     args.print_passthrough = print_passthrough
-    if args.print_prompt is None and print_passthrough:
+    if print_passthrough and args.print_prompt is None:
         used = ", ".join(passed_switch_names(args))
         parser.error(
             f"{used} only applies to -p, which hands it to gaiacpp: "
