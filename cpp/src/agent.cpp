@@ -1211,6 +1211,36 @@ bool isTransientLlmFailure(const std::exception& e) {
     return false;
 }
 
+std::string lowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// A cloud provider's content filter answers a flagged prompt with 400/403, the
+// same status as a denied key. Returns the user's message, or "" for any other
+// failure. Plain text search: a streamed error body is cut at 512 bytes.
+std::string contentFilterRefusal(const HttpError& e, const std::function<std::string()>& provider) {
+    if (e.status() != 400 && e.status() != 403) return {};
+    const std::string body = lowerAscii(e.body());
+    bool filtered = false;
+    for (const char* phrase : {"content_filter", "content filtering", "content management policy",
+                               "responsibleaipolicyviolation"}) {
+        filtered = filtered || body.find(phrase) != std::string::npos;
+    }
+    if (!filtered) return {};
+    const std::string cloud = provider();  // last: it may ask the server
+    if (cloud.empty()) return {};
+    const std::string who = cloud == "amd"         ? "The AMD LLM Gateway"
+                            : cloud == "fireworks" ? "Fireworks AI"
+                                                      : "The cloud provider";
+    const char* verdict = body.find("jailbreak") != std::string::npos ? " as a possible jailbreak" : "";
+    return who + "'s content filter blocked this request" + verdict + " (HTTP " +
+           std::to_string(e.status()) +
+           "), so the model never saw it. Your key and model access are fine; reconnecting won't "
+           "help. Reword the message, especially any part that tells the model exactly how to "
+           "reply, or switch to another model.";
+}
+
 bool isContextOverflow(const std::exception& e) {
     std::string what = e.what();
     if (const auto* he = dynamic_cast<const HttpError*>(&e)) what += he->body();
@@ -1442,6 +1472,14 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         } catch (const std::exception& e) {
             if (cancelRequested()) throw;
             if (dynamic_cast<const PartialStreamError*>(&e)) throw;
+            // A filter verdict is not retried (the same prompt is refused again) and its
+            // body is never shown: it quotes the provider's internals.
+            if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+                if (std::string refusal = contentFilterRefusal(*http, [&] { return resolveCloudProvider(cfg); });
+                    !refusal.empty()) {
+                    throw std::runtime_error(refusal);
+                }
+            }
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
             // content, which is a reply cut off at the length limit while still reasoning: in
             // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
