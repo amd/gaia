@@ -107,13 +107,18 @@ there is nothing to launch first.
 `gaiacpp -p` with the flags below; `gaia` is `gaiacpp`'s alias for agent runs.
 `gaiapy -p` (installed with the `gaiapy` package) and `gaia -p --harness gaiapy`
 run the Python agent, with every flag below. On `gaiacpp`, `--attempts`,
-`--time-limit`, `--verbose` and `--model hybrid` are a usage error (exit `2`)
+`--verbose` and `--model hybrid` are a usage error (exit `2`)
 that names the Python agent, never a flag dropped quietly. `--prompt-file`,
 `--cwd`, `--config`, `--mcp-config`, `--api-key-env`, `--native-tools`,
 `--append-system-prompt`, `--append-system-prompt-file`, `--resume`,
-`--continue`, `--no-session-persistence` and `--json-schema` go the other way:
+`--continue`, `--no-session-persistence`, `--json-schema`, `--allowed-tools`
+and `--max-turn-tokens` go the other way:
 `gaia -p` hands them to `gaiacpp`, and with `--harness gaiapy` or `gaiapy -p`
-they are a usage error that names the flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
+they are a usage error that names the flag. `--time-limit` works on both: on
+`gaiacpp` it becomes `--max-turn-seconds`, which stops the turn at the limit,
+ending a model call or command in flight, with `status: incomplete` and
+`stop_reason` `time_limit_reached`. Unlike the Python agent, `gaiacpp` doesn't
+warn the model as the limit nears. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
 (`gaia agent-program download`, or Settings in the GAIA app); it never runs the
 Python agent instead. GAIA runs the same `gaiacpp` the apps run, by its path:
 `GAIA_GAIACPP_PATH`, then `~/.gaia/bin`, then, in an installed GAIA, beside
@@ -175,7 +180,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--output-format text\|json` | `text` (default) prints the answer alone; `json` prints one JSON object (below) |
 | `--verbose` | With `--output-format json`: add the turn's full `conversation` (every model message and tool call) |
 | `--max-steps <n>` | Cap on agent steps for this run, at least 1. Default: the agent's own limit ([Agent step limit](#agent-step-limit)) |
-| `--time-limit <seconds>` | Wall-clock seconds the turn may take, at least 1. The agent is told the limit with the request, and to write a first version of any requested file early. At 25% and 50% it is told the time used. At 70% it is told to write what was asked for and not yet written, to leave a finished file alone, and to keep caveats in its answer rather than in the file; it is always told before it stops, even when one long step jumps past 70%. Near the limit it stops working, keeping back two of its typical steps (three while a requested file is missing, never less than 5% and never more than 25% of the limit): it writes any requested file still missing, may make one last tool call that runs (a final write, say), and answers. Each model call is capped to the output the time left allows at the model's measured speed; the reply that may carry the last tool call gets half of the time left, and the final answer is short (at most 2,048 tokens), a summary of where the work stands and the next steps that names files rather than repeating them. A shell or Python command, a wait or a sleep the agent starts gets a timeout no longer than the time left before that stop, and one with no time left is refused; the one last tool call may run for half of what is left of the limit. A turn still busy at the limit is stopped there: a running shell or Python command ends, a model call still running 5 seconds past the limit is abandoned, and the answer says the time limit stopped the turn, followed by the agent's latest findings. A turn the limit ended reports `status: incomplete` and exits 1, even when it wrote its file and answered. Counted from the start of the turn, after server start-up, so give a wrapper's own timeout some headroom above it. Can't be combined with `--attempts` yet (a usage error). Default: no limit |
+| `--time-limit <seconds>` | Wall-clock seconds the turn may take, at least 1. On `gaiacpp` this is `--max-turn-seconds`: the turn stops at the limit with `status: incomplete` and `stop_reason` `time_limit_reached`, with none of the warnings or wrap-up below. On the Python agent: the agent is told the limit with the request, and to write a first version of any requested file early. At 25% and 50% it is told the time used. At 70% it is told to write what was asked for and not yet written, to leave a finished file alone, and to keep caveats in its answer rather than in the file; it is always told before it stops, even when one long step jumps past 70%. Near the limit it stops working, keeping back two of its typical steps (three while a requested file is missing, never less than 5% and never more than 25% of the limit): it writes any requested file still missing, may make one last tool call that runs (a final write, say), and answers. Each model call is capped to the output the time left allows at the model's measured speed; the reply that may carry the last tool call gets half of the time left, and the final answer is short (at most 2,048 tokens), a summary of where the work stands and the next steps that names files rather than repeating them. A shell or Python command, a wait or a sleep the agent starts gets a timeout no longer than the time left before that stop, and one with no time left is refused; the one last tool call may run for half of what is left of the limit. A turn still busy at the limit is stopped there: a running shell or Python command ends, a model call still running 5 seconds past the limit is abandoned, and the answer says the time limit stopped the turn, followed by the agent's latest findings. A turn the limit ended reports `status: incomplete` and exits 1, even when it wrote its file and answered. Counted from the start of the turn, after server start-up, so give a wrapper's own timeout some headroom above it. Can't be combined with `--attempts` yet (a usage error). Default: no limit |
 | `--attempts <n>` | Run `n` (up to 4) independent attempts, then one turn that checks and combines them ([below](#independent-attempts)). Default: 1 |
 | `--dangerously-skip-permissions` | Run confirmation-gated tools (shell commands, file writes) without asking. A request that only hands over quoted text to translate, reword or proofread still has them refused |
 | `--full-access` | Full access, as the TUI's `/full-access`: the shell runs any command and Python runs any code, with nothing asked and nothing refused, on any path. Implies `--dangerously-skip-permissions` |
@@ -195,6 +200,8 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--continue` | `gaiacpp` only. Carry on the newest session saved for the folder the agent works in |
 | `--no-session-persistence` | `gaiacpp` only. Don't save this run as a session, so it can't be resumed |
 | `--json-schema <schema>` | `gaiacpp` only. The answer must be JSON that matches `<schema>` (inline JSON, or a file). An answer that still doesn't match after one repair request fails the run (exit `1`) |
+| `--allowed-tools <tools>` | `gaiacpp` only. The only tools the agent may see or call, written as for `--disallowed-tools`. Repeatable. Any tool the list doesn't name, including one a server adds later, is withheld, and a call to it is refused |
+| `--max-turn-tokens <n>` | `gaiacpp` only. Stop the turn once it has used `<n>` tokens, with `status: incomplete` and `stop_reason` `token_limit_reached` (exit `1`). `0` means no limit, which also lifts one set in the settings file |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)
@@ -234,7 +241,8 @@ subcommand instead.
 `gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
 `type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
 that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
-and `--model hybrid` come from the Python agent only.
+and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
+or token limit in `stop_reason` instead.
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
 than `success`), when the model server could not be started, or when no prompt was

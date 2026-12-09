@@ -34,7 +34,6 @@ def unsupported_print_flags(args) -> List[str]:
 
     given = (
         ("--attempts", args.print_attempts is not None),
-        ("--time-limit", args.print_time_limit is not None),
         ("--verbose", args.print_verbose),
         ("--model hybrid", is_hybrid_model(args.print_model)),
     )
@@ -59,6 +58,8 @@ def native_only_print_flags(args) -> List[str]:
         ("--continue", args.print_continue),
         ("--no-session-persistence", args.print_no_session_persistence),
         ("--json-schema", args.print_json_schema is not None),
+        ("--allowed-tools", bool(args.print_allowed_tools)),
+        ("--max-turn-tokens", args.print_max_turn_tokens is not None),
     )
     return [flag for flag, used in given if used]
 
@@ -111,6 +112,13 @@ def print_argv(binary: Path, args) -> List[str]:
     if args.print_disallowed_tools:
         # gaiacpp reads the same comma- or space-separated names and globs.
         argv += ["--disallowed-tools", ",".join(args.print_disallowed_tools)]
+    if args.print_allowed_tools:
+        argv += ["--allowed-tools", ",".join(args.print_allowed_tools)]
+    if args.print_time_limit is not None:
+        # gaia -p's limit is for the one turn a -p run is, as gaiacpp's is.
+        argv += ["--max-turn-seconds", str(args.print_time_limit)]
+    if args.print_max_turn_tokens is not None:
+        argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
     if args.print_max_steps is not None:

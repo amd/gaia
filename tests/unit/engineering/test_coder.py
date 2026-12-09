@@ -103,7 +103,7 @@ def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     flags = argv[argv.index("-p") :]
     assert flags[0] == "-p" and "The value is wrong." in flags[1]
     assert result.worktree in flags[1]
-    # The Python agent: gaiacpp has no --time-limit.
+    # The Python agent: only it wraps up before --time-limit; gaiacpp stops at it.
     assert flags[2:4] == ["--harness", "gaiapy"]
     assert flags[4:6] == ["--model", DEEPSEEK]
     assert flags[6:8] == ["--output-format", "json"]
