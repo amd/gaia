@@ -879,6 +879,32 @@ def test_a_server_that_does_not_start_is_a_restart_error(
         assert "did not start" in body["restart_error"]
 
 
+def test_a_restart_of_a_stopped_server_re_measures_the_window(
+    client, lemonade, monkeypatch
+):
+    from gaia.llm import lemonade_client
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    url = lemonade_client.resolve_lemonade_base_url().rstrip("/")
+    model_id = lemonade_client.find_model_requirement(DEFAULT_MODEL_NAME).model_id
+    monkeypatch.setitem(
+        lemonade_client._FITTED_CTX_CACHE,  # pylint: disable=protected-access
+        (url, model_id, 131072),
+        65536,
+    )
+    seen = []
+
+    def ensure_ready(cls, **_):
+        seen.append(dict(lemonade_client._FITTED_CTX_CACHE))
+        return True
+
+    # pylint: disable=protected-access
+    monkeypatch.setattr(LemonadeManager, "ensure_ready", classmethod(ensure_ready))
+    assert providers._restart_lock.acquire(blocking=False)
+    providers._restart_job(DEFAULT_MODEL_NAME, False)
+    assert seen == [{}]
+
+
 def test_a_cloud_model_size_change_is_refused_before_anything_is_saved(
     client, lemonade
 ):

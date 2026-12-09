@@ -2860,7 +2860,11 @@ _restart_error: Optional[str] = None
 
 def _restart_job(model_id: str, server_up: bool) -> None:
     """Reload *model_id* through GAIA's checked load path, then free ``_restart_lock``."""
-    from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        _forget_fitted_ctx,
+        resolve_lemonade_base_url,
+    )
     from gaia.llm.lemonade_manager import LemonadeManager
 
     global _restart_error
@@ -2871,11 +2875,14 @@ def _restart_job(model_id: str, server_up: bool) -> None:
             LemonadeClient(verbose=False)._ensure_model_loaded(
                 model_id, force=True, resize=True
             )
-        elif not LemonadeManager.ensure_ready(quiet=True, model=model_id):
-            raise RuntimeError(
-                "the model server did not start; see ~/.gaia/gaia.log for "
-                "why, then press Restart again"
-            )
+        else:
+            # A start-up load re-measures too, rather than reuse this process's window.
+            _forget_fitted_ctx(resolve_lemonade_base_url(), model_id)
+            if not LemonadeManager.ensure_ready(quiet=True, model=model_id):
+                raise RuntimeError(
+                    "the model server did not start; see ~/.gaia/gaia.log for "
+                    "why, then press Restart again"
+                )
     except Exception as e:  # noqa: BLE001 - surfaced in /local/status and the log
         logger.error("Restarting the local model %s failed: %s", model_id, e)
         _restart_error = f"Restarting {display_name(model_id)} failed: {e}"

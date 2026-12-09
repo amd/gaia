@@ -39,6 +39,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Tuple,
     Union,
 )
@@ -1427,6 +1428,8 @@ FREE_MEMORY_HELP_URL = (
 )
 #: (base_url, model_id, requested ctx) -> the window free memory allowed.
 _FITTED_CTX_CACHE: Dict[Tuple[str, str, int], int] = {}
+#: The :data:`_FITTED_CTX_CACHE` keys whose window is a loaded one that was kept.
+_KEPT_RESIDENT_KEYS: Set[Tuple[str, str, int]] = set()
 
 
 def _is_local_url(url: str) -> bool:
@@ -1570,10 +1573,31 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
 
 def _forget_fitted_ctx(url: str, model_id: str) -> None:
     """Drop the windows decided for *model_id* at *url*, so they are re-measured."""
+    requirement = find_model_requirement(model_id)
+    if requirement is not None:
+        model_id = requirement.model_id
     url = url.rstrip("/")
     with _CAPACITY_LOCK:
         for key in [k for k in _FITTED_CTX_CACHE if k[:2] == (url, model_id)]:
             del _FITTED_CTX_CACHE[key]
+            _KEPT_RESIDENT_KEYS.discard(key)
+
+
+def _forget_outgrown_kept_ctx(url: str, model: str) -> bool:
+    """Forget a kept loaded window for *model* at *url*; True when there was one.
+
+    Called once the server reports a larger window than that, so another
+    process (the Agent UI's Settings reload) has since grown the load.
+    """
+    requirement = find_model_requirement(model)
+    if requirement is None:
+        return False
+    url = url.rstrip("/")
+    with _CAPACITY_LOCK:
+        kept = any(k[:2] == (url, requirement.model_id) for k in _KEPT_RESIDENT_KEYS)
+    if kept:
+        _forget_fitted_ctx(url, requirement.model_id)
+    return kept
 
 
 def _abort_stream(response: Optional["requests.Response"]) -> None:
@@ -1738,6 +1762,8 @@ def fit_ctx_to_free_memory(
         ctx = kept
     with _CAPACITY_LOCK:
         _FITTED_CTX_CACHE[key] = ctx
+        if kept is not None:
+            _KEPT_RESIDENT_KEYS.add(key)
     return ctx
 
 
@@ -10613,6 +10639,15 @@ class LemonadeClient:
                             f"ctx={loaded_ctx}; not reloading it."
                         )
                         return
+                    if (
+                        loaded_ctx > expected_ctx
+                        and not resize
+                        and _forget_outgrown_kept_ctx(self.base_url, model)
+                    ):
+                        # Another process grew the load; history sizes from this window.
+                        expected_ctx = resolve_ctx_size(
+                            model=model, base_url=self.base_url
+                        )
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
                             f"Model '{model}' already loaded at ctx={loaded_ctx} "

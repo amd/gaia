@@ -275,6 +275,55 @@ class TestWindow:
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
 
+    def test_a_window_grown_by_another_process_replaces_the_kept_one(
+        self, machine, client
+    ):
+        """A sidecar sees the Agent UI's Settings reload and sizes history from it."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 1048576},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_larger_load_does_not_drop_a_window_that_was_measured(
+        self, machine, client, monkeypatch
+    ):
+        """Only a kept window is re-measured, so a measured one costs no probe a turn."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": GEMMA,
+                    "model_name": GEMMA,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 262144},
+                }
+            ],
+        )
+        probes = []
+        monkeypatch.setattr(
+            lc, "_free_memory_for", lambda *a: probes.append(a) or (None, {})
+        )
+        client._ensure_model_loaded_locked(GEMMA)
+        assert client.sent == []
+        assert probes == []
+
     def test_a_reload_asked_for_in_settings_still_fits_free_memory(self, machine):
         machine(CPU_16, _ram(16, 10.5))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL, keep_resident=False) == 49152
