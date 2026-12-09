@@ -1583,3 +1583,23 @@ class TestSnapshotHrefRendering:
         assert "mailto:" in _SNAPSHOT_JS
         assert "startsWith('#')" in _SNAPSHOT_JS
         assert "rec.href" in _SNAPSHOT_JS
+
+    def test_snapshot_js_marks_aria_disabled_and_fieldset_disabled(self):
+        from gaia.browser.snapshot import _SNAPSHOT_JS, render
+
+        assert "aria-disabled" in _SNAPSHOT_JS
+        assert "fieldset[disabled]" in _SNAPSHOT_JS
+        rendered = render(
+            {
+                "url": "https://chrome.google.com/webstore/devconsole/edit",
+                "title": "Store Listing",
+                "elements": [
+                    {"ref": "g1e1", "role": "option", "name": "Productivity", "disabled": True},
+                    {"ref": "g1e2", "role": "option", "name": "Developer Tools"},
+                ],
+                "text": "",
+            },
+            include_text=False,
+        )
+        assert 'g1e1 option "Productivity" (disabled)' in rendered
+        assert 'g1e2 option "Developer Tools" (disabled)' not in rendered
