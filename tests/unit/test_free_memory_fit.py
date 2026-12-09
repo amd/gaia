@@ -266,6 +266,31 @@ class TestWindow:
         client._ensure_model_loaded_locked(QWEN)
         assert client.sent == []
 
+    def test_a_reload_that_happens_anyway_takes_the_full_window(self, machine):
+        """Choosing Automatic in Settings reloads at the size it shows (#10271)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536, EMBEDDER: 2048})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        assert lc.resolve_ctx_size(QWEN, base_url=URL, keep_resident=False) == 1048576
+
+    def test_a_forced_load_grows_a_kept_window(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536, EMBEDDER: 2048})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 65536},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+        client._ensure_model_loaded_locked(QWEN, force=True)
+        assert [load["ctx_size"] for load in client.sent] == [1048576]
+
     def test_gaia_ctx_size_still_pins_the_window(self, machine, monkeypatch):
         machine(CPU_16, _ram(16, 6))
         monkeypatch.setenv("GAIA_CTX_SIZE", "65536")

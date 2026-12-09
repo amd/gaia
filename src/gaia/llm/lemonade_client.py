@@ -1634,7 +1634,11 @@ def _lines_unless_stopped(
 
 
 def fit_ctx_to_free_memory(
-    model: Optional[str], ctx: int, base_url: Optional[str] = None
+    model: Optional[str],
+    ctx: int,
+    base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """*ctx*, shrunk to the largest window the memory free right now holds.
 
@@ -1645,6 +1649,9 @@ def fit_ctx_to_free_memory(
     already loaded at or above its floor keeps its window in a new process too. When not
     even ``MIN_CONTEXT_TOKENS`` fits, that floor is returned and the load
     decides (``LemonadeClient._check_free_memory``).
+
+    ``keep_resident=False`` is for a reload that happens anyway (Restart, a new
+    context size): free memory is measured again and the loaded window is not kept.
     """
     from gaia.llm.model_fit import (
         MIN_CONTEXT_TOKENS,
@@ -1664,6 +1671,8 @@ def fit_ctx_to_free_memory(
     if not _is_local_url(url):
         return ctx
     key = (url, requirement.model_id, ctx)
+    if not keep_resident:
+        _forget_fitted_ctx(url, requirement.model_id)
     with _CAPACITY_LOCK:
         if key in _FITTED_CTX_CACHE:
             return _FITTED_CTX_CACHE[key]
@@ -1712,7 +1721,9 @@ def fit_ctx_to_free_memory(
                 ctx,
             )
         ctx = fitted
-    kept = _resident_window_to_keep(resident, requirement, ctx)
+    kept = (
+        _resident_window_to_keep(resident, requirement, ctx) if keep_resident else None
+    )
     if kept is not None:
         log.info(
             "%s is already loaded with a %d-token window; keeping it rather than "
@@ -1900,6 +1911,8 @@ def resolve_ctx_size(
     model: Optional[str] = None,
     device: Optional[str] = None,
     base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """Resolve the requested local window for startup and subsequent reloads.
 
@@ -1914,6 +1927,7 @@ def resolve_ctx_size(
 
     ``GAIA_CTX_SIZE`` overrides either, on any device.
     *base_url* is the Lemonade asked for this machine's memory.
+    *keep_resident* goes to ``fit_ctx_to_free_memory``.
     An explicit client ``ctx_size_override`` remains a separate exact pin.
     """
     if model:
@@ -1929,7 +1943,9 @@ def resolve_ctx_size(
             from gaia.llm.context_choice import cap_below_floor, context_cap
 
             sized = _model_ctx_size(requirement, base_url)
-            ctx = fit_ctx_to_free_memory(model, sized, base_url)
+            ctx = fit_ctx_to_free_memory(
+                model, sized, base_url, keep_resident=keep_resident
+            )
             how = "sized to this PC's memory, then to memory free now"
             cap = context_cap()
             inputs = {
@@ -10432,8 +10448,10 @@ class LemonadeClient:
             model: Model name to ensure is loaded
             auto_download: If True, download the model if not present (without prompting)
             force: Load even when the server reports the model already resident
-                at a sufficient ctx. Only for error-recovery callers, where that
-                report has just been contradicted by a failed request.
+                at a sufficient ctx, at the window free memory holds now rather
+                than the one already loaded. For error recovery, where that
+                report has just been contradicted by a failed request, and for a
+                reload the user asked for (Restart, a new context size).
 
         Note:
             This method is called at the start of streaming methods to ensure
@@ -10495,7 +10513,10 @@ class LemonadeClient:
             self._last_model_load_seconds = time.monotonic() - _pin_load_start
             return
 
-        expected_ctx = resolve_ctx_size(model=model, base_url=self.base_url)
+        # A forced load reloads anyway, so it takes the full window that fits now.
+        expected_ctx = resolve_ctx_size(
+            model=model, base_url=self.base_url, keep_resident=not force
+        )
 
         # Pre-flight probe (#2053): skip a redundant /load when the model is
         # already loaded at a sufficient ctx. An unanswered probe is "unknown",
