@@ -2065,7 +2065,7 @@ _QUERY_SSE_RESPONSES = {
             "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
-            "prompt_context?} | needs_input {run_id, request_id, question, "
+            "prompt_context?, rerun_question?, needs_person?} | needs_input{run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
