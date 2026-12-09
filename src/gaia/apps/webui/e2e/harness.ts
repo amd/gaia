@@ -86,7 +86,7 @@ interface FakeRequest {
     /** A /load's llama.cpp flags, when it sent any. */
     llamacpp_args?: string;
     /** With a key set: whether the request carried it. */
-    auth?: 'ok' | 'missing' | 'wrong';
+    auth?: 'ok' | 'admin' | 'missing' | 'wrong';
 }
 
 /** The Lemonade version this GAIA targets, which its own server's record names. */
@@ -199,6 +199,8 @@ export class Journey {
     private readonly requestLog = join(this.logs, 'fake-requests.jsonl');
     private backend: Service | null = null;
     private fake: Service | null = null;
+    private usersServer: Service | null = null;
+    private readonly usersLog = join(this.logs, 'users-server-requests.jsonl');
     private backendPort = 0;
     private lemonadePort = 0;
     private lemonadeHost = '127.0.0.1';
@@ -275,13 +277,41 @@ export class Journey {
         this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
         const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
         for (const model of models) argv.push('--model', model);
+        const pidFile = join(this.logs, 'fake.pid');
         if (own) {
             this.ownKey = randomBytes(16).toString('hex');
-            argv.push('--api-key', this.ownKey);
+            argv.push('--api-key', this.ownKey, '--pid-file', pidFile);
         }
         this.fake = new Service('the fake Lemonade', join(this.logs, 'fake.log'), argv, this.env(env), this.root);
         await this.fake.waitUntilServing(`${this.lemonadeUrl}/health`, own ? { Authorization: `Bearer ${this.ownKey}` } : {});
-        if (own) this.recordOwnServer(this.fake.pid);
+        // The pid serving the port: GAIA stops its own server by it.
+        if (own) this.recordOwnServer(Number(readFileSync(pidFile, 'utf-8')));
+    }
+
+    /** Stop the first fake, as if GAIA's own server had been stopped. */
+    async stopFake(): Promise<void> {
+        await this.fake?.stop();
+        this.fake = null;
+    }
+
+    /**
+     * A second fake: the user's own Lemonade on a port setup doesn't look at, behind
+     * an API key and, with *adminKey*, Lemonade's separate admin key. Returns its address.
+     */
+    async startUsersServer({ apiKey, adminKey, models = [] }: { apiKey: string; adminKey?: string; models?: string[] }): Promise<string> {
+        const port = await freePort();
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', '127.0.0.1', '--port', String(port), '--log', this.usersLog, '--api-key', apiKey];
+        if (adminKey) argv.push('--admin-key', adminKey);
+        for (const model of models) argv.push('--model', model);
+        this.usersServer = new Service("the user's fake Lemonade", join(this.logs, 'users-server.log'), argv, this.env(), this.root);
+        const url = `http://127.0.0.1:${port}`;
+        await this.usersServer.waitUntilServing(`${url}/api/v1/health`, { Authorization: `Bearer ${apiKey}` });
+        return url;
+    }
+
+    /** What reached the user's server, oldest first. */
+    usersServerRequests(): FakeRequest[] {
+        return this.readRequests(this.usersLog);
     }
 
     /**
@@ -325,8 +355,12 @@ export class Journey {
 
     /** What reached the fake, oldest first. */
     requests(): FakeRequest[] {
-        if (!existsSync(this.requestLog)) return [];
-        return readFileSync(this.requestLog, 'utf-8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as FakeRequest);
+        return this.readRequests(this.requestLog);
+    }
+
+    private readRequests(log: string): FakeRequest[] {
+        if (!existsSync(log)) return [];
+        return readFileSync(log, 'utf-8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as FakeRequest);
     }
 
     pulls(): FakeRequest[] {
@@ -375,13 +409,14 @@ export class Journey {
 
     /** The backend's and fake's logs, for a failure's report. */
     describe(): string {
-        return [join(this.logs, 'backend.log'), join(this.logs, 'fake.log')].map((p) => `--- ${p}\n${tail(p, 80)}`).join('\n');
+        return [join(this.logs, 'backend.log'), join(this.logs, 'fake.log'), join(this.logs, 'users-server.log')].filter((p) => existsSync(p)).map((p) => `--- ${p}\n${tail(p, 80)}`).join('\n');
     }
 
     /** Stop everything this journey started; throws, naming the pid, for any that outlives it. */
     async stop(): Promise<void> {
         await this.backend?.stop();
         await this.fake?.stop();
+        await this.usersServer?.stop();
         await Promise.all(this.listeners.map((s) => new Promise((done) => s.close(done))));
         await this.stopDaemon();
     }

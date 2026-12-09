@@ -3351,6 +3351,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="images"]').click();
         await expect(page.locator('#image-size')).toHaveValue('1280x720');
+        await expect(page.locator('#vision-model')).toHaveValue('Qwen3-VL-4B-Instruct-GGUF');
         const notice = page.locator('.settings-notice');
         await expect(notice).toBeVisible();
         // The notice hugs its two lines and button, never a stretched empty box.

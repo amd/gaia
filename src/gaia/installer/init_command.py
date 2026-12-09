@@ -1268,8 +1268,9 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
         said = (
             str(e) if isinstance(e, LemonadeClientError) else f"{type(e).__name__}: {e}"
         )
-        if isinstance(_test_error(e), CheckTimedOut):
-            return failed(CheckTimedOut(said))
+        reason = _test_error(e)
+        if isinstance(reason, (CheckTimedOut, ServerRefused)):
+            return failed(type(reason)(said))
         return failed(said)
     return ModelLoad(model_id, role, size_gb, True)
 
@@ -1310,9 +1311,14 @@ class WindowTooSmall(str):
     """The model loaded with a smaller context window than GAIA needs: not a damaged file."""
 
 
+class ServerRefused(str):
+    """The model server wants its admin key for GAIA's load options: not a damaged file."""
+
+
 #: A failed test's kind, by its error's class. Anything else is "broken": the
 #: file itself didn't load, and only that is worth a fresh download.
 _TEST_FAILURE_KINDS = (
+    (ServerRefused, "refused"),
     (MemoryInUseShortfall, "memory_in_use"),
     (MemoryShortfall, "memory"),
     (CheckTimedOut, "stuck"),
@@ -1322,7 +1328,7 @@ _TEST_FAILURE_KINDS = (
 
 
 def kind_of_test_failure(error) -> Optional[str]:
-    """``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
+    """``refused``, ``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
     if error is None:
         return None
     return next(
@@ -1335,6 +1341,7 @@ def _test_error(e: Exception, limit: int = 200) -> str:
     import requests
 
     from gaia.llm.lemonade_client import (
+        AdminKeyRequiredError,
         GaiaLemonadeNotAnsweringError,
         LemonadeUnresponsiveError,
     )
@@ -1349,6 +1356,9 @@ def _test_error(e: Exception, limit: int = 200) -> str:
     )
     cause: Optional[BaseException] = e
     while cause is not None:
+        # Kept whole: the server's refusal names the key that fixes it.
+        if isinstance(cause, AdminKeyRequiredError):
+            return ServerRefused(str(cause))
         if isinstance(cause, unanswered):
             return CheckTimedOut(f"The model server didn't answer: {str(e)[:limit]}")
         cause = cause.__cause__ or cause.__context__
@@ -3867,12 +3877,23 @@ class InitCommand:
                 self.console.print(
                     f"   [dim]Ensuring {min_ctx} token context for {self.profile} profile...[/dim]"
                 )
-                success = LemonadeManager.ensure_ready(
-                    min_context_size=min_ctx,
-                    quiet=True,
-                    # The local model set up above, even when default_model is cloud.
-                    model=self._chat_model(client),
-                )
+                from gaia.llm.lemonade_client import AdminKeyRequiredError
+
+                try:
+                    success = LemonadeManager.ensure_ready(
+                        min_context_size=min_ctx,
+                        quiet=True,
+                        # The local model set up above, even when default_model is cloud.
+                        model=self._chat_model(client),
+                    )
+                except AdminKeyRequiredError as e:
+                    chat = self._chat_model(client)
+                    self._emit_test("chat", chat, "failed", ServerRefused(str(e)))
+                    self._print_error(
+                        f"The model server refused GAIA's key while loading {chat}; "
+                        f"nothing needs re-downloading. {e}"
+                    )
+                    return False
                 loaded_ctx = LemonadeManager.get_context_size()
                 if success and loaded_ctx and loaded_ctx < min_ctx:
                     # ensure_ready accepts a model capped by its trained context.
@@ -4048,10 +4069,11 @@ class InitCommand:
                 (m, e) for m, e in models_failed if isinstance(e, MemoryShortfall)
             ]
             stuck = [(m, e) for m, e in models_failed if isinstance(e, CheckTimedOut)]
+            refused = [(m, e) for m, e in models_failed if isinstance(e, ServerRefused)]
             broken = [
                 (m, e)
                 for m, e in models_failed
-                if not isinstance(e, (MemoryShortfall, CheckTimedOut))
+                if not isinstance(e, (MemoryShortfall, CheckTimedOut, ServerRefused))
                 and (m, e) != vision_failed
             ]
             if models_failed:
@@ -4089,6 +4111,14 @@ class InitCommand:
                     "   [dim]The download itself is fine. Restart the model server "
                     "or the PC and run setup again.[/dim]"
                 )
+            if refused:
+                names = ", ".join(m for m, _ in refused)
+                self.console.print()
+                self.console.print(
+                    f"   [bold]Not tested ({names}): the model server refused "
+                    "GAIA's key.[/bold]"
+                )
+                self.console.print(f"   [dim]{refused[0][1]}[/dim]")
             if broken:
                 self.console.print()
                 self.console.print(
@@ -4169,6 +4199,14 @@ class InitCommand:
                     "If the error above looks transient (a timeout), re-run "
                     "`gaia init` first. Otherwise follow the steps above to "
                     "re-download them, then re-run `gaia init`."
+                )
+                return False
+            if refused:
+                self.console.print()
+                self._print_error(
+                    "The model server refused GAIA's key while testing "
+                    f"{', '.join(m for m, _ in refused)}; nothing needs "
+                    f"re-downloading. {refused[0][1]}"
                 )
                 return False
             if short_of_memory:

@@ -331,6 +331,65 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
     await shot('remote-first-chat');
 });
 
+// #10219, #10220, #10221, #10222: the reporter's Lemonade, on a port setup doesn't look at,
+// behind an API key and an admin key that alone may send GAIA's llama.cpp flags.
+test('a Lemonade on another port with an admin key: setup connects, asks for that key, and Settings shows its window and image reader', async ({ page, journey, say, shot, open }) => {
+    const users = await journey.startUsersServer({ apiKey: 'users-key', adminKey: 'admin-key', models: ALL_MODELS });
+    await journey.startFake({ own: true });
+    await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    await expect(page.getByRole('region', { name: say('setup.found.title') })).toBeVisible({ timeout: 2 * 60_000 });
+
+    // GAIA stops only a real lemond of its own on a switch, never this fake: stop it here.
+    await journey.stopFake();
+    await page.getByRole('button', { name: say('setup.offer.otherServer') }).click();
+    const form = page.locator('#setup-other-server');
+    await form.locator('input[type=text]').fill(users);
+    await form.locator('input[type=password]').fill('users-key');
+    await shot('other-server');
+    await form.getByRole('button', { name: say('setup.offer.connect') }).click();
+    await expect(form).toHaveCount(0, { timeout: 60_000 });
+
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    const adminKey = page.locator('.setup-failure input[type=password]');
+    await expect(adminKey).toBeVisible({ timeout: 5 * 60_000 });
+    await expect(page.getByText(/corrupted/i)).toHaveCount(0);
+    await shot('admin-key-asked');
+    await adminKey.fill('admin-key');
+    await adminKey.press('Enter');
+    // The key is checked and saved, then the tests run again.
+    await expect(page.locator('.setup-failure')).toHaveCount(0, { timeout: 2 * 60_000 });
+    await testToReady(page, say, shot);
+    const loads = journey.usersServerRequests().filter((r) => r.path.endsWith('/load'));
+    expect(loads.filter((r) => r.status === 403).length, 'loads refused before the admin key').toBeGreaterThan(0);
+    expect(loads.filter((r) => r.status === 200 && r.auth === 'admin').length, 'loads with the admin key').toBeGreaterThan(0);
+    expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
+
+    // The user loads the chat model at 1M in Lemonade; GAIA doesn't reload a server it doesn't own.
+    const loaded = await fetch(`${users}/api/v1/load`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-key' },
+        body: JSON.stringify({ model_name: CHAT_MODEL, ctx_size: 1048576 }),
+    });
+    expect(loaded.ok, 'load at 1M').toBe(true);
+    await page.getByRole('button', { name: say('setup.ready.start') }).click();
+    const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
+    await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
+    await settings.getByRole('button', { name: say('settings.section.model'), exact: true }).click();
+    const ctx = settings.locator('#ctx-size');
+    await ctx.scrollIntoViewIfNeeded();
+    await expect(ctx.locator('option').first()).toContainText('1M');
+    await shot('context-1m');
+
+    await settings.getByRole('button', { name: say('settings.section.images'), exact: true }).click();
+    const reader = settings.locator('#vision-model');
+    await expect(reader).toBeVisible();
+    await expect(reader.locator('option').first()).not.toBeEmpty();
+    await shot('vision-choice');
+});
+
 /** From an empty home to Customize, with gaiacpp picked as the agent. */
 async function pickGaiacpp(page: Page, say: Say): Promise<void> {
     await pastChecks(page, say);
