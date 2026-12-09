@@ -24,6 +24,8 @@ import { HUB_URL } from './hub';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..', '..', '..');
 const FAKE_SERVER = join(REPO, 'installer', 'headless', 'fake_model_server.py');
+/** Holds journey_keyring.py, the keyring every GAIA process of a journey shares. */
+const JOURNEY_PYTHON = join(REPO, 'src', 'gaia', 'apps', 'webui', 'e2e', 'python');
 const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
 const UI_DIST = process.env.GAIA_E2E_UI_DIST || resolve(HERE, '..', 'dist');
 const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'screens');
@@ -211,6 +213,13 @@ export class Journey {
     constructor() {
         mkdirSync(this.home);
         mkdirSync(this.logs);
+        // Keys go to a file in the journey's home, never this PC's credential store; keyring
+        // reads this config even in a frozen agent (Windows: LOCALAPPDATA, else XDG_CONFIG_HOME).
+        const config = `[backend]\ndefault-keyring = journey_keyring.JourneyKeyring\nkeyring-path = ${JOURNEY_PYTHON}\n`;
+        for (const root of [join(this.home, 'AppData', 'Local', 'Python Keyring'), join(this.home, '.config', 'python_keyring')]) {
+            mkdirSync(root, { recursive: true });
+            writeFileSync(join(root, 'keyringrc.cfg'), config);
+        }
     }
 
     get url(): string {
