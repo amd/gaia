@@ -210,6 +210,13 @@ describe('ModelSettings local models', () => {
         expect(screen.getByText('40%')).toBeInTheDocument();
     });
 
+    it("names a 1M window the user's server loaded as 1M under Automatic", async () => {
+        mockedApi.getContextChoice.mockResolvedValue({ ...CTX, automatic: 1048576, loaded_ctx: 1048576 });
+        await renderLocal();
+        const select = await screen.findByLabelText('Context size');
+        expect(within(select).getAllByRole('option')[0]).toHaveTextContent('Automatic (1M)');
+    });
+
     it('offers context sizes up to what fits, with Automatic first', async () => {
         await renderLocal();
         const select = await screen.findByLabelText('Context size');

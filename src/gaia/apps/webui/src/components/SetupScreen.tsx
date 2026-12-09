@@ -261,6 +261,82 @@ function ExistingLemonadeOffer({ onChosen, onNothingToOffer, onFound, canInstall
     );
 }
 
+/** Keeps the user's server and swaps its key, e.g. for its admin key. */
+async function saveServerKey(key: string, noUrl: string): Promise<void> {
+    const target = await api.getLemonadeTarget();
+    const url = target.saved_base_url ?? target.base_url;
+    if (!url) throw new Error(noUrl);
+    await api.setLemonadeTarget({ mode: 'external', base_url: url, api_key: key });
+}
+
+/** A Lemonade on another PC, or on a port setup doesn't look at: its address and key, typed in. */
+function OtherServerForm({ onChosen }: { onChosen: () => void }) {
+    const t = useT();
+    const [open, setOpen] = useState(false);
+    const [url, setUrl] = useState('');
+    const [key, setKey] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [keyAsked, setKeyAsked] = useState(false);
+    const connect = async () => {
+        setBusy(true);
+        setError(null);
+        try {
+            await api.setLemonadeTarget({ mode: 'external', base_url: url.trim(), api_key: key.trim() || undefined });
+            onChosen();
+        } catch (err) {
+            setKeyAsked(lemonadeKeyRejected(err));
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <div className="setup-other-server">
+            <button type="button" className="setup-log-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="setup-other-server">
+                <ChevronRight size={13} className={open ? 'is-open' : ''} aria-hidden="true" /> {t('setup.offer.otherServer')}
+            </button>
+            {open && (
+                <form id="setup-other-server" className="setup-lemonade" aria-label={t.bare('setup.offer.otherServer')} onSubmit={(e) => { e.preventDefault(); if (url.trim()) void connect(); }}>
+                    <p className="setup-choice-note">{t('setup.offer.otherServerNote')}</p>
+                    <div className="model-input-row">
+                        <input
+                            type="text"
+                            className="model-input"
+                            dir="ltr"
+                            placeholder={t.bare('setup.offer.addressExample')}
+                            value={url}
+                            onChange={(e) => { setUrl(e.target.value); setError(null); }}
+                            disabled={busy}
+                            spellCheck={false}
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            aria-label={t.bare('settings.server.address')}
+                        />
+                        <input
+                            type="password"
+                            className="model-input"
+                            dir="ltr"
+                            autoComplete="off"
+                            placeholder={t.bare('settings.server.keyOptional')}
+                            value={key}
+                            onChange={(e) => { setKey(e.target.value); setError(null); }}
+                            disabled={busy}
+                            aria-label={t.bare('settings.server.key')}
+                        />
+                        <button type="submit" className="btn-primary" disabled={busy || !url.trim()}>
+                            {busy && <Loader2 size={13} className="spin" />} {t('setup.offer.connect')}
+                        </button>
+                    </div>
+                    {error && (keyAsked
+                        ? <p className="setup-error" role="alert">{t('setup.offer.keyRejected')}</p>
+                        : <SetupAlert text={error} />)}
+                </form>
+            )}
+        </div>
+    );
+}
+
 /** The user's Lemonade isn't answering: start it, or set up GAIA's own instead. */
 function ServerProblem({ problem, onRetry, onUseGaia }: { problem: SetupProblem; onRetry: () => void; onUseGaia: () => void }) {
     const t = useT();
@@ -966,11 +1042,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
     /** One model again: Retry and Resume continue from the bytes on disk; a failed load
      *  re-downloads, once the user confirmed it in the row's sheet. */
-    const retryModel = useCallback(async (id: string, kind: SetupModelProgress['error_kind']) => {
+    const retryModel = useCallback(async (id: string, kind: SetupModelProgress['error_kind'], key?: string) => {
         setActionError(null);
         setBusy(true);
         try {
             if (kind === 'verify') await api.removeSetupModel(id);
+            if (key) await saveServerKey(key, t.bare('setup.fail.noServerUrl'));
             if (kind === 'disk_full') void loadPlan();
             try {
                 setRun(await api.downloadSetupModel(id, { keepTrying }));
@@ -984,7 +1061,21 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         } finally {
             setBusy(false);
         }
-    }, [keepTrying, loadPlan]);
+    }, [keepTrying, loadPlan, t]);
+
+    /** The Test step's admin key: saved for the user's server, then the tests run again. */
+    const useAdminKey = useCallback(async (key: string) => {
+        setActionError(null);
+        setBusy(true);
+        try {
+            await saveServerKey(key, t.bare('setup.fail.noServerUrl'));
+            retryRun();
+        } catch (err) {
+            setActionError(errorText(err));
+        } finally {
+            setBusy(false);
+        }
+    }, [retryRun, t]);
 
     /** Leave one model out; false when that failed (the error is shown). */
     const skipModel = useCallback(async (id: string): Promise<boolean> => {
@@ -1220,6 +1311,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
     }
+    // Also when theirs answered only after GAIA's own came up: its own Continue is the one on screen.
+    const choosingServer = !!lemonadeFound && (!lemonadeSettled || (lemonadeFound.status !== 'too_old' && !lemonadeChoice));
     if (lemonadeFound) {
         checkNotes.push(`Found your Lemonade${lemonadeFound.version ? ` ${lemonadeFound.version}` : ''} at ${lemonadeFound.url}`);
         checkNotes.push(lemonadeChoice === 'external' ? 'You chose your own Lemonade'
@@ -1393,7 +1486,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 </>
                             )}
                             {checksDone && plan && <DetectedSummary plan={plan} hardware={hardware} onChangeMemory={showGpu && viewing == null ? () => openGpu('check') : undefined} />}
-                            {checksDone && viewing == null && !(lemonadeFound && !lemonadeSettled) && (
+                            {checksDone && viewing == null && !choosingServer && (
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>
@@ -1435,6 +1528,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     onFound={setLemonadeFound}
                                     onChosen={(mode) => { setUsersServer(mode === 'external'); setLemonadeChoice(mode); setLemonadeSettled(true); loadHardware(); void loadPlan(); }}
                                 />
+                            )}
+                            {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && (
+                                <OtherServerForm onChosen={() => { setUsersServer(true); setLemonadeChoice('external'); setLemonadeSettled(true); loadHardware(); void loadPlan(); }} />
                             )}
                         </>
                     )}
@@ -1694,7 +1790,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         names={names}
                                         freeGb={plan?.disk?.free_gb ?? null}
                                         onCancel={() => void cancel()}
-                                        onRetry={(id, kind) => void retryModel(id, kind)}
+                                        onRetry={(id, kind, key) => void retryModel(id, kind, key)}
+                                        askKey={plan?.lemonade.mode === 'external'}
                                         onResume={(id) => void retryModel(id, null)}
                                         onResumeAll={retryRun}
                                         onFinishWithout={extrasLeft.length > 0 && !componentFailed ? () => void finishWithoutExtras(extrasLeft) : undefined}
@@ -1800,6 +1897,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 onCancel={() => void cancel()}
                                 // GAIA never deletes a model on the user's own server.
                                 onDownloadAgain={plan?.lemonade.mode === 'external' ? undefined : (id) => void retryModel(id, 'verify')}
+                                onAdminKey={plan?.lemonade.mode === 'external' ? useAdminKey : undefined}
                                 busy={busy}
                             />
                             {/* A failed test already shows this under its own row. */}

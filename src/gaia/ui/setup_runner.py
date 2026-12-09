@@ -847,7 +847,7 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
 
 #: Test failures that say nothing is wrong with the file: Retry tests again,
 #: and never deletes or re-downloads the model. A "broken" one is ``verify``.
-TEST_KINDS = ("memory", "memory_in_use", "stuck", "answer", "window")
+TEST_KINDS = ("refused", "memory", "memory_in_use", "stuck", "answer", "window")
 
 
 def _test_failure(
@@ -855,6 +855,12 @@ def _test_failure(
 ) -> Tuple[str, str]:
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
+    if kind == "refused":
+        return kind, (
+            f"{model_id} is downloaded, but the model server refused GAIA's key "
+            f"for it{why}. Enter the server's admin key, then press Retry; "
+            "nothing is downloaded again."
+        )
     if kind == "memory_in_use":
         return kind, error or (
             f"{model_id} is downloaded, but the memory it needs is held by a "

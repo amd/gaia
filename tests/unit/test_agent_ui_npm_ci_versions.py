@@ -91,6 +91,13 @@ CASES = [
         CACHE_PATH,
     ),
     (
+        ".github/workflows/test_agent_ui_setup_hw.yml",
+        "setup",
+        "22",
+        "npx -y npm@11 ci --ignore-scripts",
+        None,
+    ),
+    (
         ".github/workflows/test_setup_journey.yml",
         "journey",
         "22",

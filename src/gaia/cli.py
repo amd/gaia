@@ -128,6 +128,7 @@ def initialize_lemonade_for_agent(
     base_url: str | None = None,
     model: str | None = None,
     preload: bool = True,
+    raise_errors: bool = False,
 ):
     """
     Initialize Lemonade Server for a specific GAIA agent.
@@ -147,6 +148,8 @@ def initialize_lemonade_for_agent(
         model: Chat model the command will run (e.g. ``--model``); unset means
                this machine's default. A cloud model is never preloaded locally.
         preload: False only reaches the server: nothing is loaded or downloaded.
+        raise_errors: Raise a ``LemonadeClientError`` (a server too old, a
+               refused key) instead of printing it and returning failure.
 
     Returns:
         Tuple of (success: bool, base_url: str | None)
@@ -205,6 +208,8 @@ def initialize_lemonade_for_agent(
                 quiet=quiet, host=host, port=port, model=model, preload=preload
             )
     except LemonadeClientError as e:
+        if raise_errors:
+            raise
         print(f"❌ Error: {_cli_wording(e)}", file=sys.stderr)
         return False, None
 

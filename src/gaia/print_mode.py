@@ -684,11 +684,21 @@ def _start_server(
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
     from gaia.cli import initialize_lemonade_for_agent
+    from gaia.llm.lemonade_client import LemonadeClientError
 
     # quiet: stdout is the answer alone, so start-up progress must not reach it.
-    success, detected_base_url = initialize_lemonade_for_agent(
-        "chat", quiet=True, base_url=base_url, model=model, preload=preload
-    )
+    try:
+        success, detected_base_url = initialize_lemonade_for_agent(
+            "chat",
+            quiet=True,
+            base_url=base_url,
+            model=model,
+            preload=preload,
+            raise_errors=True,
+        )
+    except LemonadeClientError as exc:
+        # It answered and refused (too old, bad key): not a server that is down.
+        raise PrintModeError(str(exc)) from exc
     if not success:
         raise PrintModeError(_server_down_message(base_url))
     return detected_base_url

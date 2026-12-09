@@ -627,11 +627,13 @@ Tests never hold a candidate: it publishes as soon as its own builds and the
 smoke tests of those artifacts pass. CI on its commit (lint, the unit tests on
 every OS, the integration lanes, the release dry run) is read once and shown on
 the run as passed, failed, still running, or not run, with a warning for each
-that isn't green. A final requires all of it except the Linux NPU agent-chat
-check, waits for it, and needs a passing dry run on its commit, so clear an RC's
-warnings before tagging the final. The Linux NPU check still runs and shows as a
-warning on the final, but doesn't hold it until its runners can lock enough
-memory for the NPU model ([#6764](https://github.com/amd/gaia/issues/6764)).
+that isn't green. A final requires all of it except the two Linux Strix Halo checks
+(NPU agent chat and the Linux hardware lane) and the Agent UI setup run on real
+hardware, waits for it, and needs a passing
+dry run on its commit, so clear an RC's warnings before tagging the final. Those
+still run and show as warnings on the final; the NPU one doesn't
+hold it until its runners can lock enough memory for the NPU model
+([#6764](https://github.com/amd/gaia/issues/6764)).
 `RC_REPORTED`, `FINAL_REQUIRED` and `FINAL_ADVISORY` in
 `util/check_release_ci.py` are the lists.
 
