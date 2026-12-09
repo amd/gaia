@@ -107,12 +107,13 @@ there is nothing to launch first.
 `gaiacpp -p` with the flags below; `gaia` is `gaiacpp`'s alias for agent runs.
 `gaiapy -p` (installed with the `gaiapy` package) and `gaia -p --harness gaiapy`
 run the Python agent, with every flag below. On `gaiacpp`, `--attempts`,
-`--time-limit`, `--disallowed-tools`, `--verbose` and `--model hybrid` are a
-usage error (exit `2`) that names the Python agent, never a flag dropped
-quietly. `--prompt-file`, `--cwd`, `--config`, `--mcp-config`, `--api-key-env`
-and `--native-tools` go the other way: `gaia -p` hands them to `gaiacpp`, and
-with `--harness gaiapy` or `gaiapy -p` they are a usage error that names the
-flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
+`--time-limit`, `--verbose` and `--model hybrid` are a usage error (exit `2`)
+that names the Python agent, never a flag dropped quietly. `--prompt-file`,
+`--cwd`, `--config`, `--mcp-config`, `--api-key-env`, `--native-tools`,
+`--append-system-prompt`, `--append-system-prompt-file`, `--resume`,
+`--continue`, `--no-session-persistence` and `--json-schema` go the other way:
+`gaia -p` hands them to `gaiacpp`, and with `--harness gaiapy` or `gaiapy -p`
+they are a usage error that names the flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
 (`gaia agent-program download`, or Settings in the GAIA app); it never runs the
 Python agent instead. GAIA runs the same `gaiacpp` the apps run, by its path:
 `GAIA_GAIACPP_PATH`, then `~/.gaia/bin`, then, in an installed GAIA, beside
@@ -188,6 +189,12 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--mcp-config <file>` | `gaiacpp` only. Connect the MCP servers in `<file>` (an `mcp.json` with an `mcpServers` object) instead of the ones connected in GAIA |
 | `--api-key-env <var>` | `gaiacpp` only. The environment variable that holds the model endpoint's key. Default: `GAIA_API_KEY`, then `LEMONADE_API_KEY` |
 | `--native-tools auto\|always\|never` | `gaiacpp` only. Whether tools are sent as OpenAI tool calls. Default: `auto` |
+| `--append-system-prompt <text>` | `gaiacpp` only. Add `<text>` to the end of the agent's system prompt. Not with `--append-system-prompt-file` |
+| `--append-system-prompt-file <file>` | `gaiacpp` only. Add the text of `<file>` to the end of the agent's system prompt |
+| `--resume <session_id>` | `gaiacpp` only. Carry on the saved session `<session_id>`, the `session_id` a run reports with `--output-format json`. Not with `--continue` |
+| `--continue` | `gaiacpp` only. Carry on the newest session saved for the folder the agent works in |
+| `--no-session-persistence` | `gaiacpp` only. Don't save this run as a session, so it can't be resumed |
+| `--json-schema <schema>` | `gaiacpp` only. The answer must be JSON that matches `<schema>` (inline JSON, or a file). An answer that still doesn't match after one repair request fails the run (exit `1`) |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)
