@@ -539,8 +539,8 @@ void removeTreeAt(const fs::path& p) {
         for (const fs::path& child : children) removeTreeAt(child);
     }
 #ifdef _WIN32
-    // Read-only files (git's objects) are not removed on Windows until they are writable.
-    if (!fs::is_directory(st)) SetFileAttributesW(p.wstring().c_str(), FILE_ATTRIBUTE_NORMAL);
+    // Read-only files (git's objects) and folders (attrib +r) are not removed until they are writable.
+    SetFileAttributesW(p.wstring().c_str(), fs::is_directory(st) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL);
 #endif
     fs::remove(p, ec);
 }
@@ -846,13 +846,23 @@ bool addLeftOut(CleanCopy& copy, const std::string& root, const std::vector<std:
         return false;
     }
     // Each entry whole or not at all: what a rerun made there (its own .tox) is removed first, and an
-    // entry that can't be copied is removed again and stays left out.
+    // entry that can't be copied is removed again and stays left out. Only under the copy's real root:
+    // not where a folder above the entry is a link (a rerun's, into the project), nor over what can't
+    // be removed; one that can't be removed again ends the rerun (not rechecked).
     bool added = false;
     for (const auto& rel : std::exchange(copy.buildOutput, {})) {
-        const std::string at = (fs::u8path(copy.dir) / fs::u8path(rel)).u8string();
-        removeTree(at);
+        fs::path at = fs::u8path(copy.dir);
+        bool linked = false;
+        for (const fs::path& part : fs::u8path(rel)) {
+            linked = linked || isLink(at);
+            at /= part;
+        }
+        if (linked) continue;
+        removeTree(at.u8string());
+        if (fs::exists(fs::symlink_status(at, ec))) continue;
         if (!copyEntries(copy, root, {rel}, leaveOut, copy.copied).empty()) {
-            removeTree(at);
+            removeTree(at.u8string());
+            if (fs::exists(fs::symlink_status(at, ec))) return false;
             continue;
         }
         copy.leftOut.erase(std::find(copy.leftOut.begin(), copy.leftOut.end(), rel));

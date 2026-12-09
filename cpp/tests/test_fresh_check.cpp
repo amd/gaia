@@ -951,6 +951,8 @@ TEST(FreshCheck, LeftOutBuildOutputIsAddedWithinTheLimits) {
 // clash), and each entry is copied whole or not at all: one that can't be (here a FIFO in it) is
 // removed again and stays left out. And the ignored files the run changed that the copy would hold
 // otherwise are `withheld`; those in what it leaves out anyway (a generated build) are not.
+// Round 19: never under a link the rerun put above an entry (`sub`, into the project): that one stays
+// left out, and the project's `sub/target` is untouched.
 TEST(FreshCheck, LeftOutBuildOutputReplacesWhatIsThereWholeOrNotAtAll) {
 #ifdef _WIN32
     GTEST_SKIP() << "symbolic links and a FIFO";
@@ -960,6 +962,7 @@ TEST(FreshCheck, LeftOutBuildOutputReplacesWhatIsThereWholeOrNotAtAll) {
     fs::remove_all(root);
     write(root / ".gitignore", "_build/\ntarget/\nbuild/\nconf/\nnotes.local\n");
     write(root / "a.txt", "a\n");
+    write(root / "sub" / "keep.txt", "k\n");
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
     git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
@@ -967,6 +970,7 @@ TEST(FreshCheck, LeftOutBuildOutputReplacesWhatIsThereWholeOrNotAtAll) {
     fs::create_directories(root / "target" / "py" / "bin");
     fs::create_symlink("/usr/bin/python3", root / "target" / "py" / "bin" / "python");
     write(root / "_build" / "ok.txt", "ok");
+    write(root / "sub" / "target" / "x", "project's");
     ASSERT_EQ(ProcessRunner::run("mkfifo " + fresh::shellQuoted((root / "_build" / "pipe").u8string()), 10000).exitCode, 0);
     write(root / "build" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
     write(root / "build" / "gen.py", "v = 2\n");
@@ -977,18 +981,21 @@ TEST(FreshCheck, LeftOutBuildOutputReplacesWhatIsThereWholeOrNotAtAll) {
         fresh::makeCleanCopy(root.u8string(), dest.u8string(), {"build/gen.py", "conf/settings.local", "notes.local"});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
     EXPECT_EQ(copy.withheld, (std::vector<std::string>{"notes.local", "conf/settings.local"}));
-    EXPECT_EQ(copy.buildOutput, (std::vector<std::string>{"_build", "target"}));
+    EXPECT_EQ(copy.buildOutput, (std::vector<std::string>{"_build", "sub/target", "target"}));
     // What the first rerun made in the copy.
     write(dest / "target" / "a.txt", "rerun");
     write(dest / "target" / "stale", "x");
     fs::create_directories(dest / "target" / "py" / "bin");
     fs::create_symlink("/bin/sh", dest / "target" / "py" / "bin" / "python");
+    fs::remove_all(dest / "sub");
+    fs::create_directory_symlink(root / "sub", dest / "sub");
     EXPECT_TRUE(fresh::addLeftOut(copy, root.u8string(), {}));
     EXPECT_EQ(read(dest / "target" / "a.txt"), "project");
     EXPECT_FALSE(fs::exists(dest / "target" / "stale"));
     EXPECT_EQ(fs::read_symlink(dest / "target" / "py" / "bin" / "python"), fs::path("/usr/bin/python3"));
     EXPECT_FALSE(fs::exists(dest / "_build")) << "not copied whole: not there at all";
-    EXPECT_EQ(copy.leftOut, (std::vector<std::string>{"_build", "build"}));
+    EXPECT_EQ(read(root / "sub" / "target" / "x"), "project's");
+    EXPECT_EQ(copy.leftOut, (std::vector<std::string>{"_build", "build", "sub/target"}));
     fresh::removeTree(copy.dir);
     std::error_code ec;
     fs::remove_all(root, ec);
