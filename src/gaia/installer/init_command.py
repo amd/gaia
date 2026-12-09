@@ -1738,7 +1738,7 @@ class InitCommand:
         self._no_hub_build_for_machine = False
         # Set when a runtime step failed and the agent installs on the way out.
         self._runtime_failed = False
-        # Set when a cloud-chat setup went on without the backend or embedder.
+        # Set when a --skip-chat-model setup went on without the backend or embedder.
         self._local_models_off = False
         # Why the agent could not be checked or installed, for refresh_agent().
         self._agent_problem: Optional[str] = None
@@ -2267,15 +2267,15 @@ class InitCommand:
             return 1
 
     def _continue_without_local_models(self, missing: str) -> None:
-        """Warn that a cloud-chat setup goes on without *missing*.
+        """Warn that a setup with no local chat model goes on without *missing*.
 
-        Chat runs on the provider, so only memory and document search wait for it.
+        Nothing local answers chat there, so only memory and document search wait.
         """
         self._local_models_off = True
         self._print_warning(
-            f"Setup could not get {missing}. Chat runs on your cloud model, so "
-            "setup continues; memory and document search stay off until it is "
-            f"installed. Run `{self._rerun_command()} --skip-chat-model` again to "
+            f"Setup could not get {missing}. This setup has no local chat model, "
+            "so it continues; memory and document search will not work until it "
+            f"is installed. Run `{self._rerun_command()} --skip-chat-model` again to "
             "install it."
         )
 

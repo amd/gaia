@@ -624,15 +624,16 @@ def _run_with_failing(step, monkeypatch, tmp_path, skip_chat_model):
 
 
 @pytest.mark.parametrize("step", ["_ensure_llamacpp_backend", "_download_models"])
-def test_a_cloud_chat_setup_goes_on_without_the_local_pieces(
+def test_a_setup_with_no_local_chat_goes_on_without_the_local_pieces(
     step, monkeypatch, tmp_path, capsys
 ):
-    """Chat runs on the provider, so a failed backend or embedder only warns."""
+    """Nothing local answers chat, so a failed backend or embedder only warns."""
     code, rows, models = _run_with_failing(step, monkeypatch, tmp_path, True)
 
     assert code == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "memory and document search stay off until it is installed" in out
+    assert "memory and document search will not work until it is installed" in out
+    assert "cloud" not in out
     assert "--skip-chat-model` again to install it" in out
     if step == "_ensure_llamacpp_backend":
         # The row still says it failed, and nothing that needs it is fetched.
