@@ -4591,6 +4591,26 @@ class CloudContextOverflowError(LemonadeClientError):
         self.status = status
 
 
+class CloudContentFilteredError(LemonadeClientError):
+    """A cloud provider's content filter refused the request.
+
+    Gateways in front of Azure OpenAI answer this with a 403, the same status
+    as a denied key, so it must not be reported as an access problem.
+    """
+
+    def __init__(self, status: Optional[int], provider_label: str, jailbreak: bool):
+        verdict = " as a possible jailbreak" if jailbreak else ""
+        super().__init__(
+            f"{provider_label}'s content filter blocked this request{verdict} "
+            f"(HTTP {status}), so the model never saw it. Your key and model "
+            "access are fine; reconnecting won't help. Reword the message, "
+            "especially any part that tells the model exactly how to reply, "
+            "or switch to another model."
+        )
+        self.status = status
+        self.jailbreak = jailbreak
+
+
 class CloudProviderDisconnectedError(LemonadeClientError):
     """GAIA's Lemonade lost a cloud provider (a restart) and could not get it back.
 
@@ -4847,6 +4867,34 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+#: Wording of a content-filter refusal (Azure OpenAI and gateways that relay it).
+_CONTENT_FILTER_PHRASES = (
+    "content_filter",
+    "content filtering",
+    "content management policy",
+    "responsibleaipolicyviolation",
+)
+
+
+def provider_content_filter_verdict(body: Any) -> Optional[str]:
+    """``"jailbreak"`` or ``"filtered"`` when *body* is a content-filter refusal.
+
+    Only the error's code, type and message are read (:func:`_error_body_fields`).
+    """
+    if body is None:
+        return None
+    if isinstance(body, bytes):
+        body = body[:_MAX_ERROR_BODY_CHARS].decode("utf-8", errors="replace")
+    filtered = False
+    for _kind, value in _error_body_fields(body):
+        lowered = value.lower()
+        if any(phrase in lowered for phrase in _CONTENT_FILTER_PHRASES):
+            if "jailbreak" in lowered:
+                return "jailbreak"
+            filtered = True
+    return "filtered" if filtered else None
+
+
 def _provider_key_missing(body: Any) -> bool:
     """The model server says it holds no key for the cloud provider."""
     return any(
@@ -4914,6 +4962,14 @@ def _cloud_request_error(
     if provider and _provider_key_missing(body):
         return CloudProviderDisconnectedError(
             provider, model, "it holds no key for it now"
+        )
+    filtered = provider_content_filter_verdict(body) if status in {400, 403} else None
+    if filtered:
+        label = _CLOUD_BILLING.get(provider or "", (None,))[0]
+        if provider == "amd":
+            label = "The AMD LLM Gateway"
+        return CloudContentFilteredError(
+            status, label or "The cloud provider", filtered == "jailbreak"
         )
     if status in {401, 403}:
         return LemonadeAuthError(
@@ -8155,13 +8211,19 @@ class LemonadeClient:
             if down is not None:
                 raise down from e
             if self.cloud_model_provider(model):
+                status = _cloud_error_status(e)
+                body = getattr(e, "body", None)
+                if status == 403 and not provider_content_filter_verdict(body):
+                    # A stream's error frame drops the provider's reason, and a
+                    # content filter answers 403 just like a denied key.
+                    body = self._cloud_refusal_body(request_params) or body
                 raise attach_retry_state(
                     self._cloud_failure(
-                        _cloud_error_status(e),
+                        status,
                         model,
                         classify_exception(e),
                         reasoning_effort=extra_body.get("reasoning_effort"),
-                        body=getattr(e, "body", None),
+                        body=body,
                     ),
                     state,
                 ) from None
@@ -9178,6 +9240,43 @@ class LemonadeClient:
         """
         label = _endpoint_label(self.base_url)
         return f" from the model server at {label}" if label else ""
+
+    def _cloud_refusal_body(self, request_params: Dict[str, Any]) -> Optional[str]:
+        """The provider's error body for a streamed request it refused with 403.
+
+        Sends the same request once without streaming, capped at one output
+        token, only to read why; its answer is never used. ``None`` when it
+        does not come back as a 403 with a body.
+        """
+        payload = {
+            k: v
+            for k, v in request_params.items()
+            if k not in ("stream", "stream_options", "extra_body")
+        }
+        payload.update(request_params.get("extra_body") or {})
+        payload.update(stream=False, max_completion_tokens=1)
+        try:
+            response = requests.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers={"Content-Type": "application/json", **self._auth_headers()},
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as e:
+            self.log.warning(
+                "Could not ask the cloud provider why it refused the stream "
+                "(HTTP 403): %s",
+                type(e).__name__,
+            )
+            return None
+        if response.status_code != 403:
+            self.log.warning(
+                "The cloud provider refused a stream with HTTP 403 but answered "
+                "the same request with HTTP %s.",
+                response.status_code,
+            )
+            return None
+        return http_body_text(response)
 
     def _cloud_failure(
         self,
