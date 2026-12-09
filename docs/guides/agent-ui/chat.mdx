@@ -288,6 +288,32 @@ chats**). It never runs in Light mode, or when the history budget is under 4K
 tokens (a context window under about 8K), where the oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
+### Change the context size from the chat
+
+**Context size** sits at the top of the session panel's **Context &
+performance** section, and the meter's breakdown links to it with **Change
+context size**. It lists the same sizes as Settings › Agent & model:
+**Automatic** and every size up to the largest that fits this PC, 1M tokens
+included where it fits. Under it, the panel says how many tokens this chat's
+history takes and how much of it the model keeps in view at the current size.
+A size you pick is kept for that model, and GAIA reloads the model to apply it.
+
+A larger size, or a smaller one the history still fits, applies at once. A
+smaller size the history doesn't fit asks first, saying how much the chat uses
+and how much the new size holds:
+
+- **Summarize older turns, then switch** folds the oldest turns into the chat's
+  summary with the chat's own model, then changes the size. The panel says how
+  many turns it summarized. If the summary can't be written, the size stays as it
+  was and the panel says why; nothing leaves the model's view.
+- Where summaries can't run (they are off, Light mode, or the Fast and light
+  agent, which drops old turns), the panel says how many of the oldest turns the
+  switch hides from the model. **Turn on chat summaries** appears when the
+  setting is the reason; **Switch anyway** changes the size with that loss; the
+  turns stay saved in the chat either way.
+
+A cloud model's window is its provider's, so the section shows no size to pick.
+
 ### See how full the context is
 
 Once the model's context window is more than half full, a meter beside the

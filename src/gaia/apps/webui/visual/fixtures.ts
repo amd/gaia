@@ -355,6 +355,17 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+export const MODEL_CONTEXT = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
+    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
+};
+
+/** The answered chat's history against its local model's window, which holds it. */
+export const CHAT_CONTEXT_FIT = {
+    model: 'Gemma-4-E4B-it-GGUF', local: true, window: 131072, turns: 1, history_tokens: 2800, history_budget: 65536,
+    overhead_measured: true, summaries: { available: true, blocker: null },
+};
+
 const ROUTES: Record<string, unknown> = {
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
@@ -392,6 +403,8 @@ const ROUTES: Record<string, unknown> = {
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
+    [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
+    'GET /providers/local/context': MODEL_CONTEXT,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -553,11 +566,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.deepseek-v4p1', context_length: 131072, downloaded: true, labels: [], rank: 2, note: 'long documents', evidence: null, price: null },
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
-
-export const MODEL_CONTEXT = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
-    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
-};
 
 export const MODEL_THINKING = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,

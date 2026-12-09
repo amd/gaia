@@ -9,7 +9,8 @@ fold, so every turn in between only appends and the prompt cache holds.
 
 Only the process that holds a chat's whole transcript folds
 (:func:`compact_turns`): the TUI's ``SessionHistory``, the Agent UI's
-in-process path, and the sidecar when the UI says it sent every turn. Any
+in-process path, the sidecar when the UI says it sent every turn, and the
+Agent UI when the user shrinks the window (:func:`compact_now`). Any
 later re-fit of that view (the agent's own, once the turn's memory and tools
 are known) keeps the summary in place and never folds (:func:`pin_turns`).
 
@@ -943,6 +944,83 @@ def compact_turns(
         return kept
     _note_state(agent, record)
     return composed
+
+
+def _view_cost(
+    turns: List[List[Dict[str, Any]]], record: Optional[SummaryRecord]
+) -> int:
+    rest = turns[record.boundary :] if record else turns
+    return _cost(rest) + _block_cost(record)
+
+
+def replayed_cost(scope: str, turns: List[List[Dict[str, Any]]]) -> int:
+    """Tokens of history the next turn replays; a stored summary counts for what it covers.
+
+    *turns* is the chat's whole transcript. With summaries off, every turn counts.
+    """
+    turns = [strip_summary(t) for t in turns]
+    if not compaction_enabled():
+        return _cost(turns)
+    record = matching(SummaryStore(scope).records(), chain_keys(turns))
+    return _view_cost(turns, record)
+
+
+@dataclass(frozen=True)
+class Compacted:
+    """What :func:`compact_now` did to a chat's replayed history."""
+
+    #: Turns newly folded into the summary; 0 when the history already fit.
+    turns: int
+    tokens_before: int
+    tokens_after: int
+    summary_tokens: int
+
+
+def compact_now(
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    budget: int,
+    cancel: Optional[threading.Event] = None,
+) -> Compacted:
+    """Fold *agent*'s chat now so its history fits *budget*, as its next turn would.
+
+    *turns* must be the chat's whole transcript, first turn first, as the
+    agent that answers it builds them. The summary is stored where
+    :func:`compact_turns` finds it, so the next turn replays it byte for byte.
+    Unlike a turn, this never drops turns instead: summaries off, a budget
+    under :data:`MIN_BUDGET`, no chat id or a failed summary call raise
+    :class:`CompactionError`.
+    """
+    if not compaction_enabled():
+        raise CompactionError("chat summaries are off")
+    if budget < MIN_BUDGET:
+        raise CompactionError(
+            f"a history budget of {budget} tokens is under the {MIN_BUDGET} a "
+            "summary needs"
+        )
+    scope = history_scope(agent)
+    if scope is None:
+        raise CompactionError("this chat has no id to keep its summary under")
+    turns = [strip_summary(t) for t in turns]
+    with _holding(scope, cancel):
+        store = SummaryStore(scope)
+        chain = chain_keys(turns)
+        record = matching(store.records(), chain)
+        if record is not None and _block_cost(record) > budget // 4:
+            record = _refit(record, budget, store)
+        before = _view_cost(turns, record)
+        folded = 0
+        if before > budget * FOLD_FRACTION:
+            new = _fold(agent, turns, chain, record, budget, store, cancel)
+            if new is not None:
+                folded = new.boundary - (record.boundary if record else 0)
+                record = new
+    return Compacted(
+        turns=folded,
+        tokens_before=before,
+        tokens_after=_view_cost(turns, record),
+        summary_tokens=_block_cost(record),
+    )
 
 
 def pin_turns(

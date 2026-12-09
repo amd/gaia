@@ -655,15 +655,31 @@ def _budget_in_window(ctx: int, overhead: int, reply_reserve: int) -> int:
     return min(ctx // 2, ctx - overhead - reply_reserve - 2048)
 
 
-def history_budget(agent: Any, query: str) -> int:
-    """Reserve prompt, tools, output and safety margin for any transport."""
-    ctx = context_window(agent)
+def history_overhead(agent: Any, query: str) -> int:
+    """Tokens the prompt, tool schemas and *query* take beside the history."""
     prompt = prompt_text(agent)
     # Looked up on the class so a test double's auto-attributes don't count.
     budgeted = getattr(type(agent), "_history_tool_schemas", None)
     tools = budgeted(agent) if budgeted else getattr(agent, "_openai_tools", [])
-    overhead = count_tokens(json.dumps([prompt, tools, query], ensure_ascii=False))
-    return _budget_in_window(ctx, overhead, _reply_reserve(agent))
+    return count_tokens(json.dumps([prompt, tools, query], ensure_ascii=False))
+
+
+def history_budget(agent: Any, query: str) -> int:
+    """Reserve prompt, tools, output and safety margin for any transport."""
+    ctx = context_window(agent)
+    return _budget_in_window(ctx, history_overhead(agent, query), _reply_reserve(agent))
+
+
+def local_history_budget(ctx: int, overhead: int) -> int:
+    """The history budget a local model's agent gets at a *ctx*-token window.
+
+    The reply reserve is the cap the agent sends per reply at that window, so a
+    caller can size a window before the model is loaded at it.
+    """
+    from gaia.agents.base.agent import local_max_output_tokens
+
+    reserve = min(local_max_output_tokens(ctx), ctx // 2)
+    return max(0, _budget_in_window(ctx, overhead, reserve))
 
 
 def relayed_history_budget(model: Optional[str], query: str, *, cloud: bool) -> int:

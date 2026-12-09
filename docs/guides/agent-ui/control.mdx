@@ -57,7 +57,9 @@ back to the CPU runs slowly). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
-first, so a size too large fails to load and says so.
+first, so a size too large fails to load and says so. The same choice is in each
+chat's session panel, where a smaller size checks the chat's history first; see
+[Change the context size from the chat](/guides/agent-ui/chat#change-the-context-size-from-the-chat).
 
 Some models can think more or less before they answer. For those the card also
 has **Thinking level**: a lower level answers sooner, a higher one takes longer

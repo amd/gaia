@@ -122,17 +122,32 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                         ].join(''))}
                     </p>
                     {sessionId && (
-                        <button
-                            type="button"
-                            className="context-meter-details"
-                            onClick={() => {
-                                setOpen(false);
-                                if (onDetails) onDetails();
-                                else setDetails(true);
-                            }}
-                        >
-                            {t('ctx.meter.details')}
-                        </button>
+                        <div className="context-meter-links">
+                            <button
+                                type="button"
+                                className="context-meter-details"
+                                onClick={() => {
+                                    setOpen(false);
+                                    if (onDetails) onDetails();
+                                    else setDetails(true);
+                                }}
+                            >
+                                {t('ctx.meter.details')}
+                            </button>
+                            {/* The size control sits at the top of the session panel's context section. */}
+                            {onDetails && (
+                                <button
+                                    type="button"
+                                    className="context-meter-details"
+                                    onClick={() => {
+                                        setOpen(false);
+                                        onDetails();
+                                    }}
+                                >
+                                    {t('ctx.meter.changeSize')}
+                                </button>
+                            )}
+                        </div>
                     )}
                 </div>
             </Popover>
