@@ -220,7 +220,8 @@ def test_an_unlock_elsewhere_lets_reads_through_after_expiry(dismissed):
     assert store.peek_secret("provider:fireworks") == "fw_saved_key_123456"
     assert store.keyring_refusal() is None
     assert store.peek_secret("provider:fireworks") == "fw_saved_key_123456"
-    assert dismissed.reads == 3
+    # The refused read and one read after expiry; the vault key is then reused.
+    assert dismissed.reads == 2
 
 
 def test_concurrent_polls_inside_the_window_never_reach_the_store(dismissed):
