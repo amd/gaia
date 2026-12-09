@@ -17,7 +17,11 @@ from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
 from gaia.llm.gpu_memory import GB_PER_GIB
-from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, LARGE_DEFAULT_MODEL_NAME
+from gaia.llm.lemonade_client import (
+    AUTOMATIC_MAX_CTX_SIZE,
+    DEFAULT_MODEL_NAME,
+    LARGE_DEFAULT_MODEL_NAME,
+)
 from gaia.ui import warmup
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers import providers
@@ -253,7 +257,8 @@ def test_context_options_and_automatic(client, lemonade):
     ).json()
     assert body["options"][-1] == body["max_fit"]
     assert body["chosen"] is None
-    assert body["automatic"] == body["max_fit"]
+    # Automatic is the most that fits, but never past the 256K ceiling.
+    assert body["automatic"] == min(body["max_fit"], AUTOMATIC_MAX_CTX_SIZE)
 
 
 def _join_restart():

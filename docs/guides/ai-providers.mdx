@@ -231,7 +231,10 @@ Only 10 of its 40 layers keep a growing KV cache, about 25 KiB per token includi
 the key its sparse attention indexes, so memory sets the limit rather than the
 model. GAIA loads it with the largest window, in 8,192-token steps, whose
 cache fits beside the weights, leaving 10% of the memory free and room for the
-embedding model, which loads on the GPU too. It never goes below 65,536 tokens.
+embedding model, which loads on the GPU too. It never goes below 65,536 tokens,
+and Automatic never goes above 262,144: past that the cache takes memory and
+first-token time other apps feel. Pick a larger size, up to 1M where it fits, in
+Settings › Agent & model.
 
 On any Lemonade except one you run yourself, the window is saved with the model. If another load
 evicts it, Lemonade reloads it at that window on the next request instead of

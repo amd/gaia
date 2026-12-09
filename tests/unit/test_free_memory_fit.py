@@ -223,8 +223,8 @@ class TestWindow:
 
     def test_a_new_process_keeps_the_window_setup_loaded(self, machine):
         """Setup loaded Qwen with less free; the first chat must not reload it (#9990)."""
-        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 524288
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 196608, EMBEDDER: 2048})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 196608
 
     def test_a_resident_window_at_the_floor_is_kept(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: lc.GPU_CTX_SIZE})
@@ -234,15 +234,15 @@ class TestWindow:
     def test_a_resident_window_below_the_floor_still_reloads(self, machine, window):
         """Another client's small load is not the window GAIA guarantees."""
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: window})
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.AUTOMATIC_MAX_CTX_SIZE
 
     def test_a_resident_window_with_no_ctx_reported_is_not_kept(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 0})
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.AUTOMATIC_MAX_CTX_SIZE
 
     def test_another_models_window_is_not_kept(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20), loaded={GEMMA: 65536})
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.AUTOMATIC_MAX_CTX_SIZE
 
     def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
         """Gemma never grows past 64K; a bigger load already serves it."""
@@ -388,7 +388,7 @@ class TestStrixHaloUnchanged:
 
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.AUTOMATIC_MAX_CTX_SIZE
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
 
     def test_linux_strix_halo_128_with_qwen_resident(self, machine):

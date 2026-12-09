@@ -990,6 +990,9 @@ DEFAULT_CONTEXT_SIZE = 32768
 # An FLM model that declares its memory cost scales like a GPU model.
 GPU_CTX_SIZE = 65536  # GPU/CPU — Gemma-4-E4B-it-GGUF (llama.cpp)
 NPU_CTX_SIZE = 32768  # NPU — FastFlowLM's default, for builds without memory figures
+#: The most Automatic loads any model with. Past it the KV cache takes memory and
+#: first-token time other apps feel; a larger window is a size the user picks.
+AUTOMATIC_MAX_CTX_SIZE = 262144
 NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 
 # llama.cpp flags for a chat model. One slot meant every side request with its
@@ -1790,7 +1793,8 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
 
     A model that declares ``max_ctx_size`` and ``kv_bytes_per_token`` gets the
     largest window its KV cache can take after the weights and the co-resident
-    models, from ``min_ctx_size`` up to its native maximum, in the memory it
+    models, from ``min_ctx_size`` up to its native maximum or
+    :data:`AUTOMATIC_MAX_CTX_SIZE`, whichever is smaller, in the memory it
     loads into. Any other model loads at ``min_ctx_size``. The default-model fit
     check and the load both call this, so they charge the same KV cache.
     """
@@ -1809,7 +1813,10 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
         size_gb=requirement.size_gb,
         kv_bytes_per_token=requirement.kv_bytes_per_token,
         min_ctx=requirement.min_ctx_size,
-        max_ctx=requirement.max_ctx_size,
+        max_ctx=min(
+            requirement.max_ctx_size,
+            max(AUTOMATIC_MAX_CTX_SIZE, requirement.min_ctx_size),
+        ),
         capacity=capacity,
         reserve_gb=co_resident_reserve_gb(capacity),
     )

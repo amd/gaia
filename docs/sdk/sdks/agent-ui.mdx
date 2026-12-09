@@ -3495,7 +3495,7 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
   <Accordion title="GET /api/providers/local/context">
     The context sizes a local model (the `model` query parameter) may use here: `options` from its `min` up
     to `max_fit`, the largest window that fits this PC, plus the `automatic`
-    size GAIA picks, the `chosen` one (or `null`), and `loaded_ctx`. **422**
+    size GAIA picks (at most `max_fit`, and never above 262,144), the `chosen` one (or `null`), and `loaded_ctx`. **422**
     for a cloud model.
   </Accordion>
 

@@ -235,11 +235,10 @@ class TestWindow:
     @pytest.mark.parametrize(
         "info, window",
         [
-            # 96 GB for models holds the full 1M window (26.8 GB of cache).
-            (_strix_halo_linux(128, 96, 15.8), 1048576),
-            (_strix_halo_windows(128, 96), 1048576),
-            # 48 GB of GPU memory plus shared RAM: 896K of cache.
-            (_strix_halo_windows(96, 48), 917504),
+            # 96 GB for models would hold 1M; Automatic stops at 256K.
+            (_strix_halo_linux(128, 96, 15.8), lc.AUTOMATIC_MAX_CTX_SIZE),
+            (_strix_halo_windows(128, 96), lc.AUTOMATIC_MAX_CTX_SIZE),
+            (_strix_halo_windows(96, 48), lc.AUTOMATIC_MAX_CTX_SIZE),
             # 48 GB left once 16 GB is kept for apps: room for 72K of cache.
             (_strix_halo_linux(64, 48, 7.9), 73728),
             (_strix_halo_windows(64, 32), 73728),
@@ -259,9 +258,17 @@ class TestWindow:
         cap = capacity_from_system_info(info)
         assert lc.context_for_capacity(QWEN4, cap) == window
 
-    def test_never_exceeds_its_ceiling_on_a_huge_machine(self):
+    def test_automatic_never_exceeds_its_ceiling_on_a_huge_machine(self):
         cap = capacity_from_system_info(_dgpu(400))
-        assert lc.context_for_capacity(QWEN4, cap) == QWEN4.max_ctx_size
+        assert lc.context_for_capacity(QWEN4, cap) == lc.AUTOMATIC_MAX_CTX_SIZE
+
+    def test_a_user_can_still_pick_the_full_1m_where_it_fits(self):
+        from gaia.llm.context_choice import context_range
+
+        span = context_range(QWEN4.model_id, capacity_from_system_info(_dgpu(400)))
+        assert span["automatic"] == lc.AUTOMATIC_MAX_CTX_SIZE
+        assert span["max_fit"] == QWEN4.max_ctx_size
+        assert QWEN4.max_ctx_size in span["options"]
 
 
 class TestDefaultPick:

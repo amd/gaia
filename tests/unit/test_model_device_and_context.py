@@ -27,6 +27,7 @@ from gaia.llm.context_choice import (
     saved_context_size,
 )
 from gaia.llm.lemonade_client import (
+    AUTOMATIC_MAX_CTX_SIZE,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -394,7 +395,9 @@ def test_measured_speed_is_the_median_of_recent_turns():
 def test_context_options_stop_at_what_fits():
     big = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(128))
     assert big["options"] == [65536, 131072, 262144, 524288, 1048576]
-    assert big["options"][-1] == big["max_fit"] == big["automatic"]
+    assert big["options"][-1] == big["max_fit"] == 1048576
+    # Automatic stops short of the most that fits; 1M stays a choice.
+    assert big["automatic"] == AUTOMATIC_MAX_CTX_SIZE
     mid = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(32, "AMD GPU"))
     assert mid["options"][-1] == mid["max_fit"] < 262144
     assert all(o <= mid["max_fit"] for o in mid["options"])
