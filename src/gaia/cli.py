@@ -1330,7 +1330,8 @@ def build_parser():
         default=None,
         help=(
             "Remote Lemonade server base URL (e.g. https://host:13305/api/v1)."
-            " Used with --ui and -p."
+            " Used with --ui and -p. With -p it may be any OpenAI-compatible"
+            " endpoint, which the run then uses as it is."
         ),
     )
     parser.add_argument(
@@ -1343,7 +1344,8 @@ def build_parser():
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
         "(reads the prompt from stdin when PROMPT is omitted). Runs gaiacpp, "
-        "the native agent, unless --harness says otherwise",
+        "the native agent, unless --harness says otherwise, and also takes "
+        "gaiacpp's own -p switches (see `gaiacpp --help`)",
     )
     parser.add_argument(
         "--harness",
@@ -5276,7 +5278,24 @@ def main(argv=None):
     if source_only:
         parser.exit(1, f"gaia: {source_only}\n")
 
+    from gaia.harness_cli import (
+        PassthroughUsageError,
+        passed_switch_names,
+        split_print_passthrough,
+    )
+
+    try:
+        argv, print_passthrough = split_print_passthrough(argv, parser)
+    except PassthroughUsageError as e:
+        parser.error(str(e))
     args = parser.parse_args(argv)
+    args.print_passthrough = print_passthrough
+    if print_passthrough and args.print_prompt is None:
+        used = ", ".join(passed_switch_names(args))
+        parser.error(
+            f"{used} only applies to -p, which hands it to gaiacpp: "
+            f'`gaia -p "<prompt>" {print_passthrough[0]}`.'
+        )
     apply_login_path()  # after parsing, so --version and -h skip the shell
     if args.action == "engineering":
         from gaia.engineering.cli import run as run_engineering
@@ -5355,6 +5374,16 @@ def main(argv=None):
 
             if args.print_attempts > MAX_ATTEMPTS:
                 parser.error(f"--attempts takes 1 to {MAX_ATTEMPTS}.")
+        if harness != "gaiapy":
+            from gaia.harness_cli import (
+                conflicting_print_flags,
+                names_other_model_server,
+            )
+
+            conflict = conflicting_print_flags(args)
+            if conflict:
+                parser.error(conflict)
+            args.print_other_server = names_other_model_server(args)
         # Hardware, health and embedder clients read the server from the environment.
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url

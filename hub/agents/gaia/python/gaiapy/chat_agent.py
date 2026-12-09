@@ -689,7 +689,7 @@ def _start_failure(program: str, run_dir: Path, exc: OSError) -> Dict[str, Any]:
 #: Without it the model told Agent UI users it has no scheduler.
 _AGENT_UI_SCHEDULE_LINE = (
     "Recurring tasks: the Agent UI runs a prompt on a schedule from "
-    '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
+    '**Scheduled** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
     "is unavailable."

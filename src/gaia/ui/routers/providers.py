@@ -2165,12 +2165,12 @@ def refuse_blocked_cloud_model(model_id: str) -> None:
 
 def _loaded_ctx(health: Dict[str, Any], model_id: str) -> Optional[int]:
     from gaia.llm.model_device import find_loaded, loaded_entries
+    from gaia.llm.model_server_info import entry_ctx_size
 
     entry = find_loaded(loaded_entries(health), model_id)
     if entry is None:
         return None
-    ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-    return ctx if isinstance(ctx, int) and ctx > 0 else None
+    return entry_ctx_size(entry)
 
 
 _CLOUD_CONTEXT_DETAIL = (
@@ -2774,6 +2774,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """Loaded / warming / idle / stopped, with device, memory and context window."""
     from gaia.llm.model_device import describe_placement
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.model_server_info import entry_ctx_size
 
     from .. import warmup
 
@@ -2844,7 +2845,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["placement"] = describe_placement(
             entry.get("recipe"), entry, system_info, backend
         )
-        view["ctx_size"] = (entry.get("recipe_options") or {}).get("ctx_size")
+        view["ctx_size"] = entry_ctx_size(entry)
     try:
         view["memory"] = _memory_view(system_info, view["model"], view["ctx_size"])
     except (ModelFitError, ProviderError) as e:

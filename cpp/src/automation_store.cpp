@@ -455,7 +455,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + deliveryNote(paired);
+    return msg + " It shows under Scheduled in the GAIA app's sidebar." + deliveryNote(paired);
 }
 
 }  // namespace
@@ -1748,8 +1748,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows in "
-        "Settings > Automations (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
+        "Scheduled in the GAIA app's sidebar (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "

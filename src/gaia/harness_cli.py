@@ -2,20 +2,22 @@
 # SPDX-License-Identifier: MIT
 """``gaia -p`` and ``gaia --cli`` on gaiacpp, the native GAIA agent.
 
-``gaia -p`` maps its flags onto ``gaiacpp -p`` and runs the binary the apps
-run (:func:`gaia.daemon.sidecars.fetch.verified_native_flagship`), by its
-path. ``--harness gaiapy`` keeps the Python agent. A flag gaiacpp can't honor,
+``gaia -p`` maps its flags onto ``gaiacpp -p``, hands over gaiacpp's other
+``-p`` switches as typed, and runs the binary the apps run
+(:func:`gaia.daemon.sidecars.fetch.verified_native_flagship`), by its path.
+``--harness gaiapy`` keeps the Python agent. A flag gaiacpp can't honor,
 a missing gaiacpp, or a harness this version can't run is an error naming the
 fix; another harness never runs in its place.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 #: What ``gaia -p`` and ``gaia --cli`` run when ``--harness`` is not given.
 CLI_DEFAULT_HARNESS = "gaiacpp"
@@ -23,9 +25,201 @@ CLI_DEFAULT_HARNESS = "gaiacpp"
 #: How to run the Python agent instead, for an error to name.
 PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
 
+#: The gaiacpp switches ``gaia -p`` hands over as typed, and whether each takes
+#: a value. A switch gaia's own parser defines is gaia's and is not listed.
+GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
+    "--allow-dir": True,
+    "--api-key-header": True,
+    "--bare": False,
+    "--ctx-size": True,
+    "--debug": False,
+    "--effort": True,
+    "--embedding-model": True,
+    "--feature-tier": True,
+    "--image-model": True,
+    "--max-helpers": True,
+    "--max-tokens": True,
+    "--max-turn-seconds": True,
+    "--no-documents": False,
+    "--no-learned-skills": False,
+    "--no-memory": False,
+    "--no-vision": False,
+    "--provider": True,
+    "--reasoning-effort": True,
+    "--screenshots": False,
+    "--skill-manifest": True,
+    "--skill-set": True,
+    "--temperature": True,
+    "--transcribe-model": True,
+    "--vision-model": True,
+    "--yolo": False,
+}
+
+#: The gaiacpp switches ``gaia -p`` does not hand over, and why.
+GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
+    "--mcp": "another way to run gaiacpp",
+    "--stdio": "another way to run gaiacpp",
+    "--accept-edits": "goes with --stdio",
+    "--dev": "goes with --stdio",
+    "--host": "goes with serve",
+    "--port": "goes with serve",
+    "--server-key-env": "goes with serve",
+    "--allow-origin": "goes with serve",
+    "--expose-tool-routes": "goes with serve",
+    "--learning": "for the copy GAIA's background service runs",
+    "--use-claude": "gaiacpp names it only to refuse it",
+    "--claude-model": "gaiacpp names it only to refuse it",
+}
+
 
 class HarnessLaunchError(RuntimeError):
     """The harness could not be started; the message says what to do."""
+
+
+class PassthroughUsageError(ValueError):
+    """A gaiacpp switch was typed in a way gaiacpp could not read."""
+
+
+def _own_action(word: str, own: Dict[str, object]):
+    """*parser*'s action for option *word* and whether the word holds its value."""
+    if word.startswith("--"):
+        name, attached, _ = word.partition("=")
+        if name in own:
+            return own[name], bool(attached)
+        # argparse takes an unambiguous prefix of a long option.
+        longer = {id(a): a for o, a in own.items() if o.startswith(name)}
+        action = next(iter(longer.values())) if len(longer) == 1 else None
+        return action, bool(attached)
+    if word in own:
+        return own[word], False
+    return own.get(word[:2]), True
+
+
+def split_print_passthrough(argv: Sequence[str], parser) -> Tuple[List[str], List[str]]:
+    """Take gaiacpp's own ``-p`` switches out of *argv*.
+
+    Returns what is left for *parser* and the switches for gaiacpp, in the
+    order typed, each value as its own word. Only the words before a
+    subcommand are read, and a switch *parser* defines stays gaia's.
+
+    Raises:
+        PassthroughUsageError: a switch that takes a value has none, one that
+            takes none was given one, or the switch is not one for ``-p``.
+    """
+    own: Dict[str, object] = {
+        option: action
+        for action in parser._actions  # pylint: disable=protected-access
+        for option in action.option_strings
+    }
+    words = list(argv)
+    rest: List[str] = []
+    passed: List[str] = []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in ("--", "-") or not word.startswith("-"):
+            # The prompt's `--`, or a subcommand: the rest is not gaia -p's.
+            break
+        i += 1
+        name, has_value, value = word.partition("=")
+        if name not in own and name in GAIACPP_SWITCHES_NOT_FOR_PRINT:
+            raise PassthroughUsageError(
+                f"{name} is a gaiacpp switch that `gaia -p` doesn't take "
+                f"({GAIACPP_SWITCHES_NOT_FOR_PRINT[name]}). Run gaiacpp itself "
+                "for it; see `gaiacpp --help`."
+            )
+        if name not in own and name in GAIACPP_PRINT_SWITCHES:
+            if not GAIACPP_PRINT_SWITCHES[name]:
+                if has_value:
+                    raise PassthroughUsageError(f"{name} takes no value.")
+                passed.append(name)
+            elif has_value:
+                passed += [name, value]
+            elif i < len(words):
+                passed += [name, words[i]]
+                i += 1
+            else:
+                raise PassthroughUsageError(f"{name} needs a value.")
+            continue
+        rest.append(word)
+        action, attached = _own_action(word, own)
+        if action is None or attached or action.nargs == 0 or i >= len(words):
+            continue
+        if action.nargs == "?" and words[i].startswith("-") and words[i] != "-":
+            continue
+        rest.append(words[i])
+        i += 1
+    return rest + words[i:], passed
+
+
+def passed_through(args) -> List[str]:
+    """The gaiacpp switches :func:`split_print_passthrough` took, with values."""
+    return list(getattr(args, "print_passthrough", None) or [])
+
+
+def _passed_switches(args) -> List[Tuple[str, Optional[str]]]:
+    """Each passed-through switch as typed, with its value when it takes one."""
+    words = passed_through(args)
+    switches: List[Tuple[str, Optional[str]]] = []
+    i = 0
+    while i < len(words):
+        takes_value = GAIACPP_PRINT_SWITCHES[words[i]]
+        switches.append((words[i], words[i + 1] if takes_value else None))
+        i += 2 if takes_value else 1
+    return switches
+
+
+def passed_switch_names(args) -> List[str]:
+    """Each passed-through switch once, in the order typed."""
+    return list(dict.fromkeys(name for name, _ in _passed_switches(args)))
+
+
+def conflicting_print_flags(args) -> Optional[str]:
+    """Why two of the flags given can't both apply, if two can't."""
+    if (
+        args.print_time_limit is not None
+        and "--max-turn-seconds" in passed_switch_names(args)
+    ):
+        return (
+            "--time-limit and --max-turn-seconds set the same limit: gaia -p "
+            "hands --time-limit to gaiacpp as --max-turn-seconds. Pass one."
+        )
+    return None
+
+
+def _settings_file_names_server(path: str) -> bool:
+    """Whether settings file *path* picks the run's model server."""
+    try:
+        # utf-8-sig: a file saved with a byte-order mark reads the same, as it
+        # does for gaiacpp.
+        settings = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        # gaiacpp reports a file it can't read; nothing is started for that run.
+        return True
+    if not isinstance(settings, dict):
+        return True
+    return "baseUrl" in settings or settings.get("provider", "lemonade") != "lemonade"
+
+
+def names_other_model_server(args) -> bool:
+    """Whether this ``gaia -p`` run uses a model server other than GAIA's own.
+
+    In gaiacpp's order: ``--base-url``, ``--provider``, ``GAIA_BASE_URL``, then
+    the ``--config`` settings file. Call it before ``LEMONADE_BASE_URL`` is set
+    from ``--base-url``, which would make every address look like another's.
+    """
+    if args.base_url:
+        from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+
+        return not gaia_runs_lemonade(args.base_url)
+    providers = [v for name, v in _passed_switches(args) if name == "--provider"]
+    if providers and providers[-1] != "lemonade":
+        return True
+    if os.environ.get("GAIA_BASE_URL", "").strip():
+        return True
+    if args.print_config:
+        return _settings_file_names_server(args.print_config)
+    return False
 
 
 def unsupported_print_flags(args) -> List[str]:
@@ -61,7 +255,7 @@ def native_only_print_flags(args) -> List[str]:
         ("--allowed-tools", bool(args.print_allowed_tools)),
         ("--max-turn-tokens", args.print_max_turn_tokens is not None),
     )
-    return [flag for flag, used in given if used]
+    return [flag for flag, used in given if used] + passed_switch_names(args)
 
 
 def saved_hybrid_setting(args) -> Optional[str]:
@@ -134,6 +328,7 @@ def print_argv(binary: Path, args) -> List[str]:
         argv += ["--full-access", "--dangerously-skip-permissions"]
     elif args.print_skip_permissions:
         argv.append("--dangerously-skip-permissions")
+    argv += passed_through(args)
     if args.print_prompt != READ_STDIN:
         # After `--`, so a prompt that starts with a dash stays the prompt.
         argv += ["--", args.print_prompt]
@@ -255,8 +450,9 @@ def run_print(args, harness: str) -> int:
             read_prompt(args.print_prompt)
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
-        # gaiacpp only reaches the model server; gaia -p promises to start it.
-        _start_server(args.print_model, args.base_url, preload=False)
+        # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
+        if not getattr(args, "print_other_server", False):
+            _start_server(args.print_model, args.base_url, preload=False)
         return run_program(print_argv(binary, args))
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130)

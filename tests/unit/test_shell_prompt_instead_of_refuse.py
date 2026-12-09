@@ -37,6 +37,7 @@ from gaia.agents.tools.shell_tools import (
     NOTE_PUSH,
     NOTE_UNINSPECTABLE,
     TIER_CONFIRM,
+    TIER_CONFIRM_ONCE,
     TIER_REFUSE,
     ShellToolsMixin,
     outside_note,
@@ -788,6 +789,76 @@ def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch)
     assert result["status"] == "success", result
     assert "outside" in result["stdout"]
     assert result["approved_once"] is True
+
+
+def _spellings(path: str) -> list:
+    """*path* as a model may write it: native, forward slashes, lower-case drive."""
+    if os.name != "nt":
+        return [path]
+    return [path, path.replace("\\", "/"), path[0].lower() + path[1:]]
+
+
+@pytest.mark.parametrize("spelling", range(3 if os.name == "nt" else 1))
+def test_a_script_in_the_folder_named_by_absolute_path_still_asks_once(
+    tmp_path, monkeypatch, spelling
+):
+    """#10217: both tools find the script inside; only python's lexical rule asks.
+
+    execute_python_file and the shell's own folder check agree the script is
+    in scope. The once-only prompt comes from the python policy, which never
+    sees a cwd and so takes any drive letter or leading '/' as leaving the
+    project. Named relative to the folder, the same run is an ordinary prompt.
+    """
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
+
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    root = tmp_path / "gaia-eval"
+    script = root / "tiers_resilience" / "tools" / "convert_units.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("print('22.2')\n")
+    agent = _agent(SilentConsole())
+    agent.path_validator = PathValidator(allowed_paths=[str(root)])
+    python = _python()
+    named = _spellings(str(script.resolve()))[spelling]
+
+    assert not _python_path_refused(agent, named, full_access=False)
+    assert agent.path_validator.is_path_allowed(named, prompt_user=False)
+
+    error, _ = agent._line_verdict(f"{python} {named} 72 --from f --to c", str(root))
+    assert error["tier"] == TIER_CONFIRM_ONCE
+    assert "operand paths must stay inside the project checkout" in error["error"]
+    # Only the policy's lexical note: the resolved-path scan found nothing outside.
+    assert error["risk_note"] == outside_note(named)
+
+    relative = os.path.join("tiers_resilience", "tools", "convert_units.py")
+    error, _ = agent._line_verdict(f"{python} {relative} 72 --from f --to c", str(root))
+    assert error["tier"] == TIER_CONFIRM
+
+
+def test_a_script_outside_the_folder_asks_once_and_execute_python_file_refuses(
+    tmp_path, monkeypatch
+):
+    """The genuinely outside script: neither tool runs it unasked."""
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
+
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    root = tmp_path / "gaia-eval"
+    root.mkdir()
+    script = tmp_path / "elsewhere.py"
+    script.write_text("print(1)\n")
+    agent = _agent(SilentConsole())
+    agent.path_validator = PathValidator(allowed_paths=[str(root)])
+    named = str(script.resolve())
+
+    assert _python_path_refused(agent, named, full_access=False)
+
+    error, _ = agent._line_verdict(f"{_python()} {named}", str(root))
+    assert error["tier"] == TIER_CONFIRM_ONCE
+    assert named in error["risk_note"]
 
 
 @pytest.mark.parametrize(

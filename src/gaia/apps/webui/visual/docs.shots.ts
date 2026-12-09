@@ -62,7 +62,7 @@ test('documents', async ({ page }) => {
 
 test('scheduled tasks', async ({ page }) => {
     await open(page);
-    await page.getByRole('button', { name: 'Scheduled tasks' }).click();
+    await page.getByRole('button', { name: 'Scheduled' }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await shot(page, 'scheduled-tasks');
 });
