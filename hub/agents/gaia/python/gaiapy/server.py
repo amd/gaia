@@ -370,9 +370,9 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "`turns` is the whole chat, its first turn first, not a window of "
-            "it (contract >= 2.34). With chat summaries on (the default, never "
-            "in Light mode), the agent then summarizes older turns that no longer "
-            "fit instead of dropping them, and keeps that summary for later turns. "
+            "it (contract >= 2.34). With chat summaries on (the default), the "
+            "agent then summarizes older turns that no longer fit instead of "
+            "dropping them, and keeps that summary for later turns. "
             "Needs `turns` and `session_id`, else 422."
         ),
     )

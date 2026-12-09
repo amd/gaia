@@ -1257,6 +1257,21 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _non_negative_int(value: str) -> int:
+    """argparse type: an integer of at least 0."""
+    import argparse
+
+    try:
+        number = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number, got {value!r}"
+        ) from e
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be at least 0, got {number}")
+    return number
+
+
 def _tool_patterns(value: str) -> list[str]:
     """argparse type: comma- or space-separated tool names or globs."""
     import argparse
@@ -1384,9 +1399,10 @@ def build_parser():
         type=_positive_int,
         default=None,
         metavar="SECONDS",
-        help="With -p: wall-clock seconds the turn may take. The agent is told "
-        "when time is running short, wraps up before the limit, and is stopped "
-        "at it, so the answer is still printed (default: no limit)",
+        help="With -p: wall-clock seconds the turn may take (default: no limit). "
+        "The Python agent is told when time is running short and wraps up "
+        "before the limit, so an answer is still printed; gaiacpp stops the "
+        "turn at the limit with status incomplete",
     )
     parser.add_argument(
         "--attempts",
@@ -1528,6 +1544,26 @@ def build_parser():
         metavar="SCHEMA",
         help="With -p on gaiacpp: the answer must be JSON that matches SCHEMA "
         "(inline JSON or a file)",
+    )
+    parser.add_argument(
+        "--allowed-tools",
+        dest="print_allowed_tools",
+        type=_tool_patterns,
+        action="extend",
+        default=None,
+        metavar="TOOLS",
+        help="With -p on gaiacpp: the only tools the agent may see or call, "
+        "comma- or space-separated, with * globs. Any tool not listed, including "
+        "one a server adds later, stays out",
+    )
+    parser.add_argument(
+        "--max-turn-tokens",
+        dest="print_max_turn_tokens",
+        type=_non_negative_int,
+        default=None,
+        metavar="N",
+        help="With -p on gaiacpp: stop the turn once it has used N tokens "
+        "(0: no limit, which also lifts one set in the settings file)",
     )
 
     base_flags_parser = argparse.ArgumentParser(add_help=False)
@@ -5281,6 +5317,8 @@ def main(argv=None):
         "--continue": args.print_continue,
         "--no-session-persistence": args.print_no_session_persistence,
         "--json-schema": args.print_json_schema is not None,
+        "--allowed-tools": bool(args.print_allowed_tools),
+        "--max-turn-tokens": args.print_max_turn_tokens is not None,
     }
     if args.print_prompt is None and any(print_only.values()):
         used = ", ".join(flag for flag, given in print_only.items() if given)

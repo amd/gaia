@@ -22,7 +22,7 @@ The summary has two parts: each folded turn's question in the user's own
 words, quoted by code, and the model's account of what happened. A fold
 writes the new summary from the previous one plus the newly folded turns.
 
-On unless switched off or in Light mode (:func:`compaction_enabled`), and only
+On unless switched off (:func:`compaction_enabled`), in every harness mode, and only
 for a history budget of at least :data:`MIN_BUDGET` tokens; smaller windows drop
 old turns as before. The fold trigger is the history budget each caller computes
 from the effective context window, so anything that narrows that window (a
@@ -52,8 +52,6 @@ COMPACTION_ENV_VAR = "GAIA_HISTORY_COMPACTION"
 COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
-#: The harness mode that keeps dropping old turns: no summary calls on a small PC.
-UNSUMMARIZED_MODE = "light"
 
 #: Below this history budget (a window under about 8K) the summary and one or two
 #: turns already fill it, so a fold would recur every turn.
@@ -129,21 +127,17 @@ def compaction_env_override() -> Optional[bool]:
 def compaction_enabled() -> bool:
     """Whether a chat's older turns are summarized instead of dropped.
 
-    ``GAIA_HISTORY_COMPACTION`` wins when set. Otherwise it is on unless
+    ``GAIA_HISTORY_COMPACTION`` wins when set. Otherwise it follows
     ``history_compaction`` in ``~/.gaia/config.json`` (the Agent UI's Settings
-    toggle) is off or the harness runs in Light mode, which keeps dropping old
-    turns. Every process reads the same file, so the Agent UI and its sidecar
-    agree.
+    toggle), in every harness mode. Every process reads the same file, so the
+    Agent UI and its sidecar agree.
     """
     override = compaction_env_override()
     if override is not None:
         return override
-    from gaia import harness_modes
     from gaia.config import GaiaConfig
 
-    if not getattr(GaiaConfig.load(), CONFIG_KEY):
-        return False
-    return harness_modes.current().mode != UNSUMMARIZED_MODE
+    return bool(getattr(GaiaConfig.load(), CONFIG_KEY))
 
 
 def history_scope(agent: Any) -> Optional[str]:

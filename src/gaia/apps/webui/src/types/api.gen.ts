@@ -1682,7 +1682,6 @@ export interface SettingsResponse {
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
-  history_compaction_light?: boolean;
   history_compaction_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
@@ -1726,7 +1725,7 @@ export interface SettingsUpdateRequest {
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
-   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
+   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
    */
   history_compaction?: boolean | null;
   /**

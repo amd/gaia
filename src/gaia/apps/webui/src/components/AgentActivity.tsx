@@ -463,7 +463,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             while (j >= 0 && (result[j].type === 'thinking' || result[j].type === 'status')) j--;
             const prevTool = j >= 0 ? result[j] : undefined;
             if (prevTool && prevTool.type === 'tool' && !prevTool.active && sameCall(prevTool, step)
-                && (step.active || prevTool.success === step.success)) {
+                && (step.active || (prevTool.success === step.success && sameOutcome(prevTool, step)))) {
                 result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1 };
                 return;
             }
@@ -560,12 +560,25 @@ function skillName(row: ActivityRow): string | undefined {
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
 
+/** Whether two settled calls ended the same way: a refused save never folds into a kept one as "×2". */
+function sameOutcome(a: AgentStep, b: AgentStep): boolean {
+    const flags = (s: AgentStep) => [s.skipped, s.declined, s.refused, s.autoDeclined, s.timedOut].map(Boolean).join();
+    return flags(a) === flags(b);
+}
+
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number }[] = [];
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
+    // A refused save beside one that went through is counted on it: the two labels contradict.
+    const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
+    const notSaved = new Map<string, number>();
     for (const row of rows) {
         let label: MessageRef;
         let failedLabel: MessageRef | undefined;
+        if (row.type === 'tool' && row.skipped && row.tool && saved.has(row.tool)) {
+            notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
+            continue;
+        }
         if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
@@ -590,7 +603,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             seen.allFailed &&= failed;
             seen.failures += failed ? n : 0;
         }
-        else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n });
+        else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n, tool: failedLabel ? row.tool : undefined });
     }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => {
@@ -603,7 +616,9 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             const counted = k.count > 1 ? `${text} ×${k.count}` : text;
             // "Ran command ×3" over one that failed would hide the failure.
             const some = k.failedLabel && !k.allFailed && k.failures > 0;
-            return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
+            const withFailures = some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
+            const refused = k.tool ? notSaved.get(k.tool) : undefined;
+            return refused ? sayIn('activity.someNotSaved', { text: withFailures, n: refused }) : withFailures;
         });
         const list = parts.join(sayIn('activity.summarySep'));
         const rest = kinds.length - parts.length;
