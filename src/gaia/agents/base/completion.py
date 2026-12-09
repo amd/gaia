@@ -222,7 +222,10 @@ _NOT_REQUEST = re.compile(
     re.I,
 )
 # Quoting allows spaces; bare paths are scanned as tokens, never suffix matches.
-_TARGET = re.compile(r"`([^`\n]+)`|\"([^\"\n]+)\"|'([^'\n]+)'|([^\s`\"'<>]+)")
+# A single quote opens or closes a path only at a word edge: "turn's" is no quote.
+_TARGET = re.compile(
+    r"`([^`\n]+)`|\"([^\"\n]+)\"|(?<![\w'])'([^'\n]+)'(?!\w)|([^\s`\"'<>]+)"
+)
 # Write-tool errors from the path allowlist, the write blocklist or the
 # overwrite prompt (security.py, browser_tools.py).
 _PERMISSION_REFUSALS = (
@@ -406,7 +409,8 @@ def _payload(value: Any) -> dict:
 
 #: Marks of a code identifier rather than a file or folder name: a leading
 #: underscore, a call, a scope or an assignment.
-_CODE_NAME = re.compile(r"^_|[()=<>]|::")
+# A command-line flag (`--trace`, `-v`) is code too.
+_CODE_NAME = re.compile(r"^[_-]|[()=<>]|::")
 
 #: A date or a fraction written with slashes (10/15, 1/2, 10/15/2026), which
 #: reads as a path only because of the slash.
@@ -490,16 +494,28 @@ def mentioned_paths(text: str) -> list[str]:
     )
 
 
+_CLAUSE_BREAK = re.compile(
+    r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
+    r"use|return|tell|report)\b)|\s[—–-]\s|;",
+    re.I,
+)
+_ASIDE = re.compile(r",\s*which\b", re.I)
+
+
+def claimed_clause(sentence: str, claims: Callable[[str], bool]) -> str:
+    """*sentence* from the first clause that makes the save claim on its own."""
+    clauses = _CLAUSE_BREAK.split(sentence)
+    for index, clause in enumerate(clauses):
+        if claims(clause):
+            # ", which needs `x.py`" describes another thing, not the save.
+            return _ASIDE.split(" ".join(clauses[index:]), maxsplit=1)[0]
+    return sentence
+
+
 def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> list[str]:
     """Read a destination noun phrase, stopping at the next action."""
     # A later 'email it to me' must not replace the save's destination.
-    clause = re.split(
-        r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
-        r"use|return|tell|report)\b)|\s[—–-]\s|;",
-        text,
-        maxsplit=1,
-        flags=re.I,
-    )[0]
+    clause = _CLAUSE_BREAK.split(text, maxsplit=1)[0]
     destinations = [
         match
         for match in prepositions.finditer(clause)
@@ -1544,7 +1560,7 @@ class CompletionEvidence:
             )
             if not claims_file_write(sentence):
                 continue
-            named = destination_paths(sentence)
+            named = destination_paths(claimed_clause(sentence, claims_file_write))
             # A write tool's own backup is its by-product, not a claimed output.
             paths = [path for path in named if not self._is_backup(path)]
             if named and not paths:
