@@ -240,6 +240,7 @@ A role's skills come only from the folders beside the binary and under `~/.gaia/
 | `GAIA_HOME` | Moves `~/.gaia` (memory, sessions, skills, automations) |
 | `GAIA_CONFIG_FILE`, `GAIA_CONFIG_DIR` | Move GAIA's `config.json` alone (read for the model picked in GAIA) |
 | `GAIA_MEMORY_DB` | Memory database path |
+| `GAIA_HISTORY_COMPACTION` | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json` (on by default); any other value stops the run. See [Keeping the conversation in the window](/cpp/gaiacpp-architecture#keeping-the-conversation-in-the-window) |
 | `GAIA_HUB_URL` | Skill hub for `skills install` |
 | `GAIA_WEB_FETCH_ALLOW_PRIVATE` | `1` lets `web_fetch` reach the local network |
 | `GAIA_WEB_SEARCH_URL` | Search endpoints `web_search` uses in place of DuckDuckGo's, comma-separated |

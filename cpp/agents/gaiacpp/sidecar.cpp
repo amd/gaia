@@ -28,6 +28,7 @@
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
@@ -1477,7 +1478,8 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true}}; }
+                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"turns_complete", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1661,6 +1663,7 @@ private:
         const bool hasTurns = body.contains("turns") && !body["turns"].is_null();
         if (hasTurns && !body["turns"].is_array()) throw BadRequest(422, "turns must be a list of turns");
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
+        const bool turnsComplete = flagField(body, "turns_complete");
         const std::string provider = body.value("provider", "");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
             throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
@@ -1696,6 +1699,10 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        if (turnsComplete && (!hasTurns || sid.empty())) {
+            throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
+                                  "with its session");
+        }
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
         // How analyze_image reads pictures this turn; both "" = as launched.
@@ -1881,7 +1888,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, workdir]() mutable {
+                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -2013,6 +2020,8 @@ private:
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
+                // Only the whole chat can be summarized; a fitted one was already cut by the app.
+                cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
@@ -2113,10 +2122,19 @@ private:
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
-                        // Before this turn the history was exactly what the UI sent; the rest is this turn.
+                        // Before this turn the history was exactly what the UI sent, less what the turn
+                        // folded or dropped from its front; the rest is this turn.
                         const auto all = s->agent->history();
+                        const size_t removed = s->agent->messagesRemovedLastTurn();
                         json msgs = json::array();
-                        for (size_t i = std::min(before, all.size()); i < all.size(); ++i) msgs.push_back(all[i].toJson());
+                        for (size_t i = std::min(before - std::min(before, removed), all.size()); i < all.size(); ++i) {
+                            Message m = all[i];
+                            // The UI records the turn as said; the summary is rebuilt from it next turn.
+                            if (msgs.empty() && m.role == MessageRole::USER) {
+                                m.content = history_summary::withoutSummary(m.content);
+                            }
+                            msgs.push_back(m.toJson());
+                        }
                         terminal["model_messages"] = msgs;
                     }
                 }

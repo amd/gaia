@@ -296,6 +296,8 @@ Copying, printing or comparing a JSON value recurses once per level of nesting, 
 
 Conversation history persists between `processQuery()` calls on the same agent. Previous queries and tool results are visible to subsequent LLM calls. For multi-user scenarios, create a new `Agent` instance per user session to prevent data leakage.
 
+With `historyCompaction` on, a turn may fold the oldest turns into a summary at the start of the first kept user message (see [Long Conversations](/cpp/overview#long-conversations)). A host that keeps the chat itself and hands it back with `setHistory()` each turn finds the turn's own messages at `history()` from `before - messagesRemovedLastTurn()`, where `before` is the size it set, and strips the summary with `gaia::history_summary::withoutSummary()`. Handed the same chat again, the agent reuses the summary it wrote instead of writing a new one, until `clearHistory()`.
+
 ---
 
 ## Production Deployment
