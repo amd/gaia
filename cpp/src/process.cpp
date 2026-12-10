@@ -38,11 +38,17 @@
 #   include <csignal>
 #   include <cstdlib>
 #   include <fcntl.h>
+#   include <signal.h>
 #   include <sys/file.h>
 #   include <sys/stat.h>
 #   include <sys/types.h>
 #   include <sys/wait.h>
 #   include <unistd.h>
+#   include <dirent.h>
+#   include <sys/resource.h>
+#   ifdef __linux__
+#       include <sys/prctl.h>
+#   endif
 #   ifdef __APPLE__
 #       include <crt_externs.h>
 #   else
@@ -50,6 +56,8 @@ extern char** environ;
 #   endif
 #endif
 
+#include "pipe_write.h"
+#include "process_tree.h"
 #include "win_utf8.h"
 
 namespace gaia {
@@ -147,56 +155,61 @@ bool changeCwd(const std::string& dir) {
 
 #endif
 
-/// Set environment variables for the current process.
-/// Returns the previous values so they can be restored.
-std::map<std::string, std::string> setEnvVars(
-        const std::map<std::string, std::string>& env) {
-    std::map<std::string, std::string> previous;
-    for (const auto& kv : env) {
 #ifdef _WIN32
-        // Save previous value (use getenv — _dupenv_s is MSVC-only, unavailable in MinGW)
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
+/// The environment block CreateProcessW takes: this process's variables with `env` over them.
+/// Built for the one child, so commands started from several threads never see each other's.
+/// An empty value removes the variable, as on this platform it always has.
+std::wstring childEnvironment(const std::map<std::string, std::string>& env) {
+    struct NoCase {
+        bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+    };
+    std::map<std::wstring, std::wstring, NoCase> vars;
+    if (LPWCH block = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+            const std::wstring entry(p);
+            // From 1: cmd.exe's per-drive folders are kept as "=C:=C:\\dir".
+            const size_t eq = entry.find(L'=', 1);
+            if (eq != std::wstring::npos) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
         }
-        _putenv_s(kv.first.c_str(), kv.second.c_str());
-#else
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
-        }
-        setenv(kv.first.c_str(), kv.second.c_str(), 1);
-#endif
+        FreeEnvironmentStringsW(block);
     }
-    return previous;
-}
-
-/// Restore environment variables to their previous values.
-void restoreEnvVars(const std::map<std::string, std::string>& previous,
-                    const std::map<std::string, std::string>& env) {
     for (const auto& kv : env) {
-        auto it = previous.find(kv.first);
-        if (it != previous.end() && !it->second.empty()) {
-            // Restore previous value
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), it->second.c_str());
-#else
-            setenv(kv.first.c_str(), it->second.c_str(), 1);
-#endif
-        } else {
-            // Variable was not set before — unset it
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), "");
-#else
-            unsetenv(kv.first.c_str());
-#endif
-        }
+        if (kv.second.empty()) vars.erase(widen(kv.first));
+        else vars[widen(kv.first)] = widen(kv.second);
     }
+    std::wstring out;
+    for (const auto& kv : vars) {
+        out += kv.first;
+        out += L'=';
+        out += kv.second;
+        out.push_back(L'\0');
+    }
+    if (vars.empty()) out.push_back(L'\0');
+    out.push_back(L'\0');
+    return out;
 }
+#else
+/// "NAME=value" for execve: this process's variables with `env` over them. Built before the
+/// fork, for the one child, so commands started from several threads never see each other's.
+std::vector<std::string> childEnvironment(const std::map<std::string, std::string>& env) {
+    std::map<std::string, std::string> vars;
+#   ifdef __APPLE__
+    char** current = *_NSGetEnviron();
+#   else
+    char** current = environ;
+#   endif
+    for (; current && *current; ++current) {
+        const std::string entry(*current);
+        const size_t eq = entry.find('=');
+        if (eq != std::string::npos && eq > 0) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    for (const auto& kv : env) vars[kv.first] = kv.second;
+    std::vector<std::string> out;
+    out.reserve(vars.size());
+    for (const auto& kv : vars) out.push_back(kv.first + "=" + kv.second);
+    return out;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Simple (no-timeout) execution via popen
@@ -294,7 +307,8 @@ void restoreEnvVars(const std::map<std::string, std::string>& previous,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -388,6 +402,7 @@ ProcessResult runWithTimeout(const std::string& command,
 
     // Build command line: cmd /c <command>. CreateProcessW needs a mutable buffer.
     std::wstring cmdLine = L"cmd /c " + widen(command);
+    std::wstring environment = env.empty() ? std::wstring() : childEnvironment(env);
 
     BOOL created = CreateProcessW(
         cmdExe.c_str(),
@@ -397,8 +412,8 @@ ProcessResult runWithTimeout(const std::string& command,
         TRUE,          // inherit handles: only the three listed above
         // Suspended so it joins the job before it runs. Its own hidden console:
         // a command must not draw on, read from or re-encode the user's terminal.
-        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-        nullptr,       // use parent environment
+        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        env.empty() ? nullptr : environment.data(),  // nullptr: this process's own
         nullptr,       // use parent working directory
         &si,
         &pi
@@ -527,7 +542,8 @@ ProcessResult runWithTimeout(const std::string& command,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -552,6 +568,13 @@ ProcessResult runWithTimeout(const std::string& command,
     // Read before the fork: the child may only make async-signal-safe calls.
     long maxFd = sysconf(_SC_OPEN_MAX);
     if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        environment = childEnvironment(env);
+        for (auto& entry : environment) envp.push_back(entry.data());
+        envp.push_back(nullptr);
+    }
 
     pid_t pid = fork();
 
@@ -589,8 +612,42 @@ ProcessResult runWithTimeout(const std::string& command,
         // The command gets stdin, stdout and stderr and nothing else this process has open.
         for (int fd = 3; fd < maxFd; ++fd) close(fd);
 
-        execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+#ifdef __linux__
+        // Stay as the shell's parent and adopt whatever it orphans, so a timeout can still find a
+        // program the command moved into a session or group of its own.
+        if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) _exit(126);
+        const pid_t shell = fork();
+        if (shell < 0) _exit(126);
+        if (shell == 0) {
+            if (envp.empty()) {
+                execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            } else {
+                execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+            }
+            _exit(127);
+        }
+        for (;;) {
+            int status = 0;
+            const pid_t w = waitpid(-1, &status, 0);
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0) _exit(126);
+            if (w != shell) continue;
+            if (WIFEXITED(status)) _exit(WEXITSTATUS(status));
+            const int sig = WTERMSIG(status);
+            const struct rlimit noCore = {0, 0};
+            setrlimit(RLIMIT_CORE, &noCore);
+            signal(sig, SIG_DFL);
+            kill(getpid(), sig);
+            _exit(128 + sig);
+        }
+#else
+        if (envp.empty()) {
+            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        } else {
+            execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+        }
         _exit(127);  // exec failed
+#endif
     }
 
     // Parent process
@@ -616,12 +673,12 @@ ProcessResult runWithTimeout(const std::string& command,
             std::chrono::steady_clock::now() - startTime).count();
 
         const bool cancelled = cancelRequestedHere();
-        if (cancelled || elapsed >= timeoutMs) {
+        // No limit at 0 or below: a command with its own variables and no timeout runs here too.
+        if (cancelled || (timeoutMs > 0 && elapsed >= timeoutMs)) {
             result.cancelled = cancelled;
             result.timedOut = !cancelled;
             result.exitCode = -1;
-            kill(-pid, SIGKILL);  // the whole group, not just the shell
-            kill(pid, SIGKILL);   // backstop if setpgid did not take
+            killProcessTree(pid);
             waitpid(pid, nullptr, 0);
             break;
         }
@@ -705,6 +762,8 @@ CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
 
 CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
+bool CommandCancelScope::requested() { return cancelRequestedHere(); }
+
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
 // ---------------------------------------------------------------------------
@@ -715,6 +774,16 @@ ProcessResult ProcessRunner::run(
         const std::string& cwd,
         const std::map<std::string, std::string>& env,
         size_t maxOutputBytes) {
+
+    // A name holding '=' or a NUL anywhere would set some other variable in the child.
+    for (const auto& kv : env) {
+        if (kv.first.empty() || kv.first.find('=') != std::string::npos ||
+            kv.first.find('\0') != std::string::npos || kv.second.find('\0') != std::string::npos) {
+            throw std::invalid_argument("ProcessRunner::run: environment variable '" +
+                                        kv.first.substr(0, kv.first.find('\0')) +
+                                        "' needs a name with no '=' and no NUL byte in its name or value.");
+        }
+    }
 
     // Handle empty command
     if (command.empty()) {
@@ -736,28 +805,18 @@ ProcessResult ProcessRunner::run(
         }
     }
 
-    // Set environment variables
-    std::map<std::string, std::string> previousEnv;
-    if (!env.empty()) {
-        previousEnv = setEnvVars(env);
-    }
-
-    // Run the command
+    // Run the command. `env` goes to the child alone: this process's own variables are not touched.
     ProcessResult result;
     if (timeoutMs > 0) {
-        result = runWithTimeout(command, timeoutMs, maxOutputBytes);
+        result = runWithTimeout(command, timeoutMs, maxOutputBytes, env);
     } else {
 #ifdef _WIN32
         // _popen would hand the command this process's stdin; -1 waits without a limit.
-        result = runWithTimeout(command, -1, maxOutputBytes);
+        result = runWithTimeout(command, -1, maxOutputBytes, env);
 #else
-        result = runSimple(command, maxOutputBytes);
+        // popen can't give the child variables of its own.
+        result = env.empty() ? runSimple(command, maxOutputBytes) : runWithTimeout(command, 0, maxOutputBytes, env);
 #endif
-    }
-
-    // Restore environment variables
-    if (!env.empty()) {
-        restoreEnvVars(previousEnv, env);
     }
 
     // Restore working directory
@@ -1536,13 +1595,43 @@ MachineLock::MachineLock(const std::string& name) {
     }
     handle_ = h;
 #else
+    // Shared temp, not a per-user folder: another user's agent must wait on the same NPU.
     const std::string path = (std::filesystem::temp_directory_path() / ("gaia-" + name + ".lock")).string();
-    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0) {
-        throw std::runtime_error("Could not open the machine lock file " + path + ": " + std::strerror(errno));
+    const std::string fix = " Remove " + path + " (it holds no data) and try again.";
+    int fd = -1;
+    for (int attempt = 0; fd < 0 && attempt < 5; ++attempt) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+        if (fd >= 0) {
+            // Ours: open it to every user, or a second user's agent could not lock it.
+            if (::fchmod(fd, 0666) != 0) {
+                const std::string why = std::strerror(errno);
+                ::close(fd);
+                throw std::runtime_error("Could not share the machine lock file " + path + ": " + why);
+            }
+            break;
+        }
+        if (errno != EEXIST) {
+            throw std::runtime_error("Could not create the machine lock file " + path + ": " +
+                                     std::strerror(errno));
+        }
+        fd = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 && errno == ENOENT) continue;  // removed between the two opens
+        if (fd < 0) {
+            const bool link = errno == ELOOP || errno == EMLINK;
+            throw std::runtime_error(std::string("Could not open the machine lock file ") + path + ": " +
+                                     (link ? "it is a link, and a lock is never opened through one."
+                                           : std::strerror(errno)) + fix);
+        }
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+            ::close(fd);
+            throw std::runtime_error("The machine lock file " + path +
+                                     " is not a plain file with a single name, so it was not used." + fix);
+        }
     }
-    // Whoever creates it opens it to every user, or a second user's agent could not lock it.
-    ::fchmod(fd, 0666);
+    if (fd < 0) {
+        throw std::runtime_error("The machine lock file " + path + " kept disappearing while it was opened." + fix);
+    }
     handle_ = reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
 #endif
 }
@@ -1579,3 +1668,133 @@ MachineLock::~MachineLock() {
 }
 
 } // namespace gaia
+
+#ifndef _WIN32
+namespace gaia {
+
+namespace {
+
+struct ProcStat {
+    pid_t pid = 0;
+    pid_t ppid = 0;
+    unsigned long long startTime = 0;
+};
+
+bool readProcStat(pid_t pid, ProcStat& out) {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(in, line)) return false;
+    const size_t close = line.rfind(')');
+    if (close == std::string::npos) return false;
+    std::istringstream rest(line.substr(close + 1));
+    std::string field;
+    long ppid = 0;
+    rest >> field >> ppid;  // state, ppid
+    for (int i = 0; i < 17 && (rest >> field); ++i) {}
+    unsigned long long start = 0;
+    if (!(rest >> start)) return false;
+    out = {pid, static_cast<pid_t>(ppid), start};
+    return true;
+}
+
+}  // namespace
+
+std::vector<ProcessId> processDescendants(pid_t root) {
+    std::vector<ProcStat> all;
+    if (DIR* dir = ::opendir("/proc")) {
+        while (const dirent* entry = ::readdir(dir)) {
+            char* end = nullptr;
+            const long pid = std::strtol(entry->d_name, &end, 10);
+            ProcStat ps;
+            if (pid > 0 && end && *end == '\0' && readProcStat(static_cast<pid_t>(pid), ps)) all.push_back(ps);
+        }
+        ::closedir(dir);
+    }
+    std::vector<ProcessId> found;
+    std::vector<pid_t> frontier{root};
+    while (!frontier.empty()) {
+        const pid_t parent = frontier.back();
+        frontier.pop_back();
+        for (const auto& ps : all) {
+            if (ps.ppid != parent || ps.pid == root) continue;
+            if (std::any_of(found.begin(), found.end(), [&](const ProcessId& p) { return p.pid == ps.pid; })) continue;
+            found.push_back({ps.pid, ps.startTime});
+            frontier.push_back(ps.pid);
+        }
+    }
+    return found;
+}
+
+void killProcesses(const std::vector<ProcessId>& processes) {
+    for (const auto& p : processes) {
+        ProcStat now;
+        if (readProcStat(p.pid, now) && now.startTime == p.startTime) ::kill(p.pid, SIGKILL);
+    }
+}
+
+void killProcessTree(pid_t root) {
+    // Stopped processes cannot fork, so repeat until a pass finds nothing new.
+    std::vector<ProcessId> seen;
+    for (int pass = 0; pass < 100; ++pass) {
+        bool grew = false;
+        for (const auto& p : processDescendants(root)) {
+            if (std::any_of(seen.begin(), seen.end(), [&](const ProcessId& s) { return s.pid == p.pid; })) continue;
+            ::kill(p.pid, SIGSTOP);
+            seen.push_back(p);
+            grew = true;
+        }
+        if (!grew) break;
+    }
+    killProcesses(seen);
+    ::kill(-root, SIGKILL);  // the whole group; all there is where /proc is missing
+    ::kill(root, SIGKILL);
+}
+
+bool writeAllNoSigpipe(int fd, const char* data, size_t size) {
+#ifdef F_SETNOSIGPIPE
+    // macOS has no sigtimedwait, but can turn the signal off per descriptor.
+    if (::fcntl(fd, F_SETNOSIGPIPE, 1) != 0) return false;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    return true;
+#else
+    // SIGPIPE from write() goes to the writing thread: block it here, then take back the one we raised.
+    sigset_t pipeOnly;
+    sigemptyset(&pipeOnly);
+    sigaddset(&pipeOnly, SIGPIPE);
+    sigset_t oldMask;
+    if (::pthread_sigmask(SIG_BLOCK, &pipeOnly, &oldMask) != 0) return false;
+    sigset_t pendingBefore;
+    sigemptyset(&pendingBefore);
+    ::sigpending(&pendingBefore);
+    const bool wasPending = sigismember(&pendingBefore, SIGPIPE) == 1;
+    int err = 0;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            break;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    if (err == EPIPE && !wasPending) {
+        const timespec now{0, 0};
+        while (::sigtimedwait(&pipeOnly, nullptr, &now) < 0 && errno == EINTR) {}
+    }
+    ::pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
+    errno = err;
+    return err == 0;
+#endif
+}
+
+}  // namespace gaia
+#endif

@@ -29,6 +29,7 @@ using json = nlohmann::json;
 inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:13305/api/v1";
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
+inline constexpr size_t      LEMONADE_MAX_REPLY_BYTES    = 64u << 20; // one chat reply, as received
 
 // ---- Config ----
 
@@ -75,6 +76,11 @@ struct GAIA_API LemonadeStatus {
 };
 
 // ---- Client ----
+
+/// The window a loaded /health entry runs at, or 0 when it reports none:
+/// recipe_options.ctx_size, or for a recipe whose bundle fixes the window
+/// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
+GAIA_API int loadedContextSize(const json& entry);
 
 /// HTTP client for the Lemonade inference server.
 ///
@@ -207,7 +213,8 @@ public:
     ///
     /// Mirrors Python Agent._ensure_model_loaded():
     ///   1. healthCheck()
-    ///   2. If modelId matches AND (ctxSize == 0 OR contextSize matches) → skip
+    ///   2. If modelId is loaded AND (ctxSize == 0 OR its window is at least ctxSize
+    ///      OR the server is the user's own) → skip
     ///   3. Otherwise call loadModel()
     ///
     /// When called with no args, falls back to stored model_ / contextSize_.
@@ -226,8 +233,11 @@ public:
 
     /// POST /chat/completions and return the raw response body string.
     /// @param requestBody  OpenAI-compatible request JSON
-    /// @param timeoutSec   Max seconds to wait (default: LEMONADE_REQUEST_TIMEOUT)
-    /// @throws std::runtime_error on HTTP or connection error
+    /// @param timeoutSec   Max seconds for the whole reply to arrive, and to wait for any
+    ///                     one read (default: LEMONADE_REQUEST_TIMEOUT). A reply still
+    ///                     arriving after that is given up on.
+    /// @throws std::runtime_error on HTTP or connection error, or a reply over maxReplyBytes()
+    /// @throws CloudDisabledError while Local only is on and the model may run in the cloud
     std::string chatCompletions(const json& requestBody,
                                 int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
 
@@ -237,8 +247,13 @@ public:
     ///
     /// @param requestBody  OpenAI-compatible request JSON (stream field added automatically)
     /// @param onToken      Callback invoked for each content token
-    /// @param timeoutSec   Max seconds to wait (default: LEMONADE_REQUEST_TIMEOUT)
-    /// @throws std::runtime_error on HTTP or connection error
+    /// @param timeoutSec   Max seconds to wait for new output: the first piece, and each
+    ///                     one after it (default: LEMONADE_REQUEST_TIMEOUT). Output is
+    ///                     answer or reasoning text, a piece of a tool call, or token
+    ///                     counts; keep-alive lines and empty events are not. A reply
+    ///                     that keeps producing runs as long as it needs.
+    /// @throws std::runtime_error on HTTP or connection error, a reply that stops
+    ///         producing, or one over maxReplyBytes()
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
@@ -257,6 +272,8 @@ public:
     // ---- Configuration ----
 
     const std::string& baseUrl() const { return baseUrl_; }
+    /// baseUrl() without its `user:password@` part, for anything shown or logged.
+    std::string displayUrl() const { return redactUrlCredentials(baseUrl_); }
     /// Normalize and store the URL (preserves /v1 or /api/v1, otherwise appends /api/v1).
     void setBaseUrl(const std::string& url);
 
@@ -270,11 +287,17 @@ public:
     }
     void setContextSize(int ctx) { contextSize_ = ctx; }
 
+    /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
+    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    bool usersServer() const { return usersServer_; }
+    void setUsersServer(bool users) { usersServer_ = users; }
+
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
 
-    /// Sends `Authorization: Bearer <key>` on every request; empty removes it.
-    void setApiKey(const std::string& key);
+    /// Sends `Authorization: Bearer <key>` on every request, or `<header>: <key>`
+    /// when @p header names one; an empty key removes it.
+    void setApiKey(const std::string& key, const std::string& header = "");
     bool hasApiKey() const { return hasApiKey_; }
 
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
@@ -283,6 +306,15 @@ public:
     /// Called as a streamed reply grows a tool call, with the call written so far; empty stops that.
     void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallCallback_ = std::move(cb); }
 
+    /// Largest chat reply kept, in bytes as received (default LEMONADE_MAX_REPLY_BYTES).
+    /// A larger reply is an error, streamed or not.
+    /// @throws std::invalid_argument for 0
+    void setMaxReplyBytes(size_t bytes) {
+        if (bytes == 0) throw std::invalid_argument("LemonadeClient::setMaxReplyBytes: the limit must be > 0 bytes");
+        maxReplyBytes_ = bytes;
+    }
+    size_t maxReplyBytes() const { return maxReplyBytes_; }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -290,6 +322,9 @@ public:
     }
 
 private:
+    /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
+    void refuseCloudUnderLocalOnly(const json& requestBody);
+
     /// Normalize URL: strip trailing slashes, preserve /v1 or /api/v1, append /api/v1 otherwise.
     static std::string normalizeUrl(const std::string& url);
 
@@ -311,10 +346,13 @@ private:
     std::string baseUrl_;
     std::string model_;
     int contextSize_ = 0;
+    bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
     bool debug_ = false;
     bool hasApiKey_ = false;
+    std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
+    size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
     std::function<void(const ToolCall&)> toolCallCallback_;

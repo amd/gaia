@@ -245,3 +245,28 @@ func TestStoppedOwnServerResolvesToItsLastPortNotTheStandardOne(t *testing.T) {
 		t.Fatalf("the user's own server was not used: %q", got)
 	}
 }
+
+func TestDisplayURLHidesTheSignInPart(t *testing.T) {
+	cases := map[string]string{
+		"http://user:pw-example@127.0.0.1:13305/api/v1": "http://***@127.0.0.1:13305/api/v1",
+		"https://user@host/v1":                          "https://***@host/v1",
+		"http://localhost:13305/api/v1":                 "http://localhost:13305/api/v1",
+		"":                                              "",
+	}
+	for in, want := range cases {
+		if got := DisplayURL(in); got != want {
+			t.Errorf("DisplayURL(%q) = %q, want %q", DisplayURL(in), got, want)
+		}
+	}
+}
+
+func TestSignInHiddenSpotsOnlyAMaskedAddress(t *testing.T) {
+	if !SignInHidden("http://***@127.0.0.1:13305/api/v1") {
+		t.Error("a masked address was not spotted")
+	}
+	for _, base := range []string{"http://user:pw-example@127.0.0.1:13305/api/v1", "http://localhost:13305/api/v1", ""} {
+		if SignInHidden(base) {
+			t.Errorf("%q was taken for a masked address", DisplayURL(base))
+		}
+	}
+}

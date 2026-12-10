@@ -21,6 +21,8 @@ import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
+
 #: Config key holding the user's providers (a list of entry dicts).
 CONFIG_KEY = "cloud_providers"
 
@@ -111,13 +113,13 @@ def check_base_url(base_url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise CloudProviderError(
-            f"The address {base_url!r} must start with https:// and name a host, "
+            f"The address {redact_url_userinfo(base_url)!r} must start with https:// and name a host, "
             "for example https://api.example.com/v1. Keys are never sent over "
             "plain http."
         )
     if parsed.query or parsed.fragment:
         raise CloudProviderError(
-            f"The address {base_url!r} must not carry a query or fragment; use "
+            f"The address {redact_url_userinfo(base_url)!r} must not carry a query or fragment; use "
             "the API's base path, for example https://api.example.com/v1."
         )
     return url

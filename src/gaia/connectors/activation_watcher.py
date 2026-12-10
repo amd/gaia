@@ -7,7 +7,7 @@ out-of-process activation writes (#1226).
 The HTTP router and any SDK code running inside the UI-server process emit the
 event in-process via ``gaia.connectors.api.activate`` / ``deactivate``. But the
 ``gaia connectors activations`` CLI runs as a *separate* process and writes the
-same ``~/.gaia/connectors/activations.json`` ledger directly, so its change
+same ``<gaia_home>/connectors/activations.json`` ledger directly, so its change
 never reaches the server's SSE clients. This watcher closes that gap: the
 long-running server polls the ledger and emits one event per changed
 ``(connector_id, agent_id)`` pair, so an open Agent UI Settings tab updates
@@ -27,6 +27,7 @@ import logging
 from typing import Dict, List, Optional, Tuple
 
 from gaia.connectors import activations
+from gaia.connectors.errors import ConnectorsError
 from gaia.connectors.events import emit
 
 logger = logging.getLogger(__name__)
@@ -37,14 +38,22 @@ _DEFAULT_POLL_INTERVAL = 1.0
 Ledger = Dict[str, Dict[str, bool]]
 
 
-def _safe_load() -> Ledger:
+def _safe_load() -> Optional[Ledger]:
+    """Read the ledger, or ``None`` when it exists but can't be read right now.
+
+    A missing file is a real empty ledger and returns ``{}``.
+    """
     try:
         return activations.load_activations()
-    except Exception:
+    except ConnectorsError as e:
+        # Never read an unreadable ledger as empty: that diffs every pair to off.
         logger.warning(
-            "activation-watcher: could not read activations ledger", exc_info=True
+            "activation-watcher: could not read %s, keeping the last known "
+            "activations: %s",
+            activations.activations_path(),
+            e,
         )
-        return {}
+        return None
 
 
 def diff_ledgers(old: Ledger, new: Ledger) -> List[Tuple[str, str, bool]]:
@@ -75,7 +84,7 @@ class ActivationWatcher:
 
     def start(self) -> None:
         """Seed the snapshot and launch the polling task on the running loop."""
-        self._snapshot = _safe_load()
+        self._snapshot = _safe_load() or {}
         self._task = asyncio.create_task(
             self._run(), name="connector-activation-watcher"
         )
@@ -115,6 +124,8 @@ class ActivationWatcher:
     async def poll_once(self) -> List[Tuple[str, str, bool]]:
         """Emit events for any changes since the last snapshot; return them."""
         new = _safe_load()
+        if new is None:
+            return []
         changes = diff_ledgers(self._snapshot, new)
         self._snapshot = new
         for connector_id, agent_id, active in changes:

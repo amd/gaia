@@ -1,0 +1,296 @@
+---
+title: "gaiacpp: common tasks and troubleshooting"
+description: "Copy-and-run examples for the things developers do with gaiacpp and gaia_core: headless runs, other model servers, MCP servers, withholding tools, budgets, driving --stdio from a script, embedding the library with a custom tool, testing without a model, and the errors you may meet"
+icon: "book-open"
+---
+
+Each example below was run against `gaiacpp` built from this repository, with a scripted stand-in for the model server where a model was needed. Flags are explained on the [reference page](/cpp/gaiacpp-reference).
+
+## Run one task from a script
+
+```bash
+gaiacpp -p "How many CSV files are in this folder?" --output-format json
+```
+
+stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p)); the exit code is 0 for `success` and 1 otherwise. Tools that change things are denied unless you pass `--dangerously-skip-permissions`:
+
+```bash
+gaiacpp -p --prompt-file task.md --cwd ./sandbox --dangerously-skip-permissions --output-format json > result.json
+status=$(python -c "import json; print(json.load(open('result.json'))['status'])")
+```
+
+## Use another OpenAI-compatible server
+
+Name the endpoint, the model, the variable holding its key, and the tool protocol, so nothing asks the server what it supports:
+
+```bash
+export MY_KEY=…
+gaiacpp -p "What is the capital of France?" --base-url http://localhost:8080/v1 -m my-model \
+  --api-key-env MY_KEY --native-tools always --ctx-size 32768 --max-tokens 4096
+```
+
+The key goes out as `Authorization: Bearer`. A named variable that is unset stops the run before anything is sent. Put the same values in a [settings file](/cpp/gaiacpp-reference#settings-file) to avoid repeating them.
+
+## Connect an MCP server, with a timeout and pre-approved tools
+
+`mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "gaiacpp",
+      "args": ["--mcp", "--no-memory"],
+      "timeout": 60,
+      "alwaysAllow": ["file_search", "file_read"]
+    }
+  }
+}
+```
+
+```bash
+gaiacpp -p "Find the CSV files" --mcp-config mcp.json
+```
+
+This example uses a second `gaiacpp` as the server. Its tools join the agent's as `mcp_files_<tool>`. `timeout` is seconds per call, at most 600 (30 by default). `alwaysAllow` lists the server's own tool names that run without asking; without it, a headless run denies `mcp_files_file_search` and says so on stderr. See [the MCP config file](/cpp/gaiacpp-reference#mcp-config-file).
+
+## Give a deployment its own role
+
+One settings file can turn gaiacpp into a specific agent: skills always loaded, tools taken away.
+
+```json
+{
+  "skillManifest": "gaia-agent.yaml",
+  "skillSet": "reviewer",
+  "disallowedTools": ["web_*"]
+}
+```
+
+```bash
+gaiacpp -p "Review the diff in change.patch" --config reviewer.json
+```
+
+The manifest lists the skills and named sets; its path is read relative to the settings file. A set it doesn't declare, a skill that isn't installed, or a `disallowedTools` name that matches no tool stops start-up with the reason. The same file works for the daemon's agent, which reads only these three keys and `allowedTools`, the allow-list form of `disallowedTools`. See [Giving the agent a role](/cpp/gaiacpp-reference#giving-the-agent-a-role).
+
+## Take tools away
+
+```bash
+gaiacpp -p "Summarize README.md" --disallowed-tools "web_*,bash_execute"
+```
+
+The model is neither offered nor able to call them, and helpers lose them too. A name that matches nothing stops the run with the list of tools there are. To take them away for every run, put the same names in the settings file's `disallowedTools`. `--no-web`, `--no-memory`, `--no-documents`, `--no-vision`, `--no-skills` and `--bare` remove whole groups; see [Built-in tools](/cpp/gaiacpp-reference#built-in-tools). From C++, call `toolRegistry().withholdTools({"web_*"})` and then `rebuildSystemPrompt()`.
+
+## Limit a turn's tokens or time
+
+`budget.json`:
+
+```json
+{"maxTurnTokens": 200000, "maxTurnSeconds": 600}
+```
+
+```bash
+gaiacpp -p "Refactor utils.py" --config budget.json --output-format json
+```
+
+When a limit is reached the turn ends `incomplete`, exit code 1, with a `result` such as `[Stopped at the turn's token limit of 200000 after 12 step(s)]`. The time limit also ends a model call or command in flight. Each turn starts with the whole budget. See [Stopping a turn](/cpp/gaiacpp-architecture#stopping-a-turn).
+
+## Drive `--stdio` from a program and answer approvals
+
+```python
+import json
+import subprocess
+
+agent = subprocess.Popen(["gaiacpp", "--stdio"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+def send(message):
+    agent.stdin.write(json.dumps(message) + "\n")
+    agent.stdin.flush()
+
+send({"gaia_query": "Write hello.txt containing the word hello"})
+for line in agent.stdout:
+    event = json.loads(line)
+    if event["type"] == "needs_confirmation":
+        print("asked:", event["summary"])
+        send({"gaia_control": "tool_decision", "decision": "allow",
+              "confirm_id": event["confirm_id"]})
+    elif event["type"] in ("final", "error"):
+        print(event.get("answer", event.get("detail")))
+        break
+agent.stdin.close()
+agent.wait()
+```
+
+The process keeps its conversation between queries: send the next `gaia_query` instead of closing stdin. `{"gaia_control": "cancel"}` stops a turn. Every event and control is in the [JSON Lines spec](/spec/gaiacpp-wire-protocol#json-lines-stdio).
+
+## Embed the library with a tool of your own
+
+`CMakeLists.txt`:
+
+```cmake
+cmake_minimum_required(VERSION 3.14)
+project(order_agent LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+
+include(FetchContent)
+FetchContent_Declare(gaia GIT_REPOSITORY https://github.com/amd/gaia.git
+                     GIT_TAG v0.27.2 SOURCE_SUBDIR cpp)
+FetchContent_MakeAvailable(gaia)
+
+add_executable(order_agent main.cpp)
+target_link_libraries(order_agent PRIVATE gaia::gaia_core)
+```
+
+`order_agent.h`:
+
+```cpp
+#pragma once
+#include <gaia/agent.h>
+
+#include <stdexcept>
+#include <string>
+
+// An agent with one tool of your own: look an order up by its id.
+class OrderAgent : public gaia::Agent {
+public:
+    explicit OrderAgent(gaia::AgentConfig cfg) : Agent(std::move(cfg)) { init(); }
+
+protected:
+    std::string getSystemPrompt() const override {
+        return "You answer questions about customer orders. Look orders up with "
+               "lookup_order; never guess an order's status.";
+    }
+
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "lookup_order",
+            "Look up an order by its id and return its status.",
+            [](const gaia::json& args) -> gaia::json {
+                const std::string id = args["order_id"].get<std::string>();
+                if (id != "A-1001") throw std::runtime_error("no order " + id);
+                return {{"order_id", id}, {"status", "shipped"}};
+            },
+            {{"order_id", gaia::ToolParamType::STRING, true, "The order id, such as A-1001"}});
+    }
+};
+```
+
+`main.cpp`:
+
+```cpp
+#include "order_agent.h"
+#include <iostream>
+
+int main() {
+    gaia::AgentConfig cfg;            // Lemonade on this PC by default
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.maxTurnSeconds = 120;         // a turn may take two minutes at most
+    OrderAgent agent(cfg);
+    const gaia::json result = agent.processQuery("Where is order A-1001?");
+    std::cout << result["result"].get<std::string>() << "\n";
+    return result["status"] == "success" ? 0 : 1;
+}
+```
+
+The registry checks that `order_id` is present and a string before your callback runs, and an exception the callback throws goes back to the model as the tool's error. A tool registered without a policy gets the registry's default, `ALLOW` unless you change it; pass `gaia::ToolPolicy::CONFIRM` as the last argument of `registerTool` to make it ask through `setToolConfirmCallback`. Pin `GIT_TAG` to a release; see [Versions and header stability](/cpp/integration#versions-and-header-stability).
+
+## Test an agent without a model
+
+`gaia::gaia_testing` serves canned replies on a local port, so a test drives a real `processQuery()`:
+
+```cmake
+find_package(gaia_core 0.27 REQUIRED COMPONENTS testing)
+add_executable(order_agent_test order_agent_test.cpp)
+target_link_libraries(order_agent_test PRIVATE gaia::gaia_core gaia::gaia_testing)
+```
+
+With FetchContent or a submodule, configure with `-DGAIA_BUILD_TESTING_LIB=ON` to get the target.
+
+```cpp
+#include "order_agent.h"
+#include <gaia/testing/mock_llm_server.h>
+#include <cassert>
+
+int main() {
+    gaia::testing::MockLlmServer mock;
+    mock.pushResponse(gaia::testing::chatToolCall("c1", "lookup_order", R"({"order_id":"A-1001"})"));
+    mock.pushResponse(gaia::testing::chatAnswer("Order A-1001 has shipped."));
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";  // a model GAIA knows calls tools natively
+    cfg.silentMode = true;
+    OrderAgent agent(cfg);
+
+    const gaia::json result = agent.processQuery("Where is order A-1001?");
+    assert(result["status"] == "success");
+    assert(result["result"] == "Order A-1001 has shipped.");
+    assert(mock.requestCount() == 2);
+    // The second request carries the tool's result back to the model.
+    assert(mock.receivedBodies()[1].find("shipped") != std::string::npos);
+}
+```
+
+## Coordinate two agents
+
+`examples/plan_review_agents.cpp` runs a planner and a reviewer: your code owns the loop, passes the plan to the reviewer and its feedback back, and stops on approval or after three rounds. Each agent returns its decision through a typed tool call (`submit_plan`, `submit_verdict`), which the registry validates, rather than as free text. Read `examples/plan_review.h` for the pattern.
+
+```bash
+cmake --build build --target plan_review_agents
+./build/plan_review_agents "Move the team wiki to a new host"
+```
+
+It needs a running Lemonade Server (`LEMONADE_BASE_URL`, `GAIA_MODEL_ID`) and exits 0 when the plan is approved, 2 when it isn't. `test_plan_review_example.cpp` runs the same code against the mock server.
+
+## Feed an agent events from your program
+
+A host can hand a running or idle agent things that aren't from the user, such as a finished job or a changed file, from any thread:
+
+```cpp
+agent.setEventReadyCallback([&] { wakeMyLoop(); });  // an event is waiting
+agent.postEvent("build", "The nightly build failed: 3 tests broke.");
+// later, on the agent's thread, when nothing else is running:
+if (auto result = agent.processEvents()) { /* the model's response to the events */ }
+```
+
+A running turn picks an event up at its next step; an idle agent holds it for `processEvents()`. The model sees it as a message that says it is not from the user. An event a stopped turn gave back is marked `redelivered="true"` the next time, so the model knows it is the same event. See [Events from background work](/cpp/custom-agent#events-from-background-work).
+
+A program that runs the `gaiacpp` binary instead of linking the library can do the same (experimental). Over `--stdio`:
+
+```python
+send({"gaia_control": "post_event", "source": "build:42", "payload": "exit 0, 214 tests passed"})
+# -> {"type": "status", "event_inbox": "queued", ...}
+send({"gaia_control": "process_events"})  # a turn on the waiting events, ending in final or error
+```
+
+Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the wire spec](/spec/gaiacpp-wire-protocol#controls).
+
+## Troubleshooting
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `The model server at <url>, set by <where>, did not answer (…). Check that it is running and that the address is right.` | Nothing answered at that address | Start the server, or fix `--base-url`. For GAIA's own server, open GAIA or run `gaia daemon start` |
+| `<model> is not downloaded (<size>), and there is no terminal to ask whether to download it, so nothing was downloaded.` | The model isn't on the Lemonade Server yet, and nobody could be asked | Pass `--yes`, or `-m` with a model you have. `gaiacpp models list` shows them |
+| `API key variable <VAR> is not set. Export it with the key for <url>, or remove apiKeyEnv for a server without a key.` | `--api-key-env` or `apiKeyEnv` names an empty variable | Export it |
+| `[gaiacpp] denied <tool> (headless run; pass --dangerously-skip-permissions to allow)` on stderr | A `-p` run has nobody to approve a gated tool | Add `--dangerously-skip-permissions`, or `alwaysAllow` for an MCP tool you trust |
+| ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A headless run met a shell command the check can't read (a script, `python`, `make`) | Do it with commands GAIA can check, or run with `--full-access` in a sandbox |
+| `--disallowed-tools: No tool matches <name>. This agent's tools: …` | A typo, or a tool this run doesn't have | Fix the name; the list shows what there is |
+| `"disallowedTools" in settings file <path>: No tool matches <pattern>. This agent's tools: …` | A role's withheld name matches nothing in this run | Fix the name, or drop it |
+| `Skill set '<name>' is not declared by this agent. Valid sets: …` | `skillSet` or `--skill-set` names a set the manifest lacks | Use one of the listed sets, or add it to `skill_sets:` |
+| `Could not connect MCP server '<name>' from <file> (details above). Fix or disable it, or mark it "optional": true to start without it, then retry.` | An MCP server failed to start or answer | Read the details above it; mark it `"optional": true` to go on without it |
+| `MCP server '<name>' has timeout … in its config; it must be a positive number of seconds, at most 600.` | A bad `timeout` value | Fix it in the MCP config |
+| `MCP server '<name>': "args" must be an array of strings, e.g. ["-y", "server"], got … (MCP config <file>)` | An entry with a key of the wrong type. This stops start-up even for an `"optional": true` server | Fix that key |
+| `Settings file <path>: "<key>" must be <type>, got <value>. Fix that value in the file and run again.` | A wrongly typed setting | Fix the value |
+| `Settings file <path> is not valid JSON: it nests <N> levels deep, and at most 64 are read.` | A settings file, MCP config or agent config nested past 64 levels | Flatten the file; no real config needs that depth |
+| `… changes nothing. Did you mean "disallowedTools"?` on stderr | A settings key gaiacpp doesn't read, probably misspelt | Fix the key; the run goes on without it |
+| `Full access (--full-access, --yolo, or "yolo": true in the settings file) and GAIA_ALLOWED_PATHS can't be used together` (exit 2) | Full access lifts the folder scope the variable narrows | Drop one of them |
+| `config must not carry an API key: name its environment variable in "apiKeyEnv" instead` | `apiKey` in a settings file | Move the key to a variable and name it in `apiKeyEnv` |
+| `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
+| `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
+| `-p and --stdio are different ways to run gaiacpp: pick one` (exit 2) | Two modes given | Pass one |
+| `--accept-edits and --dev go with --stdio` (exit 2) | Those flags are for the terminal UI's protocol | Drop them, or add `--stdio` |
+| An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
+| `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |
+| `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
+| `<url> answered without advertising native tool calls for <model> (…), so tools are called through the JSON text protocol.` | The server answered, but labels the model as not taking tools | `--native-tools always` if the model does take tool calls |
+| `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | A long session is past the window | Start a new chat for a new topic, or raise `--ctx-size` |

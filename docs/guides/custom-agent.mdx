@@ -416,7 +416,7 @@ your custom agent to see.
 There's also no persistent, shared vector index an agent can just attach to.
 The Document Library is file metadata plus files on disk; it caches
 *extracted text* per file so re-indexing skips redundant parsing, but the
-FAISS index itself is built in memory, per agent instance, from whatever
+vector index itself is built in memory, per agent instance, from whatever
 paths that instance was constructed with — nothing is written to or read
 from disk as a vector index, and nothing carries over between agents.
 

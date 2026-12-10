@@ -65,6 +65,15 @@ const PLAN = {
     },
 };
 
+// A desktop APU plus a Radeon card: setup sizes models on the iGPU, which Lemonade lists second here.
+const IGPU_NAME = 'AMD Radeon(TM) 8060S Graphics';
+const DGPU_NAME = 'AMD Radeon RX 7900 XTX';
+const PLAN_TWO_GPUS = {
+    ...PLAN,
+    gpu_name: IGPU_NAME,
+    system: { ...PLAN.system, devices: [{ kind: 'amd_gpu', name: DGPU_NAME, family: 'gfx1100', available: true, integrated: false }, ...PLAN.system.devices] },
+};
+
 export const PLAN_COLD = { ...PLAN, lemonade: { mode: 'gaia', url: null, reachable: false }, decided_after_server: true, catalog: [] };
 // Everything setup would recommend is already on the PC.
 const PLAN_PRESENT = {
@@ -240,6 +249,15 @@ const RUN_NATIVE_AGENT_MISSING = {
         }),
     ],
 };
+// A cloud setup: graphics support didn't arrive, so the search model was never fetched.
+const RUN_CLOUD_BACKEND_FAILED = {
+    ...RUN, state: 'failed', text: 'Setup stopped', chat_model: null, skip_chat_model: true,
+    error: `Model '${EMBED_ID}' is not downloaded`,
+    components: { server: 'done', backend: 'failed' }, component_kinds: { backend: 'transient' },
+    models: [], overall: undefined,
+    tests: [test('server', 'passed', { seconds: 1 })],
+};
+const RUN_CLOUD_READY = { ...RUN_CLOUD_BACKEND_FAILED, state: 'ready', text: 'GAIA is ready', error: null };
 const RUN_READY = { ...RUN, state: 'ready', text: 'GAIA is ready', models: DONE_ROWS.map((m) => ({ ...m, state: 'ready' })) };
 
 // Setup is ready; speech-to-text, added on the Download step, is downloading on its own.
@@ -276,6 +294,7 @@ const SERVER_FAILED = {
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
+const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
 const HARDWARE_BLOCKED ={ ...HARDWARE, compatible: false, blockers: ['Needs 30 GB of disk; 4 GB free.'], warnings: ['Low memory: close other apps before you start.'] };
 
@@ -344,7 +363,7 @@ export async function withSetup(page: Page, { status = { state: 'idle' }, plan =
         'GET /spending/prices/amd': { provider: 'amd', models: [], source: null, note: 'Prices are set by the organization that runs the gateway.' },
         'GET /memory/settings': { enabled: true },
         'GET /settings': SETTINGS,
-        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route) => {
         const url = new URL(route.request().url());
@@ -544,6 +563,26 @@ export const SETUP_SCENES: SetupScene[] = [
             await page.locator('.found-more').click();
             await expect(page.locator('.setup-checks-done .setup-rows')).toBeVisible();
             await expect(page.locator('.found-table').last()).toBeVisible();
+        },
+    },
+    {
+        // Two GPUs: the checks name both, and "Runs models on" names the one setup sized models for.
+        name: 'check-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await page.locator('.setup-checks-toggle').click();
+            await expect(page.locator('.setup-checks-done .setup-rows')).toContainText(`${DGPU_NAME} · AMD Radeon 8060S`);
+            await expect(page.locator('.found-glance > div').first()).toContainText(IGPU_NAME);
+            await expect(page.locator('.found-glance > div').first()).not.toContainText(DGPU_NAME);
+        },
+    },
+    {
+        name: 'plan-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).toContainText(IGPU_NAME);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).not.toContainText(DGPU_NAME);
         },
     },
     {
@@ -763,6 +802,8 @@ export const SETUP_SCENES: SetupScene[] = [
             // Which model GAIA will use is a visible choice, and the key field has a visible name.
             await expect(page.locator('.cloud-prices-list.is-pickable input[type="radio"]:checked')).toHaveCount(1);
             await expect(page.locator('.setup-key-label')).toBeVisible();
+            // This screen shares step 2's number with Your setup, so the counter names it too.
+            await expect(page.locator('.setup-topnav bdi')).toHaveCount(2);
         },
     },
     {
@@ -857,6 +898,15 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-failed',
         answers: { status: RUN_ROW_FAILED },
         reach: (page) => expect(page.locator('.dl-row.is-failed')).toBeVisible(),
+    },
+    {
+        // A cloud setup can finish without the pieces on this PC: the failed row keeps its Retry.
+        name: 'download-cloud-backend-failed',
+        answers: { status: RUN_CLOUD_BACKEND_FAILED },
+        reach: async (page) => {
+            await expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible();
+            await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
+        },
     },
     {
         name: 'download-agent-failed',
@@ -961,6 +1011,22 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        // Finished without the pieces on this PC: Ready says what waits for them.
+        name: 'ready-cloud-local-missing',
+        answers: { status: RUN_CLOUD_BACKEND_FAILED },
+        reach: async (page) => {
+            const finish = page.locator('.setup-footer .btn-secondary');
+            await expect(finish).toBeVisible();
+            for (const [method, path, json] of [['POST', 'setup/models/skip', PLAN], ['POST', 'setup/run', RUN_CLOUD_READY], ['GET', 'setup/status', RUN_CLOUD_READY]] as const) {
+                await page.route(`**/api/${path}*`, (route) => (route.request().method() === method ? route.fulfill({ json }) : route.fallback()));
+            }
+            await finish.click();
+            await expect(page.locator('.setup-done')).toBeVisible();
+            await expect(page.locator('.setup-hint[role="status"]')).toBeVisible();
+            await expect(page.locator('.setup-failed-extra')).toHaveCount(0);
+        },
+    },
+    {
         name: 'ready-extra-downloading',
         answers: { status: RUN_READY_EXTRA, plan: PLAN_DONE },
         reach: async (page) => {
@@ -971,7 +1037,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);

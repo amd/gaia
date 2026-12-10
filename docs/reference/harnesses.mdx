@@ -14,9 +14,10 @@ same whichever is answering.
 |---|---|---|
 | What it is | The Python harness | The native C++ harness (**beta**) |
 | Good at | Every tool and feature, and the most tested | An 11 to 19 MB binary that starts in under 50 ms and typically uses under 30 MB of memory |
-| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, no Claude provider, keeps no sessions yet |
+| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, no Claude provider, and the apps can't reopen its chats (its own terminal session saves them) |
 | In the Agent UI | Everything | Shares one memory with `gaiapy`, no undo of file changes, keyword-only document search, no image creation, transcription or document-to-speech tools, no context meter. See [the list](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
-| Default | Yes | No, it runs only once chosen |
+| Default in the apps | Yes | No, it runs only once chosen |
+| Default for `gaia -p` and `gaia --cli` | No: `gaiapy -p` or `--harness gaiapy` | Yes |
 | Agent source | `hub/agents/gaia/python/gaiapy/` | `cpp/agents/gaiacpp/` |
 | Framework it is built on | `src/gaia/` (the `amd-gaia` package) | `cpp/` (the `gaia-cpp` CMake project) |
 | Python package | `gaiapy` (importable as `gaia_agent` too, its old name) | n/a |
@@ -52,6 +53,40 @@ in its place.
 A `gaiacpp` from another GAIA release than the app, such as one an older
 installer left on `PATH`, still runs. The Agent UI's Agent card tags it
 **Out of date** and offers **Update**, which downloads this release's copy.
+
+## On the command line
+
+The command line doesn't choose by `flagship_agent`. Each harness has a command,
+and `gaia` is `gaiacpp`'s alias for agent runs:
+
+| Command | Runs |
+|---|---|
+| `gaia -p "<prompt>"`, `gaia --cli` | `gaiacpp`, the same binary the apps run, found by its path |
+| `gaiacpp -p "<prompt>"` | `gaiacpp` itself, the program on `PATH` |
+| `gaiapy -p "<prompt>"`, `gaia -p "<prompt>" --harness gaiapy` | The Python harness, with every `gaia -p` flag but the `gaiacpp`-only ones |
+| `gaia -p "<prompt>" --harness gaiacode` | Nothing: refused until `gaiacode` ships |
+
+`gaia -p` never runs the other harness in place of `gaiacpp`: a missing
+`gaiacpp`, or a flag only the Python harness has (`--attempts`,
+`--verbose`, `--model hybrid`), is an error that names the
+fix. `--time-limit` reaches `gaiacpp` as `--max-turn-seconds`. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
+`--mcp-config`, `--api-key-env`, `--native-tools`, `--append-system-prompt`,
+`--append-system-prompt-file`, `--resume`, `--continue`,
+`--no-session-persistence`, `--json-schema`, `--allowed-tools`,
+`--max-turn-tokens`) pass through `gaia -p` to it, and
+are the same kind of error with `--harness gaiapy`. So does every other switch
+`gaiacpp -p` takes, such as `--api-key-header` or `--ctx-size`, as typed.
+A run that names another model server (`--base-url`, `GAIA_BASE_URL`, `baseUrl`
+in the settings file, `--provider`) is left to `gaiacpp` to reach: `gaia -p`
+starts GAIA's background service and model server only for a run that uses them.
+Nor does `--harness gaiapy` ever run `gaiacpp`:
+where the Python harness isn't in the same install as `gaia`, as in the
+desktop app, the run goes through GAIA's background service, and it is refused
+unless `flagship_agent` is `gaiapy` (Settings › Agent & model, or
+`gaia config set flagship_agent gaiapy`). The flags are listed in the
+[CLI reference](/reference/cli#one-shot-headless-run-gaia-p). No `gaiacpp` or
+`gaiacode` command is installed in front of the programs of those names, so
+either name on `PATH` is always the agent itself.
 
 ## What the two share
 

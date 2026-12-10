@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <chrono>
@@ -186,7 +187,7 @@ std::vector<std::string> lastStageWords(const std::string& command) {
 std::string programName(std::string word) {
     const size_t slash = word.find_last_of("/\\");
     if (slash != std::string::npos) word = word.substr(slash + 1);
-    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    word = detail::lowerAscii(std::move(word));
     if (word.size() > 4 && word.compare(word.size() - 4, 4, ".exe") == 0) word.resize(word.size() - 4);
     return word;
 }
@@ -280,7 +281,9 @@ ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
     info.name = "reset_shell_session";
     info.description =
         "Return the shell session to the directory it started in and clear exported session variables. "
-        "Use this when the session is in the wrong directory or as a clean slate for a new task.";
+        "Use it only when the session is in the wrong directory or the user asks to reset the shell. "
+        "It cleans up no files or folders; when a request like \"clean it up\" doesn't say what, "
+        "ask the user first.";
     info.parameters = {};
     info.callback = [session](const json& /*args*/) -> json {
         ShellSession& s = session ? *session : defaultSession();
@@ -453,8 +456,12 @@ std::optional<MemoryFigures> memoryFigures() {
         return std::nullopt;
     }
     // As psutil counts it: free pages (less the speculative ones) plus inactive pages.
-    const double pages = static_cast<double>(vm.free_count) - vm.speculative_count + vm.inactive_count;
-    return MemoryFigures{static_cast<double>(total), pages * static_cast<double>(vm_kernel_page_size)};
+    const double freePages = std::max(0.0, static_cast<double>(vm.free_count) -
+                                               static_cast<double>(vm.speculative_count));
+    const double availableBytes = std::min(static_cast<double>(total),
+                                           (freePages + static_cast<double>(vm.inactive_count)) *
+                                               static_cast<double>(vm_kernel_page_size));
+    return MemoryFigures{static_cast<double>(total), availableBytes};
 #else
     std::ifstream info("/proc/meminfo");
     double totalKb = -1, availableKb = -1;
@@ -506,8 +513,12 @@ json BashTools::doSystemInfo(const json& /*args*/) {
 
     result["cpu_count"] = std::thread::hardware_concurrency();
     const std::optional<CpuTicks> before = cpuTicks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const std::optional<CpuTicks> after = cpuTicks();
+    std::optional<CpuTicks> after;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        after = cpuTicks();
+        if (!before || !after || after->total > before->total) break;
+    }
     if (before && after && after->total > before->total) {
         result["cpu_percent"] =
             tenths(100.0 * static_cast<double>(after->busy - before->busy) / static_cast<double>(after->total - before->total));
@@ -557,17 +568,12 @@ namespace {
 // A PATH scan, not `where`: cmd.exe would run a where.bat in the working folder first.
 std::vector<std::string> whereAll(const std::string& name) { return findProgramsOnPath(name); }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 std::string findPosixShell() {
     // System32\bash.exe and the WindowsApps alias launch WSL, whose Linux side
     // can't see C:\ paths as written.
     for (const char* name : {"bash", "sh"}) {
         for (const auto& path : whereAll(name)) {
-            const std::string l = lowered(path);
+            const std::string l = detail::lowerAscii(path);
             if (l.find("\\windows\\system32\\") != std::string::npos ||
                 l.find("\\windowsapps\\") != std::string::npos) {
                 continue;
@@ -620,7 +626,8 @@ bool BashTools::isToolAvailable(const std::string& toolName) {
     try {
         ProcessResult result = ProcessRunner::run(cmd, 3000);
         return result.exitCode == 0;
-    } catch (...) {
+    } catch (const std::exception&) {
+        // A probe: `which` that cannot run says no more than one that finds nothing.
         return false;
     }
 #endif

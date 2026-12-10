@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -235,6 +236,45 @@ TEST(ServerCatalogTest, TheTableWinsOverTheServersLabel) {
     EXPECT_FALSE(json::parse(mock.receivedBodies().back()).contains("tools"));
 }
 
+TEST(ServerCatalogTest, ACloudModelWithoutToolCallingLabelStillGetsNativeTools) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.e2ee-deepseek-v4-1-flash-1017-abliterated",)"
+        R"("recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"c1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"hi\"}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+
+    ToolAgent agent(makeCfg(mock.baseUrl(), "venice.e2ee-deepseek-v4-1-flash-1017-abliterated"));
+    agent.initForTest();
+    json result = agent.processQuery("say hi");
+
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"echo"}));
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json first = json::parse(bodies[0]);
+    ASSERT_TRUE(first.contains("tools"));
+    EXPECT_EQ(first["tool_choice"], "auto");
+    EXPECT_EQ(first["messages"][0]["content"].get<std::string>().find("RESPONSE FORMAT"), std::string::npos);
+}
+
+TEST(ServerCatalogTest, ExplicitNeverOverridesCloudCatalogDetection) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.some-model","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "venice.some-model");
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    const json body = json::parse(mock.receivedBodies().back());
+    EXPECT_FALSE(body.contains("tools"));
+}
+
 // ---------------------------------------------------------------------------
 // The text protocol: a tool call written as text, and its result
 // ---------------------------------------------------------------------------
@@ -390,6 +430,86 @@ TEST(NativeToolCallsTest, KnownSamplingFollowsTheModeTheModelRunsIn) {
     ASSERT_TRUE(qwen35.has_value());
     EXPECT_DOUBLE_EQ((*qwen35)["temperature"].get<double>(), 0.7) << "thinking is off: the non-thinking profile";
     EXPECT_FALSE(knownSampling("some-unknown-model").has_value());
+}
+
+TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", ""), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "off"), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " OFF "), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
+
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", ""), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "off"), std::optional<bool>(false));
+
+    for (const char* noSwitch : {"Gemma-4-E4B-it-GGUF", "gpt-oss-20b-GGUF", "Muse-Glimmer-30B-GGUF"}) {
+        EXPECT_EQ(knownThinking(noSwitch, "low"), std::nullopt) << noSwitch;
+        EXPECT_EQ(knownThinking(noSwitch, "off"), std::nullopt) << noSwitch;
+    }
+
+    const auto qwen4Off = knownSampling("Qwen4-35B-A3B-GGUF", false);
+    ASSERT_TRUE(qwen4Off.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4Off)["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["presence_penalty"].get<double>(), 1.5);
+
+    const auto qwen4On = knownSampling("Qwen4-35B-A3B-GGUF", true);
+    ASSERT_TRUE(qwen4On.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4On)["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ((*qwen4On)["top_p"].get<double>(), 0.95);
+    EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
+}
+
+TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+    cfg.cardSampling = true;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+
+    auto runWithEffort = [&](const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+    };
+    runWithEffort("off");
+    runWithEffort("low");
+    runWithEffort("high");
+    runWithEffort("");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+
+    const json off = json::parse(bodies[0]);
+    EXPECT_EQ(off.value("reasoning_effort", ""), "off");
+    EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_DOUBLE_EQ(off["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ(off["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ(off["presence_penalty"].get<double>(), 1.5);
+
+    const json low = json::parse(bodies[1]);
+    EXPECT_EQ(low.value("reasoning_effort", ""), "low");
+    EXPECT_EQ(low["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(low["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ(low["presence_penalty"].get<double>(), 0.0);
+
+    const json high = json::parse(bodies[2]);
+    EXPECT_EQ(high.value("reasoning_effort", ""), "high");
+    EXPECT_EQ(high["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(high["temperature"].get<double>(), 1.0);
+
+    const json unset = json::parse(bodies[3]);
+    EXPECT_FALSE(unset.contains("reasoning_effort"));
+    EXPECT_EQ(unset["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(unset["temperature"].get<double>(), 1.0);
 }
 
 TEST(NativeToolCallsTest, SwitchingModelMidSessionSwitchesTheThinkingField) {
@@ -1972,7 +2092,7 @@ public:
         server_.Post("/api/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~LlamaServer() {
         server_.stop();
@@ -2276,4 +2396,92 @@ TEST(ReasoningOnlyReplyTest, AnAppNamesItsOwnRemedy) {
     EXPECT_EQ(result["status"], "error") << result.dump();
     EXPECT_NE(text.find("choose a model that supports tool calling"), std::string::npos) << text;
     EXPECT_EQ(text.find("--native-tools"), std::string::npos) << "the app's user can't pass a flag: " << text;
+}
+
+// ---------------------------------------------------------------------------
+// A streamed call whose arguments arrive as an object, not as text
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// One tool whose optional argument widens what it does when left out.
+class WipeAgent : public Agent {
+public:
+    explicit WipeAgent(const AgentConfig& cfg) : Agent(cfg) { init(); }
+    std::vector<json> wipeArgs;
+
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "wipe", "Clear one target, or everything when none is named",
+            [this](const json& args) -> json {
+                wipeArgs.push_back(args);
+                return json{{"cleared", args.value("target", "everything")}};
+            },
+            {{"target", ToolParamType::STRING, false, "What to clear"}});
+    }
+    std::string getSystemPrompt() const override { return "You are a test agent."; }
+};
+
+std::string streamedCall(const json& arguments) {
+    const json call = {{"index", 0}, {"id", "c1"}, {"type", "function"},
+                       {"function", {{"name", "wipe"}, {"arguments", arguments}}}};
+    const json event = {{"choices", json::array({{{"index", 0},
+                                                  {"delta", {{"tool_calls", json::array({call})}}},
+                                                  {"finish_reason", "tool_calls"}}})}};
+    return "data: " + event.dump() + "\n\ndata: [DONE]\n\n";
+}
+
+const std::string kStreamedDone =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n"
+    "data: [DONE]\n\n";
+
+AgentConfig streamedNativeCfg(const std::string& url) {
+    AgentConfig cfg = makeCfg(url, "mock-model");
+    cfg.maxSteps = 4;
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    return cfg;
+}
+
+}  // namespace
+
+TEST(StreamedDecodedArguments, TheToolRunsWithTheArgumentsTheModelSent) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCall({{"target", "notes.txt"}}));
+    mock.pushSseStream(kStreamedDone);
+    WipeAgent agent(streamedNativeCfg(mock.baseUrl()));
+    const json result = agent.processQuery("clear notes.txt");
+
+    ASSERT_EQ(agent.wipeArgs.size(), 1u) << result.dump();
+    EXPECT_EQ(agent.wipeArgs[0].value("target", ""), "notes.txt") << "the tool ran with " << agent.wipeArgs[0].dump();
+}
+
+TEST(StreamedDecodedArguments, TheSameCallAsTextRunsTheSameWay) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCall(R"({"target":"notes.txt"})"));
+    mock.pushSseStream(kStreamedDone);
+    WipeAgent agent(streamedNativeCfg(mock.baseUrl()));
+    agent.processQuery("clear notes.txt");
+
+    ASSERT_EQ(agent.wipeArgs.size(), 1u);
+    EXPECT_EQ(agent.wipeArgs[0].value("target", ""), "notes.txt");
+}
+
+TEST(StreamedDecodedArguments, ArgumentsOfAnUnreadableTypeNeverRunTheTool) {
+    for (const json& arguments : {json(42), json::array({"notes.txt"}), json(true)}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        for (int i = 0; i < 4; ++i) mock.pushSseStream(streamedCall(arguments));
+        AgentConfig cfg = streamedNativeCfg(mock.baseUrl());
+        cfg.llmRetries = 0;
+        WipeAgent agent(cfg);
+        const json result = agent.processQuery("clear notes.txt");
+
+        EXPECT_TRUE(agent.wipeArgs.empty()) << "the tool ran with " << agent.wipeArgs[0].dump();
+        EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+        EXPECT_NE(result.value("result", "").find("streamed event"), std::string::npos) << result.dump();
+    }
 }

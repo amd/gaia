@@ -37,8 +37,14 @@ The menu:
   needs the model, it says so instead of asking.
 - **Settings…** and **Quit GAIA**.
 
+While setup is on screen, **New chat** and **Settings** are greyed out with
+*finish setup first*, since Settings would change what setup is choosing, and
+the chats listed are greyed out too. **Show GAIA** brings setup to the front.
+
 The first time you close the window, GAIA says once that it is still running
-in the tray. If you quit, or restart from the update chip, while an
+in the tray. A GAIA that sits in the tray or minimised, unused, for 15 minutes
+unloads its models to give their memory back; your next message loads the
+model again. [Change the wait or turn it off](/guides/agent-ui/settings). If you quit, or restart from the update chip, while an
 answer is being written or a document is indexing, GAIA asks first and says
 that the answer will be lost; when idle it doesn't ask. Keeping GAIA running
 puts an update off until you next quit.
@@ -59,7 +65,7 @@ as you flip it:
   tray.
 
 On a Linux desktop that shows no tray icons, such as stock GNOME, closing the
-window minimizes GAIA instead, with your model still loaded. Click GAIA in the
+window minimizes GAIA instead. Click GAIA in the
 dock to bring it back, or in the Activities overview where no dock is on screen
 (Fedora). To quit, right-click it there and choose Quit. **Start in
 the tray** stays off there, because there's no tray to open the window from.
@@ -72,7 +78,7 @@ Chats, documents and schedules are saved on disk as you go. What happens to work
 
 | What happened | A reply being written | A document being indexed |
 |---------------|-----------------------|--------------------------|
-| You switch chats, open Memory or Scheduled tasks, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
+| You switch chats, open Memory or Scheduled, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
 | You close the desktop window | Keeps going: the window hides to the tray (or, on a desktop with no tray, minimizes to the dock) and GAIA keeps running. With that turned off, closing quits (next row) | Keeps going |
 | The desktop window stops working (its page crashed, or the PC ran out of memory) | Keeps going: GAIA says its window stopped working and offers **Reload window**, which brings the window back on the running GAIA, or **Quit GAIA** | Keeps going |
 | You quit GAIA, it crashes, or the PC shuts down | Stops. On the next start the reply shows what it had written so far, which tools it had started, then "This answer was interrupted when GAIA closed. Send again to retry." A scheduled run cut short shows the same in its chat. | Stops. On the next start it shows as **Failed** with **Retry**, and "Indexing was interrupted when GAIA closed" under the document |
@@ -308,9 +314,47 @@ the top of the project. When that file exists, GAIA uses it:
   stops the servers it left running, checking each process is still the one
   it started.
 
+## Terminal
+
+The desktop app has a terminal built in, for commands GAIA shows you to run
+yourself: a sign-in that asks questions, a step you declined earlier, or anything
+you would rather run by hand. It is a real shell (PowerShell on Windows, your own
+shell on macOS and Linux). A browser tab and the phone link don't have it.
+
+- **Open it** with the terminal button in the chat header or `` Ctrl+` ``. It sits
+  between the conversation and the message box. Drag its top edge to resize it,
+  use **+** for another tab, and the arrow at the end of its bar to hide it. A
+  hidden terminal keeps running; the header button shows a dot while a command runs.
+- **Run in terminal** appears beside **Copy** on a one-line command in an answer.
+  It opens the terminal and types the command at the prompt. Nothing runs until
+  you press Enter, and you can edit the command first. A block of several lines
+  keeps **Copy** only.
+- **Send result to GAIA** appears when a command ends, next to **Finished** or
+  **Failed** and how long it took. It attaches the command and the end of its
+  output (up to 200 lines) to your next message, so GAIA can carry on. After a
+  failure the button reads **Ask GAIA about this error**.
+
+GAIA never presses Enter in your terminal and sees nothing you do there unless you
+send it. What you run there is yours: it is not limited by the chat's permission
+mode or its Internet switch, and [Undo](/guides/agent-ui/documents#undo-a-turn)
+can't restore files a terminal command changed.
+
+Each new tab starts in your home folder and finds programs installed since GAIA
+started. Quitting while a command runs asks first. PowerShell, bash and zsh report
+when a command ends; with another shell the terminal shows no Finished or Failed
+line and offers **Send what's on screen to GAIA** instead.
+
 ## Keeping the PC awake
 
 GAIA keeps the PC from idle-sleeping while a chat is working; see [Notifications](/guides/agent-ui/control#notifications) for the battery level it stops at. If the PC does sleep mid-reply, see [Long responses](/guides/agent-ui/chat#long-responses).
+
+## Spell-check
+
+The message box underlines misspelled words, and right-clicking one offers
+suggestions. On Windows and macOS this uses the spell-checker built into the
+OS. The desktop app never downloads dictionaries, so on Linux, which has no
+OS spell-checker for it to use, spell-check is off, and on Windows a language
+the OS can't check isn't checked.
 
 ## Updates and installing a specific version
 

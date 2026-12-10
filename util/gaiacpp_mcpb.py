@@ -70,7 +70,8 @@ def manifest(version: str) -> dict:
             "gaiacpp, the native GAIA agent, serving its tools over MCP: one "
             "11 to 19 MB binary that starts in under 50 ms. The tools stay in the "
             "folder you choose, and a tool that changes something (a file write, "
-            "a shell command that changes something) is refused."
+            "a shell command that changes something) is refused. Searching PDFs "
+            "needs pdftotext (from poppler) on Windows and Linux."
         ),
         "author": {"name": "AMD", "url": "https://amd-gaia.ai"},
         "homepage": "https://amd-gaia.ai",

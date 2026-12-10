@@ -3,8 +3,8 @@
 """Several accounts per OAuth connector: the account index and its operations.
 
 Each account's refresh token lives in its own keyring slot. The keyring cannot
-list its entries, so ``~/.gaia/connectors/accounts.json`` (next to
-``grants.json``, no secrets) records which slots exist::
+list its entries, so ``~/.gaia/connectors/accounts.json`` (per OS user like the keyring,
+whatever ``GAIA_HOME`` says; no secrets) records which slots exist::
 
     {"version": 1,
      "connectors": {
@@ -113,7 +113,7 @@ def slot_for(account_id: str) -> str:
 
 
 def index_path() -> Path:
-    # Beside grants.json and the account locks: per user, like the keyring.
+    # Beside the account locks: per OS user like the keyring, not per GAIA_HOME.
     return _refresh_lock.default_gaia_home() / "connectors" / "accounts.json"
 
 
