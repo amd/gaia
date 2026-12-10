@@ -24,6 +24,7 @@ import {
     File,
     ShieldAlert,
     ShieldHalf,
+    FolderLock,
     Brain,
     MessageCircleQuestionMark,
     Circle,
@@ -676,37 +677,46 @@ function isWarning(row: ActivityRow): boolean {
     return row.type === 'status' && row.success === false && !autoApprovalMode(row);
 }
 
-const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode|Workspace access) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+const AUTO_APPROVAL_MODES = { 'Full access': 'full', 'Accept edits': 'edits', 'Auto mode': 'auto', 'Workspace access': 'workspace' } as const;
 
 /** Which permission mode ran this call without asking, for the status the server sends before each one. */
-export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | null {
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | 'workspace' | null {
     if (row.type !== 'status') return null;
     const m = AUTO_APPROVAL.exec(row.label);
     if (!m) return null;
-    return m[1] === 'Full access' ? 'full' : m[1] === 'Auto mode' ? 'auto' : 'edits';
+    return AUTO_APPROVAL_MODES[m[1] as keyof typeof AUTO_APPROVAL_MODES];
 }
 
-/** One chip for a group's calls Full access or Auto ran without asking, instead of a line before each. */
+/** One chip for a group's calls Full access, Auto or Workspace ran without asking, instead of a line before each. */
 function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
     return (
         <>
             <AutoApprovedChip rows={rows} mode="full" />
             <AutoApprovedChip rows={rows} mode="auto" />
+            <AutoApprovedChip rows={rows} mode="workspace" />
         </>
     );
 }
 
-function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: 'full' | 'auto' }) {
+/** Each chip's look and words, by the mode that ran the calls. */
+const APPROVED_CHIP = {
+    full: { Icon: ShieldAlert, label: 'activity.autoApproved', text: 'live.fullAccessAuto' },
+    auto: { Icon: ShieldHalf, label: 'activity.autoModeApproved', text: 'live.autoModeAuto' },
+    workspace: { Icon: FolderLock, label: 'activity.workspaceApproved', text: 'live.workspaceAuto' },
+} as const;
+
+function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: keyof typeof APPROVED_CHIP }) {
     const t = useT();
     const ran = rows.filter((r) => autoApprovalMode(r) === mode);
     if (ran.length === 0) return null;
-    const full = mode === 'full';
+    const { Icon, label, text } = APPROVED_CHIP[mode];
     return (
         <QuietNote
             className="flow-auto-approved"
-            icon={full ? <ShieldAlert size={12} aria-hidden="true" /> : <ShieldHalf size={12} aria-hidden="true" />}
-            label={t.plural(full ? 'activity.autoApproved' : 'activity.autoModeApproved', ran.length)}
-            text={t(full ? 'live.fullAccessAuto' : 'live.autoModeAuto', { action: '' }).trim()}
+            icon={<Icon size={12} aria-hidden="true" />}
+            label={t.plural(label, ran.length)}
+            text={t(text, { action: '' }).trim()}
         >
             <ul>
                 {ran.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}

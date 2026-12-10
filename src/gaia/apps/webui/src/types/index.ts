@@ -1428,13 +1428,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'auto' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

@@ -189,6 +189,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/models":       "/models",
 		"/gpu":          "/gpu",
 		"/full-access":  "/full-access",
+		"/workspace":    "/workspace",
 		"/cost":         "/cost",
 		"/context":      "/context",
 		"/slack":        "/slack",
@@ -211,7 +212,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		// Sub-forms document under their command: "/full-access
 		// on|confirm|off|always|never" and "/cost help" are not separate rows
 		// in the help panel.
-		for _, prefix := range []string{"/full-access", "/cost"} {
+		for _, prefix := range []string{"/full-access", "/workspace", "/cost"} {
 			if strings.HasPrefix(cmd, prefix) {
 				key = prefix
 			}

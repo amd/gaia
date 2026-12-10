@@ -1401,7 +1401,8 @@ export interface ScheduleDescription {
 }
 /**
  * ``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
- * need asking; ``full_access`` runs them all unasked.
+ * need asking; ``workspace`` runs file edits and commands in the chat's
+ * folders unasked; ``full_access`` runs them all unasked.
  */
 export interface PermissionModeRequest {
   mode: string;

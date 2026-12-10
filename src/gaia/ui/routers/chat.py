@@ -592,12 +592,15 @@ async def _confirm_relayed_tool(
 
 class PermissionModeRequest(BaseModel):
     """``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
-    need asking; ``full_access`` runs them all unasked."""
+    need asking; ``workspace`` runs file edits and commands in the chat's
+    folders unasked; ``full_access`` runs them all unasked."""
 
     mode: str
 
 
 def _permissions_view(session_id: str) -> dict:
+    """The chat's mode and grants. In workspace mode, also the folders it
+    covers and, when commands still ask, why (``workspace_sandbox`` codes)."""
     perms = session_permissions.get(session_id)
     if perms is None:
         return {
@@ -605,7 +608,44 @@ def _permissions_view(session_id: str) -> dict:
             "mode": session_permissions.MODE_ASK,
             "grants": [],
         }
-    return {"session_id": session_id, "mode": perms.mode, "grants": perms.grants()}
+    view = {"session_id": session_id, "mode": perms.mode, "grants": perms.grants()}
+    if perms.mode == session_permissions.MODE_WORKSPACE:
+        from gaia.agents.base import workspace_sandbox
+
+        view["workspace_folders"] = list(perms.workspace_roots)
+        view["commands_ask"] = workspace_sandbox.unavailable_code()
+    return view
+
+
+def _require_workspace_ready(db: ChatDatabase, session_id: str) -> List[str]:
+    """The chat's folders, when workspace access can cover them.
+
+    Raises:
+        HTTPException: 409 for a chat with no folders, or one whose agent runs
+            as its own program and can't take the mode (too old, or the
+            native agent).
+    """
+    session = db.get_session(session_id) or {}
+    if session_environment.relayed(session):
+        try:
+            refusal = session_environment.workspace_refusal(session.get("agent_type"))
+        except session_environment.EnvironmentChangeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
+    try:
+        folders = session_environment.load(db, session_id)["folders"]
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not folders:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Add a folder to this chat first: Workspace access covers only "
+                "the chat's folders."
+            ),
+        )
+    return folders
 
 
 def _require_session(db: ChatDatabase, session_id: str) -> None:
@@ -680,7 +720,15 @@ async def set_default_permission_mode(body: PermissionModeRequest):
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """
-    if body.mode not in session_permissions.MODES:
+    if body.mode == session_permissions.MODE_WORKSPACE:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Workspace access is set per chat, because it covers that chat's "
+                "folders. New chats can start in Ask, Auto or Full access."
+            ),
+        )
+    if body.mode not in session_permissions.DEFAULT_MODES:
         raise HTTPException(
             status_code=422, detail=f"Unknown permission mode {body.mode!r}."
         )
@@ -713,14 +761,75 @@ async def get_permissions(session_id: str, db: ChatDatabase = Depends(get_db)):
 async def set_permission_mode(
     session_id: str, body: PermissionModeRequest, db: ChatDatabase = Depends(get_db)
 ):
-    """Switch between ask, auto and full access; applies to the next gated tool."""
+    """Switch between ask, auto, workspace and full access; applies to the next gated tool."""
     _require_session(db, session_id)
+    perms = session_permissions.for_session(session_id)
+    if body.mode == session_permissions.MODE_WORKSPACE:
+        folders = await asyncio.to_thread(_require_workspace_ready, db, session_id)
+        perms.set_workspace_roots(folders)
     try:
-        session_permissions.for_session(session_id).set_mode(body.mode)
+        perms.set_mode(body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await _sync_relayed_mode(session_id, body.mode)
+    await _sync_relayed_workspace(
+        session_id,
+        (
+            list(perms.workspace_roots)
+            if body.mode == session_permissions.MODE_WORKSPACE
+            else []
+        ),
+    )
     return _permissions_view(session_id)
+
+
+async def _sync_relayed_workspace(session_id: str, folders: List[str]) -> None:
+    """Carry Workspace on (over *folders*) or off to a relayed run in flight.
+
+    The next turn sets it before it starts either way. If turning it off can't
+    reach the sidecar, the run is stopped, as for Full access.
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from .._chat_helpers import _active_sse_handlers
+
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    sidecar_session = getattr(handler, "active_relay_workspace_session", None)
+    if proxy is None or sidecar_session is None:
+        return
+    try:
+        await run_in_threadpool(proxy.set_workspace, sidecar_session, folders)
+    except SidecarError as exc:
+        if not folders:
+            handler.cancelled.set()
+            handler.close_active_relay_response()
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Workspace is off, but the running agent couldn't be told "
+                    f"({exc}), so its turn was stopped. Send the message again."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Workspace is saved, but the running agent couldn't be told "
+                f"({exc}), so this turn keeps asking. It applies from the next "
+                "message."
+            ),
+        ) from exc
+
+
+#: A mode as the person sees it named, for messages about a switch.
+_MODE_NAMES = {
+    session_permissions.MODE_ASK: "Ask",
+    session_permissions.MODE_AUTO: "Auto",
+    session_permissions.MODE_WORKSPACE: "Workspace",
+    session_permissions.MODE_FULL_ACCESS: "Full access",
+}
 
 
 async def _sync_relayed_mode(session_id: str, mode: str) -> None:
@@ -752,9 +861,9 @@ async def _sync_relayed_mode(session_id: str, mode: str) -> None:
             raise HTTPException(
                 status_code=502,
                 detail=(
-                    f"{'Auto' if mode == session_permissions.MODE_AUTO else 'Ask'} "
-                    f"is saved, but the running agent couldn't be told ({exc}), "
-                    "so its turn was stopped. Send the message again."
+                    f"{_MODE_NAMES.get(mode, 'Ask')} is saved, but the running "
+                    f"agent couldn't be told ({exc}), so its turn was stopped. "
+                    "Send the message again."
                 ),
             ) from exc
         raise HTTPException(

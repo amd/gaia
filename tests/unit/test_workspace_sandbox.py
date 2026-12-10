@@ -1,0 +1,440 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The OS fence workspace access runs shell commands in.
+
+The argv tests pin what the fence opens and hides on any host. The live tests
+run real bubblewrap and skip where this PC cannot start one.
+"""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from gaia.agents.base import workspace_sandbox as ws
+
+
+@pytest.fixture(autouse=True)
+def _fresh_probe():
+    ws.reset_probe()
+    yield
+    ws.reset_probe()
+
+
+@pytest.fixture
+def fence_ok(monkeypatch):
+    monkeypatch.setattr(ws, "_probe_reason", lambda: None)
+    monkeypatch.setattr(ws.shutil, "which", lambda name: "/usr/bin/bwrap")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "proj"
+    (root / ".git" / "hooks").mkdir(parents=True)
+    (root / ".git" / "config").write_text("[core]\n")
+    (root / "sub").mkdir()
+    return root
+
+
+def _pairs(argv, flag):
+    return [argv[i + 1 : i + 3] for i, a in enumerate(argv) if a == flag]
+
+
+# ── What the fence opens and hides ─────────────────────────────────────────
+
+
+def test_only_the_workspace_is_writable(fence_ok, repo):
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    real = os.path.realpath(repo)
+    assert argv[argv.index("--ro-bind") + 1 : argv.index("--ro-bind") + 3] == [
+        "/",
+        "/",
+    ]
+    assert _pairs(argv, "--bind") == [[real, real]]
+    assert argv[argv.index("--tmpfs") + 1] == "/tmp"
+    assert argv[-4:] == ["--", "/bin/sh", "-c", "make"]
+    assert argv[argv.index("--chdir") + 1] == os.path.realpath(repo)
+
+
+def test_git_hooks_and_config_stay_read_only(fence_ok, repo):
+    argv = ws.command_argv("git commit -m x", str(repo), [str(repo)])
+    real = os.path.realpath(repo)
+    protected = [p[0] for p in _pairs(argv, "--ro-bind")]
+    assert os.path.join(real, ".git", "hooks") in protected
+    assert os.path.join(real, ".git", "config") in protected
+    # After the workspace is opened, or the workspace bind would reopen them.
+    assert argv.index("--bind") < argv.index(os.path.join(real, ".git", "hooks"))
+
+
+def test_secrets_are_hidden_after_the_workspace_opens(fence_ok, repo, monkeypatch):
+    # Inside the workspace, which opens them again unless hidden after it.
+    secret = repo / "creds"
+    secret.mkdir()
+    token = repo / "token"
+    token.write_text("t")
+    gone_with_tmp = repo.parent / "elsewhere"
+    gone_with_tmp.mkdir()
+    monkeypatch.setattr(
+        ws,
+        "hidden_paths",
+        lambda: [str(p.resolve()) for p in (secret, token, gone_with_tmp)],
+    )
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    if str(repo).startswith("/tmp/"):
+        # The private /tmp already empties it.
+        assert str(gone_with_tmp.resolve()) not in argv
+    hide_dir = argv.index(str(secret.resolve()))
+    assert argv[hide_dir - 1] == "--tmpfs"
+    assert argv[hide_dir + 1 : hide_dir + 3] == ["--remount-ro", str(secret.resolve())]
+    assert ["/dev/null", str(token.resolve())] in _pairs(argv, "--ro-bind")
+    assert argv.index("--bind") < hide_dir
+
+
+def test_a_withheld_folder_inside_the_workspace_is_hidden(fence_ok, repo):
+    argv = ws.command_argv("ls", str(repo), [str(repo)], withheld=[str(repo / "sub")])
+    sub = os.path.realpath(repo / "sub")
+    assert argv[argv.index(sub) - 1] == "--tmpfs"
+
+
+def test_a_secret_inside_a_hidden_folder_needs_no_mount_of_its_own(
+    fence_ok, repo, monkeypatch
+):
+    outer = repo / "state"
+    (outer / "inner").mkdir(parents=True)
+    monkeypatch.setattr(
+        ws,
+        "hidden_paths",
+        lambda: [str(outer.resolve()), str((outer / "inner").resolve())],
+    )
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    assert str(outer.resolve()) in argv
+    assert str((outer / "inner").resolve()) not in argv
+
+
+def test_the_scratch_folder_is_writable(fence_ok, repo, tmp_path):
+    scratch = tmp_path / "gaia-scratch"
+    scratch.mkdir()
+    argv = ws.command_argv("ls", str(repo), [str(repo)], scratch=str(scratch))
+    assert [str(scratch.resolve())] * 2 in _pairs(argv, "--bind")
+
+
+def test_control_sockets_and_the_screen_are_cut_off(fence_ok, repo):
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    unset = [argv[i + 1] for i, a in enumerate(argv) if a == "--unsetenv"]
+    assert {"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "DISPLAY"} <= set(unset)
+    assert {"--unshare-pid", "--die-with-parent"} <= set(argv)
+
+
+def test_gaia_home_and_token_files_are_hidden(tmp_path, monkeypatch):
+    home = tmp_path / "gaia-home"
+    home.mkdir()
+    token = tmp_path / "launch-secret"
+    token.write_text("t")
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    monkeypatch.setenv("GAIA_SOMETHING_TOKEN_FILE", str(token))
+    hidden = ws.hidden_paths()
+    assert os.path.realpath(home) in hidden
+    assert os.path.realpath(token) in hidden
+
+
+def test_a_start_outside_the_workspace_is_refused(fence_ok, repo, tmp_path):
+    with pytest.raises(ws.FenceUnavailable, match="outside the workspace"):
+        ws.command_argv("ls", str(tmp_path), [str(repo)])
+
+
+def test_unusable_roots_are_dropped(repo, monkeypatch):
+    monkeypatch.setattr(ws, "hidden_paths", lambda: [str(repo.parent / "hidden")])
+    (repo.parent / "hidden" / "inner").mkdir(parents=True)
+    roots = ws.usable_roots(
+        [
+            os.path.expanduser("~"),
+            "/",
+            str(repo.parent / "missing"),
+            str(repo.parent / "hidden" / "inner"),
+            str(repo),
+            str(repo),
+        ]
+    )
+    assert roots == (os.path.realpath(repo),)
+
+
+def test_fenced_folder_is_the_root_holding_the_start(repo, tmp_path):
+    assert ws.fenced_folder(str(repo / "sub"), [str(repo)]) == os.path.realpath(repo)
+    assert ws.fenced_folder(str(tmp_path), [str(repo)]) is None
+
+
+# ── When there is no fence ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_no_fence_off_linux(monkeypatch, platform):
+    monkeypatch.setattr(ws.sys, "platform", platform)
+    assert ws.unavailable_code() == ws.UNSUPPORTED_OS
+    assert "Commands ask as in Ask" in ws.unavailable_reason()
+
+
+def test_no_fence_without_bubblewrap(monkeypatch):
+    monkeypatch.setattr(ws.sys, "platform", "linux")
+    monkeypatch.setattr(ws.shutil, "which", lambda name: None)
+    assert ws.unavailable_code() == ws.NOT_INSTALLED
+    assert "install" in ws.unavailable_reason().lower()
+
+
+def test_no_fence_when_bubblewrap_cannot_start(monkeypatch):
+    monkeypatch.setattr(ws.sys, "platform", "linux")
+    monkeypatch.setattr(ws.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(
+        ws.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a, 1, "", "bwrap: setting up uid map: Permission denied"
+        ),
+    )
+    assert ws.unavailable_code() == ws.BLOCKED
+    assert "Permission denied" in ws.unavailable_reason()
+    with pytest.raises(ws.FenceUnavailable):
+        ws.command_argv("ls", os.getcwd(), [os.getcwd()])
+
+
+def test_a_failed_probe_is_retried_later(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ws, "_probe_reason", lambda: calls.append(1) or (ws.BLOCKED, "no")
+    )
+    clock = [100.0]
+    monkeypatch.setattr(ws.time, "monotonic", lambda: clock[0])
+    ws.unavailable_code()
+    ws.unavailable_code()
+    assert len(calls) == 1
+    clock[0] += ws._RETRY_FAILED_PROBE_SECONDS + 1
+    ws.unavailable_code()
+    assert len(calls) == 2
+
+
+# ── The real fence ─────────────────────────────────────────────────────────
+
+live = pytest.mark.skipif(
+    not sys.platform.startswith("linux") or ws.unavailable_reason() is not None,
+    reason="needs bubblewrap that can start a sandbox on this PC",
+)
+
+
+def _run(command, cwd, roots):
+    return subprocess.run(
+        ws.command_argv(command, str(cwd), [str(r) for r in roots]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+@live
+def test_live_writes_land_in_the_workspace_and_nowhere_else(repo, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    done = _run(f"echo in > made.txt && echo out > {outside}/x.txt", repo, [repo])
+    assert (repo / "made.txt").read_text() == "in\n"
+    assert not (outside / "x.txt").exists()
+    assert "Read-only file system" in done.stderr or done.returncode != 0
+
+
+@live
+def test_live_git_hooks_cannot_be_planted(repo):
+    done = _run("echo evil > .git/hooks/pre-commit", repo, [repo])
+    assert done.returncode != 0
+    assert not (repo / ".git" / "hooks" / "pre-commit").exists()
+
+
+@live
+def test_live_gaia_home_is_not_readable(repo, tmp_path, monkeypatch):
+    home = tmp_path / "gaia-home"
+    home.mkdir()
+    (home / "agent-ui-token").write_text("secret")
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    done = _run(f"cat {home}/agent-ui-token", repo, [repo])
+    assert "secret" not in done.stdout
+
+
+@live
+def test_live_only_its_own_processes_are_visible(repo):
+    done = _run(
+        f"test -e /proc/{os.getpid()} && echo seen || echo hidden", repo, [repo]
+    )
+    assert done.stdout.strip() == "hidden"
+
+
+# ── What runs code on its own: WorkspaceGuard ──────────────────────────────
+
+
+@pytest.fixture
+def set_aside_home(tmp_path, monkeypatch):
+    home = tmp_path / "gaia-home"
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    return home
+
+
+def _protected(argv):
+    return [pair[0] for pair in _pairs(argv, "--ro-bind")]
+
+
+def test_the_command_gets_no_network(fence_ok, repo):
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    assert "--unshare-net" in argv
+    # Probed with the same namespaces, so a PC that can't cut it can't fence.
+    assert "--unshare-net" in ws._namespace_args()
+
+
+def test_every_hidden_path_is_mounted_read_only_after_the_workspace(fence_ok, repo):
+    (repo / ".envrc").write_text("x")
+    (repo / "sub" / ".vscode").mkdir()
+    (repo / "sub" / ".vscode" / "tasks.json").write_text("{}")
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    real = os.path.realpath(repo)
+    protected = _protected(argv)
+    assert os.path.join(real, ".envrc") in protected
+    assert os.path.join(real, "sub", ".vscode") in protected
+    # The folder's mount covers what it holds.
+    assert os.path.join(real, "sub", ".vscode", "tasks.json") not in protected
+    assert argv.index("--bind") < argv.index(os.path.join(real, ".envrc"))
+
+
+def test_caches_tools_regenerate_and_installed_packages_stay_writable(fence_ok, repo):
+    for folder in (
+        ".pytest_cache",
+        ".next",
+        "node_modules/.bin",
+        "target/.fingerprint",
+    ):
+        (repo / folder).mkdir(parents=True)
+    (repo / ".coverage.host.1").write_text("")
+    (repo / "target" / "CACHEDIR.TAG").write_text(
+        "Signature: 8a477f597d28d172789f06886806bc55"
+    )
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    real = os.path.realpath(repo)
+    protected = _protected(argv)
+    for kept in (
+        ".pytest_cache",
+        ".next",
+        ".coverage.host.1",
+        "node_modules/.bin",
+        "target/.fingerprint",
+    ):
+        assert os.path.join(real, kept) not in protected, kept
+
+
+def test_a_git_folder_stays_writable_but_what_git_runs_does_not(fence_ok, repo):
+    module = repo / ".git" / "modules" / "lib"
+    for name in ("objects", "refs", "hooks"):
+        (module / name).mkdir(parents=True)
+    (module / "HEAD").write_text("ref: refs/heads/main\n")
+    (module / "config").write_text("[core]\n")
+    (repo / ".git" / "modules" / "stray").mkdir()
+    argv = ws.command_argv("git commit", str(repo), [str(repo)])
+    real = os.path.realpath(repo)
+    protected = _protected(argv)
+    assert os.path.join(real, ".git") not in protected
+    assert os.path.join(real, ".git", "modules", "lib") not in protected
+    for path in ("modules/lib/hooks", "modules/lib/config", "modules/stray"):
+        assert os.path.join(real, ".git", path) in protected, path
+
+
+def test_a_cache_tag_the_command_writes_hides_nothing(repo, set_aside_home):
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    (repo / "sub" / "CACHEDIR.TAG").write_text(
+        "Signature: 8a477f597d28d172789f06886806bc55"
+    )
+    (repo / "sub" / ".envrc").write_text("x")
+    set_aside, where = guard.settle()
+    assert set_aside == [os.path.join(real, "sub", ".envrc")]
+    assert where.startswith(str(set_aside_home))
+
+
+def test_nothing_new_settles_quietly(repo, set_aside_home):
+    guard = ws.WorkspaceGuard((os.path.realpath(repo),))
+    (repo / "plain.txt").write_text("x")
+    assert guard.settle() == ([], None)
+    assert not set_aside_home.exists()
+
+
+def test_a_new_bare_repository_is_left_alone(repo, set_aside_home):
+    """Not hidden, so a file edit there doesn't ask either: a test's fixture."""
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    bare = repo / "remote.git"
+    for name in ("objects", "refs", "hooks"):
+        (bare / name).mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    (bare / "config").write_text("[core]\n\tbare = true\n")
+    assert guard.settle() == ([], None)
+    assert (bare / "config").exists()
+
+
+def test_what_cant_be_moved_is_removed(repo, set_aside_home, monkeypatch):
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    (repo / ".envrc").write_text("x")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ws.shutil, "move", refuse)
+    set_aside, _ = guard.settle()
+    assert set_aside == [os.path.join(real, ".envrc")]
+    assert not (repo / ".envrc").exists()
+
+
+def test_settling_never_raises(repo, set_aside_home, monkeypatch):
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    (repo / ".envrc").write_text("x")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(ws.shutil, "move", refuse)
+    monkeypatch.setattr(ws.os, "unlink", refuse)
+    assert guard.settle() == ([], None)
+
+
+def test_a_workspace_on_path_is_not_usable(repo, monkeypatch):
+    monkeypatch.setenv("PATH", f"{repo}{os.pathsep}{os.environ['PATH']}")
+    assert ws.usable_roots([str(repo)]) == ()
+
+
+def test_too_many_files_to_guard_refuse_the_fence(repo, monkeypatch):
+    monkeypatch.setattr(ws, "MAX_SEARCHED", 3)
+    for i in range(5):
+        (repo / f"f{i}").write_text("")
+    with pytest.raises(ws.FenceUnavailable, match="too many"):
+        ws.WorkspaceGuard((os.path.realpath(repo),))
+
+
+@live
+def test_live_hidden_files_and_git_internals_cannot_be_changed(repo):
+    (repo / ".envrc").write_text("orig\n")
+    done = _run(
+        "echo x > .envrc; unlink .envrc; echo x > .git/config; mv .git/hooks h2",
+        repo,
+        [repo],
+    )
+    assert "Read-only file system" in done.stderr
+    assert "Device or resource busy" in done.stderr
+    assert (repo / ".envrc").read_text() == "orig\n"
+    assert (repo / ".git" / "config").read_text() == "[core]\n"
+    assert (repo / ".git" / "hooks").is_dir()
+
+
+@live
+def test_live_there_is_no_network_but_loopback(repo):
+    done = _run(
+        "getent hosts example.com >/dev/null && echo NET || echo NONET;"
+        " getent hosts localhost >/dev/null && echo LO",
+        repo,
+        [repo],
+    )
+    assert "NONET" in done.stdout
+    assert "LO" in done.stdout

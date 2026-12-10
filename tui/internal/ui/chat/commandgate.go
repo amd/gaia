@@ -54,6 +54,7 @@ var nativeLacks = map[string]string{
 	"/context":          "report what fills the model's context",
 	skillsCommandPrefix: "list or add skills on command",
 	imageCommandPrefix:  "use GAIA's image settings",
+	"/workspace":        "run commands in the workspace sandbox",
 }
 
 // nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".

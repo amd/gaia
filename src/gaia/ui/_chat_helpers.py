@@ -3744,6 +3744,29 @@ def _dispatch_sidecar_query(
         )
         return
 
+    from gaia.ui.sidecar.profiles import workspace_supported
+
+    takes_workspace = bool(session_id) and workspace_supported(
+        profile, handle.api_version
+    )
+    in_workspace = (
+        bool(session_id)
+        and session_permissions.for_session(session_id).mode
+        == session_permissions.MODE_WORKSPACE
+    )
+    if in_workspace and not takes_workspace:
+        # Safe, as it can only ask more; said, so the chip isn't taken at its word.
+        sse_handler._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    f"Workspace access isn't available for the {profile.display_name} "
+                    "agent, so it asks before acting, as in Ask."
+                ),
+            }
+        )
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3786,6 +3809,11 @@ def _dispatch_sidecar_query(
                 session_permissions.for_session(session_id).mode
                 == session_permissions.MODE_FULL_ACCESS
                 if session_id and full_access_supported(profile, handle.api_version)
+                else None
+            ),
+            workspace_folders=(
+                (list(folders or []) if in_workspace else [])
+                if takes_workspace
                 else None
             ),
             profile=profile,
@@ -5384,7 +5412,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     try:
         # Create SSE handler for streaming events
         sse_handler = SSEOutputHandler()
-        session_permissions.for_session(session_id).attach(sse_handler)
+        perms = session_permissions.for_session(session_id)
+        if perms.mode == session_permissions.MODE_WORKSPACE:
+            perms.set_workspace_roots(load_environment(db, session_id)["folders"])
+        perms.attach(sse_handler)
         # Expose the handler on the run so an external Stop can signal the
         # producer to bail even after every client has detached (#1580).
         run.handler = sse_handler

@@ -552,6 +552,60 @@ This permits arbitrary code execution. It is reachable on the stdio transport
 and, through `POST /v1/gaia/sessions/{id}/bypass`, on an HTTP session. See
 [Security Model](/plans/security-model) §4.5.
 
+### Workspace access
+
+Set per Agent UI chat (`gaia.ui.permissions`, mode `workspace`): the console's
+`workspace_access`, with the chat's folders as `edit_roots`.
+`workspace_fence_for(tool_args)` is the one decision, read by the gate
+(`skill_grant_covers_call`), the prompt (`_shown_args`) and the run alike. It
+returns the folders a line runs fenced in, or `()`:
+
+- `()` unless an OS sandbox is available
+  (`gaia.agents.base.workspace_sandbox.unavailable_reason()` is None: bubblewrap
+  on Linux) and the line starts in one of the roots.
+- `()` for a line Ask runs unasked (`_read_only_line_runs_unasked`): it runs as
+  in Ask, `cd` and all.
+- `()` for a line Ask refuses (`TIER_REFUSE`) or finds reaching past the chat's
+  folders: `_line_verdict(..., reach=...)` collects each outside path, a system
+  install and each private address, and a push or a token print
+  (`NOTE_PUSH`, `NOTE_CREDENTIAL`) counts too. Such a line is asked about or
+  refused as in Ask.
+- `()` for a line that needs the network (`_network_use`): a program that only
+  works over it or through a socket the sandbox hides (`curl`, `ssh`, `gh`,
+  `docker`, `npx`…), or a package or source tool's fetching subcommand (`pip
+  install`, `npm ci`, `git fetch`, `cargo fetch`…), behind `env`, `timeout` or
+  `python -m`. The sandbox has none, so it is asked about as in Ask.
+- Otherwise the roots: the line runs unasked through `_run_approved_once(...,
+  fence=roots)`, whole, with `/bin/sh -c` inside the sandbox
+  (`workspace_sandbox.command_argv`). The sandbox mounts everything read-only,
+  then the roots and the agent's scratch folder read-write, then read-only
+  again every path in the roots that runs code on its own, by the rules
+  `console.edit_is_inside` holds a file edit to (`WorkspaceGuard`): each hidden
+  file or folder, each `PATH` folder (`write_safety.path_folders`, shared with
+  `lands_where_code_runs`), and in each git folder (a repository's, a bare one,
+  a submodule's, a worktree's) `hooks`, `config`, `config.worktree`,
+  `commondir` and `gitdir`, plus anything under `.git/modules` or
+  `.git/worktrees` that isn't a git folder. Git folders themselves stay
+  writable, so `git add` and `git commit` run. Not searched: `node_modules`,
+  folders tagged `CACHEDIR.TAG` (before the run), and the hidden names in
+  `workspace_sandbox.REGENERATED`. It empties `/tmp`, hides GAIA's home,
+  credential files and folders, token files, withheld folders and control
+  sockets, and runs in its own PID, IPC and network namespaces: no network but
+  its own loopback. Once the command exits, however it ended,
+  `WorkspaceGuard.settle` searches again and compares each such path by
+  `(st_dev, st_ino)`: whatever is new there, created or swapped in after the
+  command renamed the folder holding the original, is moved into
+  `<gaia home>/workspace-set-aside/` (removed only if it can't be moved), and
+  an original that moved is put back; a replaced link is recreated. The result
+  then lists `set_aside` and `set_aside_to`, has errors, and its hint tells the
+  agent to ask. The roots are searched up to `MAX_SEARCHED` entries; past
+  that the run doesn't start. A root on `PATH` is never fenced. The run is
+  audited as `workspace`, is marked as started by an agent, and its result
+  carries `"sandbox": "workspace"`; a write the sandbox stopped gets a hint
+  naming the roots, and a failure that reads like a missing network says the
+  sandbox has none. A plain `&&` chain of `cd`s moves the session's folder as a
+  step-by-step run would.
+
 A heredoc (`python3 - <<'EOF' ... EOF`) is input to the command that opened
 it, not a command of its own: the body is stripped before the binary walk
 picks out which commands run, so a semicolon or apostrophe inside it cannot
