@@ -182,8 +182,8 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
     setDraft: (draft) => set({ draft }),
 
     loadSchedules: async () => {
-        // Only show loading spinner on initial load, not poll refreshes
-        const isInitial = get().schedules.length === 0 && !get().error;
+        // Only before the first load: an empty list must not flash Loading on every poll.
+        const isInitial = get().errorCounts === null && !get().error;
         if (isInitial) set({ loading: true });
         set({ error: null });
         try {

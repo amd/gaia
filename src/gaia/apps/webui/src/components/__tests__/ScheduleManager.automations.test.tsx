@@ -125,6 +125,20 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         expect(screen.queryByText('Weekday tech news')).not.toBeInTheDocument();
     });
 
+    it('keeps the Delete confirmation open through a poll when no schedule was made here', async () => {
+        await open();
+        fireEvent.click(within(card('Weekday tech news')).getByRole('button', { name: /Delete/ }));
+
+        let answer!: (v: Awaited<ReturnType<typeof scheduleApi.listSchedules>>) => void;
+        vi.mocked(scheduleApi.listSchedules).mockReturnValueOnce(new Promise((r) => { answer = r; }));
+        let poll!: Promise<void>;
+        act(() => { poll = useScheduleStore.getState().loadSchedules(); });
+        expect(screen.getByRole('alertdialog', { name: /Remove “Weekday tech news”/ })).toBeInTheDocument();
+
+        await act(async () => { answer({ schedules: [], total: 0 }); await poll; });
+        expect(screen.getByRole('alertdialog', { name: /Remove “Weekday tech news”/ })).toBeInTheDocument();
+    });
+
     it('says when nothing would deliver them, with a way to fix it', async () => {
         vi.mocked(automationsApi.listAutomations).mockResolvedValue({ automations: [news], delivers: false });
         const openSettings = vi.fn();
