@@ -1414,6 +1414,11 @@ def _tone_wav(path: str, seconds: float = 1.0, rate: int = 16000) -> None:
 
 def _hf_hub_cache() -> str:
     """Where Lemonade keeps downloaded models: the Hugging Face hub cache."""
+    from gaia.llm.models_folder import chosen_models_folder
+
+    chosen = chosen_models_folder()
+    if chosen:
+        return str(chosen)
     if os.environ.get("HF_HUB_CACHE"):
         return os.environ["HF_HUB_CACHE"]
     if os.environ.get("HF_HOME"):
