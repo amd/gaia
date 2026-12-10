@@ -2607,6 +2607,65 @@ TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
     }
 }
 
+// A chat with no folder of its own (it works in GAIA's documents folder) works in the folder the
+// user allows, this turn and the next, as the Python agent does; a chat with its own folder keeps it.
+TEST_F(GaiacppSidecar, AChatWithNoFolderWorksInTheFolderTheUserAllows) {
+    const fs::path documents = root_ / "home" / "documents";
+    const fs::path project = root_ / "outside" / "project";
+    fs::create_directories(documents);
+    fs::create_directories(project);
+    mock().pushResponse(toolReply("file_search", {{"pattern", "*.txt"}, {"path", project.string()}}));
+    mock().pushResponse(toolReply("file_write", {{"path", "first.txt"}, {"content", "one"}}));
+    mock().pushResponse(answerReply("Saved."));
+    mock().pushResponse(toolReply("file_write", {{"path", "second.txt"}, {"content", "two"}}));
+    mock().pushResponse(answerReply("Saved again."));
+    mock().pushResponse(toolReply("file_write", {{"path", "third.txt"}, {"content", "three"}}));
+    mock().pushResponse(answerReply("Saved in the chat's folder."));
+    mock().pushResponse(toolReply("file_write", {{"path", "fourth.txt"}, {"content", "four"}}));
+    mock().pushResponse(answerReply("Saved in the given folder."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json chat = {{"session_id", "chat-adopt"},
+                       {"working_directory", documents.string()},
+                       {"allowed_paths", json::array({documents.string()})}};
+    {
+        Turn t(port_, queryBody("run-adopt-1", "work in the project", chat));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "no folder card: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("kind", ""), "folder") << card->dump();
+        auto allow = decide("run-adopt-1", "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(allow && allow->status == 200);
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    EXPECT_EQ(readFile(project / "first.txt"), "one") << "the turn that allowed the folder works there";
+    EXPECT_FALSE(fs::exists(documents / "first.txt"));
+    {
+        Turn t(port_, queryBody("run-adopt-2", "save another", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        EXPECT_EQ(countFolderCards(t.events()), 0) << t.describe();
+    }
+    EXPECT_EQ(readFile(project / "second.txt"), "two") << "the next turn still works there";
+    EXPECT_FALSE(fs::exists(documents / "second.txt"));
+    {
+        // A folder the chat names itself wins over the one it adopted.
+        json own = chat;
+        own["working_directory"] = work_.string();
+        own["allowed_paths"] = json::array({documents.string(), work_.string()});
+        Turn t(port_, queryBody("run-adopt-3", "save in the chat's folder", own));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    EXPECT_EQ(readFile(work_ / "third.txt"), "three");
+    EXPECT_FALSE(fs::exists(project / "third.txt"));
+    {
+        // So does a folder it was given with no working folder named.
+        const json given = {{"session_id", "chat-adopt"}, {"allowed_paths", json::array({work_.string()})}};
+        Turn t(port_, queryBody("run-adopt-4", "save in the given folder", given));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    EXPECT_EQ(readFile(work_ / "fourth.txt"), "four");
+    EXPECT_FALSE(fs::exists(project / "fourth.txt"));
+}
+
 TEST_F(GaiacppSidecar, FileInsideTheChatsFoldersRaisesNoFolderCard) {
     mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
     mock().pushResponse(answerReply("Read it."));
