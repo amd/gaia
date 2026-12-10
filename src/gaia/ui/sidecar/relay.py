@@ -56,6 +56,7 @@ from gaia.ui.event_narration import (
     sanitize_memory_args,
     sanitize_memory_result,
 )
+from gaia.ui.helper_results import DELEGATE_TOOL, helpers_view
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
@@ -594,13 +595,21 @@ def _dispatch_one(
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
+        # A relayed delegate_task result carries text for the model alone.
+        helpers = helpers_view(data) if tool == DELEGATE_TOOL else None
+        if helpers is not None:
+            data = helpers
         success = _derive_success(data)
         handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(sent_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": (
+                helpers["summary"]
+                if helpers is not None
+                else native_result_summary(sent_tool, data)
+                or _derive_summary(tool, data, profile)
+            ),
             "success": success,
             "data": data if data is not None else {},
         }

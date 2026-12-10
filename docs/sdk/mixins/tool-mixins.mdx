@@ -57,6 +57,7 @@ mixin and calling its `register_*_tools()` method. Each row is the exact
 | `app_help` | `from gaia.agents.tools.app_help_tools import AppHelpToolsMixin` | `app_help`: answer a question about the GAIA app from its guides; in the Agent UI, show the matching setting or an Open Settings button |
 | `user_input` | `from gaia.agents.tools.user_input_tools import UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn, with optional choices; silence is never taken as an answer |
 | `reasoning_effort` | `from gaia.agents.tools.reasoning_tools import ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
+| `delegate` | `from gaia.agents.tools.delegate_tools import DelegateToolsMixin` | `delegate_task`: hand independent pieces of reading to read-only helpers, each in its own context; only their conclusions come back |
 
 The sections below show usage patterns for the most common mixins; the
 `file_io` mixin has its own spec at [FileIOToolsMixin](/spec/file-io-tools-mixin).

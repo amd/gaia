@@ -460,6 +460,27 @@ Two more keys are not primitives an agent picks, but the host's own:
 | `connect_account` | `{ kind: "connect_account", providers: string[], agent_id?: string, reconnect?: string[], scopes?: Record<string, string[]>, account?: Record<string, string>, success: boolean, status: "ok"\|"error", display_message: string }` — a tool found no usable account. `providers` are connector ids to offer a Connect button for, and only `google`, `microsoft` and `microsoft_work` are allowed: a card naming any other connector is dropped, not drawn; `agent_id` is the namespaced agent that gets access when sign-in completes; a host starts sign-in with no scopes and that agent in `grant_agents`, so consent covers only what the agent declares, and sends the user to Settings › Connectors when the agent does not declare the connector. `reconnect` lists the providers that were connected already (an expired or under-scoped connection), so a host does not read their being connected as the fix. `scopes` maps a provider to the access the failed call needs. `account` maps a provider to the account the failed call used, by its stable id or its address, so a host offers that account to sign in to again instead of guessing among several; a card that leaves it out gets a plain Connect button, or a Reconnect for the only account when that one needs signing in. Any tool whose result carries a `connect_card` object gets it (the mail and calendar tools add one when the caller's `surface` is `agent_ui`), so the button never depends on what the model writes. `success`, `status` and `display_message` repeat the tool's outcome for a host that derives the tool row from `data` |
 | `app_help` | `{ kind: "app_help", items: Array<{ setting: string } \| { open: string }>, success: boolean, status: "ok"\|"error", display_message: string }` — controls and ways into the app for a question about GAIA itself. `items` has 1 to 4 entries. `setting` names a control and `open` names a place; both lists live in `gaia/agents/tools/app_help.py`, mirrored in the Agent UI's `utils/appHelp.ts`. The payload carries names only, never a value, a label or a link: a host draws a control only for a name in its own table and reads the control's value itself, so no setting can be changed, or mislabelled, by what a model writes. A name the host does not know is not drawn, and a card with nothing to draw is an invalid payload. Settings that widen what GAIA may do (permissions, Local only, keys, the model server) are places only. The agent's own stream handler lifts it from the `app_help` tool's result alone, when the caller's `surface` is `agent_ui`. A host does not rely on that: a relayed sidecar's `render` and a reloaded chat's saved step are drawn as they arrive, so the host's own table of names is what limits a control to the allowed settings |
 
+A `delegate_task` result carries no `render` key; its `tool_result.data` is the
+person-facing view of the run, the same shape on every path (in-process, `/query`
+and the Agent UI relay):
+
+| Field | Meaning |
+|---|---|
+| `type` | `"helpers"` |
+| `status` | `"success"` (every helper `ok`), `"partial"` (some usable work came back), `"error"` (none did) |
+| `success` | `false` only for `"error"`; a `partial` run is a success with a warning |
+| `summary` | One line for a person: `"3 of 4 helpers finished, 1 failed."` |
+| `helpers` | At most 16, in task order: `{ id: integer, task: string, status: "ok"\|"partial"\|"failed", reason?: "step_limit"\|"loop"\|"empty"\|"error"\|"timeout"\|"cancelled", conclusion?: string, steps?: integer, wall_s?: number }`; `reason` is absent when `ok` |
+| `hidden` | Helpers past the 16 shown, when there were more (omitted otherwise) |
+| `width` | How many helpers ran at once |
+| `width_note` | Present when the model served helpers one at a time; a client says so in its own words |
+
+The tool's own `advice` and `error` text, written for the model, its token counts
+and the per-helper `detail`/`error` strings never reach `data`. The tool-row
+`summary` is the run's `summary`, never the `error` line. A C++ sidecar that sends
+the tool's whole result is reduced to this view by the Agent UI relay
+(`gaia.ui.helper_results.helpers_view`).
+
 Rules every receiver implements and every producer can rely on:
 
 - **Fallback, never nothing.** An unknown `render` key renders an explicit
@@ -513,7 +534,7 @@ is on the wire. It is sent when the phase actually starts, never on a timer, and
 | `answer_restart` | a reply was cut off part-way (the model server stopped or the connection dropped) and the step starts over; carries `retracts_answer: true` | — |
 | `answer_check` | the end-of-turn check is rewriting the answer already streamed; sent before the new text or the check's next tool call, and carries `retracts_answer: true`. A check that keeps the answer sends none | — |
 | `model_queue` | the turn is queued for the model behind another request, then every ~2 s while it waits, then once when it gets the model | `queue` (below) |
-| `helpers` | a `delegate_task` call is running and one of its helpers has just ended: once per helper, `message` counting those ended and those that failed ("2 of 4 helpers done", "3 of 4 helpers done, 1 failed"). It belongs on the running tool's own row, not on a separate status line, and is not ended by the rule below: it lasts until that tool's `tool_result` | — |
+| `helpers` | while `delegate_task` runs, once each time a helper ends (`message` "2 of 4 helpers done", or "3 of 4 helpers done, 1 failed" once any failed; "1 of 1 helper done" for one). It belongs on the running `delegate_task` row, replacing its label, not on the live line or as a step of its own; it ends with that call's `tool_result` | — |
 
 `model_queue` is the one phase sent on a timer: the steady updates are what let a
 receiver tell a queued turn from a dead one. Its `queue` object has `event`

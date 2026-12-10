@@ -87,6 +87,19 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 ## [0.3.9]
 ### Added
 
+- **The agent can hand reading to helpers (`delegate_task`).** A job with
+  several independent pieces of reading, such as one question per file, goes
+  to read-only helpers that each work in their own context, and only their
+  conclusions come back, so the agent's own context stays small. A helper can
+  only read (`read_file`, `search_file_content`, `browse_directory`,
+  `read_tool_output`) inside the agent's folders, never asks for approval and
+  inherits none of the agent's grants, and cannot start helpers of its own.
+  Each helper reports `ok`, `partial` or `failed`, and a failed one is never
+  reported as done. A cloud model runs 8 at once, a local model 1. `gaia -p
+  --max-helpers N` and `GAIA_MAX_HELPERS` set the number, and `0` removes the
+  tool; a compact model gets it only when the number is above 0. `gaia -p
+  --output-format json` adds a `helpers` block when helpers ran, and their
+  tokens count in the turn's totals once. The registered tool count is 108.
 - **Older turns are summarized instead of dropped (contract 2.34).** A long
   chat used to lose its oldest turns once it outgrew the model's window. A
   `/query` that sends every turn with `turns_complete: true` and a `session_id`
