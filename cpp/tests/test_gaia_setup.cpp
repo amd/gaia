@@ -31,6 +31,7 @@
 #include "gaia/keyring.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -240,8 +241,8 @@ TEST_F(GaiaSetup, EnvValuesExpandVariablesLikePython) {
 }
 
 TEST_F(GaiaSetup, EnvValuesExpandTildeLikePython) {
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     env_.set("GAIA_HOME", "  ~/gaia-9763-setup-home  ");
     EXPECT_EQ(gaiaLemonadeDir(), fs::path(userHome) / "gaia-9763-setup-home" / "lemonade");
 }
@@ -509,7 +510,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         });
         const int port = srv.bind_to_any_port("127.0.0.1");
         std::thread t([&srv] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
 
         LemonadeClient client("http://127.0.0.1:" + std::to_string(port) + "/api/v1");
         std::istringstream in(viaFlag ? "" : "y\n");
@@ -555,7 +556,7 @@ std::string checkAgainstReply(int status, const std::string& body, const ServerO
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     std::string msg;
     {
         LemonadeClient client("http://127.0.0.1:" + std::to_string(port) + "/api/v1");

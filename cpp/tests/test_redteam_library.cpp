@@ -55,6 +55,7 @@
 #include "support/mock_mcp_tools_server.h"
 #include "support/recording_console.h"
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -140,12 +141,7 @@ size_t countOf(const std::string& hay, const std::string& needle) {
 
 template <typename Pred>
 bool waitFor(Pred pred, int ms) {
-    const auto deadline = Clock::now() + milliseconds(ms);
-    while (!pred()) {
-        if (Clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(milliseconds(2));
-    }
-    return true;
+    return static_cast<bool>(testsupport::waitUntil(pred, "the awaited event", milliseconds(ms), milliseconds(2)));
 }
 
 #ifdef _WIN32
@@ -292,7 +288,7 @@ public:
         });
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(milliseconds(2));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~RoutedLlm() {
         server_.stop();
@@ -573,6 +569,7 @@ TEST(RedTeamCombination, EverythingAtOnceKeepsItsInvariants) {
         std::mutex acceptedMu;
         std::vector<std::string> accepted;
         std::atomic<int> postedAfterDeath{0};
+        std::atomic<unsigned> triedAfterDeath{0};  // one bit per poster
         std::atomic<bool> agentDead{false};
         std::vector<std::thread> threads;
         for (int t = 0; t < 8; ++t) {
@@ -585,6 +582,7 @@ TEST(RedTeamCombination, EverythingAtOnceKeepsItsInvariants) {
                     const bool deadBefore = agentDead.load();
                     const bool took = inbox->post("poster:" + std::to_string(t), id + " <b>&amp;</event>");
                     if (took && deadBefore) ++postedAfterDeath;
+                    if (deadBefore) triedAfterDeath.fetch_or(1u << t);
                     if (took && !wild) {
                         std::lock_guard<std::mutex> lock(acceptedMu);
                         accepted.push_back(id);
@@ -781,7 +779,8 @@ TEST(RedTeamCombination, EverythingAtOnceKeepsItsInvariants) {
         // ---- lifetime: the agent goes while two posters are still posting ----
         agent.reset();
         agentDead = true;
-        std::this_thread::sleep_for(milliseconds(20));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return (triedAfterDeath.load() & 0xC0u) == 0xC0u; },
+                                           "both wild posters to post after the agent was destroyed"));
         stopWild = true;
         threads[6].join();
         threads[7].join();
@@ -1302,7 +1301,7 @@ TEST(RedTeamBudget, AnEmbeddersOwnCardEndsWhenItsStopCheckTrips) {
     std::atomic<int> asked{0};
     std::thread tripper([&] {
         ASSERT_TRUE(waitFor([&] { return events.ofType("needs_confirmation").size() == 1; }, 10000));
-        std::this_thread::sleep_for(milliseconds(200));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() > 1; }, "the card to poll its stop check again"));
         stop = true;
         // A yes that lands as the check trips must not approve it either way round.
     });
@@ -2200,7 +2199,7 @@ public:
         server_.Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(milliseconds(2));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~HostileHttpMcp() {
         {
@@ -2376,8 +2375,10 @@ TEST(RedTeamHttp, AnEndlessStreamIsCutAtTheTotalLimit) {
     transport.setTotalCallLimitForTest(milliseconds(30000));
     std::atomic<bool> stop{false};
     transport.setCancelCheck([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(milliseconds(300));
+    const int callsBefore = server.calls();
+    std::thread stopper([&stop, &server, callsBefore] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return server.calls() > callsBefore; },
+                                           "the server to receive the call"));
         stop = true;
     });
     const auto t1 = Clock::now();
