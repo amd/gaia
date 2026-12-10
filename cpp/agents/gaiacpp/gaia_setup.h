@@ -81,6 +81,13 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
+/// True when `url` is on the user's own server: lemonade_mode "external" picks the server
+/// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
+/// host, port and path, as
+/// Python's is_users_server compares them. GAIA never reloads a model there.
+/// Throws when GAIA's config.json can't be read.
+bool isUsersServer(const std::string& url);
+
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it
@@ -129,7 +136,8 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 
 /// The key a request to `url` carries when no flag or settings file names one,
 /// in resolveApiKey's order: GAIA_API_KEY; else `lemonadeKey` (the user's
-/// LEMONADE_API_KEY) to a loopback address only; else, when the user set
+/// LEMONADE_API_KEY) to a loopback address or the server LEMONADE_BASE_URL
+/// names, never another host (lemonadeKeyGoesTo); else, when the user set
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);

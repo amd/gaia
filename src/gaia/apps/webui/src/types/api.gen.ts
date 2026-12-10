@@ -109,6 +109,7 @@ export interface ApiSchemas {
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
+  ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
   PageElement: PageElement;
@@ -927,6 +928,7 @@ export interface ValidationError {
 export interface ImageModel {
   default_size: string;
   default_steps: number;
+  download_progress?: DownloadProgress | null;
   downloaded: boolean;
   downloads_on_first_use: boolean;
   id: string;
@@ -1290,6 +1292,12 @@ export interface ModelStatus {
   downloaded?: boolean;
   found?: boolean;
   loaded?: boolean;
+}
+/**
+ * A folder of models another Lemonade downloaded, or null for the default.
+ */
+export interface ModelsFolderRequest {
+  path?: string | null;
 }
 export interface NetworkUsage {
   /**
@@ -1682,7 +1690,6 @@ export interface SettingsResponse {
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
-  history_compaction_light?: boolean;
   history_compaction_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
@@ -1726,7 +1733,7 @@ export interface SettingsUpdateRequest {
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
-   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
+   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
    */
   history_compaction?: boolean | null;
   /**

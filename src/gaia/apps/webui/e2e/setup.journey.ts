@@ -390,6 +390,37 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await shot('vision-choice');
 });
 
+// rc5 (#10307, #10308): a PC with no Lemonade, whose user runs Lemonade on a Strix
+// Halo and reaches it on a port forwarded to this PC. Setup offered no address while
+// no server answered, and then judged that server's NPU by this PC's driver.
+test('a PC with no Lemonade connects to a server on another PC and is offered its NPU model', async ({ page, journey, say, shot, open }) => {
+    const users = await journey.startUsersServer({ apiKey: 'users-key', models: ALL_MODELS, env: { FAKE_LEMONADE_NPU: '1' } });
+    await journey.startBackendOnEmptyPc({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    const toggle = page.getByRole('button', { name: say('setup.offer.otherServer') });
+    await expect(toggle).toBeVisible({ timeout: 3 * 60_000 });
+    await toggle.click();
+    const form = page.locator('#setup-other-server');
+    await form.locator('input[type=text]').fill(users);
+    await form.locator('input[type=password]').fill('users-key');
+    await shot('no-lemonade-other-server');
+    await form.getByRole('button', { name: say('setup.offer.connect') }).click();
+    await expect(form).toHaveCount(0, { timeout: 60_000 });
+    await pastChecks(page, say);
+
+    const plan = (await (await page.request.get(`${journey.url}/api/setup/plan`, { headers: { 'x-gaia-ui': '1', 'x-gaia-client': 'agent-ui' } })).json()) as {
+        lemonade: { mode: string };
+        npu: { present: boolean; ready: boolean; problems: Array<{ title: string }> } | null;
+        catalog: Array<{ id: string; fits?: boolean; fit_reason?: string | null }>;
+    };
+    expect(plan.lemonade.mode).toBe('external');
+    expect(plan.npu, "the server's NPU").toMatchObject({ present: true, ready: true, problems: [] });
+    const flm = plan.catalog.filter((m) => m.id.endsWith('-FLM'));
+    expect(flm.length, 'NPU models offered').toBeGreaterThan(0);
+    for (const m of flm) expect(m.fits, `${m.id}: ${m.fit_reason}`).not.toBe(false);
+    expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
+});
+
 /** From an empty home to Customize, with gaiacpp picked as the agent. */
 async function pickGaiacpp(page: Page, say: Say): Promise<void> {
     await pastChecks(page, say);

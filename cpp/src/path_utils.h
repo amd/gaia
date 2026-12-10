@@ -15,6 +15,7 @@
 #include <string>
 
 #include "gaia/types.h"
+#include "text_util.h"
 
 #ifdef _WIN32
 #include "win_env.h"
@@ -24,13 +25,7 @@ namespace gaia {
 namespace paths {
 
 /// Python's str.strip() for the ASCII whitespace environment values carry.
-inline std::string trim(const std::string& value) {
-    constexpr const char* kWhitespace = " \t\r\n\f\v";
-    const std::string::size_type first = value.find_first_not_of(kWhitespace);
-    if (first == std::string::npos) return "";
-    const std::string::size_type last = value.find_last_not_of(kWhitespace);
-    return value.substr(first, last - first + 1);
-}
+inline std::string trim(const std::string& value) { return detail::trimAllSpace(value); }
 
 /// The environment variable as UTF-8 on Windows, where the narrow environment
 /// is in the active code page, with no way to tell an unset variable from an

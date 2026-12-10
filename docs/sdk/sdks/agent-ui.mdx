@@ -1193,9 +1193,11 @@ Deleting a chat deletes its copies.
     "chat_model_creates_images": true}`. `null` size or steps is the model's
     own default. Models are the downloaded image models plus the legacy SD
     models that download on first use; sizes stay under each model's
-    `soft_pixel_cap`. Stored as `image_model`, `image_size` and `image_steps`
-    in `~/.gaia/config.json`, which the TUI reads too. **503** when Lemonade's
-    catalog can't be read.
+    `soft_pixel_cap`. A model being downloaded (through
+    `POST /api/system/download-model`) carries `download_progress`, the same
+    shape `GET /api/system/status` reports. Stored as `image_model`,
+    `image_size` and `image_steps` in `~/.gaia/config.json`, which the TUI
+    reads too. **503** when Lemonade's catalog can't be read.
   </Accordion>
 
   <Accordion title="PUT /api/images/settings">
@@ -3089,6 +3091,18 @@ plan and make one set of choices.
     read images.
   </Accordion>
 
+  <Accordion title="POST /api/setup/models-folder">
+    Point GAIA's own Lemonade at models another Lemonade on this PC already
+    downloaded. Body: `{"path": "C:\\Users\\you\\.cache\\huggingface\\hub"}`
+    (the folder holding `models--…` folders, or the one above its `hub`), or
+    `{"path": null}` to go back to Lemonade's default. The running server
+    switches at once and the folder is saved as `lemonade_models_dir`, which GAIA
+    writes into its Lemonade's config on every start. Returns the new plan,
+    whose `lemonade.models_folder` names the folder. **422** with the reason when
+    the folder holds no models, isn't a full path, GAIA uses your own Lemonade,
+    or the server refuses. **403** from another device.
+  </Accordion>
+
   <Accordion title="GET /api/setup/needs/{job}">
     Whether a job needs a model that isn't on this PC. `job` is `chat`, `vision`,
     `embedding`, `speech`, `voice` or `image_creation`. Returns `{"job",
@@ -3503,11 +3517,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     Remember a context size for a model in `~/.gaia/config.json`
     (`context_sizes`); every load of it uses that size. Body:
     `{"model", "ctx_size"}`, with `ctx_size: null` for Automatic. If the model
-    is loaded, GAIA reloads it in the background through its normal load path
+    is loaded, or still loading (at startup, for a warm-up or for a reply), GAIA
+    reloads it in the background through its normal load path
     (free-memory check included); `reload` says `{"started": true}`, or
     `started: false` with `reason` `already_loaded` (it is loaded at that size
     already), `busy` (a reply is running), `warm_up` (GAIA is preparing a new
-    chat), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
+    chat, or the model is still loading at startup), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
     server it doesn't run). After `busy` or `warm_up`, GAIA reloads the model
     once the reply or warm-up ends; after the other two the size applies on the
     next load. **422** for a size not offered on this PC, or for a cloud model

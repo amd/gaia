@@ -1749,9 +1749,11 @@ jobs:
             # Deliberately not asserting a literal "gaia": the id is read from
             # gaia.eval.config so the registration check below tracks the default
             # instead of becoming a second place to update.
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 

@@ -250,7 +250,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
                         fallbackThought = j["thought"].get<std::string>();
                     }
                 }
-            } catch (...) {
+            } catch (const json::exception&) {
                 // Not valid JSON — keep searching
             }
         }

@@ -45,6 +45,8 @@
 #include "gaia_setup.h"
 #include "stdio_server.h"
 #include "wire_util.h"
+#include "text_util.h"
+#include "settings.h"
 
 #ifndef GAIACPP_VERSION
 #define GAIACPP_VERSION "0.0.0-dev"
@@ -484,6 +486,7 @@ struct ModelServer {
     std::string baseUrl;
     std::string apiKey;
     ServerOrigin origin;
+    bool usersServer = false;  // the user's own Lemonade (isUsersServer): its models are never reloaded
 };
 
 struct ServerDown : std::runtime_error {
@@ -565,7 +568,7 @@ public:
         envAllowedPaths();  // throws on a malformed GAIA_ALLOWED_PATHS before any chat can start
         token_ = loadToken();
         dropKeychainSecret();
-        lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
+        lemonadeKey_ = gaia::setting(gaia::Setting::LemonadeApiKey);
         // Shells the agent starts inherit this environment; keep the secrets out of it.
         for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE", "LEMONADE_API_KEY",
                                    "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE",
@@ -632,7 +635,7 @@ private:
     // ---- startup ----
 
     static std::string loadToken() {
-        const std::string file = getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE");
+        const std::string file = gaia::setting(gaia::Setting::SidecarTokenFile);
         if (!file.empty()) {
             std::ifstream in(file, std::ios::binary);
             if (!in) throw std::runtime_error("Can't read the sidecar token file " + file);
@@ -641,7 +644,7 @@ private:
             if (t.empty()) throw std::runtime_error("The sidecar token file " + file + " is empty");
             return t;
         }
-        const std::string env = getEnvVar("GAIA_GAIA_SIDECAR_TOKEN");
+        const std::string env = gaia::setting(gaia::Setting::SidecarToken);
         if (env.empty()) {
             throw std::runtime_error(
                 "No sidecar token: the GAIA daemon passes GAIA_GAIA_SIDECAR_TOKEN_FILE. To run by hand, "
@@ -652,7 +655,7 @@ private:
 
     // The daemon hands over a keychain secret file the agent must remove; gaiacpp doesn't use it.
     static void dropKeychainSecret() {
-        const std::string f = getEnvVar("GAIA_HOST_KEYCHAIN_SECRET_FILE");
+        const std::string f = gaia::setting(gaia::Setting::HostKeychainSecretFile);
         if (!f.empty()) {
             std::error_code ec;
             fs::remove(f, ec);
@@ -670,7 +673,7 @@ private:
         sendJson(res, status, {{"detail", detail}});
     }
     static bool loopbackName(std::string h) {
-        std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        h = gaia::detail::lowerAscii(std::move(h));
         if (!h.empty() && h[0] == '[') h = h.substr(1, h.find(']') - 1);
         else h = h.substr(0, h.find(':'));
         return h == "127.0.0.1" || h == "localhost" || h == "::1";
@@ -748,11 +751,17 @@ private:
     ModelServer modelServer() const {
         ModelServer m;
         GaiaServer own;
-        // The Agent constructor honours these too.
-        std::string named = getEnvVar("GAIA_BASE_URL");
-        const char* namedBy = "GAIA_BASE_URL";
+        // --base-url beats the variables, as in gaiacpp -p. The Agent constructor honours them too.
+        std::string named = opts_.baseUrl;
+        const char* namedBy = "--base-url";
+        ServerSource source = ServerSource::Flag;
         if (named.empty()) {
-            named = getEnvVar("GAIA_CPP_BASE_URL");
+            named = gaia::setting(gaia::Setting::BaseUrl);
+            namedBy = "GAIA_BASE_URL";
+            source = ServerSource::GaiaBaseUrlEnv;
+        }
+        if (named.empty()) {
+            named = gaia::setting(gaia::Setting::CppBaseUrl);
             namedBy = "GAIA_CPP_BASE_URL";
         }
         if (named.empty()) {
@@ -762,9 +771,10 @@ private:
         } else {
             own = runningGaiaServer();  // the named address may still be GAIA's own server
             m.baseUrl = named;
-            m.origin = {ServerSource::GaiaBaseUrlEnv, namedBy};
+            m.origin = {source, namedBy};
         }
         m.apiKey = keyForNamedServer(own, m.baseUrl, lemonadeKey_, m.origin);
+        m.usersServer = isUsersServer(m.baseUrl);
         return m;
     }
 
@@ -781,12 +791,14 @@ private:
         if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
+            cfg.usersServer = server.usersServer;
             cfg.apiKey = server.apiKey;
             s.agent->setConfig(cfg);
             return;
         }
         AgentConfig cfg;
         cfg.baseUrl = server.baseUrl;
+        cfg.usersServer = server.usersServer;
         cfg.modelId = defaultModel();
         cfg.contextSize = opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize;
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
@@ -845,10 +857,12 @@ private:
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
-        // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
-        if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
+        // The constructor applies GAIA_BASE_URL and GAIA_CONTEXT_SIZE; the launch flags beat them.
+        if (agent->config().baseUrl != server.baseUrl ||
+            (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize)) {
             AgentConfig pinned = agent->config();
-            pinned.contextSize = opts_.ctxSize;
+            pinned.baseUrl = server.baseUrl;
+            if (opts_.ctxSize > 0) pinned.contextSize = opts_.ctxSize;
             if (pinned.maxTokensFromWindow) pinned.maxTokens = localMaxOutputTokens(pinned.contextSize);
             agent->setConfig(pinned);
         }
@@ -2003,8 +2017,8 @@ private:
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
                 // With no window from the turn or the launch, a model GAIA lists gets its own smallest one.
-                if (ctxSize <= 0 && opts_.ctxSize <= 0 && getEnvVar("GAIA_CONTEXT_SIZE").empty() &&
-                    getEnvVar("GAIA_CPP_CTX_SIZE").empty()) {
+                if (ctxSize <= 0 && opts_.ctxSize <= 0 && gaia::setting(gaia::Setting::ContextSize).empty() &&
+                    gaia::setting(gaia::Setting::CppCtxSize).empty()) {
                     cfg.contextSize = (std::max)(cfg.contextSize, knownMinContext(cfg.modelId));
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
@@ -2420,11 +2434,7 @@ private:
         if (!isHostedModel(modelId, server.baseUrl)) {
             // A review never loads a model: that would push out the one the user is talking to.
             const LemonadeHealth health = client.healthCheck();
-            auto lower = [](std::string v) {
-                std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                return v;
-            };
-            if (!health.running || lower(health.modelId) != lower(modelId)) {
+            if (!health.running || detail::lowerAscii(health.modelId) != detail::lowerAscii(modelId)) {
                 throw std::runtime_error("the chat's model (" + modelId + ") is not the one loaded");
             }
         }

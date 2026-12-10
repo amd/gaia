@@ -285,6 +285,9 @@ class GaiaConfig:
         lemonade_base_url: The user's Lemonade Server, for ``external`` mode.
         lemonade_api_key_stored: Its API key is in the OS credential store.
             The key itself is never written here.
+        lemonade_models_dir: The Hugging Face hub folder GAIA's own Lemonade
+            keeps models in, chosen in setup to reuse models already on the PC.
+            ``None`` is Lemonade's default. See :mod:`gaia.llm.models_folder`.
         lemonade_env_url_ignored: The ``LEMONADE_BASE_URL`` value the person
             chose GAIA's own server over in the Agent UI. While the variable
             still holds it, GAIA ignores the variable (and ``LEMONADE_API_KEY``
@@ -363,9 +366,8 @@ class GaiaConfig:
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
-            from its view. Never applies in Light mode (``harness_mode``),
-            which keeps dropping them. ``GAIA_HISTORY_COMPACTION`` (``on`` or
-            ``off``) overrides both. See
+            from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
+            (``on`` or ``off``) overrides it. See
             :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
@@ -417,6 +419,7 @@ class GaiaConfig:
     lemonade_mode: Optional[str] = None
     lemonade_base_url: Optional[str] = None
     lemonade_api_key_stored: bool = False
+    lemonade_models_dir: Optional[str] = None
     lemonade_env_url_ignored: Optional[str] = None
     lemonade_idle_timeout_minutes: int = 15
     hidden_idle_unload_minutes: int = 15

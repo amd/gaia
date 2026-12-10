@@ -382,9 +382,15 @@ def _dispatch_one(
         confirm_id = str(event.get("confirm_id") or "")
         if confirm_id:
             tool = str(event.get("action", ""))
+            rerun_question = event.get("rerun_question")
+            if not (isinstance(rerun_question, str) and rerun_question.strip()):
+                rerun_question = None
+            # A re-run of a declined call is allowed once or not at all.
             always_scope = (
                 str(event.get("always_scope") or "")
-                if offers_always and tool not in _FRESH_CONSENT_TOOLS
+                if offers_always
+                and tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
                 else ""
             )
             event_args = event.get("args")
@@ -416,6 +422,10 @@ def _dispatch_one(
                     request["always_label"] = str(event["always_label"])
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
+            if rerun_question is not None:
+                request["rerun_question"] = rerun_question
+            if event.get("needs_person") is True or rerun_question is not None:
+                request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.

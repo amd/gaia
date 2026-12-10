@@ -39,6 +39,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Tuple,
     Union,
 )
@@ -65,7 +66,11 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
-from gaia.llm.model_server_info import EMBEDDER_ON_CPU_WITH_ROCM, embedder_avoids_rocm
+from gaia.llm.model_server_info import (
+    EMBEDDER_ON_CPU_WITH_ROCM,
+    embedder_avoids_rocm,
+    entry_ctx_size,
+)
 from gaia.llm.retry import (
     HOSTED_REPLY_TIMEOUT_ENV,
     LOAD_WAIT_ENV,
@@ -963,8 +968,8 @@ def loaded_ctx_size(
                 continue
         elif not is_llm_model_entry(entry):
             continue
-        ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-        if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        ctx = entry_ctx_size(entry)
+        if ctx is not None:
             return ctx
         if model is not None:
             return None
@@ -1423,6 +1428,8 @@ FREE_MEMORY_HELP_URL = (
 )
 #: (base_url, model_id, requested ctx) -> the window free memory allowed.
 _FITTED_CTX_CACHE: Dict[Tuple[str, str, int], int] = {}
+#: The :data:`_FITTED_CTX_CACHE` keys whose window is a loaded one that was kept.
+_KEPT_RESIDENT_KEYS: Set[Tuple[str, str, int]] = set()
 
 
 def _is_local_url(url: str) -> bool:
@@ -1475,8 +1482,7 @@ def _free_memory_snapshot(url: str):
     for entry in health.get("all_models_loaded") or []:
         name = entry.get("model_name") or entry.get("id")
         if name:
-            options = entry.get("recipe_options") or {}
-            resident[name] = int(options.get("ctx_size") or 0)
+            resident[name] = entry_ctx_size(entry) or 0
             if entry.get("type") in ("llm", "vlm") and entry.get("recipe") != "cloud":
                 chat.append(name)
     if (health.get("max_models") or {}).get("llm") == 1:
@@ -1567,10 +1573,31 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
 
 def _forget_fitted_ctx(url: str, model_id: str) -> None:
     """Drop the windows decided for *model_id* at *url*, so they are re-measured."""
+    requirement = find_model_requirement(model_id)
+    if requirement is not None:
+        model_id = requirement.model_id
     url = url.rstrip("/")
     with _CAPACITY_LOCK:
         for key in [k for k in _FITTED_CTX_CACHE if k[:2] == (url, model_id)]:
             del _FITTED_CTX_CACHE[key]
+            _KEPT_RESIDENT_KEYS.discard(key)
+
+
+def _forget_outgrown_kept_ctx(url: str, model: str) -> bool:
+    """Forget a kept loaded window for *model* at *url*; True when there was one.
+
+    Called once the server reports a larger window than that, so another
+    process (the Agent UI's Settings reload) has since grown the load.
+    """
+    requirement = find_model_requirement(model)
+    if requirement is None:
+        return False
+    url = url.rstrip("/")
+    with _CAPACITY_LOCK:
+        kept = any(k[:2] == (url, requirement.model_id) for k in _KEPT_RESIDENT_KEYS)
+    if kept:
+        _forget_fitted_ctx(url, requirement.model_id)
+    return kept
 
 
 def _abort_stream(response: Optional["requests.Response"]) -> None:
@@ -1634,7 +1661,11 @@ def _lines_unless_stopped(
 
 
 def fit_ctx_to_free_memory(
-    model: Optional[str], ctx: int, base_url: Optional[str] = None
+    model: Optional[str],
+    ctx: int,
+    base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """*ctx*, shrunk to the largest window the memory free right now holds.
 
@@ -1645,6 +1676,9 @@ def fit_ctx_to_free_memory(
     already loaded at or above its floor keeps its window in a new process too. When not
     even ``MIN_CONTEXT_TOKENS`` fits, that floor is returned and the load
     decides (``LemonadeClient._check_free_memory``).
+
+    *keep_resident* False is for a reload the user asked for: it measures
+    again and grows a loaded window rather than keeping it.
     """
     from gaia.llm.model_fit import (
         MIN_CONTEXT_TOKENS,
@@ -1664,6 +1698,8 @@ def fit_ctx_to_free_memory(
     if not _is_local_url(url):
         return ctx
     key = (url, requirement.model_id, ctx)
+    if not keep_resident:
+        _forget_fitted_ctx(url, requirement.model_id)
     with _CAPACITY_LOCK:
         if key in _FITTED_CTX_CACHE:
             return _FITTED_CTX_CACHE[key]
@@ -1712,7 +1748,9 @@ def fit_ctx_to_free_memory(
                 ctx,
             )
         ctx = fitted
-    kept = _resident_window_to_keep(resident, requirement, ctx)
+    kept = None
+    if keep_resident:
+        kept = _resident_window_to_keep(resident, requirement, ctx)
     if kept is not None:
         log.info(
             "%s is already loaded with a %d-token window; keeping it rather than "
@@ -1724,6 +1762,8 @@ def fit_ctx_to_free_memory(
         ctx = kept
     with _CAPACITY_LOCK:
         _FITTED_CTX_CACHE[key] = ctx
+        if kept is not None:
+            _KEPT_RESIDENT_KEYS.add(key)
     return ctx
 
 
@@ -1900,6 +1940,8 @@ def resolve_ctx_size(
     model: Optional[str] = None,
     device: Optional[str] = None,
     base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """Resolve the requested local window for startup and subsequent reloads.
 
@@ -1914,6 +1956,8 @@ def resolve_ctx_size(
 
     ``GAIA_CTX_SIZE`` overrides either, on any device.
     *base_url* is the Lemonade asked for this machine's memory.
+    *keep_resident* False grows a window already loaded instead of keeping it
+    (``fit_ctx_to_free_memory``), for a reload the user asked for in Settings.
     An explicit client ``ctx_size_override`` remains a separate exact pin.
     """
     if model:
@@ -1929,7 +1973,9 @@ def resolve_ctx_size(
             from gaia.llm.context_choice import cap_below_floor, context_cap
 
             sized = _model_ctx_size(requirement, base_url)
-            ctx = fit_ctx_to_free_memory(model, sized, base_url)
+            ctx = fit_ctx_to_free_memory(
+                model, sized, base_url, keep_resident=keep_resident
+            )
             how = "sized to this PC's memory, then to memory free now"
             cap = context_cap()
             inputs = {
@@ -2299,6 +2345,10 @@ class AgentProfile:
     models: list = field(default_factory=list)
     min_ctx_size: int = 4096
     description: str = ""
+
+
+#: How long a window read from the user's server is trusted before re-reading.
+_USERS_WINDOW_TTL_S = 5.0
 
 
 @dataclass
@@ -4621,6 +4671,26 @@ class CloudContextOverflowError(LemonadeClientError):
         self.status = status
 
 
+class CloudContentFilteredError(LemonadeClientError):
+    """A cloud provider's content filter refused the request.
+
+    Gateways in front of Azure OpenAI answer this with a 403, the same status
+    as a denied key, so it must not be reported as an access problem.
+    """
+
+    def __init__(self, status: Optional[int], provider_label: str, jailbreak: bool):
+        verdict = " as a possible jailbreak" if jailbreak else ""
+        super().__init__(
+            f"{provider_label}'s content filter blocked this request{verdict} "
+            f"(HTTP {status}), so the model never saw it. Your key and model "
+            "access are fine; reconnecting won't help. Reword the message, "
+            "especially any part that tells the model exactly how to reply, "
+            "or switch to another model."
+        )
+        self.status = status
+        self.jailbreak = jailbreak
+
+
 class CloudProviderDisconnectedError(LemonadeClientError):
     """GAIA's Lemonade lost a cloud provider (a restart) and could not get it back.
 
@@ -4877,6 +4947,34 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+#: Wording of a content-filter refusal (Azure OpenAI and gateways that relay it).
+_CONTENT_FILTER_PHRASES = (
+    "content_filter",
+    "content filtering",
+    "content management policy",
+    "responsibleaipolicyviolation",
+)
+
+
+def provider_content_filter_verdict(body: Any) -> Optional[str]:
+    """``"jailbreak"`` or ``"filtered"`` when *body* is a content-filter refusal.
+
+    Only the error's code, type and message are read (:func:`_error_body_fields`).
+    """
+    if body is None:
+        return None
+    if isinstance(body, bytes):
+        body = body[:_MAX_ERROR_BODY_CHARS].decode("utf-8", errors="replace")
+    filtered = False
+    for _kind, value in _error_body_fields(body):
+        lowered = value.lower()
+        if any(phrase in lowered for phrase in _CONTENT_FILTER_PHRASES):
+            if "jailbreak" in lowered:
+                return "jailbreak"
+            filtered = True
+    return "filtered" if filtered else None
+
+
 def _provider_key_missing(body: Any) -> bool:
     """The model server says it holds no key for the cloud provider."""
     return any(
@@ -4944,6 +5042,14 @@ def _cloud_request_error(
     if provider and _provider_key_missing(body):
         return CloudProviderDisconnectedError(
             provider, model, "it holds no key for it now"
+        )
+    filtered = provider_content_filter_verdict(body) if status in {400, 403} else None
+    if filtered:
+        label = _CLOUD_BILLING.get(provider or "", (None,))[0]
+        if provider == "amd":
+            label = "The AMD LLM Gateway"
+        return CloudContentFilteredError(
+            status, label or "The cloud provider", filtered == "jailbreak"
         )
     if status in {401, 403}:
         return LemonadeAuthError(
@@ -8185,13 +8291,19 @@ class LemonadeClient:
             if down is not None:
                 raise down from e
             if self.cloud_model_provider(model):
+                status = _cloud_error_status(e)
+                body = getattr(e, "body", None)
+                if status == 403 and not provider_content_filter_verdict(body):
+                    # A stream's error frame drops the provider's reason, and a
+                    # content filter answers 403 just like a denied key.
+                    body = self._cloud_refusal_body(request_params) or body
                 raise attach_retry_state(
                     self._cloud_failure(
-                        _cloud_error_status(e),
+                        status,
                         model,
                         classify_exception(e),
                         reasoning_effort=extra_body.get("reasoning_effort"),
-                        body=getattr(e, "body", None),
+                        body=body,
                     ),
                     state,
                 ) from None
@@ -9209,6 +9321,43 @@ class LemonadeClient:
         label = _endpoint_label(self.base_url)
         return f" from the model server at {label}" if label else ""
 
+    def _cloud_refusal_body(self, request_params: Dict[str, Any]) -> Optional[str]:
+        """The provider's error body for a streamed request it refused with 403.
+
+        Sends the same request once without streaming, capped at one output
+        token, only to read why; its answer is never used. ``None`` when it
+        does not come back as a 403 with a body.
+        """
+        payload = {
+            k: v
+            for k, v in request_params.items()
+            if k not in ("stream", "stream_options", "extra_body")
+        }
+        payload.update(request_params.get("extra_body") or {})
+        payload.update(stream=False, max_completion_tokens=1)
+        try:
+            response = requests.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers={"Content-Type": "application/json", **self._auth_headers()},
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as e:
+            self.log.warning(
+                "Could not ask the cloud provider why it refused the stream "
+                "(HTTP 403): %s",
+                type(e).__name__,
+            )
+            return None
+        if response.status_code != 403:
+            self.log.warning(
+                "The cloud provider refused a stream with HTTP 403 but answered "
+                "the same request with HTTP %s.",
+                response.status_code,
+            )
+            return None
+        return http_body_text(response)
+
     def _cloud_failure(
         self,
         status: Optional[int],
@@ -9234,7 +9383,9 @@ class LemonadeClient:
         if (
             status == 400
             and reasoning_effort is not None
-            and not isinstance(error, CloudContextOverflowError)
+            and not isinstance(
+                error, (CloudContextOverflowError, CloudContentFilteredError)
+            )
         ):
             error = LemonadeClientError(
                 f"{error} The request asked {model} to reason "
@@ -10273,7 +10424,7 @@ class LemonadeClient:
                 observed = [
                     {
                         "model": _m.get("model_name") or _m.get("id"),
-                        "ctx_size": _m.get("recipe_options", {}).get("ctx_size"),
+                        "ctx_size": entry_ctx_size(_m),
                     }
                     for _m in status.loaded_models
                 ]
@@ -10307,7 +10458,7 @@ class LemonadeClient:
         status = self.get_status()
         entry = self._find_loaded_entry(status, model)
         if entry is not None:
-            loaded_ctx = entry.get("recipe_options", {}).get("ctx_size", 0) or 0
+            loaded_ctx = entry_ctx_size(entry) or 0
             if loaded_ctx == pin:
                 self.log.debug(
                     f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -10333,7 +10484,7 @@ class LemonadeClient:
         settled = self._wait_model_state(
             model, present=True, deadline_s=PIN_LOAD_SETTLE_DEADLINE_S
         )
-        settled_ctx = settled.get("recipe_options", {}).get("ctx_size", 0) or 0
+        settled_ctx = entry_ctx_size(settled) or 0
         if settled_ctx != pin:
             raise LemonadeClientError(
                 f"ctx pin failed for '{model}': requested ctx_size={pin} but "
@@ -10415,7 +10566,12 @@ class LemonadeClient:
         return _held()
 
     def _ensure_model_loaded(
-        self, model: str, auto_download: bool = True, *, force: bool = False
+        self,
+        model: str,
+        auto_download: bool = True,
+        *,
+        force: bool = False,
+        resize: bool = False,
     ) -> None:
         """Ensure a model is loaded on the server before making requests.
 
@@ -10434,6 +10590,8 @@ class LemonadeClient:
             force: Load even when the server reports the model already resident
                 at a sufficient ctx. Only for error-recovery callers, where that
                 report has just been contradicted by a failed request.
+            resize: Load at the size Settings shows, growing a loaded window
+                GAIA would otherwise keep. Only for a reload the user asked for.
 
         Note:
             This method is called at the start of streaming methods to ensure
@@ -10454,7 +10612,7 @@ class LemonadeClient:
         with self._model_slot_lease(model):
             t0 = time.perf_counter()
             try:
-                self._ensure_model_loaded_locked(model, force=force)
+                self._ensure_model_loaded_locked(model, force=force, resize=resize)
             finally:
                 perf_trace.note_wait("ensure_loaded_s", time.perf_counter() - t0)
 
@@ -10472,7 +10630,9 @@ class LemonadeClient:
             return
         self._start_gaia_lemonade()
 
-    def _ensure_model_loaded_locked(self, model: str, *, force: bool = False) -> None:
+    def _ensure_model_loaded_locked(
+        self, model: str, *, force: bool = False, resize: bool = False
+    ) -> None:
         """The check-and-load body of :meth:`_ensure_model_loaded`, run while
         holding the broker lease (when configured)."""
         # Reset every call: only set below when THIS call actually performs a
@@ -10490,12 +10650,17 @@ class LemonadeClient:
         # failures PROPAGATE — never the best-effort debug-swallow below (a
         # silently unpinned eval run would measure the wrong window).
         if self.ctx_size_override is not None:
+            if self._users_server_entry(model) is not None:
+                self.log.debug(f"'{model}' is loaded on your server; left as it is")
+                return
             _pin_load_start = time.monotonic()
             self._ensure_pinned_load(model)
             self._last_model_load_seconds = time.monotonic() - _pin_load_start
             return
 
-        expected_ctx = resolve_ctx_size(model=model, base_url=self.base_url)
+        expected_ctx = resolve_ctx_size(
+            model=model, base_url=self.base_url, keep_resident=not resize
+        )
 
         # Pre-flight probe (#2053): skip a redundant /load when the model is
         # already loaded at a sufficient ctx. An unanswered probe is "unknown",
@@ -10566,9 +10731,24 @@ class LemonadeClient:
                 loaded_entry = self._find_loaded_entry(status, model)
 
                 if loaded_entry is not None:
-                    loaded_ctx = (
-                        loaded_entry.get("recipe_options", {}).get("ctx_size", 0) or 0
-                    )
+                    loaded_ctx = entry_ctx_size(loaded_entry) or 0
+                    # The user's server keeps the window its owner loaded the
+                    # model at; even a forced recovery never reloads it there.
+                    if self.is_users_server():
+                        self.log.debug(
+                            f"Model '{model}' is loaded on your server at "
+                            f"ctx={loaded_ctx}; not reloading it."
+                        )
+                        return
+                    if (
+                        loaded_ctx > expected_ctx
+                        and not resize
+                        and _forget_outgrown_kept_ctx(self.base_url, model)
+                    ):
+                        # Another process grew the load; history sizes from this window.
+                        expected_ctx = resolve_ctx_size(
+                            model=model, base_url=self.base_url
+                        )
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
                             f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -12046,6 +12226,36 @@ class LemonadeClient:
         from gaia.llm.lemonade_choice import is_users_server
 
         return is_users_server(self.base_url)
+
+    def _users_server_entry(self, model: str) -> Optional[dict]:
+        """*model*'s /health entry when it is loaded on the user's own server."""
+        if not self.is_users_server():
+            return None
+        status = self.get_status(include_catalog=False)
+        return self._find_loaded_entry(status, model) if status.running else None
+
+    def users_server_window(self, model: str) -> Optional[int]:
+        """The window *model* is loaded at on the user's own server, else None.
+
+        GAIA never reloads a model there, so that window is the one in force.
+        None on GAIA's own server, when the model isn't loaded, or when its
+        entry reports no window.
+        """
+        if not self.is_users_server():
+            return None
+        # History reads this several times a step; one /health per few seconds.
+        cache = self.__dict__.setdefault("_users_window_cache", {})
+        hit = cache.get(model)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < _USERS_WINDOW_TTL_S:
+            return hit[1]
+        status = self.get_status(include_catalog=False)
+        if not status.running:
+            return None
+        entry = self._find_loaded_entry(status, model)
+        window = entry_ctx_size(entry) if entry is not None else None
+        cache[model] = (now, window)
+        return window
 
     def _auth_headers(self) -> Dict[str, str]:
         """Authorization headers for this client's configured API key."""

@@ -6,6 +6,7 @@
 #include "gaia/skill.h"
 
 #include "skill_yaml.h"
+#include "text_util.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -58,15 +59,6 @@ const SkillJson& at(const SkillJson& obj, const char* key) {
     return it == obj.end() ? kNull : *it;
 }
 
-std::string joinStrings(const std::vector<std::string>& items, const char* sep) {
-    std::string out;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i) out += sep;
-        out += items[i];
-    }
-    return out;
-}
-
 /// Number of Unicode code points in a UTF-8 string — what Python's len() counts.
 size_t codePointLength(const std::string& text) {
     size_t count = 0;
@@ -111,14 +103,6 @@ std::string stripNewlines(const std::string& text) {
     size_t begin = text.find_first_not_of('\n');
     if (begin == std::string::npos) return "";
     size_t end = text.find_last_not_of('\n');
-    return text.substr(begin, end - begin + 1);
-}
-
-std::string stripWhitespace(const std::string& text) {
-    const char* ws = " \t\r\n\f\v";
-    size_t begin = text.find_first_not_of(ws);
-    if (begin == std::string::npos) return "";
-    size_t end = text.find_last_not_of(ws);
     return text.substr(begin, end - begin + 1);
 }
 
@@ -296,16 +280,16 @@ const std::map<std::string, std::set<std::string>>& domainLevels() {
 std::string sortedDomains() {
     std::vector<std::string> names;
     for (const auto& entry : domainLevels()) names.push_back(entry.first);
-    return joinStrings(names, ", ");
+    return gaia::detail::join(names, ", ");
 }
 
 std::string sortedLevels(const std::string& domain) {
     const auto& levels = domainLevels().at(domain);
-    return joinStrings(std::vector<std::string>(levels.begin(), levels.end()), ", ");
+    return gaia::detail::join(std::vector<std::string>(levels.begin(), levels.end()), ", ");
 }
 
 void validatePermission(const std::string& raw, const std::string& skillName) {
-    const std::string trimmed = stripWhitespace(raw);
+    const std::string trimmed = gaia::detail::trimAllSpace(raw);
     if (trimmed.empty()) {
         throw SkillValidationError(
             "Skill '" + skillName +
@@ -325,8 +309,8 @@ void validatePermission(const std::string& raw, const std::string& skillName) {
     }
     const size_t secondColon = trimmed.find(':', firstColon + 1);
 
-    const std::string domain = stripWhitespace(trimmed.substr(0, firstColon));
-    const std::string level = stripWhitespace(
+    const std::string domain = gaia::detail::trimAllSpace(trimmed.substr(0, firstColon));
+    const std::string level = gaia::detail::trimAllSpace(
         trimmed.substr(firstColon + 1, secondColon == std::string::npos
                                            ? std::string::npos
                                            : secondColon - firstColon - 1));
@@ -350,7 +334,7 @@ void validatePermission(const std::string& raw, const std::string& skillName) {
     }
 
     const std::string scope =
-        secondColon == std::string::npos ? std::string() : stripWhitespace(trimmed.substr(secondColon + 1));
+        secondColon == std::string::npos ? std::string() : gaia::detail::trimAllSpace(trimmed.substr(secondColon + 1));
     if (domain == "program" && level == "run" && scope.empty()) {
         throw SkillValidationError(
             "Skill '" + skillName + "' declares " + pyRepr(raw) +
@@ -650,7 +634,7 @@ GaiaMetadata GaiaMetadata::fromJson(const SkillJson& data, const std::string& sk
             throw SkillValidationError(
                 "Skill '" + skillName + "': metadata.gaia.security_tier is " +
                 pyRepr(rawTier) + ", which is not one of " +
-                joinStrings(std::vector<std::string>(std::begin(SECURITY_TIERS),
+                gaia::detail::join(std::vector<std::string>(std::begin(SECURITY_TIERS),
                                                 std::end(SECURITY_TIERS)),
                             ", ") +
                 ". Omit the field to take the safe default ('" +
@@ -1131,7 +1115,7 @@ void validateSkill(const Skill& skill, const std::string& source) {
     if (!duplicates.empty()) {
         throw SkillValidationError(
             source + ": metadata.gaia.tools declares " +
-            joinStrings(std::vector<std::string>(duplicates.begin(), duplicates.end()),
+            gaia::detail::join(std::vector<std::string>(duplicates.begin(), duplicates.end()),
                         ", ") +
             " more than once. Each tool name must be unique within a skill. See " +
             FORMAT_DOCS_URL + "#tool-registration");

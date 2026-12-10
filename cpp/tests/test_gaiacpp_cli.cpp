@@ -32,6 +32,7 @@
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -950,6 +951,8 @@ TEST_F(GaiacppCli, AppendSystemPromptFromAFileOrTheSettingsFileIsSentAsWritten) 
     std::ofstream(settings) << json{{"appendSystemPrompt", "From the settings file."}}.dump();
     const gaia::ProcessResult fromSettings = run(mock, "", " --config \"" + settings.string() + "\"");
     ASSERT_EQ(fromSettings.exitCode, 0) << fromSettings.stderr_output;
+    EXPECT_EQ(fromSettings.stderr_output.find("is not one gaiacpp reads"), std::string::npos)
+        << "a key gaiacpp reads was reported as unread: " << fromSettings.stderr_output;
     const gaia::ProcessResult flagWins =
         run(mock, "", " --config \"" + settings.string() + "\" --append-system-prompt \"From the flag.\"");
     ASSERT_EQ(flagWins.exitCode, 0) << flagWins.stderr_output;
@@ -1684,7 +1687,7 @@ TEST_F(GaiacppCli, ARefusedKeyIsNotReportedAsAServerThatIsDown) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     const fs::path home = dir_ / "gaia-home";
     fs::create_directories(home / "lemonade");
@@ -1731,6 +1734,27 @@ TEST_F(GaiacppCli, FlagsStillBeatGaiasSetup) {
     std::ofstream(home / "config.json") << "{broken";
     mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
     EXPECT_EQ(run(mock, "").exitCode, 0);
+}
+
+// On the user's own server (`gaia lemonade connect`) the model stays at the window its owner loaded it.
+TEST_F(GaiacppCli, TheUsersOwnServerKeepsItsLoadedWindow) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", mock.baseUrl()}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult users = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(users.exitCode, 0) << users.stderr_output;
+    EXPECT_EQ(mock.loadRequestCount(), 0) << "the user's model was reloaded at GAIA's window";
+
+    // Saved as external, but another server: this one is GAIA's to size.
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", "http://127.0.0.1:1"}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult other = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(other.exitCode, 0) << other.stderr_output;
+    EXPECT_GE(mock.loadRequestCount(), 1) << "a window too small on a server GAIA sizes is reloaded";
 }
 
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
@@ -1897,6 +1921,20 @@ TEST_F(GaiacppCli, ANamedHeaderKeyIsSentWithoutTheAddressSignInPart) {
     ASSERT_EQ(reset.exitCode, 0) << reset.stderr_output;
     EXPECT_EQ(mock.receivedAuthorization().at(1), "Bearer gw-key");
     EXPECT_EQ(mock.receivedHeader("api-key").at(1), "");
+
+    // The --json-schema repair request is a model call too: same header, no Authorization.
+    bench::MockLlmServer repaired;
+    repaired.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+    repaired.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const gaia::ProcessResult fixed =
+        run(repaired, "", " --api-key-env MY_GATEWAY_KEY --api-key-header api-key --json-schema \"" + schema.string() + "\"",
+            {{"MY_GATEWAY_KEY", "gw-key"}});
+    ASSERT_EQ(fixed.exitCode, 0) << fixed.stderr_output;
+    ASSERT_EQ(repaired.receivedHeader("api-key").size(), 2u);
+    EXPECT_EQ(repaired.receivedHeader("api-key").at(1), "gw-key") << "the repair request left the key header out";
+    EXPECT_EQ(repaired.receivedAuthorization().at(1), "") << "the repair request sent the key as a bearer token";
 }
 
 TEST_F(GaiacppCli, AnApiKeyHeaderThatIsNotAHeaderNameIsRefused) {

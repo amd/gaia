@@ -462,8 +462,12 @@ struct AgentConfig {
     /// Size maxTokens each turn from the window the model is loaded with
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
-    /// The window the model is really loaded with, when larger than contextSize; 0 = unknown.
+    /// The window the model is really loaded with, when larger than contextSize (or any
+    /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
+    /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
+    bool usersServer = false;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -528,7 +532,8 @@ struct AgentConfig {
     /// Bearer key for the LLM endpoint (Lemonade with an API key, Fireworks,
     /// any hosted OpenAI-compatible server). Held in memory only: toJson()
     /// never writes it. Empty resolves apiKeyEnv, then GAIA_API_KEY, then
-    /// LEMONADE_API_KEY (loopback endpoints only) at Agent construction.
+    /// LEMONADE_API_KEY (loopback endpoints and the server LEMONADE_BASE_URL
+    /// names only) at Agent construction.
     std::string apiKey;
 
     /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
@@ -580,6 +585,14 @@ struct AgentConfig {
     /// something its user can do instead.
     std::string nativeToolsRemedy;
 
+    /// The window tool output and history are sized to: the loaded one on the user's own
+    /// server when known, else contextSize.
+    GAIA_API int budgetWindow() const;
+
+    /// The window the model serves: the loaded one on the user's own server when known,
+    /// else the larger of contextSize and loadedContextSize.
+    GAIA_API int servedWindow() const;
+
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and
     /// at most 4096 for a compact model, whose longer replies are runaway repetition.
@@ -609,8 +622,8 @@ struct AgentConfig {
 };
 
 /// The key an agent sends: apiKey, else the variable apiKeyEnv names (unset or
-/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
-/// loopback address, else "".
+/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when
+/// lemonadeKeyGoesTo(baseUrl), else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
 
 /// The request header that carries @p key: {"Authorization", "Bearer <key>"}
@@ -623,8 +636,12 @@ GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& 
 /// can travel in: not one that frames the request, such as Content-Type or Host.
 GAIA_API bool validApiKeyHeader(const std::string& name);
 
-/// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
-/// local Lemonade's key is sent to.
+/// True for http(s)://localhost, 127.x.x.x or [::1].
 GAIA_API bool isLoopbackUrl(const std::string& url);
+
+/// True when LEMONADE_API_KEY may go to @p url: a loopback address, or the
+/// server LEMONADE_BASE_URL names (same scheme, host and port; path and host
+/// case aside). Never any other host.
+GAIA_API bool lemonadeKeyGoesTo(const std::string& url);
 
 } // namespace gaia

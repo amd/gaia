@@ -5,7 +5,7 @@ description: "Every Settings tab and where each option is explained, plus logs a
 icon: "gear"
 ---
 
-Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app's order.
+Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app's order. To find a setting by name, type in **Search settings** above the tabs and pick a result: it opens the tab on that setting. The search also knows other names for a setting ("dark mode" finds Appearance, "hotkeys" finds Keyboard shortcuts) and forgives a typo. `Esc` clears the search.
 
 <Frame>
   <img src="/images/agent-ui/settings.png" alt="Settings, open on the General tab, with every tab listed on the left" />
@@ -78,6 +78,9 @@ steps add detail and time). The models are the image models downloaded in
 Lemonade, plus the older SD models that download the first time you use them;
 each offers only the sizes it handles well. **Automatic** keeps the model's own
 size or steps. Asking for a size or a model in the chat still overrides these.
+When the chosen model isn't downloaded yet, the section says so and offers
+**Download now**, showing the progress; if the download fails it shows why and
+offers **Download again**.
 On a chat model too small to be offered image creation (Gemma 4 E4B), the
 section says so and links to **Settings → Agent & model**. A created image shows in the
 chat, and the activity line reads "Created an image". The
@@ -107,7 +110,7 @@ Reminders, summaries, alerts and triggers. See [Automations](/guides/agent-ui/ex
 
 Turn memory on or off. See [Memory](/guides/agent-ui/extend#memory).
 
-**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It doesn't apply in Light mode (Settings › Features), which always drops them, and the switch says so. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See [Long chats](/guides/agent-ui/chat#long-chats-are-summarized).
+**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It applies in every mode, Light included. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See [Long chats](/guides/agent-ui/chat#long-chats-are-summarized).
 
 ### Notifications
 

@@ -7,6 +7,8 @@
 #include "gaia/model_registry.h"
 #include "gaia/json_utils.h"
 #include "gaia/run_budget.h"
+#include "text_util.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -257,17 +259,25 @@ int localMaxOutputTokens(int contextSize) {
     return std::max(std::min(8192, window / 2), std::min(32768, window / 4));
 }
 
+int AgentConfig::budgetWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : contextSize;
+}
+
+int AgentConfig::servedWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
+}
+
 int AgentConfig::replyTokenLimit() const {
     // A compact model's real replies stay under ~2K tokens; a longer one is a runaway
     // repetition that would otherwise run for many minutes.
     constexpr int kCompactReplyTokens = 4096;
-    const int limit = std::min(maxTokens, std::max(contextSize, loadedContextSize) / 2);
+    const int limit = std::min(maxTokens, servedWindow() / 2);
     return std::max(1, compactFeatures() ? std::min(limit, kCompactReplyTokens) : limit);
 }
 
 int AgentConfig::toolResultCharLimit() const {
     // About 3 characters a token: one output may take a sixth of the window.
-    return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
+    return std::max(1000, std::min(maxToolResultChars, budgetWindow() / 2));
 }
 
 bool validReasoningEffort(const std::string& effort) {
@@ -348,6 +358,50 @@ bool isLoopbackUrl(const std::string& url) {
     return octets == 4 && first == 127;
 }
 
+namespace {
+// "scheme://host:port" of an http(s) URL, case folded and the default port filled in;
+// "" for anything else, and for a user@ part that would hide the real host.
+std::string serverOf(std::string url) {
+    const auto blank = [](unsigned char c) { return std::isspace(c) != 0; };
+    url.erase(url.begin(), std::find_if_not(url.begin(), url.end(), blank));
+    url.erase(std::find_if_not(url.rbegin(), url.rend(), blank).base(), url.end());
+    const size_t sep = url.find("://");
+    if (sep == std::string::npos) return "";
+    std::string scheme = url.substr(0, sep);
+    scheme = detail::lowerAscii(std::move(scheme));
+    if (scheme != "http" && scheme != "https") return "";
+    std::string authority = url.substr(sep + 3);
+    authority = authority.substr(0, authority.find_first_of("/?#"));
+    if (authority.empty() || authority.find('@') != std::string::npos) return "";
+    std::string host, port;
+    if (authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos) return "";
+        host = authority.substr(0, close + 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty() && rest[0] != ':') return "";
+        if (!rest.empty()) port = rest.substr(1);
+    } else {
+        const size_t colon = authority.find(':');
+        host = authority.substr(0, colon);
+        if (colon != std::string::npos) port = authority.substr(colon + 1);
+    }
+    if (host.empty() || host == "[]") return "";
+    host = detail::lowerAscii(std::move(host));
+    if (port.empty()) port = scheme == "https" ? "443" : "80";
+    if (port.size() > 5 || !std::all_of(port.begin(), port.end(), [](unsigned char c) { return std::isdigit(c); }))
+        return "";
+    port = std::to_string(std::stoi(port));
+    return scheme + "://" + host + ":" + port;
+}
+}  // namespace
+
+bool lemonadeKeyGoesTo(const std::string& url) {
+    if (isLoopbackUrl(url)) return true;
+    const std::string named = serverOf(gaia::setting(gaia::Setting::LemonadeBaseUrl));
+    return !named.empty() && named == serverOf(url);
+}
+
 std::string resolveApiKey(const AgentConfig& config) {
     if (!config.apiKey.empty()) return config.apiKey;
     if (!config.apiKeyEnv.empty()) {
@@ -360,9 +414,8 @@ std::string resolveApiKey(const AgentConfig& config) {
         }
         return key;
     }
-    std::string key = getEnvVar("GAIA_API_KEY");
-    // The local Lemonade's key never goes to another host.
-    if (key.empty() && isLoopbackUrl(config.baseUrl)) key = getEnvVar("LEMONADE_API_KEY");
+    std::string key = gaia::setting(gaia::Setting::ApiKey);
+    if (key.empty() && lemonadeKeyGoesTo(config.baseUrl)) key = gaia::setting(gaia::Setting::LemonadeApiKey);
     return key;
 }
 

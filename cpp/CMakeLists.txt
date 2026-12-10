@@ -266,6 +266,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gaia_core
     src/types.cpp
+    src/settings.cpp
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
@@ -673,6 +674,9 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_signing.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_text_util.cpp
+        tests/test_settings.cpp
+        tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp

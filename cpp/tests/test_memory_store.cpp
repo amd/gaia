@@ -493,8 +493,8 @@ TEST(MemoryStoreTest, DefaultPathExpandsVariablesInGaiaMemoryDb) {
 
 TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaMemoryDb) {
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     db.set("  ~/gaia-9763-memory-db/memory.db  ");
     EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
               fs::path(userHome) / "gaia-9763-memory-db" / "memory.db");
@@ -517,8 +517,8 @@ TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaHome) {
     testsupport::EnvGuard home("GAIA_HOME");
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
     db.clear();
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     home.set("  ~/gaia-9763-memory-home  ");
     EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
               fs::path(userHome) / "gaia-9763-memory-home" / "memory.db");
@@ -530,8 +530,8 @@ TEST(MemoryStoreTest, DefaultPathIgnoresGaiaConfigDirLikePython) {
     testsupport::EnvGuard config("GAIA_CONFIG_DIR");
     home.clear();
     db.clear();
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     const fs::path dir = freshDir();
     config.set(dir.string());
 

@@ -295,6 +295,18 @@ public:
                                                        const std::string& answer,
                                                        const std::vector<CallSeen>& calls);
 
+    /// Why the turn doesn't back the answer's report that it ran a program ("I ran the script",
+    /// "the script ran successfully and printed 45.0"): no shell command ran this turn.
+    /// nullopt when there is no such claim, or a command ran.
+    static std::optional<std::string> unbackedRunClaim(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls);
+
+    /// Why the turn doesn't back the answer's report that it changed a file ("I have corrected
+    /// `total` in pricing.py", "Files changed: x.py"): no tool wrote or edited one this turn.
+    /// nullopt when there is no such claim, or something could have made the change.
+    static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
+
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
     static std::optional<std::string> injectionNote(const std::string& answer, const std::vector<CallSeen>& calls);
