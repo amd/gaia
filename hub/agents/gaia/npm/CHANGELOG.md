@@ -4,6 +4,21 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.13]
+
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Fixed
+
+- **Work happens in the folder you allow.** Once a chat is granted one of your
+  folders, file search and the shell work there instead of `~/.gaia/documents`.
+- **No repeated keychain prompts on macOS.** The connections vault reads its key
+  from the keychain once per process instead of on every lookup.
+- **A context size picked in Settings sticks.** A reload you start from Settings
+  loads the model at the size Settings shows.
+- **Leftover model servers are cleaned up on Windows.** After Lemonade crashes,
+  every llama-server it left behind is stopped, even on a reused process ID.
+
 ## [0.3.12]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
