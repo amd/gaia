@@ -11446,7 +11446,7 @@ class LemonadeClient:
                     else _untested_engine_hint(recipe or self._known_recipe(model_name))
                 )
                 if engine_hint and (
-                    type(e) is LemonadeClientError
+                    e.__class__ is LemonadeClientError
                     or not isinstance(e, LemonadeClientError)
                 ):
                     raise LemonadeClientError(

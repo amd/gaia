@@ -1353,7 +1353,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Troubleshooting",
-        "`(default)` means Lemonade picked the backend; `unknown` means this Lemonade\ndoes not report it. GAIA offers only the backends it has tested: Vulkan for\nthe GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →\nModel server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\nNPU, chosen by picking that model. It applies the next time the chat model\nloads. With `gaia config set experimental_backends true`, the model pickers also\nlist models on Lemonade engines GAIA hasn't tested, such as gufo and Loom, tagged\n**Untested backend**, and `llamacpp_backend` accepts `rocm`, `metal` and `cpu`.",
+        "`(default)` means Lemonade picked the backend; `unknown` means this Lemonade\ndoes not report it. GAIA offers only the backends it has tested: Vulkan for\nthe GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →\nModel server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\nNPU, chosen by picking that model. It applies the next time the chat model\nloads. With `gaia config set experimental_backends true`, the model pickers also\nlist models on Lemonade engines GAIA hasn't tested, such as gufo and Loom, tagged\n**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
     ),
     (
         "tui",
