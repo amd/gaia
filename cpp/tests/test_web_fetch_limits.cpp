@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -25,6 +26,8 @@
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 #include <gaia/web_tools.h>
+
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -76,7 +79,7 @@ struct LocalServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         thread = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~LocalServer() {
         srv.stop();
@@ -252,8 +255,8 @@ TEST(WebFetchTimeLimit, StopDuringADrippingFetchEndsItPromptly) {
     AllowPrivateFetch allow;
     std::atomic<bool> stop{false};
     CommandCancelScope scope([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::thread stopper([&stop, &page] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 1; }, "the page to be requested"));
         stop = true;
     });
     const auto started = std::chrono::steady_clock::now();
@@ -306,7 +309,7 @@ TEST(WebFetchTimeLimit, StressManyFetchesStoppedAtOnceAllEnd) {
             if (has(r.value("error", ""), "Stopped")) ++stopped;
         });
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 8; }, "all 8 fetches to reach the page"));
     const auto started = std::chrono::steady_clock::now();
     stop = true;
     for (auto& t : threads) t.join();
@@ -398,8 +401,8 @@ TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
     AllowPrivateFetch allow;
     std::atomic<bool> stop{false};
     CommandCancelScope scope([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::thread stopper([&stop, &s] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return s.served.load() >= 1; }, "the first rate-limited answer"));
         stop = true;
     });
     const auto started = std::chrono::steady_clock::now();
@@ -571,12 +574,16 @@ TEST(WebAddressScreen, FuzzRandomAddressesInEverySpellingAreJudgedAsTheAddress) 
 
 TEST(WebFetchTimeLimit, StopDuringASlowNameLookupEndsTheFetchPromptly) {
     // A lookup that takes 4 s, as one does against an unreachable DNS server.
-    WebTools::setLookupObserverForTests(
-        [](const std::string&) { std::this_thread::sleep_for(std::chrono::milliseconds(4000)); });
+    // Shared, since the abandoned lookup outlives the test.
+    auto lookingUp = std::make_shared<std::atomic<bool>>(false);
+    WebTools::setLookupObserverForTests([lookingUp](const std::string&) {
+        *lookingUp = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+    });
     std::atomic<bool> stop{false};
     CommandCancelScope scope([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::thread stopper([&stop, lookingUp] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return lookingUp->load(); }, "the name lookup to start"));
         stop = true;
     });
     const auto started = std::chrono::steady_clock::now();
@@ -610,11 +617,7 @@ TEST(WebFetchTimeLimit, ALookupLeftBehindFinishesSafelyAndTheNextOneStillWorks) 
         const WebTools::HostCheck c = WebTools::checkHost("localhost", [] { return true; });
         EXPECT_FALSE(c.resolved);
     }
-    const auto started = std::chrono::steady_clock::now();
-    while (finished.load() < kCalls && secondsSince(started) < 20) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT_EQ(finished.load(), kCalls) << "abandoned lookups never finished";
+    EXPECT_TRUE(testsupport::waitUntil([&] { return finished.load() == kCalls; }, "every abandoned lookup to finish"));
     WebTools::setLookupObserverForTests(nullptr);
 
     const WebTools::HostCheck c = WebTools::checkHost("localhost");

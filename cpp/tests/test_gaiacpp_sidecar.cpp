@@ -43,6 +43,7 @@
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -78,12 +79,7 @@ std::string readFile(const fs::path& p) {
 
 template <typename Pred>
 bool waitUntil(Pred pred, milliseconds timeout) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(milliseconds(10));
-    }
-    return true;
+    return static_cast<bool>(testsupport::waitUntil(pred, "the condition", timeout));
 }
 
 json queryBody(const std::string& runId, const std::string& text, const json& extra = json::object()) {
@@ -3163,7 +3159,6 @@ TEST_F(GaiacppSidecar, AModelServerThatRefusesTheKeyIsNotReportedAsStopped) {
     });
     const int refusingPort = refusing.bind_to_any_port("127.0.0.1");
     std::thread serving([&refusing] { refusing.listen_after_bind(); });
-    while (!refusing.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     struct StopOnExit {
         httplib::Server& server;
         std::thread& thread;
@@ -3172,6 +3167,7 @@ TEST_F(GaiacppSidecar, AModelServerThatRefusesTheKeyIsNotReportedAsStopped) {
             thread.join();
         }
     } stopOnExit{refusing, serving};
+    ASSERT_TRUE(testsupport::waitListening(refusing));
     writeGaiaServer(refusingPort, "gaia-own-key");
     auto env = daemonEnv();
     env["LEMONADE_API_KEY"] = std::string("users-other-key");

@@ -23,6 +23,7 @@
 #include <gaia/lemonade_client.h>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 #include <openssl/bio.h>
@@ -205,7 +206,7 @@ TEST(HttpClientTest, RequestDoesNotWaitForABusyConnection) {
     const std::string kept = http.get("/test/peer").body;
 
     std::thread slow([&] { http.get("/test/slow"); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
 
     const auto start = std::chrono::steady_clock::now();
     const std::string other = http.get("/test/peer").body;
@@ -776,8 +777,9 @@ TEST(HttpClientTest, ACancelCheckEndsARequestStillWaitingForItsReply) {
     cfg.cancelCheck = [&stop] { return stop.load(); };
     HttpClient http(cfg);
 
-    std::thread later([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::thread later([&] {
+        EXPECT_TRUE(
+            testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
         stop = true;
     });
     const auto t0 = std::chrono::steady_clock::now();

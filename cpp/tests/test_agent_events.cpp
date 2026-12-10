@@ -20,6 +20,7 @@
 #include <gaia/agent_events.h>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 namespace gaia {
 struct EventInboxPeer {
@@ -177,10 +178,7 @@ TEST(AgentEvents, ProcessEventsWhileATurnRunsThrowsAndLosesNothing) {
     mock.holdNextResponse(release.get_future().share());
     EventAgent agent(loopConfig(mock, 1));
     auto turn = std::async(std::launch::async, [&] { return agent.processQuery("hi"); });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_EQ(mock.requestCount(), 1);
     ASSERT_TRUE(agent.postEvent("s", "late"));
     EXPECT_THROW(agent.processEvents(), std::runtime_error);
@@ -306,10 +304,7 @@ TEST(AgentEvents, EventMissedByTheLastStepWakesTheHostWhenTheTurnEnds) {
     std::atomic<int> ready{0};
     agent.setEventReadyCallback([&] { ++ready; });
     auto turn = std::async(std::launch::async, [&] { return agent.processQuery("hi"); });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_TRUE(agent.postEvent("s", "arrived during the final answer"));
     EXPECT_EQ(ready.load(), 0);
     release.set_value();
@@ -339,10 +334,7 @@ TEST(AgentEvents, TheAgentIsFreeWhenTheTurnEndCallbackFires) {
         scheduler.join();
     });
     auto turn = std::async(std::launch::async, [&] { return agent.processQuery("hi"); });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_TRUE(agent.postEvent("s", "late"));
     release.set_value();
     EXPECT_EQ(turn.get()["status"], "success");
@@ -420,10 +412,7 @@ TEST(AgentEvents, ACancelledTurnPutsBackTheEventsItTook) {
     mock.pushResponse(toolCall("start_job"));
     mock.holdNextResponse(release.get_future().share());
     auto turn = std::async(std::launch::async, [&] { return agent.processQuery("go"); });
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 2 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 2; }, "the model to be asked twice"));
     ASSERT_EQ(mock.requestCount(), 2);
     ASSERT_EQ(eventMessages(mock.receivedBodies()[1]).size(), 1u);  // the model was sent it...
     agent.requestCancel();

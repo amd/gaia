@@ -79,8 +79,8 @@ TEST(SkillLibraryTest, UserRootTrimsAndExpandsVariables) {
 
 TEST(SkillLibraryTest, UserRootExpandsTilde) {
     testsupport::EnvGuard home("GAIA_HOME");
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     home.set("  ~/gaia-9763-skills-home  ");
     const fs::path expected = fs::path(userHome) / "gaia-9763-skills-home" / "skills";
     EXPECT_EQ(fs::path(SkillLibrary::userRoot()), expected);

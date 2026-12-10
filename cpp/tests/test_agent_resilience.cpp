@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -1858,7 +1859,7 @@ TEST(AgentResilience, ToolCallingIsReadFromTheModelsOwnEntryNotTheWholeCatalog) 
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port) + "/api/v1";
@@ -1971,8 +1972,7 @@ TEST(AgentResilience, StopEndsATurnThatIsStillWaitingForTheModel) {
     agent.initForTest();
 
     std::thread stopper([&] {
-        while (mock.requestCount() < 1) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
         agent.requestCancel();
     });
     const auto t0 = std::chrono::steady_clock::now();

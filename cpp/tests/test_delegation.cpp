@@ -24,6 +24,7 @@
 
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -77,7 +78,7 @@ public:
         server_.Post("/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~RoutedServer() {
         server_.stop();
@@ -622,7 +623,7 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
     std::thread stopper([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return n.load() >= 8; }, "the helpers to be asking the model"));
         stop.store(true);
     });
     const auto t0 = std::chrono::steady_clock::now();
