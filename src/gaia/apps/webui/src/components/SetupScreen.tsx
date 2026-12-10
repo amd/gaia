@@ -1511,7 +1511,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>
                             )}
-                            {serverRun && runFailed && (
+                            {serverRun && runFailed && !(checksDone && lemonadeChoice === 'external') && (
                                 <>
                                     <RunError run={serverRun} />
                                     {serverRun.problem
@@ -1549,8 +1549,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     onChosen={(mode) => { setUsersServer(mode === 'external'); setLemonadeChoice(mode); setLemonadeSettled(true); loadHardware(); void loadPlan(); }}
                                 />
                             )}
-                            {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && (
-                                <OtherServerForm onChosen={() => { setUsersServer(true); setLemonadeChoice('external'); setLemonadeSettled(true); loadHardware(); void loadPlan(); }} />
+                            {/* Also with no server yet, so a PC meant for a remote one needn't start GAIA's own first. */}
+                            {statusRead && plan && viewing == null && plan.lemonade.mode !== 'external' && (checksDone || (!plan.lemonade.reachable && !running)) && (
+                                <OtherServerForm onChosen={() => { serverAsked.current = true; setUsersServer(true); setLemonadeChoice('external'); setLemonadeSettled(true); loadHardware(); void loadPlan(); }} />
                             )}
                             {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
                                 <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => void loadPlan()} />

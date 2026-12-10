@@ -328,6 +328,31 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, false, { serverOnly: true });
     });
 
+    // Product bug #10307: the remote server's form waited for GAIA's own to be running.
+    it("offers a model server on another PC when GAIA's own won't start, and uses it", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
+        mockedApi.setLemonadeTarget.mockResolvedValue({ ...TARGET, mode: 'external', source: 'config', base_url: 'http://10.0.0.5:13305', daemon: null });
+        renderSetup();
+        await screen.findByRole('alert');
+        fireEvent.click(screen.getByRole('button', { name: 'Use a model server on another PC' }));
+        const form = within(screen.getByRole('form', { name: 'Use a model server on another PC' }));
+        fireEvent.change(form.getByRole('textbox'), { target: { value: 'http://10.0.0.5:13305' } });
+        mockedApi.getSetupPlan.mockResolvedValue({ ...COLD_BIG(), lemonade: { mode: 'external', url: 'http://10.0.0.5:13305', reachable: true } });
+        fireEvent.click(form.getByRole('button', { name: /Connect/ }));
+        await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledWith({ mode: 'external', base_url: 'http://10.0.0.5:13305', api_key: undefined }));
+        await planScreen();
+        expect(mockedApi.startSetup).toHaveBeenCalledTimes(1);
+    });
+
+    it("doesn't offer another PC's server while GAIA's own is starting", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue(SERVER_RUNNING);
+        renderSetup();
+        await screen.findByText("Getting GAIA's model server ready…");
+        expect(screen.queryByRole('button', { name: 'Use a model server on another PC' })).toBeNull();
+    });
+
     // Product bug #9584: the log read a dead server as a PC with no GPU.
     it('logs the GPU and NPU as not read, not missing, when no model server answered', async () => {
         mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false });
