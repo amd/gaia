@@ -1112,6 +1112,18 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     s.cfg.debug = cli.debug;
+    // GAIA never reloads a model on the user's own server; the window it is loaded with is the budget.
+    if (reachesModel) {
+        try {
+            s.cfg.usersServer = gaia::isUsersServer(s.cfg.baseUrl);
+        } catch (const std::runtime_error& e) {
+            // A run naming its model and server doesn't need GAIA's config.json, so a broken one can't stop it.
+            if (!explicitTarget) throw;
+            std::cerr << "gaiacpp: can't tell whether " << gaia::redactUrlCredentials(s.cfg.baseUrl)
+                      << " is your own Lemonade Server, so a model loaded there too small may be reloaded: "
+                      << e.what() << '\n';
+        }
+    }
     s.mcpConfig = mcpConfig;
     s.file = settingsFile;
     s.server = server;

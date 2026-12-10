@@ -338,7 +338,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     const size_t wanted = (std::min)(tasks.size(), static_cast<size_t>(width.width));
 
     // What one conclusion can be so that all of them reach the parent unclipped; helpers are told it.
-    const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.contextSize));
+    const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.budgetWindow()));
     size_t answerChars = 300;
     for (size_t each : {size_t{2000}, size_t{1500}, size_t{1100}, size_t{800}, size_t{600}, size_t{450}}) {
         if (500 + tasks.size() * (each + kTaskEchoChars + 300) <= resultLimit) {

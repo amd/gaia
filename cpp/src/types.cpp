@@ -257,17 +257,25 @@ int localMaxOutputTokens(int contextSize) {
     return std::max(std::min(8192, window / 2), std::min(32768, window / 4));
 }
 
+int AgentConfig::budgetWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : contextSize;
+}
+
+int AgentConfig::servedWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
+}
+
 int AgentConfig::replyTokenLimit() const {
     // A compact model's real replies stay under ~2K tokens; a longer one is a runaway
     // repetition that would otherwise run for many minutes.
     constexpr int kCompactReplyTokens = 4096;
-    const int limit = std::min(maxTokens, std::max(contextSize, loadedContextSize) / 2);
+    const int limit = std::min(maxTokens, servedWindow() / 2);
     return std::max(1, compactFeatures() ? std::min(limit, kCompactReplyTokens) : limit);
 }
 
 int AgentConfig::toolResultCharLimit() const {
     // About 3 characters a token: one output may take a sixth of the window.
-    return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
+    return std::max(1000, std::min(maxToolResultChars, budgetWindow() / 2));
 }
 
 bool validReasoningEffort(const std::string& effort) {

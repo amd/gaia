@@ -2268,6 +2268,36 @@ TEST(GaiaAgentTest, ReplyAndOutputLimitsShrinkWithTheContextWindow) {
     EXPECT_EQ(c.toolResultCharLimit(), 16000);
 }
 
+TEST(GaiaAgentTest, OnTheUsersServerTheLoadedWindowIsTheBudgetLargerOrSmaller) {
+    AgentConfig c;
+    c.modelId = "some-unlisted-model";
+    c.maxTokens = 16384;
+    c.maxToolResultChars = 16000;
+    c.contextSize = 65536;
+    c.usersServer = true;
+    c.loadedContextSize = 8192;
+    EXPECT_EQ(c.budgetWindow(), 8192);
+    EXPECT_EQ(c.servedWindow(), 8192);
+    EXPECT_EQ(c.replyTokenLimit(), 4096) << "half the smaller window the user loaded";
+    EXPECT_EQ(c.toolResultCharLimit(), 4096);
+    c.loadedContextSize = 262144;
+    EXPECT_EQ(c.budgetWindow(), 262144);
+    EXPECT_EQ(c.servedWindow(), 262144);
+    c.loadedContextSize = 0;
+    EXPECT_EQ(c.budgetWindow(), 65536) << "an unknown loaded window leaves GAIA's own";
+    EXPECT_EQ(c.servedWindow(), 65536);
+
+    // GAIA's own server: only a larger loaded window counts, and tool output stays at contextSize.
+    c.usersServer = false;
+    c.loadedContextSize = 8192;
+    EXPECT_EQ(c.budgetWindow(), 65536);
+    EXPECT_EQ(c.servedWindow(), 65536);
+    EXPECT_EQ(c.replyTokenLimit(), 16384);
+    c.loadedContextSize = 262144;
+    EXPECT_EQ(c.budgetWindow(), 65536);
+    EXPECT_EQ(c.servedWindow(), 262144);
+}
+
 TEST(GaiaAgentTest, TheDefaultReplyLimitIsSizedFromTheWindowLikeThePythonAgent) {
     for (const auto& [ctx, limit] : std::vector<std::pair<int, int>>{
              {8192, 4096}, {16384, 8192}, {32768, 8192}, {65536, 16384}, {131072, 32768}, {262144, 32768}}) {

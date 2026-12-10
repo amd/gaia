@@ -213,7 +213,8 @@ public:
     ///
     /// Mirrors Python Agent._ensure_model_loaded():
     ///   1. healthCheck()
-    ///   2. If modelId matches AND (ctxSize == 0 OR contextSize matches) → skip
+    ///   2. If modelId is loaded AND (ctxSize == 0 OR its window is at least ctxSize
+    ///      OR the server is the user's own) → skip
     ///   3. Otherwise call loadModel()
     ///
     /// When called with no args, falls back to stored model_ / contextSize_.
@@ -286,6 +287,11 @@ public:
     }
     void setContextSize(int ctx) { contextSize_ = ctx; }
 
+    /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
+    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    bool usersServer() const { return usersServer_; }
+    void setUsersServer(bool users) { usersServer_ = users; }
+
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
 
@@ -340,6 +346,7 @@ private:
     std::string baseUrl_;
     std::string model_;
     int contextSize_ = 0;
+    bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
     bool debug_ = false;
