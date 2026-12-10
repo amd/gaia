@@ -309,12 +309,12 @@ export class Journey {
      * A second fake: the user's own Lemonade on a port setup doesn't look at, behind
      * an API key and, with *adminKey*, Lemonade's separate admin key. Returns its address.
      */
-    async startUsersServer({ apiKey, adminKey, models = [] }: { apiKey: string; adminKey?: string; models?: string[] }): Promise<string> {
+    async startUsersServer({ apiKey, adminKey, models = [], env = {} }: { apiKey: string; adminKey?: string; models?: string[]; env?: Record<string, string> }): Promise<string> {
         const port = await freePort();
         const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', '127.0.0.1', '--port', String(port), '--log', this.usersLog, '--api-key', apiKey];
         if (adminKey) argv.push('--admin-key', adminKey);
         for (const model of models) argv.push('--model', model);
-        this.usersServer = new Service("the user's fake Lemonade", join(this.logs, 'users-server.log'), argv, this.env(), this.root);
+        this.usersServer = new Service("the user's fake Lemonade", join(this.logs, 'users-server.log'), argv, this.env(env), this.root);
         const url = `http://127.0.0.1:${port}`;
         await this.usersServer.waitUntilServing(`${url}/api/v1/health`, { Authorization: `Bearer ${apiKey}` });
         return url;
@@ -343,13 +343,23 @@ export class Journey {
         writeFileSync(join(lemonade, 'last_port.json'), JSON.stringify({ port: this.lemonadePort }));
     }
 
-    async startBackend(env: Record<string, string> = {}): Promise<void> {
+    async startBackend(env: Record<string, string> = {}, noServer = false): Promise<void> {
         this.backendPort = await freePort();
         const argv = [PYTHON, '-m', 'gaia.ui.server', '--host', '127.0.0.1', '--port', String(this.backendPort), '--ui-dist', UI_DIST];
         // GAIA's own server has no address to hand over: it is found from the home.
-        const lemonade = this.ownKey ? env : { LEMONADE_BASE_URL: this.lemonadeUrl, ...env };
+        const lemonade = this.ownKey || noServer ? env : { LEMONADE_BASE_URL: this.lemonadeUrl, ...env };
         this.backend = new Service('the GAIA backend', join(this.logs, 'backend.log'), argv, this.env(lemonade), this.root);
         await this.backend.waitUntilServing(`${this.url}/api/health`);
+    }
+
+    /**
+     * A PC with no Lemonade at all: setup finds none, and GAIA's own can't be
+     * downloaded (every request off this PC goes to a closed port), so it fails fast.
+     */
+    async startBackendOnEmptyPc(env: Record<string, string> = {}): Promise<void> {
+        const blocked = `http://127.0.0.1:${await this.closedPort()}`;
+        const local = ['127.0.0.1', 'localhost'].join(',');
+        await this.startBackend({ HTTP_PROXY: blocked, HTTPS_PROXY: blocked, NO_PROXY: local, no_proxy: local, ...env }, true);
     }
 
     /** Point a backend at a Lemonade that isn't running yet. */

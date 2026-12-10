@@ -110,29 +110,27 @@ def _on_linux() -> bool:
     return sys.platform.startswith("linux")
 
 
-def _server_on_this_pc() -> bool:
-    """GAIA's Lemonade runs here, so this PC's driver decides its NPU."""
-    from gaia.llm.lemonade_choice import describe
-    from gaia.llm.lemonade_client import _is_local_url
+def _reported_npu_is_this_pcs() -> bool:
+    """The NPU Lemonade reports is this PC's, so this PC's setup decides it.
 
-    url = describe()["base_url"]
-    return not url or _is_local_url(url)
+    Not when GAIA's Lemonade is on another PC, or answers on a local port
+    forwarded from one: Linux Lemonade reports an NPU only where an
+    ``amdxdna``-bound accel device exists, so none here means it isn't here.
+    """
+    return _lemonade_in_use()[1] and bool(bound_devices(Path("/")))
 
 
 def applies_to(system_info: Any) -> bool:
-    """*system_info* is a Linux Lemonade's on this PC that reports an NPU, read on Linux.
-
-    A Lemonade on another PC reports its own NPU; this PC's driver says nothing about it.
-    """
+    """*system_info* is a Linux Lemonade's that reports this PC's NPU, read on Linux."""
     if not _on_linux() or not isinstance(system_info, dict):
-        return False
-    if not _server_on_this_pc():
         return False
     os_version = str(system_info.get("OS Version") or "").lower()
     if os_version.startswith(("windows", "macos", "darwin")):
         return False
     npu = (system_info.get("devices") or {}).get("amd_npu")
-    return isinstance(npu, dict) and bool(npu.get("available"))
+    if not (isinstance(npu, dict) and npu.get("available")):
+        return False
+    return _reported_npu_is_this_pcs()
 
 
 # -- the problems, in words -----------------------------------------------------
