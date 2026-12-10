@@ -11,6 +11,7 @@
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/lemonade_client.h"
@@ -66,6 +67,14 @@ std::filesystem::path gaiaLemonadeDir();
 
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
+
+/// GAIA's audio folder, where the Agent UI plays recordings from: <config dir>/cache/audio/generations,
+/// the config dir being GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia. Empty when no home is set.
+std::filesystem::path gaiaAudioFolder();
+
+/// The read-aloud voice ("" when none is saved) and speed (1.0 is normal) saved in GAIA's
+/// config.json. Throws naming the file when either is not a usable value.
+std::pair<std::string, double> savedReadAloud();
 
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.

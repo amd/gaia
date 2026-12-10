@@ -2687,7 +2687,7 @@ export const enMessages = {
     'setup.agent.gaiacppMore': 'Fast and light ({name}) starts in a fraction of a second and uses a few megabytes of memory. It is in beta and less tested, and switching to it changes these things:',
     'setup.agent.diff.undo': "File changes it makes can't be undone from the chat.",
     'setup.agent.diff.search': 'Document search matches words, not meaning.',
-    'setup.agent.diff.media': "It can't create images, transcribe audio or turn a document into speech.",
+    'setup.agent.diff.media': "It can't create images or transcribe audio.",
     'setup.agent.diff.context': "The context meter doesn't show how full the conversation is.",
     'setup.agent.notInstalledMore': "It isn't installed on this PC, so it can't be picked.",
     'setup.agent.cantDownload': "It isn't on this PC and can't be downloaded here: {reason}",

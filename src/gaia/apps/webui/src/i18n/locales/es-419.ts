@@ -2640,7 +2640,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': 'Rápido y ligero ({name}) inicia en una fracción de segundo y usa unos pocos megabytes de memoria. Está en beta y menos probado, y cambiar a él cambia estas cosas:',
     'setup.agent.diff.undo': 'Los cambios de archivos que haga no se pueden deshacer desde el chat.',
     'setup.agent.diff.search': 'La búsqueda en documentos coincide con palabras, no con el significado.',
-    'setup.agent.diff.media': 'No puede crear imágenes, transcribir audio ni convertir un documento en voz.',
+    'setup.agent.diff.media': 'No puede crear imágenes ni transcribir audio.',
     'setup.agent.diff.context': 'El medidor de contexto no muestra qué tan llena está la conversación.',
     'setup.agent.notInstalledMore': 'No está instalado en esta PC, así que no se puede elegir.',
     'setup.agent.cantDownload': 'No está en esta PC y no se puede descargar aquí: {reason}',
