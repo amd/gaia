@@ -928,7 +928,10 @@ jobs:
   core-intel:
     name: Intel Mac core (no package)
     needs: validate
-    if: needs.validate.result == 'success' && needs.validate.outputs.intel_mac_package != 'true'
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.intel_mac_package != 'true'
     uses: ./.github/workflows/build_core.yml
     with:
       platforms: darwin-x64
