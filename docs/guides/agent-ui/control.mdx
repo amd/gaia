@@ -61,7 +61,7 @@ first, so a size too large fails to load and says so.
 
 **Context cap** sets the largest window GAIA gives any model, local or cloud. It is
 off by default, so each model gets its full window where memory allows. A cap lowers
-a local model's **Automatic** size and the window a cloud chat's history is fitted to,
+a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
 so it uses less memory and resends less with each message. It never takes a local
 model below its smallest window: the card says so when your cap is below it, and the
 model keeps that smallest window. A **Context size** you pick for one model wins over
