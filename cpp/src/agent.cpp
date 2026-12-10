@@ -1216,12 +1216,36 @@ std::string lowerAscii(std::string s) {
     return s;
 }
 
+// The code, type and message strings of an error body, nested ones included, so
+// request text a relay echoes back is never searched. A body cut short (a stream's
+// first 512 bytes) does not parse and is searched whole.
+std::string errorFieldsText(const std::string& raw) {
+    json parsed = json::parse(raw, nullptr, false);
+    if (parsed.is_discarded()) return raw;
+    std::string out;
+    std::function<void(const json&)> walk = [&](const json& node) {
+        if (!node.is_object()) return;
+        for (const auto& [key, value] : node.items()) {
+            if (value.is_string() && (key == "code" || key == "type" || key == "message")) {
+                out += value.get<std::string>() + "\n";
+            } else if (value.is_object()) {
+                walk(value);
+            }
+        }
+    };
+    if (!parsed.is_object() || !parsed.contains("error")) return out;
+    const json& error = parsed["error"];
+    if (error.is_string()) return error.get<std::string>();
+    walk(error);
+    return out;
+}
+
 // A cloud provider's content filter answers a flagged prompt with 400/403, the
 // same status as a denied key. Returns the user's message, or "" for any other
-// failure. Plain text search: a streamed error body is cut at 512 bytes.
+// failure.
 std::string contentFilterRefusal(const HttpError& e, const std::function<std::string()>& provider) {
     if (e.status() != 400 && e.status() != 403) return {};
-    const std::string body = lowerAscii(e.body());
+    const std::string body = lowerAscii(errorFieldsText(e.body()));
     bool filtered = false;
     for (const char* phrase : {"content_filter", "content filtering", "content management policy",
                                "responsibleaipolicyviolation"}) {

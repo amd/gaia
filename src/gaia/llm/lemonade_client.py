@@ -9303,7 +9303,9 @@ class LemonadeClient:
         if (
             status == 400
             and reasoning_effort is not None
-            and not isinstance(error, CloudContextOverflowError)
+            and not isinstance(
+                error, (CloudContextOverflowError, CloudContentFilteredError)
+            )
         ):
             error = LemonadeClientError(
                 f"{error} The request asked {model} to reason "

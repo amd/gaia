@@ -327,6 +327,20 @@ TEST(AgentResilience, AKeyDenialIsNotMistakenForAFilterRefusal) {
     }
 }
 
+TEST(AgentResilience, RequestTextEchoedInADenialIsNotReadAsAVerdict) {
+    // Adversarial: a relay that echoes the request beside a key denial must not
+    // turn a chat that mentions content_filter into "your key is fine".
+    const std::string body =
+        json{{"error", {{"code", "403"}, {"message", "Forbidden."}}},
+             {"request", {{"messages", json::array({{{"role", "user"}, {"content", "why did content_filter fire?"}}})},
+                          {"note", {{"message", "content filtering by AzureOpenAI"}}}}}}
+            .dump();
+    bench::MockLlmServer mock;
+    pushRefusals(mock, body, 403);
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+    EXPECT_EQ(r["result"].get<std::string>().find("content filter blocked"), std::string::npos) << r.dump();
+}
+
 TEST(AgentResilience, AFilterBodyOnA401OrFromALocalModelIsNotAVerdict) {
     {
         bench::MockLlmServer mock;

@@ -145,6 +145,24 @@ def test_other_providers_get_their_own_name():
     assert "jailbreak" not in str(error)
 
 
+def test_a_400_filter_verdict_is_not_blamed_on_reasoning_effort(client):
+    """A refused prompt is not a refused effort level: keep the filter's advice."""
+    error = client._cloud_failure(
+        400, MODEL, reasoning_effort="high", body=JAILBREAK_BODY
+    )
+    assert isinstance(error, CloudContentFilteredError)
+    assert "reasoning" not in str(error)
+
+
+def test_a_plain_400_with_effort_still_names_the_effort(client):
+    error = client._cloud_failure(400, MODEL, reasoning_effort="high", body=HATE_BODY)
+    assert isinstance(error, CloudContentFilteredError)
+    plain = client._cloud_failure(
+        400, MODEL, reasoning_effort="high", body={"error": "bad request"}
+    )
+    assert "reasoning_effort=high" in str(plain)
+
+
 # ── Non-streaming ────────────────────────────────────────────────────────
 
 
