@@ -242,7 +242,7 @@ subcommand instead.
 | Field | Meaning |
 |-------|---------|
 | `type` | Always `"result"` |
-| `is_error` | `true` when `status` is anything but `"success"` |
+| `is_error` | `true` when `status` is anything but `"success"`, except on `gaiacpp` when `caveats_only` is true |
 | `status` | The agent's turn status (`"success"` on a completed answer; `"incomplete"` when the turn stopped short, including when it stopped because the same tool call kept failing) |
 | `result` | The answer text (`""` when there is none) |
 | `model` | The model the agent ran |
@@ -253,6 +253,7 @@ subcommand instead.
 | `duration_s` | Wall-clock seconds for the turn, excluding server start-up |
 | `error_count` | Errors the agent recorded during the turn |
 | `error` | Only when `is_error`: why the turn failed |
+| `caveats_only` | Only from `gaiacpp`, when true: the turn finished, and its answer only carries a caveat on something it didn't show (a test result, say). `status` is `"incomplete"`, `is_error` is false, and the run exits 0, except with `--json-schema` |
 | `time_limit_reached` | Only when `--time-limit` ended the turn early |
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
@@ -266,8 +267,9 @@ that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
 and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
 or token limit in `stop_reason` instead.
 
-**Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
-than `success`), when the model server could not be started, or when no prompt was
+**Exit codes.** `0` when the turn succeeded, and on `gaiacpp` when it finished with only a
+caveat (`caveats_only`, not with `--json-schema`); `1` when it did not (any other
+status), when the model server could not be started, or when no prompt was
 given, when the model's download failed, or when a download was needed and not confirmed; `130` when interrupted; `2` for a usage error such as an unknown flag, a
 launcher flag (`--ui`, `--cli`) combined with `-p`, or `--verbose` without
 `--output-format json`. On any failure the reason

@@ -3,6 +3,8 @@
 
 #include "gaia/final_check.h"
 
+#include "text_util.h"
+
 #include <algorithm>
 #include <cctype>
 #include <regex>
@@ -20,16 +22,10 @@ constexpr size_t kPendingChars = 4000;  // a "sentence" with no end is cut from 
 // a short sentence, and the either/or pattern costs time that grows fast with length (813 ms at 4 KB).
 constexpr size_t kSentenceChars = kPointChars;
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string trimmed(const std::string& s) {
+// A line without its list or quote markup in front (- * > # ` " ') and without spaces at either end.
+std::string unmarked(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n*->#`\"'");
-    if (a == std::string::npos) return "";
-    const size_t b = s.find_last_not_of(" \t\r\n");
-    return s.substr(a, b - a + 1);
+    return a == std::string::npos ? std::string() : detail::trim(std::string_view(s).substr(a));
 }
 
 // text cut to at most `max` bytes on a UTF-8 character boundary, marked when cut.
@@ -86,7 +82,7 @@ struct Marks {
 
 Marks marksOf(const std::string& sentence) {
     Marks m;
-    const std::string s = lowered(sentence);
+    const std::string s = detail::lowerAscii(sentence);
     // Weighing one reading against another. "Hmm, but" alone is narration ("Hmm, but `x` does y"),
     // and replaying it crowds out the choices that matter.
     static const std::regex weighing(
@@ -199,11 +195,11 @@ void DecisionLedger::consider(const std::string& raw) {
 }
 
 void DecisionLedger::considerSentence(const std::string& raw) {
-    std::string sentence = trimmed(raw);
+    std::string sentence = unmarked(raw);
     if (sentence.size() > kSentenceChars) {
         size_t from = sentence.size() - kSentenceChars;
         while (from < sentence.size() && (static_cast<unsigned char>(sentence[from]) & 0xC0) == 0x80) ++from;
-        sentence = trimmed(sentence.substr(from));
+        sentence = unmarked(sentence.substr(from));
     }
     if (sentence.empty()) return;
     const Marks m = marksOf(sentence);
@@ -306,13 +302,13 @@ std::vector<ChecklistItem> parseChecklist(const std::string& text) {
         ChecklistItem item;
         item.id = m[1].str();
         item.id[0] = 'R';
-        item.line = clipped(trimmed(line), 240);
+        item.line = clipped(unmarked(line), 240);
         std::string field;
         std::istringstream fields(line);
         while (std::getline(fields, field, '|')) {
             std::smatch f;
-            if (std::regex_search(field, f, testField)) item.test = trimmed(f[1].str());
-            if (std::regex_search(field, f, statusField)) item.status = lowered(f[1].str());
+            if (std::regex_search(field, f, testField)) item.test = unmarked(f[1].str());
+            if (std::regex_search(field, f, statusField)) item.status = detail::lowerAscii(f[1].str());
         }
         items.push_back(std::move(item));
     }
@@ -334,7 +330,7 @@ std::string checklistGaps(const std::vector<ChecklistItem>& items, const std::st
         const bool notApplicable = item.status == "n/a" || item.status == "na";
         if (!done.count(item.status)) {
             open.push_back(item.id + " (status: " + (item.status.empty() ? "none" : item.status) + ")");
-        } else if (!notApplicable && noTest.count(lowered(item.test))) {
+        } else if (!notApplicable && noTest.count(detail::lowerAscii(item.test))) {
             open.push_back(item.id + " (no test named)");
         }
     }

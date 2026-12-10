@@ -1903,8 +1903,7 @@ std::string GaiaAgent::platformLines() const {
 
 bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
                              bool windowsDriveMounted) {
-    std::string lower = procVersion;
-    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string lower = detail::lowerAscii(procVersion);
     if (lower.find("microsoft") == std::string::npos) return false;
     // WSL's own sign wins over a container marker: a distro imported from a Docker image keeps
     // /.dockerenv. Without it, a container is never WSL, Windows drive or not.
@@ -4766,8 +4765,7 @@ bool readsCode(const GaiaAgent::CallSeen& c) {
         return false;
     }
     for (std::sregex_iterator it(text.begin(), text.end(), source), end; it != end; ++it) {
-        std::string name = (*it)[1].str();
-        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
+        const std::string name = detail::lowerAscii((*it)[1].str());
         if (name.find("test") == std::string::npos && name.find("spec") == std::string::npos &&
             name.find("gaia_review") == std::string::npos) {
             return true;
@@ -4986,8 +4984,7 @@ bool redirectsIntoFile(const std::string& command) {
         std::string target = command.substr(j, k - j);
         target.erase(std::remove_if(target.begin(), target.end(), [](char c) { return c == '"' || c == '\''; }),
                      target.end());
-        std::transform(target.begin(), target.end(), target.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        target = detail::lowerAscii(std::move(target));
         static const std::set<std::string> discards = {"/dev/null", "nul", "nul:", "$null", "/dev/stdout", "/dev/stderr"};
         if (!discards.count(target)) return true;
         i = k == 0 ? i : k - 1;
@@ -5101,17 +5098,16 @@ std::vector<GaiaAgent::CallSeen> GaiaAgent::callsOutside(const std::vector<CallS
         forms.push_back("/" + std::string(1, dir[0]) + dir.substr(2));
         forms.push_back("/cygdrive/" + std::string(1, dir[0]) + dir.substr(2));
     }
-    const auto lowered = [](std::string s) {
+    const auto folded = [](std::string s) {
         std::replace(s.begin(), s.end(), '\\', '/');
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        return s;
+        return detail::lowerAscii(std::move(s));
     };
-    for (std::string& f : forms) f = lowered(f);
+    for (std::string& f : forms) f = folded(f);
     std::vector<CallSeen> out;
     for (const CallSeen& c : calls) {
         if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
             c.args["command"].is_string()) {
-            const std::string command = lowered(c.args["command"].get<std::string>());
+            const std::string command = folded(c.args["command"].get<std::string>());
             const std::string cwd = readShellRun(c.output).cwd;
             const bool named = std::any_of(forms.begin(), forms.end(),
                                            [&](const std::string& f) { return command.find(f) != std::string::npos; });
@@ -6743,10 +6739,6 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     static const std::regex chdir(R"(^\s*(?:cd|pushd)(?:\s+-)?\s*$)");  // home, or back
     static const std::regex reads(R"(^\s*(?:source|\.|conda\s+activate|nvm\s+use)\s)");
     static const std::regex note(R"(^\s*(?:cat|echo|printf|tee)(?:\s|$))");
-    const auto trimmed = [](const std::string& t) {
-        const size_t a = t.find_first_not_of(" \t\r\n");
-        return a == std::string::npos ? std::string() : t.substr(a, t.find_last_not_of(" \t\r\n") - a + 1);
-    };
     // The runner's own program, by its path where it was installed (/usr/bin/python3, .venv/bin/pytest).
     const size_t programFrom = command.find_last_of(" \t\n;&|(", runner->at);
     const size_t programAt = programFrom == std::string::npos ? 0 : programFrom + 1;
@@ -6757,15 +6749,15 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     bool found = false, builds = false;
     const auto keep = [&](const std::string& step) { out += (out.empty() ? "" : " && ") + step; };
     for (const auto& [from, to] : topLevelSteps(text, command)) {
-        const std::string step = trimmed(command.substr(from, to - from));
-        if (step.empty() || trimmed(text.substr(from, to - from)).empty()) continue;  // a heredoc's lines
+        const std::string step = detail::trim(command.substr(from, to - from));
+        if (step.empty() || detail::trim(text.substr(from, to - from)).empty()) continue;  // a heredoc's lines
         if (runner->at >= from && runner->at < to) {
             // The runner's step, without what its output is piped into (`| tail -3`, `| tee log`).
             size_t stop = to;
             if (runner->partTo < to && text[runner->partTo] == '|' && text.compare(runner->partTo, 2, "||") != 0) {
                 stop = runner->partTo;
             }
-            const std::string part = trimmed(command.substr(from, stop - from));
+            const std::string part = detail::trim(command.substr(from, stop - from));
             if (namesPlaceOutside(part, root, program)) return std::nullopt;
             keep(part);
             found = true;
