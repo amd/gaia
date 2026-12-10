@@ -49,6 +49,7 @@ import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
+import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
@@ -826,7 +827,9 @@ function App() {
                 return;
             }
             const key = e.key.toLowerCase();
-            if ((e.shiftKey && key === 'o') || (!e.shiftKey && !e.altKey && key === 'n')) { e.preventDefault(); newChat(); }
+            // Mod+N only in the desktop app (browsers open a window), and only ⌘ on a Mac, where Ctrl+N moves the caret.
+            const modN = key === 'n' && !e.shiftKey && !e.altKey && isDesktopApp() && (isMacPlatform() ? e.metaKey : e.ctrlKey);
+            if ((e.shiftKey && key === 'o') || modN) { e.preventDefault(); newChat(); }
             else if (!e.shiftKey && key === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
             else if (!e.shiftKey && key === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
             else if (!e.shiftKey && e.key === ',') { e.preventDefault(); openSettings(); }
