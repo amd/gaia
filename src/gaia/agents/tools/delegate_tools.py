@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from gaia.agents.base.agent import Agent, TurnCancel, _tool_name_matches
 from gaia.agents.base.console import SilentConsole
+from gaia.agents.base.tool_outcome import tool_result_failed
 from gaia.agents.base.tools import private_tool_registry, tool
 from gaia.agents.tools.file_io_tools import FileIOToolsMixin
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
@@ -93,6 +94,37 @@ MAX_HELPERS_ENV = "GAIA_MAX_HELPERS"
 #: Helpers are built one at a time: each build reads config.json under its file
 #: lock, and 64 at once queue on that lock until some give up.
 _BUILD_LOCK = threading.Lock()
+#: Most quotes the evidence check looks up in one helper's answer.
+EVIDENCE_QUOTES = 12
+#: The shortest quote it looks up, in UTF-8 bytes once each run of white space is one space.
+EVIDENCE_MIN_CHARS = 12
+#: Most unconfirmed quotes, and most unopened paths, one record lists.
+EVIDENCE_LISTED = 3
+#: Words a helper uses to say something is not there. Matched in lower case, with ’ read as '.
+ABSENCE_PHRASES = (
+    "not found",
+    "no mention",
+    "not mentioned",
+    "does not contain",
+    "does not mention",
+    "doesn't contain",
+    "doesn't mention",
+    "could not find",
+    "couldn't find",
+    "cannot find",
+    "can't find",
+    "no such",
+    "is absent",
+    "are absent",
+    "nothing about",
+)
+#: A file is read up to this much for the check; a quote past it counts as not found.
+_EVIDENCE_FILE_BYTES = 4 << 20
+#: What a reading helper is told when its quotes will be checked.
+EVIDENCE_BRIEF = (
+    "Your quotes are checked against the files: copy each one exactly, in double "
+    "quotes, on the same line as the name of the file it is from."
+)
 #: The status phase a UI shows on the running delegate_task row.
 HELPER_PROGRESS_PHASE = "helpers"
 
@@ -465,6 +497,7 @@ class _Task:
                 "definitions, rules and wording, not as more work:\n"
                 f"<<<\n{_clip(self.request.strip(), REQUEST_ECHO_CHARS)}\n>>>"
             )
+        brief += "\n\n" + EVIDENCE_BRIEF
         return (
             f"{brief}\n\nKeep your whole answer under {self.answer_chars} "
             "characters; anything past that is cut off."
@@ -911,6 +944,16 @@ class DelegateToolsMixin:
                         else:
                             record["reason"] = "error"
                             record["error"] = _clip(_turn_error(result), ERROR_CHARS)
+                    # A check that cannot run leaves the record as the helper made it.
+                    try:
+                        record["evidence"] = check_helper_evidence(
+                            answer,
+                            task.paths,
+                            _helper_calls(result),
+                            _workspace_default(self),
+                        )
+                    except Exception as e:  # noqa: BLE001 - the answer stands
+                        logger.warning("Evidence check of helper %d: %s", number, e)
         except Exception as e:  # noqa: BLE001 - reported in the helper's record
             logger.warning("Helper %d failed: %s", number, e, exc_info=True)
             fail("error", f"{type(e).__name__}: {e}")
@@ -1116,9 +1159,13 @@ class DelegateToolsMixin:
         records = []
         total = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0}
         counts = {"ok": 0, "partial": 0, "failed": 0}
+        unconfirmed = 0
         for record, usage, _answer in outcomes:
             records.append(record)
             counts[record["status"]] += 1
+            evidence = record.get("evidence") or {}
+            if any(k in evidence for k in ("unmatched", "unread", "unlooked_absence")):
+                unconfirmed += 1
             for key in total:
                 total[key] += usage[key]
 
@@ -1157,6 +1204,8 @@ class DelegateToolsMixin:
             summary += f", {failed - stopped} failed"
         if stopped:
             summary += f", {stopped} stopped"
+        if unconfirmed:
+            summary += f", {unconfirmed} with unconfirmed evidence"
         summary += "."
         advice = []
         if ok:
@@ -1165,6 +1214,15 @@ class DelegateToolsMixin:
                 "The helpers read this material: answer from their conclusions "
                 "and do not read it again yourself. Check one claim only if it "
                 "looks wrong or two helpers disagree."
+            )
+        if unconfirmed:
+            advice.append(
+                "The evidence check could not confirm part of what a helper said: "
+                "a quote in evidence.unmatched is not in the file named beside it, "
+                "a path in evidence.unread was never read or searched, and "
+                "evidence.unlooked_absence is a claim that something is absent made "
+                "without looking. Do not rely on those parts: check them yourself "
+                "or tell the user they are unconfirmed."
             )
         if failed:
             advice.append(
@@ -1446,6 +1504,256 @@ def _share_out(tasks: List[_Task], share: int, width: int) -> Tuple[List[_Task],
             share = max(largest // room, 1)
             continue
         return spread, shared_out
+
+
+# ---------------------------------------------------------------------------
+# The evidence check
+# ---------------------------------------------------------------------------
+
+_READ_TOOLS = {"read_file": "file_path"}
+#: Search tools and the argument naming where they looked; browsing a folder
+#: lists it and looks inside no file.
+_SEARCH_TOOLS = {"search_file_content": "directory"}
+_UPPER_TO_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+_WHITE_SPACE = " \t\r\n\f\v"
+
+
+def _fold(text: str) -> str:
+    """How a quote and a file are compared: each run of white space is one
+    space, ASCII letters are lower case, and nothing leads or trails."""
+    out: List[str] = []
+    word: List[str] = []
+    for ch in text:
+        if ch in _WHITE_SPACE:
+            if word:
+                out.append("".join(word))
+                word = []
+            continue
+        word.append(ch)
+    if word:
+        out.append("".join(word))
+    return " ".join(out).translate(_UPPER_TO_LOWER)
+
+
+def _quotes_in(line: str) -> List[str]:
+    """The text between "...", “...” or `...` on one line, in order."""
+    out: List[str] = []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        close = {'"': '"', "`": "`", "\u201c": "\u201d"}.get(ch)
+        if close is None:
+            i += 1
+            continue
+        end = line.find(close, i + 1)
+        if end < 0:
+            break
+        out.append(line[i + 1 : end])
+        i = end + 1
+    return out
+
+
+def _strings_in(value: Any, out: List[str]) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _strings_in(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _strings_in(item, out)
+
+
+def _evidence_lines(answer: str) -> List[str]:
+    """The lines a quote and the file it is about must share. An answer that
+    is JSON gives its strings."""
+    text = answer.strip(_WHITE_SPACE)
+    if text[:1] in ("{", "["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            lines: List[str] = []
+            _strings_in(parsed, lines)
+            return lines
+    return text.split("\n")
+
+
+def _name_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch in "_-")
+
+
+def _names_file(line: str, name: str) -> bool:
+    """*name* stands on its own in *line*: "a.txt" in "src/a.txt:3", never in
+    "data.txt"."""
+    at = line.find(name)
+    while at >= 0:
+        before = at == 0 or not (_name_char(line[at - 1]) or line[at - 1] == ".")
+        after = at + len(name)
+        if before and (after >= len(line) or not _name_char(line[after])):
+            return True
+        at = line.find(name, at + 1)
+    return False
+
+
+def _within(path: str, root: str) -> bool:
+    if path == root:
+        return True
+    prefix = root if root.endswith(("/", os.sep)) else root + os.sep
+    return len(path) > len(prefix) and path.startswith(prefix)
+
+
+def _pieces_of(quote: str) -> List[str]:
+    """The quote's pieces between "..." or "…", each long enough to look up."""
+    rest = quote.replace("...", "\n").replace("\u2026", "\n")
+    return [
+        p
+        for p in (piece.strip(" ") for piece in rest.split("\n"))
+        if len(p.encode()) >= 4
+    ]
+
+
+def _helper_calls(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The tool calls in a helper's turn: name, arguments and whether it worked."""
+    calls = []
+    for message in result.get("conversation") or []:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            continue
+        args = message.get("tool_args")
+        calls.append(
+            {
+                "name": message.get("name"),
+                "args": args if isinstance(args, dict) else {},
+                "succeeded": not tool_result_failed(message.get("content")),
+            }
+        )
+    return calls
+
+
+def check_helper_evidence(
+    answer: str,
+    assigned: List[str],
+    calls: List[Dict[str, Any]],
+    working_directory: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The evidence check: what a reading helper's answer claims, held against
+    the files and its own calls, without asking a model.
+
+    A quote on a line that names a file must be in that file; each path the
+    helper was given must have been read or searched; "not found" needs a look
+    first. Returns ``{"quotes", "matched"}``, and ``"unmatched"``, ``"unread"``
+    and ``"unlooked_absence"`` for what it could not confirm. *assigned* are
+    the task's paths, resolved; *calls* come from :func:`_helper_calls`.
+    """
+
+    def full(path: Any) -> Optional[str]:
+        if not isinstance(path, str):
+            return None
+        try:
+            return str(_resolve_target(path, None, working_directory))
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    # What the helper's own calls show it opened (read) and looked through.
+    read: List[str] = []
+    searched: List[str] = []
+    for call in calls:
+        if not call.get("succeeded"):
+            continue
+        name, args = call.get("name"), call.get("args") or {}
+        if name in _READ_TOOLS:
+            path = full(args.get(_READ_TOOLS[name]))
+            if path:
+                read.append(path)
+        elif name in _SEARCH_TOOLS:
+            root = args.get(_SEARCH_TOOLS[name])
+            path = full(root if isinstance(root, str) and root else ".")
+            if path:
+                searched.append(path)
+
+    # Each path given and never looked at: no read inside it, no search that reached it.
+    unread: List[str] = []
+    not_looked = 0
+    for path in assigned:
+        folder = os.path.isdir(path)
+        if not folder and not os.path.isfile(path):
+            continue
+        looked = any(_within(r, path) if folder else r == path for r in read) or any(
+            _within(path, s) or (folder and _within(s, path)) for s in searched
+        )
+        if looked:
+            continue
+        not_looked += 1
+        if not_looked <= EVIDENCE_LISTED:
+            unread.append(path)
+    if not_looked > EVIDENCE_LISTED:
+        unread.append(f"and {not_looked - EVIDENCE_LISTED} more")
+
+    # The files a line can name: those the helper read and those it was given.
+    by_name: Dict[str, List[str]] = {}
+    for path in read + list(assigned):
+        if os.path.isfile(path):
+            paths = by_name.setdefault(os.path.basename(path), [])
+            if path not in paths:
+                paths.append(path)
+
+    texts: Dict[str, str] = {}
+
+    def text_of(path: str) -> str:
+        if path not in texts:
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read(_EVIDENCE_FILE_BYTES)
+            except OSError:
+                raw = b""
+            texts[path] = _fold(raw.decode("utf-8", errors="replace"))
+        return texts[path]
+
+    quotes = matched = 0
+    unmatched: List[str] = []
+    for line in _evidence_lines(answer):
+        if quotes >= EVIDENCE_QUOTES:
+            break
+        names, files = [], []
+        for name in sorted(by_name):
+            if _names_file(line, name):
+                names.append(_fold(name))
+                files.extend(by_name[name])
+        # A quote only counts as evidence when its line says which file it is from.
+        if not files:
+            continue
+        for raw in _quotes_in(line):
+            if quotes >= EVIDENCE_QUOTES:
+                break
+            quote = _fold(raw)
+            if len(quote.encode()) < EVIDENCE_MIN_CHARS:
+                continue
+            # A file's own name or path in quotes is not a quote from it.
+            if any(n in quote for n in names):
+                continue
+            if " " not in quote and ("/" in quote or "\\" in quote):
+                continue
+            pieces = _pieces_of(quote)
+            if not pieces:
+                continue
+            quotes += 1
+            if any(all(p in text_of(f) for p in pieces) for f in files):
+                matched += 1
+            elif len(unmatched) < EVIDENCE_LISTED:
+                unmatched.append(_clip(raw.strip(_WHITE_SPACE), 120))
+
+    said = answer.translate(_UPPER_TO_LOWER).replace("\u2019", "'")
+    absence = any(phrase in said for phrase in ABSENCE_PHRASES)
+
+    out: Dict[str, Any] = {"quotes": quotes, "matched": matched}
+    if unmatched:
+        out["unmatched"] = unmatched
+    if unread:
+        out["unread"] = unread
+    if absence and ((not read and not searched) or not_looked):
+        out["unlooked_absence"] = True
+    return out
 
 
 def _empty_totals() -> Dict[str, Any]:

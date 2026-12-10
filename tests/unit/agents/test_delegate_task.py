@@ -24,11 +24,13 @@ from gaia.agents.registry import KNOWN_TOOLS
 from gaia.agents.tools.delegate_tools import (
     CLOUD_HELPER_WIDTH,
     DELEGATION_PROMPT,
+    EVIDENCE_LISTED,
     HELPER_TOOL_NAMES,
     MAX_HELPER_TASKS,
     MAX_HELPERS_ENV,
     DelegateToolsMixin,
     HelperAgent,
+    check_helper_evidence,
     helper_width,
     max_helpers_from_env,
 )
@@ -1698,3 +1700,171 @@ def test_only_an_agent_with_no_tool_that_writes_is_let_off_a_save():
     assert let_off.gaps("Saved out.csv.", claims) == []
     assert let_off.unwritten_outputs() == []
     assert owed.unwritten_requests() and let_off.unwritten_requests() == []
+# ---------------------------------------------------------------------------
+# The evidence check
+# ---------------------------------------------------------------------------
+
+
+def _read(path) -> Dict[str, Any]:
+    return {"name": "read_file", "args": {"file_path": str(path)}, "succeeded": True}
+
+
+def _search(root) -> Dict[str, Any]:
+    return {
+        "name": "search_file_content",
+        "args": {"pattern": "x", "directory": str(root)},
+        "succeeded": True,
+    }
+
+
+def test_a_quote_beside_its_file_is_looked_up_there(work):
+    a = work / "a.txt"
+    a.write_text("line one\nThe owner of the parser is Ada Lovelace.\nline three\n")
+    e = check_helper_evidence(
+        'Owner: Ada.\n- a.txt:2 "The owner of the parser is Ada Lovelace."\n'
+        '- a.txt:3 "The owner of the parser is Grace Hopper."',
+        [str(a)],
+        [_read(a)],
+    )
+    assert e == {
+        "quotes": 2,
+        "matched": 1,
+        "unmatched": ["The owner of the parser is Grace Hopper."],
+    }
+
+
+def test_spacing_case_and_left_out_middles_still_match(work):
+    notes = work / "notes.md"
+    notes.write_text(
+        "Retries:   three times,\n  then the request FAILS with a timeout.\n"
+    )
+    e = check_helper_evidence(
+        "notes.md says \u201cretries: three times, then the request fails\u201d and "
+        "`then the request ... with a timeout`",
+        [str(notes)],
+        [_read(notes)],
+    )
+    assert e == {"quotes": 2, "matched": 2}
+
+
+def test_only_a_quote_on_a_line_that_names_its_file_counts(work):
+    (work / "a.txt").write_text("alpha beta gamma delta")
+    (work / "data.txt").write_text("something else entirely")
+    e = check_helper_evidence(
+        'The gist is "a made-up sentence that is nowhere".\n'
+        'data.txt: "alpha beta gamma delta"\n'
+        f'a.txt: "tiny" and `{work / "a.txt"}` and "a.txt line 1"',
+        [],
+        [_read(work / "a.txt"), _read(work / "data.txt")],
+    )
+    assert e == {"quotes": 1, "matched": 0, "unmatched": ["alpha beta gamma delta"]}
+
+
+def test_a_json_answer_is_checked_string_by_string(work):
+    cfg = work / "cfg.yaml"
+    cfg.write_text("timeout_seconds: 30\nretries: 5\n")
+    answer = json.dumps(
+        {
+            "timeout": 30,
+            "summary": "Requests give up after half a minute.",
+            "evidence": [
+                'cfg.yaml:1 "timeout_seconds: 30"',
+                'cfg.yaml:2 "retries: 7 for every call"',
+            ],
+        }
+    )
+    e = check_helper_evidence(answer, [str(cfg)], [_read(cfg)])
+    assert e == {"quotes": 2, "matched": 1, "unmatched": ["retries: 7 for every call"]}
+
+
+def test_a_given_path_never_read_or_searched_is_unread(work):
+    for name in ("a.txt", "b.txt"):
+        (work / name).write_text(name)
+    (work / "sub").mkdir()
+    (work / "sub" / "c.txt").write_text("c")
+    (work / "other").mkdir()
+    given = [str(work / n) for n in ("a.txt", "b.txt", "sub", "other")]
+    e = check_helper_evidence(
+        "All fine.", given, [_read(work / "a.txt"), _read(work / "sub" / "c.txt")]
+    )
+    assert e["unread"] == [str(work / "b.txt"), str(work / "other")]
+
+    failed_read = dict(_read(work / "a.txt"), succeeded=False)
+    searched = check_helper_evidence("All fine.", given, [failed_read, _search(work)])
+    assert "unread" not in searched
+
+
+def test_a_long_unread_list_ends_with_how_many_more(work):
+    given = []
+    for i in range(EVIDENCE_LISTED + 2):
+        (work / f"f{i}.txt").write_text("x")
+        given.append(str(work / f"f{i}.txt"))
+    e = check_helper_evidence("Done.", given, [])
+    assert len(e["unread"]) == EVIDENCE_LISTED + 1
+    assert e["unread"][-1] == "and 2 more"
+
+
+def test_saying_something_is_absent_needs_a_look_first(work):
+    a = work / "a.txt"
+    a.write_text("nothing to see")
+    assert check_helper_evidence("The license is not found.", [], [])[
+        "unlooked_absence"
+    ]
+    assert check_helper_evidence("a.txt doesn\u2019t mention a license.", [str(a)], [])[
+        "unlooked_absence"
+    ]
+    assert "unlooked_absence" not in check_helper_evidence(
+        "a.txt doesn't mention a license.", [str(a)], [_read(a)]
+    )
+    assert "unlooked_absence" not in check_helper_evidence(
+        "The license is MIT.", [], []
+    )
+
+
+def _quoting_helper(a, told: List[bool], reply: str):
+    def respond(messages, system, _kwargs):
+        assert _is_helper(system)
+        text = _text(messages)
+        if "Your quotes are checked against the files" in text:
+            told.append(True)
+        if "owner of the parser" not in text and "Ada wrote it" not in text:
+            return _call("read_file", {"file_path": str(a)})
+        return _answer(reply)
+
+    return respond
+
+
+def test_each_helper_is_checked(work):
+    a = work / "a.txt"
+    a.write_text("The owner of the parser is Ada Lovelace.\n")
+    told: List[bool] = []
+    reply = 'Grace.\na.txt:1 "The owner of the parser is Grace Hopper."'
+    result = _delegate(
+        _parent(work),
+        _Model(_quoting_helper(a, told, reply)),
+        {"tasks": [{"task": "Who owns the parser?", "paths": [str(a)]}]},
+    )
+    assert result["status"] == "success", result
+    assert told
+    assert result["helpers"][0]["status"] == "ok"
+    assert result["helpers"][0]["evidence"] == {
+        "quotes": 1,
+        "matched": 0,
+        "unmatched": ["The owner of the parser is Grace Hopper."],
+    }
+    assert result["summary"] == "1 of 1 helper finished, 1 with unconfirmed evidence."
+    assert "evidence.unmatched" in result["advice"]
+
+
+def test_confirmed_evidence_leaves_summary_and_advice_as_they_were(work):
+    a = work / "a.txt"
+    a.write_text("Ada wrote it, long ago.\n")
+    reply = 'Ada. a.txt:1 "Ada wrote it, long ago."'
+    result = _delegate(
+        _parent(work),
+        _Model(_quoting_helper(a, [], reply)),
+        {"tasks": [{"task": "Who wrote it?", "paths": [str(a)]}]},
+    )
+    assert result["helpers"][0]["evidence"] == {"quotes": 1, "matched": 1}, result
+    assert result["summary"] == "1 of 1 helper finished."
+    assert "evidence" not in result["advice"]
