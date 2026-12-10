@@ -5720,7 +5720,7 @@ Do NOT wrap conversational replies in JSON.
         cwd = Path(session.cwd).resolve()
         if cwd == folder or (below and folder in cwd.parents):
             # Owned by ShellToolsMixin, which creates it again on first use.
-            setattr(self, "_shell_session", None)
+            self._shell_session = None  # pylint: disable=attribute-defined-outside-init
 
     def _write_target_outside_scope(
         self, tool_name: str, prompt_args: Any
