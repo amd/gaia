@@ -1401,14 +1401,6 @@ export interface SessionPermissions {
     grants: Array<{ key: string; label: string }>;
 }
 
-/** An "always allow" kept for every chat, across restarts, until removed. */
-export interface SavedGrant {
-    key: string;
-    label: string;
-    /** When it was saved, in seconds since the epoch. */
-    at: number;
-}
-
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 
 /** Which discovery root a skill was found in. */

@@ -10,11 +10,18 @@ import type {
   PermissionMode,
   RetryChoice,
   RetryResult,
-  SavedGrant,
   SessionPermissions,
 } from '../types';
 import type { FollowUpOutcome } from '../utils/messageQueue';
 import { apiFetch } from './api';
+
+/** An "always allow" kept for every chat, across restarts, until removed. */
+export interface SavedGrant {
+  key: string;
+  label: string;
+  /** When it was saved, in seconds since the epoch. */
+  at: number;
+}
 
 /** Cancel an active streaming chat session (sets SSE handler cancelled flag). */
 export async function cancelStream(sessionId: string): Promise<{ cancelled: boolean }> {
