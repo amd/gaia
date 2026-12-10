@@ -15,6 +15,7 @@ import pytest
 
 from gaia.agents.base import history
 from gaia.agents.base.agent import Agent
+from gaia.llm import context_choice
 from gaia.llm.gateway import GatewayManager
 from gaia.llm.lemonade_client import (
     GPU_CTX_SIZE,
@@ -154,12 +155,12 @@ def test_an_unusable_cloud_window_gets_the_default(listed):
     if listed is None:
         del entry["max_context_window"]
     record_cloud_models({"data": [entry]})
-    assert history.cloud_context_window(CLOUD) == history.CLOUD_DEFAULT_CTX
+    assert history.cloud_context_window(CLOUD) == context_choice.CLOUD_DEFAULT_CTX
 
 
 def test_an_unlisted_cloud_model_gets_the_default():
     assert history.cloud_context_window("fireworks.never-listed") == (
-        history.CLOUD_DEFAULT_CTX
+        context_choice.CLOUD_DEFAULT_CTX
     )
 
 
@@ -173,7 +174,9 @@ def test_a_cloud_model_the_catalogue_lists_no_window_for_gets_the_default():
         "context_length": 4096,
     }
     record_cloud_models({"data": [venice]})
-    assert history.cloud_context_window(venice["id"]) == history.CLOUD_DEFAULT_CTX
+    assert (
+        history.cloud_context_window(venice["id"]) == context_choice.CLOUD_DEFAULT_CTX
+    )
     assert (
         history.relayed_history_budget(venice["id"], "hi", cloud=True)
         > GPU_CTX_SIZE // 2

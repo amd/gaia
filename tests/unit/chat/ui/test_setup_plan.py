@@ -597,6 +597,7 @@ def test_gaias_own_not_running_never_asks_the_default_port(
         "url": None,
         "reachable": False,
         "remote": False,
+        "models_folder": None,
     }
     assert plan["chat_model"]["downloaded"] is None
     assert plan["decided_after_server"] is True
@@ -651,6 +652,8 @@ def client():
     app = FastAPI()
     app.include_router(setup_router.router)
     app.state.db = ChatDatabase(":memory:")
+    # The test client is no real address; requests here stand for this PC's.
+    app.dependency_overrides[setup_router.require_local_pc] = lambda: None
     return TestClient(app)
 
 
@@ -754,6 +757,43 @@ def test_choices_on_the_setup_screen_return_its_local_plan(
     )
     assert r.status_code == 200
     assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_a_models_folder_is_used_and_the_new_plan_returned(
+    client, running, monkeypatch
+):
+    from gaia.llm import models_folder
+
+    running(BIG_GPU, downloaded=[DEFAULT_MODEL_NAME])
+    chosen = []
+    monkeypatch.setattr(models_folder, "use_models_folder", chosen.append)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI)
+    assert r.status_code == 200
+    assert chosen == ["D:/hf/hub"]
+    assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_choosing_a_models_folder_answers_only_this_pc(running):
+    app = FastAPI()
+    app.include_router(setup_router.router)
+    app.state.db = ChatDatabase(":memory:")
+    r = TestClient(app).post(
+        "/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI
+    )
+    assert r.status_code == 403
+
+
+def test_an_unusable_models_folder_is_422_saying_why(client, running, monkeypatch):
+    from gaia.llm import models_folder
+
+    def refuse(path):
+        raise models_folder.ModelsFolderError("No Lemonade models are in D:/x.")
+
+    running(BIG_GPU)
+    monkeypatch.setattr(models_folder, "use_models_folder", refuse)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/x"}, headers=UI)
+    assert r.status_code == 422
+    assert r.json()["detail"] == "No Lemonade models are in D:/x."
 
 
 def test_setup_screen_can_skip_the_local_chat_pick_while_chat_is_on_the_cloud(

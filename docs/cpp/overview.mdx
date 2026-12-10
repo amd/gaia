@@ -268,7 +268,7 @@ config.debug = true;
 | `modelId` | `std::string` | `"Qwen3-4B-GGUF"` | Model identifier sent to the server |
 | `maxSteps` | `int` | `50` | Maximum agent loop iterations per query. The model is told at 20, 10 and 5 steps left (sooner on a small limit, never under 8), and at the limit one tool-free call asks for a summary |
 | `maxTokens` | `int` | `4096` | Maximum tokens in one model reply |
-| `llmRetries` | `int` | `3` | Retries, with backoff, after a connection error or HTTP 408, 409, 425, 429 or 5xx |
+| `llmRetries` | `int` | `3` | Retries, with backoff, after a connection error or HTTP 408, 409, 425, 429 or 5xx (never after a TLS certificate that fails verification) |
 | `maxToolResultChars` | `int` | `16000` | Tool output kept in the conversation; the rest is read with `read_tool_output` |
 | `maxTurnTokens` | `long long` | `0` | Stop a turn once its model calls have used this many tokens, input plus output (0 = no limit). Reported as `stop_reason: "token_limit_reached"` |
 | `maxTurnSeconds` | `double` | `0` | Stop a turn this many seconds after it starts, ending a model call or command in flight (0 = no limit). Reported as `stop_reason: "time_limit_reached"` |
