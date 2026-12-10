@@ -1011,6 +1011,7 @@ def _effects_of_heredoc(reader: str, body: str, cwd: str, depth: int) -> Set[Eff
     tokens = _tokens(reader)
     while tokens and _ASSIGNMENT_RE.match(tokens[0]):
         tokens.pop(0)
+    tokens = unwrap_command_argv(_past_launcher(tokens), ledger=True)
     program = _program(tokens[0]) if tokens else ""
     if _PYTHON_RE.match(program):
         return effects_of_python_code(body, cwd, depth + 1)

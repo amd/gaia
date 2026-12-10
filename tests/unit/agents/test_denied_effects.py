@@ -309,6 +309,39 @@ def test_a_heredoc_of_data_names_no_commands(tmp_path):
     assert any(e.kind == PATH and e.target.endswith("notes.txt") for e in effects)
 
 
+@pytest.mark.parametrize(
+    "launcher", ["sudo python3 -", "env FOO=1 python3 -", "xargs -0 python3 -"]
+)
+def test_a_launched_heredoc_is_read_as_its_code(tmp_path, launcher):
+    # A launcher in front of the reader must not hide the body's deletion.
+    effects = effects_of_shell_command(
+        launcher + " <<'PY'\nimport os\nos.remove('old.log')\nPY", str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+
+
+@pytest.mark.parametrize(
+    "command, written, read",
+    [
+        ("sed -i.bak 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed --in-place=.orig -e 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed -ni 's/a/b/p' config.yaml", "config.yaml", None),
+        ("dd if=boot.img of=disk.img bs=1", "disk.img", "boot.img"),
+    ],
+)
+def test_in_place_edits_record_the_file_they_rewrite(tmp_path, command, written, read):
+    targets = {
+        os.path.normcase(e.target)
+        for e in effects_of_shell_command(command, str(tmp_path))
+        if e.kind == PATH
+    }
+    assert os.path.normcase(str(tmp_path / written)) in targets
+    if read:
+        assert os.path.normcase(str(tmp_path / read)) not in targets
+
+
 def test_a_denied_host_is_denied_through_every_client(tmp_path):
     denied = _shell("curl -s https://api.github.com/repos/acme/x/issues")
     for tool_name, args in [

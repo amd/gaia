@@ -597,12 +597,6 @@ std::vector<std::string> wordsOf(const std::string& s) {
     return words;
 }
 
-std::string trimmed(const std::string& s) {
-    const size_t from = s.find_first_not_of(" \t\r");
-    if (from == std::string::npos) return "";
-    return s.substr(from, s.find_last_not_of(" \t\r") - from + 1);
-}
-
 // The word that ends a here-document opened at line[at] ("<<"), quotes removed.
 std::string heredocDelimiter(const std::string& line, size_t at) {
     size_t i = at + 2;
@@ -612,6 +606,8 @@ std::string heredocDelimiter(const std::string& line, size_t at) {
     for (; i < line.size() && !std::isspace(static_cast<unsigned char>(line[i])) && !std::strchr(";|&<>()", line[i]); ++i) {
         if (line[i] != '\'' && line[i] != '"' && line[i] != '\\') word.push_back(line[i]);
     }
+    // A delimiter is a name, as in the Python agent's _HEREDOC_RE: `$((1<<2))` opens none.
+    if (word.empty() || !(std::isalpha(static_cast<unsigned char>(word[0])) || word[0] == '_')) return "";
     return word;
 }
 
@@ -644,7 +640,7 @@ std::vector<std::string> shellSegments(const std::string& line) {
                     const std::string body = line.substr(at + 1, end - at - 1);
                     cur += "\n" + body;
                     at = end;
-                    if (trimmed(body) == delimiter) break;
+                    if (detail::trim(body) == delimiter) break;
                 }
             }
             heredocs.clear();
@@ -768,6 +764,38 @@ std::optional<std::string> fileNamed(const std::string& word, bool anyName = fal
     return name;
 }
 
+// The files `sed -i` rewrites, read as the Python agent's _sed_in_place_files does; none without -i.
+std::vector<std::string> sedInPlaceFiles(const std::vector<std::string>& rest) {
+    bool inPlace = false;
+    for (const auto& a : rest) {
+        if (a.rfind("-i", 0) == 0 || a.rfind("--in-place", 0) == 0 ||
+            (a.size() > 1 && a[0] == '-' && a[1] != '-' && a.find('i', 1) != std::string::npos)) {
+            inPlace = true;
+        }
+    }
+    if (!inPlace) return {};
+    std::vector<std::string> files;
+    bool scriptGiven = false;
+    bool skip = false;
+    for (const auto& a : rest) {
+        if (skip) {
+            skip = false;
+        } else if (a == "-e" || a == "-f" || a == "--expression" || a == "--file") {
+            scriptGiven = true;
+            skip = true;
+        } else if (a.rfind("--expression=", 0) == 0 || a.rfind("--file=", 0) == 0) {
+            scriptGiven = true;
+        } else if (!a.empty() && a[0] == '-') {
+            continue;
+        } else if (!scriptGiven) {
+            scriptGiven = true;
+        } else {
+            files.push_back(a);
+        }
+    }
+    return files;
+}
+
 // Whether code deletes or moves a file, as os.remove, shutil.rmtree, fs.unlinkSync or Remove-Item do.
 bool codeDeletesOrMoves(const std::string& code) {
     const std::string text = detail::lowerAscii(code);
@@ -816,7 +844,9 @@ std::vector<std::string> targetsOf(const json& args) {
         const auto words = shellWords(segment.substr(0, segment.find('\n')));
         size_t i = 0;
         while (i < words.size() && words[i].find('=') != std::string::npos && words[i][0] != '-') ++i;
-        const bool changes = i < words.size() && changesItsOperands(baseName(words[i]));
+        const std::string program = i < words.size() ? detail::lowerAscii(baseName(words[i])) : "";
+        const bool changes = !program.empty() && changesItsOperands(program);
+        std::vector<std::string> rest;
         for (size_t w = i + 1; w < words.size(); ++w) {
             const std::string& word = words[w];
             if (isRedirection(word)) {
@@ -826,8 +856,20 @@ std::vector<std::string> targetsOf(const json& args) {
                 const std::string lower = detail::lowerAscii(out);
                 if (out.empty() || out[0] == '&' || lower == "/dev/null" || lower == "nul" || lower == "$null") continue;
                 if (auto name = fileNamed(out)) targets.push_back(*name);
-            } else if (changes) {
+            } else {
+                rest.push_back(word);
+                if (!changes) continue;
                 if (auto name = fileNamed(word)) targets.push_back(*name);
+            }
+        }
+        if (program == "sed") {
+            for (const auto& file : sedInPlaceFiles(rest)) {
+                if (auto name = fileNamed(file, true)) targets.push_back(*name);
+            }
+        } else if (program == "dd") {
+            for (const auto& arg : rest) {
+                if (arg.rfind("of=", 0) != 0) continue;
+                if (auto name = fileNamed(arg.substr(3), true)) targets.push_back(*name);
             }
         }
         filesCodeDeletes(segment, targets);

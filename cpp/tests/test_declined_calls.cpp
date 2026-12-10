@@ -363,3 +363,62 @@ TEST(DeclinedCalls, ADeclinedScriptCoversOnlyWhatItWouldDelete) {
     EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
     EXPECT_EQ(agent.ran, (std::vector<std::string>{"wc -l data.csv"}));
 }
+
+// A declined in-place edit covers the file it would have rewritten, however its flags are spelled.
+TEST(DeclinedCalls, ADeclinedSedInPlaceCoversItsFile) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "sed -i 's/a/b/' config.yaml"));
+    mock.pushResponse(shell("c2", "sed -i.bak -e 's/x/y/' settings.ini 2>/dev/null"));
+    mock.pushResponse(shell("c3", "sed --in-place=.orig 's/a/b/' app.cfg"));
+    mock.pushResponse(call("c4", "write", {{"path", "config.yaml"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(call("c5", "write", {{"path", "conf/settings.ini"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(shell("c6", "printf x > app.cfg"));                                // not asked
+    mock.pushResponse(call("c7", "write", {{"path", "notes.md"}, {"content", "x"}}));     // asked and run
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("update the config");
+
+    EXPECT_EQ(agent.asked.size(), 4u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write notes.md"}));
+}
+
+// A declined dd covers the file it writes (of=), not the one it only reads (if=).
+TEST(DeclinedCalls, ADeclinedDdCoversWhatItWrites) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "dd if=boot.img of=disk.img bs=1M"));
+    mock.pushResponse(shell("c2", "cd /tmp && dd if=/dev/zero of=/tmp/swap.bin bs=1 count=1"));
+    mock.pushResponse(call("c3", "write", {{"path", "disk.img"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(shell("c4", "cp a.txt swap.bin"));                              // not asked
+    mock.pushResponse(call("c5", "write", {{"path", "boot.img"}, {"content", "x"}}));  // only read: asked and run
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("prepare the disk");
+
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write boot.img"}));
+}
+
+// `<<` in shell arithmetic opens no here-document, so the next line is still its own command.
+TEST(DeclinedCalls, ShellArithmeticIsNotAHereDocument) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "echo $((1<<2))\nrm old.log"));
+    mock.pushResponse(call("c2", "write", {{"path", "old.log"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("tidy up");
+
+    EXPECT_EQ(agent.asked.size(), 1u) << json(agent.asked).dump();
+    EXPECT_TRUE(agent.ran.empty());
+}
