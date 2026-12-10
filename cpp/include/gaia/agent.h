@@ -768,6 +768,18 @@ private:
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
+    struct FileStamp {
+        std::string path;
+        std::filesystem::file_time_type modified;
+        std::uintmax_t size = 0;
+    };
+    std::map<std::string, FileStamp> fileStamps_;
+    std::map<int, FileStamp> toolOutputSources_;
+    void stampFileSource(const json& toolArgs);
+    void rememberOutputSource(int id, const std::string& rawArgs);
+    /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
+    std::string staleOutputReason(int id) const;
     int nextToolOutputId_ = 1;
     int turnFirstOutputId_ = 1;  // outputs from here on belong to the running turn
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters

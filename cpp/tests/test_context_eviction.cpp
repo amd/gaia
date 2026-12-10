@@ -11,6 +11,10 @@
 #include <gaia/tool_registry.h>
 
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -256,7 +260,9 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     const auto beforeRecall = toolTexts(json::parse(bodies[kReads])["messages"]);
     EXPECT_EQ(beforeRecall.front().rfind("[evicted: read_file", 0), 0u) << beforeRecall.front();
     EXPECT_NE(beforeRecall.front().find("read_tool_output(output_id=1)"), std::string::npos);
-    EXPECT_EQ(bodies[kReads].find(secretOf(1)), std::string::npos);
+    EXPECT_EQ(bodies[kReads].find(fileText(1)), std::string::npos);
+    // The stub keeps the lines with numbers in them, so many follow-ups need no read.
+    EXPECT_NE(beforeRecall.front().find("Key lines:"), std::string::npos) << beforeRecall.front();
     // read_tool_output returns it verbatim.
     const auto afterRecall = toolTexts(json::parse(bodies[kReads + 1])["messages"]);
     EXPECT_NE(afterRecall.back().find(secretOf(1)), std::string::npos) << afterRecall.back().substr(0, 300);
@@ -286,4 +292,148 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
     ASSERT_EQ(last.size(), 6u);
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
+}
+
+// ---- What a stub keeps, and when its stored text stops being true ----
+
+TEST(ContextEviction, ADigestKeepsTheFirstLineNumbersHeadingsAndDeclarations) {
+    const std::string text = "Report part 07\nfiller words only here\n\n  Depot tally: 9387 pallets  \n"
+                             "more filler\n# Totals\ndef load(path):\nplain prose again\n";
+    EXPECT_EQ(resultDigest(text), "Report part 07\nDepot tally: 9387 pallets\n# Totals\ndef load(path):");
+    // A tool's JSON envelope is read through to its text.
+    const std::string wrapped = json{{"content", text + std::string(300, 'z')}, {"lines", 9}}.dump();
+    EXPECT_EQ(resultDigest(wrapped).rfind("Report part 07\nDepot tally: 9387 pallets", 0), 0u);
+    EXPECT_EQ(resultDigest(""), "");
+}
+
+TEST(ContextEviction, ADigestStaysInsideItsBudgetAndSplitsNoCharacter) {
+    std::string text;
+    for (int i = 0; i < 200; ++i) text += "line " + std::to_string(i) + " \xF0\x9F\x91\x8B\xF0\x9F\x91\x8B\n";
+    const std::string digest = resultDigest(text, 120);
+    EXPECT_LE(digest.size(), 124u);
+    EXPECT_EQ(digest.substr(digest.size() - 4), "\n...");
+    std::string longLine = "1";
+    for (int i = 0; i < 100; ++i) longLine += "\xE4\xBD\xA0";  // 3-byte characters across the 160-byte cut
+    const std::string clipped = resultDigest(longLine);
+    EXPECT_LE(clipped.size(), 163u);
+    EXPECT_NO_THROW((void)json(clipped).dump());  // valid UTF-8, or dump() throws
+}
+
+TEST(ContextEviction, ASmallWindowEvictsInBiggerBatches) {
+    EXPECT_EQ(evictionLimits(8192).minBatch, 2457);
+    EXPECT_EQ(evictionLimits(16384).minBatch, 4915);
+    EXPECT_EQ(evictionLimits(16385).minBatch, 2457);
+    EXPECT_EQ(evictionLimits(16384, 0, 9).minBatch, 9);
+}
+
+namespace {
+
+class PathAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "read_path", "Read a file by path",
+            [](const json& args) -> json {
+                std::ifstream in(std::filesystem::u8path(args.value("path", "")), std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            },
+            {{"path", ToolParamType::STRING, true, "The file"}});
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+// Reads eight real files on a 16K window, lets `between` change the first one, then reads output 1 back.
+json recallAfter(const std::function<void(const std::filesystem::path&)>& between) {
+    CleanEvictionEnv clean;
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("gaia_evict_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    std::vector<std::string> paths;
+    for (int n = 1; n <= 8; ++n) {
+        paths.push_back((dir / ("f" + std::to_string(n) + ".txt")).u8string());
+        std::ofstream(std::filesystem::u8path(paths.back()), std::ios::binary) << fileText(n);
+    }
+    bench::MockLlmServer mock;
+    int step = 0;
+    mock.setResponder([&](const std::string&) {
+        ++step;
+        if (step <= 8) return callTool("r" + std::to_string(step), "read_path", {{"path", paths[step - 1]}});
+        if (step == 9) {
+            between(std::filesystem::u8path(paths[0]));
+            return callTool("recall", "read_tool_output", {{"output_id", 1}});
+        }
+        return answerWith("done");
+    });
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 16384;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    PathAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("read eight files, then the first again");
+    const auto texts = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    return json::parse(texts.back());
+}
+
+}  // namespace
+
+TEST(ContextEviction, AStoredOutputOfAnUnchangedFileReadsBack) {
+    const json page = recallAfter([](const std::filesystem::path&) {});
+    EXPECT_EQ(page.value("status", ""), "success") << page.dump().substr(0, 300);
+    EXPECT_NE(page.value("text", "").find(secretOf(1)), std::string::npos);
+    EXPECT_FALSE(page.contains("note"));
+}
+
+TEST(ContextEviction, AStoredOutputOfAChangedFileIsRefusedAsOutOfDate) {
+    const json page = recallAfter([](const std::filesystem::path& first) {
+        std::ofstream(first, std::ios::binary | std::ios::app) << "one more line\n";
+    });
+    EXPECT_EQ(page.value("status", ""), "error") << page.dump().substr(0, 300);
+    EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos) << page.dump();
+    EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+    EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, AStoredOutputOfADeletedFileIsTheLastCopyAndSaysSo) {
+    const json page = recallAfter([](const std::filesystem::path& first) { std::filesystem::remove(first); });
+    EXPECT_EQ(page.value("status", ""), "success") << page.dump().substr(0, 300);
+    EXPECT_NE(page.value("text", "").find(secretOf(1)), std::string::npos);
+    EXPECT_NE(page.value("note", "").find("no longer exists"), std::string::npos);
+}
+
+TEST(ContextEviction, EarlierTurnsKeepTheirKeyLinesInsteadOfBeingDropped) {
+    CleanEvictionEnv clean;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= 12; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("read"));
+    mock.pushResponse(answerWith("second"));
+    mock.pushResponse(answerWith("third"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 16384;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("read twelve files");
+    agent.processQuery("and now?");
+    agent.processQuery("which file held " + secretOf(3) + "?");
+    const std::string third = mock.receivedBodies().back();
+    // Every turn-one result is still named, with its number, two turns later.
+    for (int n = 1; n <= 12; ++n) EXPECT_NE(third.find(secretOf(n)), std::string::npos) << n;
+    EXPECT_NE(third.find("read twelve files"), std::string::npos);
+    EXPECT_LT(third.size() / 3, 16384u);
 }

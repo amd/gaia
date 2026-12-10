@@ -31,6 +31,12 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   the latest steps stay whole. On by default for local models in both harnesses
   (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
   `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
+- **gaiacpp remembers what earlier turns read.** An archived tool result now leaves its
+  key lines in the conversation (the first line, then lines with numbers, headings and
+  declarations), so many follow-up questions need no second read. Earlier turns keep
+  those lines instead of being dropped when a chat outgrows the window. A stored result
+  of a file that has since changed is refused as out of date, so the agent reads the
+  file again. Windows of 16K or less archive in larger batches.
 - **Your own Lemonade keeps its window.** On a Lemonade Server you run yourself, the
   agent now fits chats to the window the model is loaded with and never reloads your
   model at its own size.

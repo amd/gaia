@@ -4,6 +4,7 @@
 #include "gaia/context_eviction.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -70,7 +71,8 @@ EvictionLimits evictionLimits(int window, long thresholdTokens, long minBatchTok
     }
     EvictionLimits limits;
     limits.threshold = thresholdTokens > 0 ? thresholdTokens : static_cast<long>(window * kEvictThresholdFraction);
-    limits.minBatch = minBatchTokens > 0 ? minBatchTokens : static_cast<long>(window * kEvictMinBatchFraction);
+    const double share = window <= kEvictSmallWindow ? kEvictSmallWindowMinBatchFraction : kEvictMinBatchFraction;
+    limits.minBatch = minBatchTokens > 0 ? minBatchTokens : static_cast<long>(window * share);
     limits.keepBudget = static_cast<long>(limits.threshold * kEvictKeepBudgetOfThreshold);
     return limits;
 }
@@ -117,6 +119,56 @@ bool isToolResultMessage(const Message& m) {
     if (m.parts.has_value()) return false;
     if (m.role == MessageRole::TOOL) return true;
     return m.role == MessageRole::USER && m.content.rfind(kResultPrefix, 0) == 0;
+}
+
+std::string resultDigest(const std::string& body, size_t maxChars) {
+    std::string text = body;
+    if (!body.empty() && body.front() == '{') {
+        const json parsed = json::parse(body, nullptr, false);
+        if (parsed.is_object()) {
+            for (const char* key : {"content", "text", "output", "stdout", "result"}) {
+                const auto it = parsed.find(key);
+                if (it != parsed.end() && it->is_string() && it->get_ref<const std::string&>().size() > 200) {
+                    text = it->get<std::string>();
+                    break;
+                }
+            }
+        }
+    }
+    constexpr size_t kLineMost = 160;
+    std::string out;
+    bool first = true, cut = false;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        line.erase(0, line.find_first_not_of(" \t\r"));
+        line.erase(line.find_last_not_of(" \t\r") + 1);
+        if (line.empty()) continue;
+        bool keep = first || line.front() == '#';
+        for (const char* word : {"def ", "class ", "function ", "func ", "fn ", "struct "}) {
+            keep = keep || line.rfind(word, 0) == 0;
+        }
+        for (size_t i = 0; i < line.size() && !keep; ++i) {
+            keep = std::isdigit(static_cast<unsigned char>(line[i])) != 0;
+        }
+        first = false;
+        if (!keep) continue;
+        if (line.size() > kLineMost) {
+            size_t n = kLineMost;
+            while (n > 0 && (static_cast<unsigned char>(line[n]) & 0xC0) == 0x80) --n;
+            line = line.substr(0, n) + "...";
+        }
+        if (out.size() + line.size() + 1 > maxChars) {
+            cut = true;
+            break;
+        }
+        out += (out.empty() ? "" : "\n") + line;
+    }
+    if (cut) out += "\n...";
+    return out;
 }
 
 bool isEvictedStub(const std::string& body) {

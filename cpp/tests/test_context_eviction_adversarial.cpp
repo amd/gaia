@@ -705,7 +705,8 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeWholeResults) {
     ASSERT_EQ(agent.processQuery("read twenty").value("status", ""), "success");
     EXPECT_FALSE(holdsStub(agent.history()));
     ASSERT_EQ(agent.processQuery("what did file 20 hold?").value("status", ""), "success");
-    EXPECT_FALSE(holdsStub(agent.history()));
+    // Two turns no longer fit: the first turn's results stay as key lines.
+    EXPECT_TRUE(holdsStub(agent.history()));
     const std::string secondTurn = mock.receivedBodies().back();
     // Whatever of turn one the next request carries, it carries whole or as a stub it can read.
     EXPECT_NE(secondTurn.find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
@@ -719,7 +720,6 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeWholeResults) {
     resumed.setHistory(agent.history());
     ASSERT_EQ(resumed.processQuery("and file 20?").value("status", ""), "success");
     EXPECT_NE(mock2.receivedBodies().back().find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
-    EXPECT_FALSE(holdsStub(resumed.history()));
 }
 
 TEST(ContextEvictionAdversarial, AResumedAgentNeverServesANewOutputForAnOldId) {
