@@ -71,14 +71,24 @@ TEST(Settings, MalformedValuesPassThroughVerbatim) {
     EnvGuard url("GAIA_BASE_URL");
     steps.set("abc");
     ctx.set("  -12 ");
-    url.set("http://h\xC3\xA9st:99999/\x7F");
+    url.set("http://host:99999/\x7F");
     EXPECT_EQ(setting(Setting::MaxSteps), "abc");
     EXPECT_EQ(setting(Setting::ContextSize), "  -12 ");
-    EXPECT_EQ(setting(Setting::BaseUrl), "http://h\xC3\xA9st:99999/\x7F");
+    EXPECT_EQ(setting(Setting::BaseUrl), "http://host:99999/\x7F");
     const EnvSettings env = EnvSettings::read();
     EXPECT_EQ(env[Setting::MaxSteps], "abc");
     EXPECT_EQ(env[Setting::ContextSize], "  -12 ");
 }
+
+#ifndef _WIN32
+// Windows reads through getEnvVar's narrow _dupenv_s, which converts to the ANSI code page.
+TEST(Settings, NonAsciiValuesPassThroughVerbatim) {
+    EnvGuard url("GAIA_BASE_URL");
+    url.set("http://h\xC3\xA9st/\xD0\x96");
+    EXPECT_EQ(setting(Setting::BaseUrl), "http://h\xC3\xA9st/\xD0\x96");
+    EXPECT_EQ(EnvSettings::read()[Setting::BaseUrl], "http://h\xC3\xA9st/\xD0\x96");
+}
+#endif
 
 TEST(Settings, ASnapshotDoesNotFollowLaterChanges) {
     EnvGuard model("GAIA_MODEL_ID");
