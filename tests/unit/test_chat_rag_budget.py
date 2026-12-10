@@ -63,6 +63,7 @@ def _sdk(system_prompt="", model="Gemma-4-E4B-it-GGUF", **config):
         model=model, system_prompt=system_prompt, max_tokens=512, **config
     )
     chat.chat_history = deque(maxlen=8)
+    chat._catalog_read_for = set()
     chat.log = Mock()
     chat.llm_client = Mock(spec=[])
     chat.rag_enabled = True
@@ -232,6 +233,47 @@ def test_unread_catalog_is_read_once_for_a_cloud_window():
 
     backend.refresh_cloud_models.assert_called_once_with()
     assert first["context_window"] == second["context_window"] == 1_000_000
+
+
+def test_unlisted_cloud_model_reads_the_catalog_only_once():
+    """A typo or expired provider token leaves the id out of the catalog for good."""
+    chat = _pinned(_sdk(model="amd.Typo-Model"), 16384)
+    backend = chat.llm_client._backend
+    backend.cloud_model_provider = Mock(return_value="amd")
+    backend.refresh_cloud_models = Mock(return_value={})
+
+    windows = [chat._enhance_with_rag("q")[1]["context_window"] for _ in range(5)]
+
+    backend.refresh_cloud_models.assert_called_once_with()
+    assert windows == [CLOUD_DEFAULT_CTX] * 5
+
+
+def test_each_unlisted_model_gets_its_own_catalog_read():
+    chat = _pinned(_sdk(model="amd.Typo-One"), 16384)
+    backend = chat.llm_client._backend
+    backend.cloud_model_provider = Mock(return_value="amd")
+    backend.refresh_cloud_models = Mock(return_value={})
+
+    chat._enhance_with_rag("q")
+    chat.config.model = "amd.Typo-Two"
+    chat._enhance_with_rag("q")
+    chat._enhance_with_rag("q")
+
+    assert backend.refresh_cloud_models.call_count == 2
+
+
+def test_failed_catalog_read_is_retried_on_the_next_question():
+    chat = _pinned(_sdk(model=GATEWAY), 16384)
+    backend = chat.llm_client._backend
+    backend.cloud_model_provider = Mock(return_value="amd")
+    backend.refresh_cloud_models = Mock(side_effect=[ConnectionError("refused"), {}])
+
+    with pytest.raises(ConnectionError):
+        chat._enhance_with_rag("q")
+    _, meta = chat._enhance_with_rag("q")
+
+    assert backend.refresh_cloud_models.call_count == 2
+    assert meta["context_window"] == CLOUD_DEFAULT_CTX
 
 
 def test_unreadable_catalog_fails_loudly():

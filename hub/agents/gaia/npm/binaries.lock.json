@@ -9,26 +9,26 @@
         "win32-x64": {
           "filename": "gaia-agent-win32-x64.exe",
           "executable": "gaia-agent.exe",
-          "sha256": "8432695953ef781d8579dda85b423602905533df418973275fd88afab43241d1",
-          "size": 152431673
+          "sha256": "7c3fd671b0dd27231310af92680c59aafca7bb410c15fa003c69d3ced9e74679",
+          "size": 152708878
         },
         "darwin-arm64": {
           "filename": "gaia-agent-darwin-arm64",
           "executable": "gaia-agent",
-          "sha256": "043b7742abc840c301727804385c87540755fd131381a80f1e53bc963e255ad6",
-          "size": 150577184
+          "sha256": "5e407625bfb2e44342cbb2e90232603e08bceb6f8433eda26dd43318e972e0e5",
+          "size": 150852832
         },
         "darwin-x64": {
           "filename": "gaia-agent-darwin-x64",
           "executable": "gaia-agent",
-          "sha256": "dad1ace87168d9aefc07edfbabd2dd1f89f79b12c8e86a21873923228f5665dd",
-          "size": 158104480
+          "sha256": "c786edc5f30e8d294d27c690e9624c9461acc11f4ab8aff5b71a3101f5aaebcc",
+          "size": 158380928
         },
         "linux-x64": {
           "filename": "gaia-agent-linux-x64",
           "executable": "gaia-agent",
-          "sha256": "395ffebbd71a49505ab5d53fc095fd80612e9aa847ec797c2ce513ad6a37214c",
-          "size": 181301048
+          "sha256": "cf81e611aaa12715c3ac751eae4ac88628f712a8030035ba6f10b6661f766f20",
+          "size": 181578536
         }
       }
     },
