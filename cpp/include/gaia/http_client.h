@@ -77,7 +77,7 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", bool certificateRejected = false);
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -89,10 +89,16 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// True when the server's TLS certificate failed verification (untrusted,
+    /// expired, self-signed, or for another host name). Sending the request
+    /// again can't change that.
+    bool certificateRejected() const noexcept { return certificateRejected_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    bool        certificateRejected_;
 };
 
 // ---- Config ----

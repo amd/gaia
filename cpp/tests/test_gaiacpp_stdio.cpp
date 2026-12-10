@@ -36,6 +36,7 @@
 #include "gaia/process.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -2800,11 +2801,10 @@ public:
         GetExitCodeProcess(process_, &code);
         exitCode_ = static_cast<int>(code);
 #else
-        const auto deadline = std::chrono::steady_clock::now() + limit;
         int status = 0;
-        while (waitpid(pid_, &status, WNOHANG) != pid_) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!testsupport::waitUntil([&] { return waitpid(pid_, &status, WNOHANG) == pid_; }, "the child to exit", limit,
+                                    std::chrono::milliseconds(10))) {
+            return false;
         }
         exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 #endif
@@ -2815,11 +2815,9 @@ public:
 
     // True once every writer of the child's stdout has closed it, within `limit`.
     bool waitStdoutEof(std::chrono::milliseconds limit) {
-        const auto deadline = std::chrono::steady_clock::now() + limit;
-        while (!stdoutEof_ && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        return stdoutEof_;
+        return static_cast<bool>(testsupport::waitUntil([&] { return stdoutEof_.load(); },
+                                                        "the child's stdout to close", limit,
+                                                        std::chrono::milliseconds(10)));
     }
 
 private:

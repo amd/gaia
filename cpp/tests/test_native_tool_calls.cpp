@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -2044,7 +2045,7 @@ public:
         server_.Post("/api/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~LlamaServer() {
         server_.stop();

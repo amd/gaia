@@ -603,6 +603,9 @@ approval, and keeps the result off every stable channel:
   stops the candidate, unless its annotated tag message carries
   `[allow missing installers]`: then it ships without the packages that did not
   build and its notes name them. A final always needs every installer.
+  Intel Mac (darwin-x64) never holds a candidate or a final: its builds run
+  beside the release and attach afterwards, and if they fail the release notes
+  say the Intel Mac files are not attached.
 - **GAIA agent** — the flagship `gaia-agent` binaries, frozen from the
   candidate's commit and attached to the pre-release with
   `gaia-agent-release.json`. The candidate's `gaia init`

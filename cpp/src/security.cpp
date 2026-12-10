@@ -20,7 +20,7 @@
 
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 #include "path_utils.h"
 
 #ifdef _WIN32
@@ -756,14 +756,10 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
 namespace {
 std::string oneCommandScope(const std::string& cmd);
 
-std::string trimmed(const std::string& s) {
-    const size_t start = s.find_first_not_of(" \t\r\n");
-    return start == std::string::npos ? "" : s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
-}
 }  // namespace
 
 std::string shellCommandScope(const std::string& command, bool posixShell) {
-    const std::string cmd = trimmed(command);
+    const std::string cmd = detail::trim(command);
     if (cmd.empty()) return "exact:";
     // A second line is a second command; checked before the words below are rejoined with spaces.
     if (cmd.find_first_of("\r\n") != std::string::npos) return "exact:" + cmd;
@@ -800,7 +796,7 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
                                                   "git stash",   "git checkout"};
     std::vector<std::string> families, readers;
     for (const std::string& part : parts) {
-        const std::string scope = oneCommandScope(trimmed(part));
+        const std::string scope = oneCommandScope(detail::trim(part));
         if (scope.rfind("cmd:", 0) != 0) return exact;
         const std::string family = scope.substr(4);
         if (parts.size() > 1 && deletes.count(family)) return exact;

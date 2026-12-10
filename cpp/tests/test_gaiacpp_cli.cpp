@@ -32,6 +32,7 @@
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -1686,7 +1687,7 @@ TEST_F(GaiacppCli, ARefusedKeyIsNotReportedAsAServerThatIsDown) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     const fs::path home = dir_ / "gaia-home";
     fs::create_directories(home / "lemonade");
@@ -1733,6 +1734,27 @@ TEST_F(GaiacppCli, FlagsStillBeatGaiasSetup) {
     std::ofstream(home / "config.json") << "{broken";
     mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
     EXPECT_EQ(run(mock, "").exitCode, 0);
+}
+
+// On the user's own server (`gaia lemonade connect`) the model stays at the window its owner loaded it.
+TEST_F(GaiacppCli, TheUsersOwnServerKeepsItsLoadedWindow) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", mock.baseUrl()}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult users = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(users.exitCode, 0) << users.stderr_output;
+    EXPECT_EQ(mock.loadRequestCount(), 0) << "the user's model was reloaded at GAIA's window";
+
+    // Saved as external, but another server: this one is GAIA's to size.
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", "http://127.0.0.1:1"}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult other = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(other.exitCode, 0) << other.stderr_output;
+    EXPECT_GE(mock.loadRequestCount(), 1) << "a window too small on a server GAIA sizes is reloaded";
 }
 
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.

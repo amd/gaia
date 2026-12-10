@@ -12,6 +12,7 @@
 #include "tool_limits.h"
 #include "gaia/secrets.h"
 #include "process_tree.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -781,13 +782,8 @@ bool runsUnderCmd(const std::string& command) {
     const std::string program = programOf(command);
     // Judged on the file launch() actually starts, found by the same lookup.
     const std::string target = isBareProgram(program) ? findProgramOnPath(program) : program;
-    std::string lower;
-    for (const char c : target) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    const auto endsWith = [&lower](const char* ext) {
-        const size_t n = std::strlen(ext);
-        return lower.size() >= n && lower.compare(lower.size() - n, n, ext) == 0;
-    };
-    return endsWith(".cmd") || endsWith(".bat");
+    const std::string lower = detail::lowerAscii(target);
+    return detail::endsWith(lower, ".cmd") || detail::endsWith(lower, ".bat");
 }
 }  // namespace
 #endif
@@ -1092,15 +1088,6 @@ std::string snippet(const std::string& s) {
     return utf8Clip(s, kMax) + "... (truncated)";
 }
 
-bool startsWith(const std::string& s, const char* prefix) {
-    return s.rfind(prefix, 0) == 0;
-}
-
-std::string lowerAscii(std::string s) {
-    for (char& c : s) c = toAsciiLower(c);
-    return s;
-}
-
 /// True when `message` is the reply to `requestId`. An error with a null id is
 /// the server rejecting the request itself, so it counts as the reply too.
 bool isReplyTo(const json& message, int requestId) {
@@ -1155,7 +1142,7 @@ private:
             dispatch();
             return;
         }
-        if (startsWith(line, "data:")) {
+        if (detail::startsWith(line, "data:")) {
             std::string payload = line.substr(5);
             if (!payload.empty() && payload.front() == ' ') payload.erase(0, 1);
             if (!data_.empty()) data_ += '\n';
@@ -1202,7 +1189,7 @@ HttpTransport::HttpTransport(std::string url, HttpHeaders headers, int timeout, 
       // A long call timeout must not also mean waiting that long for a server that is not there.
       connectTimeout_((std::min)(timeout, 30)),
       debug_(debug) {
-    if (!startsWith(url_, "http://") && !startsWith(url_, "https://")) {
+    if (!detail::startsWith(url_, "http://") && !detail::startsWith(url_, "https://")) {
         throw std::invalid_argument("MCP HTTP transport needs an http:// or https:// URL, got \"" +
                                     displayUrl_ + "\".");
     }
@@ -1369,7 +1356,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
             " The limit is 10x its \"timeout\" in mcp_servers.json, at most an hour.");
     }
 
-    const std::string contentType = lowerAscii(response.header("Content-Type"));
+    const std::string contentType = detail::lowerAscii(response.header("Content-Type"));
     json reply;
     if (contentType.find("text/event-stream") != std::string::npos) {
         sse.finish();

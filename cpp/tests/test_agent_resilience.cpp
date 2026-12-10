@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -238,6 +239,122 @@ TEST(AgentResilience, ClientErrorIsNotRetried) {
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+namespace {
+
+const std::string kSecret = "private-upstream-text";
+
+// The body Lemonade forwards when the AMD LLM Gateway's filter flags a prompt.
+std::string filterBody(const std::string& padding = "") {
+    const std::string inner =
+        "The request was filtered due to content filtering by AzureOpenAI. " + padding +
+        "| {\"choices\":[{\"finish_reason\":\"content_filter\",\"content_filter_results\":{\"error\":"
+        "{\"code\":\"content_filter\",\"message\":\"Response content blocked by label 'Jailbreak'. " +
+        kSecret + "\"}}}]}";
+    return json{{"error",
+                 {{"details", {{"response", {{"error", {{"code", "403"}, {"message", inner}}}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"},
+                  {"type", "backend_error"}}}}
+        .dump();
+}
+
+std::string denialBody(const std::string& message) {
+    return json{{"error",
+                 {{"details", {{"response", {{"statusCode", 403}, {"message", message}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"}}}}
+        .dump();
+}
+
+// Four of the same answer, so a retry would be seen in requestCount.
+void pushRefusals(bench::MockLlmServer& mock, const std::string& body, int status) {
+    for (int i = 0; i < 4; ++i) mock.pushResponse(body, status);
+}
+
+json runCloud(bench::MockLlmServer& mock, const std::string& model, bool streaming = false) {
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = model;
+    cfg.llmRetries = 3;
+    cfg.streaming = streaming;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    return agent.processQuery("go");
+}
+
+}  // namespace
+
+TEST(AgentResilience, AGatewayContentFilterRefusalSaysSoAndIsNotRetried) {
+    for (int status : {400, 403}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), status);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_NE(text.find("The AMD LLM Gateway's content filter blocked this request as a possible jailbreak (HTTP " +
+                            std::to_string(status) + ")"),
+                  std::string::npos)
+            << text;
+        EXPECT_NE(text.find("Reword the message"), std::string::npos) << text;
+        EXPECT_EQ(text.find(kSecret), std::string::npos) << "the provider's body is never shown: " << text;
+        EXPECT_EQ(text.find("AzureOpenAI"), std::string::npos) << text;
+        EXPECT_EQ(mock.requestCount(), 1) << "the same prompt is refused again, so it is sent once";
+    }
+}
+
+TEST(AgentResilience, AStreamedFilterRefusalCutAt512BytesIsStillRecognised) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, filterBody(std::string(600, '.')), 403);  // the label falls past the cut
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash", /*streaming=*/true);
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("content filter blocked this request (HTTP 403)"), std::string::npos) << text;
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentResilience, OtherCloudProvidersGetTheirOwnName) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, R"({"error":{"code":"content_filter","message":"content management policy"}})", 400);
+    const json r = runCloud(mock, "fireworks.some-model");
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("Fireworks AI's content filter blocked this request (HTTP 400)"), std::string::npos) << text;
+}
+
+TEST(AgentResilience, AKeyDenialIsNotMistakenForAFilterRefusal) {
+    // Adversarial: the word "Jailbreak" alone, outside a filter refusal, changes nothing.
+    for (const std::string& body : {denialBody("Forbidden."), denialBody("Access denied. Jailbreak detection is on.")}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, body, 403);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        EXPECT_EQ(r["result"].get<std::string>().find("content filter"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentResilience, RequestTextEchoedInADenialIsNotReadAsAVerdict) {
+    // Adversarial: a relay that echoes the request beside a key denial must not
+    // turn a chat that mentions content_filter into "your key is fine".
+    const std::string body =
+        json{{"error", {{"code", "403"}, {"message", "Forbidden."}}},
+             {"request", {{"messages", json::array({{{"role", "user"}, {"content", "why did content_filter fire?"}}})},
+                          {"note", {{"message", "content filtering by AzureOpenAI"}}}}}}
+            .dump();
+    bench::MockLlmServer mock;
+    pushRefusals(mock, body, 403);
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+    EXPECT_EQ(r["result"].get<std::string>().find("content filter blocked"), std::string::npos) << r.dump();
+}
+
+TEST(AgentResilience, AFilterBodyOnA401OrFromALocalModelIsNotAVerdict) {
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 401);
+        EXPECT_EQ(runCloud(mock, "amd.DeepSeek-V4.1-Flash")["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 403);
+        EXPECT_EQ(runCloud(mock, kModel)["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
 }
 
 TEST(AgentResilience, LargeOutputIsClippedAndReadable) {
@@ -1858,7 +1975,7 @@ TEST(AgentResilience, ToolCallingIsReadFromTheModelsOwnEntryNotTheWholeCatalog) 
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port) + "/api/v1";
@@ -1971,8 +2088,7 @@ TEST(AgentResilience, StopEndsATurnThatIsStillWaitingForTheModel) {
     agent.initForTest();
 
     std::thread stopper([&] {
-        while (mock.requestCount() < 1) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
         agent.requestCancel();
     });
     const auto t0 = std::chrono::steady_clock::now();

@@ -147,6 +147,9 @@ public:
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
 
+    /// Number of GETs to /test/slow that have reached the server so far.
+    int slowRequestCount() const { return slowCount_.load(); }
+
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -375,7 +378,8 @@ private:
         });
 
         // Responds after a delay — drives read-timeout tests.
-        server_->Get("/test/slow", [](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/test/slow", [this](const httplib::Request&, httplib::Response& res) {
+            ++slowCount_;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             res.set_content("late", "text/plain");
         });
@@ -447,6 +451,7 @@ private:
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 

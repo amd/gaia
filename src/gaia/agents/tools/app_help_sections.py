@@ -453,7 +453,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there.",
     ),
     (
         "agent_ui",
@@ -483,7 +483,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose a model › The model in use",
-        "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\noff by default, so each model gets its full window where memory allows. A cap lowers\na local model's **Automatic** size and the window a cloud chat's history is fitted to,\nso it uses less memory and resends less with each message. It never takes a local\nmodel below its smallest window: the card says so when your cap is below it, and the\nmodel keeps that smallest window. A **Context size** you pick for one model wins over\nthe cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n\nSome models can think more or less before they answer. For those the card also\nhas **Thinking level**: a lower level answers sooner, a higher one takes longer\nand can help on hard problems, and **Automatic** is the model's own level. The\nchoice is kept for that model and applies from your next message, in the\nterminal UI too. Only levels GAIA has tested on that model are listed.",
+        "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\noff by default, so each model gets its full window where memory allows. A cap lowers\na local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,\nso it uses less memory and resends less with each message. It never takes a local\nmodel below its smallest window: the card says so when your cap is below it, and the\nmodel keeps that smallest window. A **Context size** you pick for one model wins over\nthe cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n\nSome models can think more or less before they answer. For those the card also\nhas **Thinking level**: a lower level answers sooner, a higher one takes longer\nand can help on hard problems, and **Automatic** is the model's own level. The\nchoice is kept for that model and applies from your next message, in the\nterminal UI too. Only levels GAIA has tested on that model are listed.",
     ),
     (
         "agent_ui",
@@ -788,7 +788,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting",
-        "Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app's order.",
+        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app\'s order. To find a setting by name, type in **Search settings** above the tabs and pick a result: it opens the tab on that setting. The search also knows other names for a setting ("dark mode" finds Appearance, "hotkeys" finds Keyboard shortcuts) and forgives a typo. `Esc` clears the search.',
     ),
     (
         "agent_ui",
@@ -823,7 +823,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Image creation",
-        'The model GAIA makes pictures with, the size and the number of steps (more\nsteps add detail and time). The models are the image models downloaded in\nLemonade, plus the older SD models that download the first time you use them;\neach offers only the sizes it handles well. **Automatic** keeps the model\'s own\nsize or steps. Asking for a size or a model in the chat still overrides these.\nOn a chat model too small to be offered image creation (Gemma 4 E4B), the\nsection says so and links to **Settings → Agent & model**. A created image shows in the\nchat, and the activity line reads "Created an image". The\nterminal app uses the same settings.',
+        "The model GAIA makes pictures with, the size and the number of steps (more\nsteps add detail and time). The models are the image models downloaded in\nLemonade, plus the older SD models that download the first time you use them;\neach offers only the sizes it handles well. **Automatic** keeps the model's own\nsize or steps. Asking for a size or a model in the chat still overrides these.\nWhen the chosen model isn't downloaded yet, the section says so and offers\n**Download now**, showing the progress; if the download fails it shows why and\noffers **Download again**.\nOn a chat model too small to be offered image creation (Gemma 4 E4B), the\nsection says so and links to **Settings → Agent & model**. A created image shows in the\nchat, and the activity line reads \"Created an image\". The\nterminal app uses the same settings.",
     ),
     (
         "agent_ui",

@@ -6,6 +6,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -189,13 +190,13 @@ bool gitConfigRunsProgram(const std::string& rawKey, bool hasValue, const std::s
     // Settings that run a shell command only when the value starts with '!'.
     static const std::regex kShellValueKey(R"(^(?:alias\..*|submodule\..*\.update)$)");
     std::string key = rawKey;
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+    key = detail::lowerAscii(std::move(key));
     if (std::regex_match(key, kShellValueKey)) return hasValue && !value.empty() && value[0] == '!';
     if (!std::regex_match(key, kProgramKey)) return false;
     // A key with no value is git's shorthand for true.
     if (!hasValue) return true;
     std::string lowered = value;
-    std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+    lowered = detail::lowerAscii(std::move(lowered));
     return lowered != "false" && lowered != "no" && lowered != "off" && lowered != "0" && !lowered.empty();
 }
 

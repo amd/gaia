@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <chrono>
@@ -186,7 +187,7 @@ std::vector<std::string> lastStageWords(const std::string& command) {
 std::string programName(std::string word) {
     const size_t slash = word.find_last_of("/\\");
     if (slash != std::string::npos) word = word.substr(slash + 1);
-    std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    word = detail::lowerAscii(std::move(word));
     if (word.size() > 4 && word.compare(word.size() - 4, 4, ".exe") == 0) word.resize(word.size() - 4);
     return word;
 }
@@ -567,17 +568,12 @@ namespace {
 // A PATH scan, not `where`: cmd.exe would run a where.bat in the working folder first.
 std::vector<std::string> whereAll(const std::string& name) { return findProgramsOnPath(name); }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 std::string findPosixShell() {
     // System32\bash.exe and the WindowsApps alias launch WSL, whose Linux side
     // can't see C:\ paths as written.
     for (const char* name : {"bash", "sh"}) {
         for (const auto& path : whereAll(name)) {
-            const std::string l = lowered(path);
+            const std::string l = detail::lowerAscii(path);
             if (l.find("\\windows\\system32\\") != std::string::npos ||
                 l.find("\\windowsapps\\") != std::string::npos) {
                 continue;
@@ -630,7 +626,8 @@ bool BashTools::isToolAvailable(const std::string& toolName) {
     try {
         ProcessResult result = ProcessRunner::run(cmd, 3000);
         return result.exitCode == 0;
-    } catch (...) {
+    } catch (const std::exception&) {
+        // A probe: `which` that cannot run says no more than one that finds nothing.
         return false;
     }
 #endif

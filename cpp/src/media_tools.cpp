@@ -16,6 +16,7 @@
 #include "gaia/http_client.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -27,8 +28,7 @@ constexpr size_t kMaxAudioBytes = 100u * 1024u * 1024u;
 
 std::string lowerExt(const std::string& p) {
     std::string e = fs::u8path(p).extension().u8string();
-    std::transform(e.begin(), e.end(), e.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    e = gaia::detail::lowerAscii(std::move(e));
     return e;
 }
 

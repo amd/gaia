@@ -5,6 +5,7 @@
 
 #include "path_utils.h"
 #include "windows_name.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -95,8 +96,7 @@ const std::vector<Pattern>& credentialPatterns() {
 bool precededByGpio(const std::string& text, std::size_t pos) {
     if (pos < 5) return false;
     std::string before = text.substr(pos - 5, 5);
-    std::transform(before.begin(), before.end(), before.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    before = detail::lowerAscii(std::move(before));
     return before == "gpio ";
 }
 

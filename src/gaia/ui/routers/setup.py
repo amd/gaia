@@ -206,6 +206,32 @@ def setup_vision_model(
         raise _plan_error(e, f"{body.model_id} can't read images.") from e
 
 
+class ModelsFolderRequest(BaseModel):
+    """A folder of models another Lemonade downloaded, or null for the default."""
+
+    path: Optional[str] = None
+
+
+@router.post(
+    "/api/setup/models-folder",
+    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+)
+def setup_models_folder(
+    body: ModelsFolderRequest, skip_chat_model: Optional[bool] = None
+) -> Dict[str, Any]:
+    """Keep GAIA's own Lemonade's models in *path*; returns the new plan.
+
+    Models already there count as downloaded, so setup doesn't fetch them again.
+    """
+    from gaia.llm.models_folder import ModelsFolderError, use_models_folder
+
+    try:
+        use_models_folder(body.path)
+    except ModelsFolderError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return build_plan(skip_chat_model=skip_chat_model)
+
+
 @router.post("/api/setup/report", dependencies=[Depends(require_ui_header)])
 def setup_report() -> Dict[str, Any]:
     """Bundle setup's record, every GAIA log and a system snapshot for a bug report."""

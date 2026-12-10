@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.llm.context_choice import cloud_context_window
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -549,26 +550,6 @@ def _is_cloud(agent: Any) -> bool:
 
 #: Reply room reserved when the answering agent's own setting is not known.
 DEFAULT_REPLY_TOKENS = 8192
-
-#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
-CLOUD_DEFAULT_CTX = 131_072
-
-
-def cloud_context_window(model: Optional[str]) -> int:
-    """The window a turn on cloud *model* is admitted with.
-
-    The provider's own window from Lemonade's catalogue, in full;
-    :data:`CLOUD_DEFAULT_CTX` when the catalogue lists none (Lemonade leaves
-    ``max_context_window`` out for some provider models). Either is limited by
-    the user's ``max_context_tokens``.
-    """
-    from gaia.llm.context_choice import capped
-    from gaia.llm.lemonade_client import cloud_model_info
-
-    listed = (cloud_model_info(model) or {}).get("ctx_size")
-    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
-        return capped(listed)
-    return capped(CLOUD_DEFAULT_CTX)
 
 
 def model_context_window(
