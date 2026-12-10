@@ -346,8 +346,8 @@ def test_gaiacpp_folder_card_reaches_the_ui_and_its_path_is_kept():
     """gaiacpp's card has no label or risk; the path is what the panel lists."""
     handler = SSEOutputHandler()
     kept = []
-    handler.set_relay_confirmation = lambda cid, scope=None, path=None, *_rest: kept.append(
-        (cid, scope, path)
+    handler.set_relay_confirmation = (
+        lambda cid, scope=None, path=None, *_rest: kept.append((cid, scope, path))
     )
     relay._dispatch_one(
         handler,
