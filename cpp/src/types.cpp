@@ -7,6 +7,8 @@
 #include "gaia/model_registry.h"
 #include "gaia/json_utils.h"
 #include "gaia/run_budget.h"
+#include "text_util.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -366,8 +368,7 @@ std::string serverOf(std::string url) {
     const size_t sep = url.find("://");
     if (sep == std::string::npos) return "";
     std::string scheme = url.substr(0, sep);
-    std::transform(scheme.begin(), scheme.end(), scheme.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    scheme = detail::lowerAscii(std::move(scheme));
     if (scheme != "http" && scheme != "https") return "";
     std::string authority = url.substr(sep + 3);
     authority = authority.substr(0, authority.find_first_of("/?#"));
@@ -386,8 +387,7 @@ std::string serverOf(std::string url) {
         if (colon != std::string::npos) port = authority.substr(colon + 1);
     }
     if (host.empty() || host == "[]") return "";
-    std::transform(host.begin(), host.end(), host.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    host = detail::lowerAscii(std::move(host));
     if (port.empty()) port = scheme == "https" ? "443" : "80";
     if (port.size() > 5 || !std::all_of(port.begin(), port.end(), [](unsigned char c) { return std::isdigit(c); }))
         return "";
@@ -398,7 +398,7 @@ std::string serverOf(std::string url) {
 
 bool lemonadeKeyGoesTo(const std::string& url) {
     if (isLoopbackUrl(url)) return true;
-    const std::string named = serverOf(getEnvVar("LEMONADE_BASE_URL"));
+    const std::string named = serverOf(gaia::setting(gaia::Setting::LemonadeBaseUrl));
     return !named.empty() && named == serverOf(url);
 }
 
@@ -414,8 +414,8 @@ std::string resolveApiKey(const AgentConfig& config) {
         }
         return key;
     }
-    std::string key = getEnvVar("GAIA_API_KEY");
-    if (key.empty() && lemonadeKeyGoesTo(config.baseUrl)) key = getEnvVar("LEMONADE_API_KEY");
+    std::string key = gaia::setting(gaia::Setting::ApiKey);
+    if (key.empty() && lemonadeKeyGoesTo(config.baseUrl)) key = gaia::setting(gaia::Setting::LemonadeApiKey);
     return key;
 }
 

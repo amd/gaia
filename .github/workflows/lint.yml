@@ -35,7 +35,8 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
-      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate.
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
+      # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
       - 'cpp/src/**'
       - 'cpp/include/**'
       - 'cpp/agents/gaiacpp/**'
@@ -69,7 +70,8 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
-      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate.
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
+      # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
       - 'cpp/src/**'
       - 'cpp/include/**'
       - 'cpp/agents/gaiacpp/**'

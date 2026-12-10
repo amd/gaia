@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/web_tools.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +33,7 @@
 #include "gaia/http_client.h"
 #include "gaia/process.h"
 #include "shell_quote.h"
+#include "settings.h"
 
 namespace gaia {
 
@@ -340,7 +341,7 @@ namespace {
 // True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
 // _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
 bool loopbackAllowedFor(const std::string& host) {
-    const std::string raw = getEnvVar("GAIA_WEB_ALLOWED_HOSTS");
+    const std::string raw = gaia::setting(gaia::Setting::WebAllowedHosts);
     const char* space = " \t\r\n\v\f";
     size_t start = 0;
     while (start <= raw.size()) {
@@ -453,13 +454,6 @@ std::string decodeHtmlEntities(std::string s) {
     }
     replaceAll(out, "&amp;", "&");
     return out;
-}
-
-std::string trimAscii(std::string s) {
-    const size_t first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    const size_t last = s.find_last_not_of(" \t\r\n");
-    return s.substr(first, last - first + 1);
 }
 
 std::string stripHtmlTags(const std::string& html) {
@@ -646,14 +640,14 @@ void paceDuckDuckGo(const std::string& host) {
 }
 
 std::vector<std::string> searchEndpoints() {
-    const std::string override = trimAscii(getEnvVar("GAIA_WEB_SEARCH_URL"));
+    const std::string override = detail::trim(gaia::setting(gaia::Setting::WebSearchUrl));
     if (!override.empty()) {
         std::vector<std::string> out;
         size_t start = 0;
         while (start <= override.size()) {
             const size_t comma = override.find(',', start);
             const std::string part =
-                trimAscii(override.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+                detail::trim(override.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
             if (!part.empty()) out.push_back(part);
             if (comma == std::string::npos) break;
             start = comma + 1;
@@ -669,7 +663,7 @@ constexpr long long kSearchRetryMaxSeconds = 5;
 
 // Retry-After in whole seconds, or -1 when absent or a date.
 long long retryAfterSeconds(const HttpResponse& resp) {
-    const std::string v = trimAscii(resp.header("Retry-After"));
+    const std::string v = detail::trim(resp.header("Retry-After"));
     if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); })) {
         return -1;
     }
@@ -924,7 +918,7 @@ NamedUrl asNamed(std::string url) {
 }  // namespace
 
 bool WebTools::urlTypedIn(const std::string& text, const std::string& url) {
-    const NamedUrl wanted = asNamed(trimAscii(url));
+    const NamedUrl wanted = asNamed(detail::trim(url));
     if (wanted.scheme.empty() || wanted.rest.empty()) return false;
     const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     const std::string opens = "([<\"'`";
@@ -983,14 +977,14 @@ ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userTe
     info.policy = ToolPolicy::CONFIRM;
     if (userText) {
         info.needsConfirm = [userText](const json& args) {
-            return !urlTypedIn(userText(), trimAscii(args.value("url", "")));
+            return !urlTypedIn(userText(), detail::trim(args.value("url", "")));
         };
     }
     return info;
 }
 
 json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
-    const std::string url = trimAscii(args.value("url", ""));
+    const std::string url = detail::trim(args.value("url", ""));
     std::string origin, path;
     const bool plain = std::none_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 0x7F; });
     if (!plain || !splitUrl(url, origin, path)) {
@@ -998,7 +992,7 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                 {"url", url},
                 {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
     }
-    if (getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") != "1") {
+    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) != "1") {
         const CallClock clock;
         bool resolved = false;
         std::string checkedAddress;
@@ -1045,7 +1039,7 @@ ToolInfo WebTools::webSearch() {
 }
 
 std::string WebTools::unwrapDuckDuckGoUrl(const std::string& href) {
-    std::string url = trimAscii(decodeHtmlEntities(href));
+    std::string url = detail::trim(decodeHtmlEntities(href));
     if (url.empty()) return "";
     if (url.rfind("//", 0) == 0) url = "https:" + url;
     const std::string low = detail::lowerAscii(url);
@@ -1060,7 +1054,7 @@ std::string WebTools::unwrapDuckDuckGoUrl(const std::string& href) {
             const std::string param =
                 query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
             if (param.rfind("uddg=", 0) == 0) {
-                url = trimAscii(urlDecode(param.substr(5), true));
+                url = detail::trim(urlDecode(param.substr(5), true));
                 break;
             }
             if (amp == std::string::npos) break;
@@ -1155,7 +1149,7 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
 }
 
 json WebTools::doWebSearch(const json& args) {
-    const std::string query = trimAscii(args.value("query", ""));
+    const std::string query = detail::trim(args.value("query", ""));
     if (query.empty()) {
         return {{"status", "error"}, {"error", "Search query must not be empty."}};
     }
@@ -1166,7 +1160,7 @@ json WebTools::doWebSearch(const json& args) {
         requested = args["max_results"].get<long long>();
     }
     const int numResults = static_cast<int>(std::clamp<long long>(requested, 1, 10));
-    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
     const std::string formBody = "q=" + urlEncode(query) + "&b=";
 
     std::string lastBlockReason;
@@ -1618,7 +1612,7 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         }
     }
     const std::string requested = url;
-    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
 
     HttpResponse resp;
     const CallClock clock;

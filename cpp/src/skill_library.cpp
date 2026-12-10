@@ -20,6 +20,8 @@
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
 #include "path_utils.h"
+#include "text_util.h"
+#include "settings.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -125,7 +127,7 @@ std::string trustKey(const fs::path& folder) {
     std::string key = p.make_preferred().u8string();
     while (key.size() > 1 && (key.back() == '/' || key.back() == '\\') && key[key.size() - 2] != ':') key.pop_back();
 #ifdef _WIN32
-    for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    key = gaia::detail::lowerAscii(std::move(key));
 #endif
     return key;
 }
@@ -436,7 +438,7 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
 }
 
 std::string SkillLibrary::hubUrl() {
-    std::string url = getEnvVar("GAIA_HUB_URL", "https://hub.amd-gaia.ai");
+    std::string url = gaia::setting(gaia::Setting::HubUrl);
     while (!url.empty() && url.back() == '/') url.pop_back();
     return url;
 }
