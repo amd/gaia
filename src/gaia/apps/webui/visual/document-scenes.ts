@@ -142,7 +142,6 @@ export async function withDocument(page: Page, scene: DocumentScene = {}): Promi
     };
 }
 
-/** A turn caught while GAIA is still writing the document: the draft so far, and nothing after it. */
 /** A turn that drafts *path*, has the write declined, and keeps working. Same shape as `holdOnDraft`. */
 export function declineDraft([path, text]: [string, string]): void {
     const realFetch = window.fetch.bind(window);
@@ -169,6 +168,7 @@ export function declineDraft([path, text]: [string, string]): void {
     };
 }
 
+/** A turn caught while GAIA is still writing the document: the draft so far, and nothing after it. */
 export function holdOnDraft([path, text]: [string, string]): void {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
