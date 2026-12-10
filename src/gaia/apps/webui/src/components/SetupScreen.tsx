@@ -1041,6 +1041,16 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         }
     }, [poll]);
 
+    /** The user's server, typed in: it replaces GAIA's own, even one still being set up. */
+    const chooseOtherServer = useCallback(() => {
+        if (run?.server_only && run.state === 'running') void cancel();
+        setUsersServer(true);
+        setLemonadeChoice('external');
+        setLemonadeSettled(true);
+        loadHardware();
+        void loadPlan();
+    }, [run, cancel, loadHardware, loadPlan]);
+
     /** One model again: Retry and Resume continue from the bytes on disk; a failed load
      *  re-downloads, once the user confirmed it in the row's sheet. */
     const retryModel = useCallback(async (id: string, kind: SetupModelProgress['error_kind'], key?: string) => {
@@ -1511,7 +1521,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>
                             )}
-                            {serverRun && runFailed && (
+                            {serverRun && runFailed && plan?.lemonade.mode !== 'external' && (
                                 <>
                                     <RunError run={serverRun} />
                                     {serverRun.problem
@@ -1549,8 +1559,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     onChosen={(mode) => { setUsersServer(mode === 'external'); setLemonadeChoice(mode); setLemonadeSettled(true); loadHardware(); void loadPlan(); }}
                                 />
                             )}
-                            {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && (
-                                <OtherServerForm onChosen={() => { setUsersServer(true); setLemonadeChoice('external'); setLemonadeSettled(true); loadHardware(); void loadPlan(); }} />
+                            {/* Also while no server answers: a PC with no Lemonade, or GAIA's own still installing or failed. */}
+                            {statusRead && plan && viewing == null && plan.lemonade.mode !== 'external' && (checksDone || !plan.lemonade.reachable) && (
+                                <OtherServerForm onChosen={chooseOtherServer} />
                             )}
                             {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
                                 <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => void loadPlan()} />

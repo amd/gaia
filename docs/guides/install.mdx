@@ -265,7 +265,11 @@ up that computer before you connect:
 Then, on the GAIA computer, open **Settings → Advanced → Model server**, enter the
 server's address (for example `http://192.168.1.100:13305`) and its key, and choose
 **Use this server**. GAIA checks that the server answers before it saves the address.
-If it doesn't answer, check the three steps above.
+If it doesn't answer, check the three steps above. During first-run setup, use
+**Use a model server on another PC** on the checks page instead: it is there even
+when this PC has no Lemonade, and connecting stops GAIA from setting up its own.
+NPU models are judged by the server computer's NPU, as that server reports it, not
+by this computer's drivers.
 
 ## Updating GAIA
 

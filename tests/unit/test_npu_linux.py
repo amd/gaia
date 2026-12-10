@@ -93,6 +93,30 @@ class TestWhichLemonadeTheChecksSpeakFor:
         info["OS Version"] = "Windows 11 Pro 6.3 (Build 26300)"
         assert not npu_linux.applies_to(info)
 
+    @pytest.mark.parametrize(
+        "url",
+        ["http://192.168.1.50:8000/api/v1", "http://halo.local:13305/api/v1"],
+    )
+    def test_not_for_a_lemonade_on_another_pc(self, linux, monkeypatch, url):
+        # Its NPU is that PC's; this PC's driver probe must not veto it.
+        from gaia.llm import lemonade_choice
+
+        monkeypatch.setattr(lemonade_choice, "describe", lambda: {"base_url": url})
+        monkeypatch.setattr(
+            npu_linux, "_probe", lambda: pytest.fail("probed this PC's NPU")
+        )
+        assert not npu_linux.applies_to(linux_system_info())
+        assert npu_linux.check(linux_system_info()) == []
+
+    @pytest.mark.parametrize(
+        "url", [None, "http://127.0.0.1:13305/api/v1", "http://localhost:8000/api/v1"]
+    )
+    def test_still_for_a_lemonade_on_this_pc(self, linux, monkeypatch, url):
+        from gaia.llm import lemonade_choice
+
+        monkeypatch.setattr(lemonade_choice, "describe", lambda: {"base_url": url})
+        assert npu_linux.applies_to(linux_system_info())
+
     def test_not_without_an_npu(self, linux):
         info = linux_system_info()
         info["devices"]["amd_npu"]["available"] = False
@@ -887,3 +911,26 @@ class TestInitOffersTheFix:
         cmd = self.init(monkeypatch)
         assert not cmd._offer_memlock_fix(list(MEMLOCK))
         assert cmd.printed == ["closed, nothing changed"]
+
+
+def test_a_remote_servers_npu_is_offered_though_this_pc_has_none(
+    not_set_up, monkeypatch
+):
+    """rc5: a Strix Halo Lemonade reached from a PC without the NPU driver had
+    its NPU models refused by this PC's driver check."""
+    from gaia.installer.model_choice import memory_fit
+    from gaia.llm import lemonade_choice
+    from gaia.llm.lemonade_client import (
+        NPU_DEFAULT_MODEL_NAME,
+        npu_chat_models_that_fit,
+    )
+    from gaia.llm.model_fit import capacity_from_system_info
+
+    monkeypatch.setattr(
+        lemonade_choice,
+        "describe",
+        lambda: {"base_url": "http://192.168.1.50:8000/api/v1"},
+    )
+    capacity = capacity_from_system_info(linux_system_info())
+    assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
+    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
