@@ -7,7 +7,8 @@
 #
 # Flow:
 #   validate → build (pypi + npm + desktop installers + terminal installers,
-#              parallel; the Windows setup follows the desktop and terminal builds)
+#              parallel; the Windows setup follows the desktop and terminal builds;
+#              all of them pack the one frozen core this run built and checked)
 #            → ci-green (the tagged commit passed CI; parallel with the builds;
 #              on an RC it only reports, see the job)
 #     → approve (single manual gate for a final; none for an RC)
@@ -427,15 +428,14 @@ jobs:
   # We pass publish_to_release=false so build-installers does NOT create its
   # own draft release — publish.yml's github-release job is the single
   # source of truth for what gets published, gated on the approval step.
-  # An RC waits for rc-flagship: its frozen core's real-engine check installs
-  # that build, since the pre-release it would read is what this run publishes.
+  # It packs the cores this run froze once (core) and checked (core-check).
   build-desktop-installers:
     name: Build Desktop Installers
-    needs: [validate, rc-flagship]
+    needs: [validate, core-check]
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
-      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
+      needs.core-check.result == 'success'
     permissions:
       contents: write   # build-installers uploads workflow artifacts
       id-token: write   # for SignPath OIDC (Phase H — opt-in via secret)
@@ -445,6 +445,37 @@ jobs:
       tag: ${{ needs.validate.outputs.tag_name }}
       publish_to_release: false
       skip_source_tests: ${{ needs.validate.outputs.is_rc == 'true' }}
+      core_from_run: true
+
+  # ── The frozen GAIA core, once per release ──────────────────────────
+  # The desktop app, the terminal packages and the Windows setup all ship the
+  # same frozen `gaia`, so it is frozen once per platform as the run starts.
+  # linux-arm64 is in no package; install.sh fetches it from the release.
+  core:
+    name: GAIA core
+    needs: validate
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 linux-x64 linux-arm64'
+      tag: ${{ needs.validate.outputs.tag_name }}
+      stage: freeze
+
+  # Each core sets up a real Lemonade and answers one chat turn before anything
+  # packs it. An RC waits for rc-flagship here, not before the freeze: the check
+  # installs that build, since the pre-release it would read is what this run
+  # publishes.
+  core-check:
+    name: GAIA core on a real engine
+    needs: [validate, core, rc-flagship]
+    if: >-
+      !cancelled() &&
+      needs.core.result == 'success' &&
+      (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 linux-x64 linux-arm64'
+      tag: ${{ needs.validate.outputs.tag_name }}
+      stage: check
       flagship: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || '' }}
 
   # ── Release candidate: the flagship agent from this commit ──────────
@@ -885,12 +916,13 @@ jobs:
   # terminal UI runs the native agent; build-gaiacpp must have passed first.
   tui-installers:
     name: Terminal installers
-    needs: [validate, rc-flagship, tui-binaries, build-gaiacpp]
+    needs: [validate, rc-flagship, tui-binaries, build-gaiacpp, core-check]
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
       needs.tui-binaries.outputs.binaries_ok == 'true' &&
       needs.build-gaiacpp.result == 'success' &&
+      needs.core-check.result == 'success' &&
       (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
     uses: ./.github/workflows/tui_installers.yml
     with:
@@ -901,6 +933,8 @@ jobs:
       gaiacpp_tag: ${{ needs.validate.outputs.tag_name }}
       # darwin-x64 builds in tui-installers-intel, which nothing that publishes waits for.
       platforms: 'darwin-arm64 linux-x64'
+      # The cores this run froze once and checked (core, core-check).
+      core_from_run: true
 
   # The Intel Mac package: its own frozen core and smoke test, around this
   # run's Intel agent (an RC) or the one the lock pins (a final, when it pins one).
@@ -1025,7 +1059,7 @@ jobs:
       sidecar: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}
       agent_ui_artifact: windows-installer
       gaiacpp: artifact
-      # The core build-desktop-installers froze and real-engine checked.
+      # The core this run froze once and real-engine checked.
       core_artifact: gaia-core-win32-x64
 
   # A final does not publish without the setup: its notes promise it. An RC
@@ -1276,10 +1310,9 @@ jobs:
           cat gaia-tui-SHA256SUMS.txt
 
       # The frozen gaia install.sh and install.ps1 fetch, so the one-line install
-      # needs no Python or PyPI either. This run froze it for the desktop
-      # installers (gaia-core-*) and the terminal packages (tui-gaia-core-*,
-      # which alone has the best-effort Linux Arm build). The Intel Mac one
-      # attaches later, in github-release-intel.
+      # needs no Python or PyPI either. This run froze it once (gaia-core-*,
+      # the `core` job, with the best-effort Linux Arm build). The Intel Mac
+      # one (tui-gaia-core-darwin-x64) attaches later, in github-release-intel.
       - name: Download the gaia core builds
         uses: actions/download-artifact@v8
         with:
