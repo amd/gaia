@@ -91,8 +91,11 @@ export function localizeLiveStatus(t: Translate, label: string): string {
         const reason = SKILL_RELOAD_REASONS.get(skill[2]);
         if (reason) return t(reason, { skill: skill[1] });
     }
-    let m = /^(Full access|Accept edits) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
-    if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
+    let m = /^(Full access|Accept edits|Auto mode) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
+    if (m) {
+        const key = m[1] === 'Full access' ? 'live.fullAccessAuto' : m[1] === 'Auto mode' ? 'live.autoModeAuto' : 'live.acceptEditsAuto';
+        return t(key, { action: narrationParam(m[2]) });
+    }
     m = /^Reasoning — ([\d,]+) words? so far$/.exec(label);
     if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);

@@ -546,6 +546,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <bdi><MarkedText text={visibleText(rerunQuestion, true)} /></bdi>
                         </p>
                     )}
+                    {notification.autoReason && (
+                        <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
+                            {t('prompt.autoReason')} <bdi>{visibleText(notification.autoReason, false)}</bdi>
+                        </p>
+                    )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}

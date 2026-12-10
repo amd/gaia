@@ -86,6 +86,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'setup.job.vision', section: 'images', target: '#vision-model', words: 'settings.search.words.vision' },
 
     { label: 'settings.permissions.fullAccess', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.warning'], words: 'settings.search.words.fullAccess' },
+    { label: 'settings.permissions.startIn', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.autoOn', 'perm.autoNote'], words: 'settings.search.words.fullAccess' },
     { label: 'settings.permissions.chats', section: 'permissions', also: ['settings.permissions.revoke'], words: 'settings.search.words.fullAccess' },
 
     { label: 'settings.skills.link.title', section: 'skills', words: 'settings.search.words.skills' },

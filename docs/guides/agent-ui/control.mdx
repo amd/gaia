@@ -312,15 +312,49 @@ as written. Without Full access a delete is not asked about but refused (the
 agent tells you the command to run yourself), so to have GAIA delete something,
 switch the chat to Full access first. A calendar change and an outgoing email
 still ask.
-**Settings → Permissions** lists every chat with full access or "always allow"
-answers and lets you revoke them. Grants end when GAIA restarts.
 
-The same pane has **Start new chats in full access**, off by default. Turning
-it on asks you to confirm a plain warning first; turning it off takes one
-click. It sets the same `full_access` option as the TUI's `/full-access always`.
-The next new chat follows it right away, unless you already picked a mode on
-the message box's shield for that chat. Chats already open keep their mode. It
-can only be changed on the PC running GAIA, not from a phone over mobile access.
+### Auto mode
+
+Pick **Auto** from the shield to let GAIA decide which actions need you. Routine
+work toward what you asked runs without a question: reading, searching,
+building, running tests, and editing files in the chat's folders. GAIA still
+asks before anything that could do lasting harm, reach outside the chat's
+folders, or go beyond what you asked: deleting or overwriting data, changing
+system settings, reading passwords or keys, sending or posting anything,
+installing software system-wide, or running a script from the internet. The
+question then says why it stopped.
+
+- **How it decides.** The chat's own model reads your messages in this chat and
+  the action, never the tool output or the agent's replies, so text planted in
+  a file or a web page can't talk it into a yes. When you asked for that exact
+  action (say, "delete the build folder"), it runs.
+- **Always asked in Auto:** widening the chat's folders, trusting a project
+  folder's instructions, installing or signing in to a tool's CLI, saving a
+  skill, sharing with a coding app, erasing memory, anything GAIA's own checks
+  would otherwise refuse, and an action too long for the check to read whole.
+- **When it can't check.** If the model isn't loaded, the check fails or the
+  answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  A local chat is never checked by a cloud model.
+- **What it ran.** The activity shows one **Auto** chip listing the actions that
+  ran without a question.
+
+Auto uses the model for each action it checks, so a turn with many commands
+takes a little longer than in Full access.
+
+### Settings and saved choices
+
+**Settings → Permissions** lists every chat in Auto or Full access or with
+"always allow" answers, and lets you turn them off or revoke them. Grants end
+when GAIA restarts.
+
+The same pane has **New chats start in**: Ask (the default), Auto or Full
+access. Full access asks you to confirm a plain warning first; the others take
+one click. Full access sets the same `full_access` option as the TUI's
+`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto
+yet and starts in Ask. The next new chat follows the choice right away, unless
+you already picked a mode on the message box's shield for that chat. Chats
+already open keep their mode. It can only be changed on the PC running GAIA,
+not from a phone over mobile access.
 
 A Hub-installed GAIA, which runs as its own process, follows the chat's mode
 too, from agent contract 2.14. It stops asking and its shell runs any

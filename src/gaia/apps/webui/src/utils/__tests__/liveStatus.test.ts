@@ -142,6 +142,14 @@ describe('localizeLiveStatus', () => {
         expect(ar(unknown)).toContain('الوصول الكامل مفعّل، لذا لم يسأل GAIA أولًا. Frobbing the widget');
     });
 
+    it('says a call Auto mode ran without asking in the chosen language, keeping the action', () => {
+        const auto = "Auto mode is on, so GAIA didn't ask first. Writing file: notes.txt";
+        expect(localizeLiveStatus(tEn, auto)).toBe(auto);
+        expect(ar(auto)).toBe(
+            "الوضع التلقائي مفعّل، لذا لم يسأل GAIA أولًا. كتابة ملف: notes.txt (Auto mode is on, so GAIA didn't ask first. Writing file: notes.txt)",
+        );
+    });
+
     it('shows a line it does not know as written', () => {
         for (const label of [
             'Writing file — 120 characters so far',

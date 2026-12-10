@@ -272,6 +272,10 @@ class GaiaConfig:
             project-local ``.env`` or a checked-in config must never be able to
             switch off another person's confirmation prompts. The TUI still
             shows its banner on every frame while it is on.
+        auto_mode: Start every new Agent UI chat in Auto, where GAIA decides
+            which gated calls need asking (``gaia.ui.auto_mode``). Off by
+            default; ``full_access`` wins when both are set. The terminal UI
+            has no Auto yet and starts in ask.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -414,6 +418,7 @@ class GaiaConfig:
     default_model: Optional[str] = None
     vision_model: Optional[str] = None
     full_access: bool = False
+    auto_mode: bool = False
     last_provider: Optional[str] = None
     last_model: Optional[str] = None
     lemonade_mode: Optional[str] = None

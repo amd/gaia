@@ -682,6 +682,15 @@ class SSEOutputHandler(OutputHandler):
     #: the prompt shows more than that (see :meth:`note_call_args`).
     _noted_call: Optional["tuple[str, Dict[str, Any]]"] = None
 
+    #: Auto mode is on for this chat (:mod:`gaia.ui.permissions`): GAIA decides
+    #: which gated calls need the person. Read per call, so switching applies
+    #: to the next one.
+    auto_mode: bool = False
+
+    #: Decides this turn's gated calls while Auto is on
+    #: (:class:`gaia.ui.auto_mode.AutoReviewer`); set when the turn starts.
+    auto_reviewer: Any = None
+
     #: The sidecar prompt a relayed run is parked on (see __init__).
     _relay_confirm_id: Optional[str] = None
 
@@ -2432,6 +2441,18 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
+        # Auto: run what the check clears, and say why on the prompt otherwise.
+        auto_reason: Optional[str] = None
+        if not needs_person and rerun_question is None:
+            verdict = self.auto_verdict(
+                tool_name, tool_args, call_risk(tool_name, tool_args)
+            )
+            if verdict is not None and verdict.allow:
+                self.note_auto_ran(tool_name, tool_args)
+                return True
+            if verdict is not None:
+                auto_reason = verdict.reason
+
         # gaia -p: deny and let the agent go on, as the in-process console does.
         if self.nobody_answers and self.approval_surface == "cli":
             reason = unattended_denial_message(tool_name, "cli")
@@ -2511,6 +2532,8 @@ class SSEOutputHandler(OutputHandler):
         risk = call_risk(tool_name, tool_args)
         if risk is not None:
             request["risk"] = risk
+        if auto_reason:
+            request["auto_reason"] = auto_reason
         # Advertised only when it is real. A front-end told "60 s" that then
         # never expires runs a countdown to nothing; one told nothing correctly
         # renders a prompt that waits.
@@ -2583,6 +2606,48 @@ class SSEOutputHandler(OutputHandler):
                 f"Tool '{tool_name}' was denied by the user.",
             )
         return result
+
+    def auto_verdict(
+        self,
+        tool_name: str,
+        tool_args: Any,
+        risk: Optional[str] = None,
+        truncated: bool = False,
+    ) -> Any:
+        """Auto's :class:`~gaia.ui.auto_mode.Verdict` on a call; None when Auto is off.
+
+        *truncated* says the arguments were cut short before they arrived.
+        """
+        if not self.auto_mode:
+            return None
+        reviewer = self.auto_reviewer
+        if reviewer is None:
+            from gaia.ui.auto_mode import Verdict
+
+            return Verdict(False, "Auto mode can't check actions in this run.")
+        return reviewer.review(
+            tool_name,
+            tool_args if isinstance(tool_args, dict) else {},
+            risk,
+            truncated=truncated,
+        )
+
+    def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
+        """Say in the activity that Auto ran a gated call without asking.
+
+        A warning, like Full access's line, so the turn's saved record keeps it.
+        """
+        self._last_denial = None
+        self._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    "Auto mode is on, so GAIA didn't ask first. "
+                    f"{derive_narration(tool_name, tool_args)}"
+                ),
+            }
+        )
 
     def waiting_on(self) -> Optional[str]:
         """``"permission"`` or ``"question"`` while the turn is paused on the user.
@@ -2945,6 +3010,7 @@ class SSEOutputHandler(OutputHandler):
                 return False
             self._user_input_results[request_id] = response
             evt.set()
+        self._heard_from_user(response)
         return True
 
     def resolve_relay_input(self, request_id: str, value: str) -> bool:
@@ -2965,7 +3031,14 @@ class SSEOutputHandler(OutputHandler):
             # A newer question may already be pending; only this one is answered.
             if self._relay_question_id == request_id:
                 self._relay_question_id = None
+        self._heard_from_user(value)
         return True
+
+    def _heard_from_user(self, text: Any) -> None:
+        # An answer mid-turn is the user's own words: Auto's check reads it too.
+        reviewer = self.auto_reviewer
+        if reviewer is not None and isinstance(text, str):
+            reviewer.heard(text)
 
     def set_relay_question(self, request_id: Optional[str]) -> None:
         """Record (or clear, with ``None``) the relayed question now pending."""

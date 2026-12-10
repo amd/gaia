@@ -48,6 +48,8 @@ export interface GaiaNotification {
   pathFollowUp?: boolean;
   /** A re-run of a call the user declined: what the card says, in place of its usual question. */
   rerunQuestion?: string;
+  /** Why Auto mode asked about this call instead of running it. */
+  autoReason?: string;
   /** For policy_alert type. */
   decision?: string;
   reason?: string;

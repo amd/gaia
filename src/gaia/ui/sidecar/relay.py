@@ -455,6 +455,27 @@ def _dispatch_one(
                 request["args"] = args
                 if event.get("args_truncated"):
                     request["args_truncated"] = True
+            # Auto: answer what the check clears; say why on the prompt otherwise.
+            auto_verdict = getattr(handler, "auto_verdict", None)
+            if auto_verdict is not None and "needs_person" not in request:
+                verdict = auto_verdict(
+                    shown_tool,
+                    args,
+                    request.get("risk"),
+                    truncated=bool(event.get("args_truncated")),
+                )
+                if verdict is not None and verdict.allow:
+                    if handler.resolve_relay_confirmation(True, confirm_id):
+                        handler.note_auto_ran(shown_tool, args)
+                        return False
+                    logger.warning(
+                        "Auto mode cleared %s, but prompt %s was no longer "
+                        "pending; showing it",
+                        shown_tool,
+                        confirm_id,
+                    )
+                elif verdict is not None and verdict.reason:
+                    request["auto_reason"] = verdict.reason
             timeout = getattr(handler, "confirm_timeout_seconds", None)
             if isinstance(timeout, (int, float)) and timeout > 0:
                 request["timeout_seconds"] = timeout

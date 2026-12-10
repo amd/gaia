@@ -489,7 +489,8 @@ async def _confirm_relayed_tool(
 
 
 class PermissionModeRequest(BaseModel):
-    """``ask`` prompts for every gated tool; ``full_access`` runs them unasked."""
+    """``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
+    need asking; ``full_access`` runs them all unasked."""
 
     mode: str
 
@@ -512,9 +513,10 @@ def _require_session(db: ChatDatabase, session_id: str) -> None:
 
 @router.get("/api/chat/permissions")
 async def list_permissions():
-    """Every chat with full access on or "always allow" grants, for Settings.
+    """Every chat not in ask, or with "always allow" grants, for Settings.
 
-    ``default_mode`` is the mode a new chat starts in (``full_access`` in config).
+    ``default_mode`` is the mode a new chat starts in (``full_access``, else
+    ``auto_mode``, in config).
     """
     return {
         "default_mode": session_permissions.default_mode(),
@@ -528,11 +530,13 @@ async def list_permissions():
 
 @router.put("/api/chat/permissions", dependencies=[Depends(require_local_pc)])
 async def set_default_permission_mode(body: PermissionModeRequest):
-    """Set the mode new chats start in: ``full_access`` in ``~/.gaia/config.json``.
+    """Set the mode new chats start in: ``full_access`` and ``auto_mode`` in
+    ``~/.gaia/config.json``.
 
-    The same key the TUI's ``/full-access always`` writes. Chats already open
-    keep the mode they have. A paired phone can't change it: it would apply
-    to every future chat on the PC, the TUI's included.
+    ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
+    has no Auto and starts in ask. Chats already open keep the mode they have.
+    A paired phone can't change it: it would apply to every future chat on the
+    PC, the TUI's included.
     """
     if body.mode not in session_permissions.MODES:
         raise HTTPException(
@@ -542,9 +546,11 @@ async def set_default_permission_mode(body: PermissionModeRequest):
 
     try:
         await asyncio.to_thread(
-            GaiaConfig.save_key,
-            "full_access",
-            body.mode == session_permissions.MODE_FULL_ACCESS,
+            GaiaConfig.save_keys,
+            {
+                "full_access": body.mode == session_permissions.MODE_FULL_ACCESS,
+                "auto_mode": body.mode == session_permissions.MODE_AUTO,
+            },
         )
     except (GaiaConfigError, OSError) as exc:
         raise HTTPException(
@@ -565,25 +571,25 @@ async def get_permissions(session_id: str, db: ChatDatabase = Depends(get_db)):
 async def set_permission_mode(
     session_id: str, body: PermissionModeRequest, db: ChatDatabase = Depends(get_db)
 ):
-    """Switch between ask and full access; applies to the next gated tool."""
+    """Switch between ask, auto and full access; applies to the next gated tool."""
     _require_session(db, session_id)
     try:
         session_permissions.for_session(session_id).set_mode(body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _sync_relayed_mode(
-        session_id, body.mode == session_permissions.MODE_FULL_ACCESS
-    )
+    await _sync_relayed_mode(session_id, body.mode)
     return _permissions_view(session_id)
 
 
-async def _sync_relayed_mode(session_id: str, enabled: bool) -> None:
+async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     """Carry a mode switch to the sidecar session of a relayed run in flight.
 
-    The next turn sets the mode before it starts either way. If this switch
-    can't reach the sidecar and was to Ask, the run is stopped: it can't be
-    left running with full access the user just turned off.
+    The sidecar only knows full access on or off: in Auto it asks, and the
+    relay decides. The next turn sets the mode before it starts either way. If
+    a switch away from full access can't reach the sidecar, the run is
+    stopped: it can't be left running with full access the user turned off.
     """
+    enabled = mode == session_permissions.MODE_FULL_ACCESS
     from starlette.concurrency import run_in_threadpool
 
     from gaia.daemon.sidecars.errors import SidecarError
@@ -604,7 +610,8 @@ async def _sync_relayed_mode(session_id: str, enabled: bool) -> None:
             raise HTTPException(
                 status_code=502,
                 detail=(
-                    f"Ask is saved, but the running agent couldn't be told ({exc}), "
+                    f"{'Auto' if mode == session_permissions.MODE_AUTO else 'Ask'} "
+                    f"is saved, but the running agent couldn't be told ({exc}), "
                     "so its turn was stopped. Send the message again."
                 ),
             ) from exc

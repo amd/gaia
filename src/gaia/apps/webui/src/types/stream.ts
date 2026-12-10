@@ -152,6 +152,8 @@ export interface StreamEvent {
     rerun_question?: string;
     /** What the call does: read, write, execute, or destructive (for permission_request events). */
     risk?: string;
+    /** Why Auto mode asked about this call instead of running it (for permission_request events). */
+    auto_reason?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */
     action?: string;
     /** Question id to echo back on POST /chat/user-input (for needs_input events). */
