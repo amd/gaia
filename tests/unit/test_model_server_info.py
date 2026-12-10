@@ -442,7 +442,7 @@ def test_an_untested_backend_saved_earlier_still_loads(config_file):
 
 
 def test_a_bad_backend_on_disk_fails_loudly(config_file):
-    config_file.write_text(json.dumps({"llamacpp_backend": "directx"}))
+    config_file.write_text(json.dumps({"llamacpp_backend": "bad backend!"}))
     with pytest.raises(
         config_mod.GaiaConfigError, match="gaia config set llamacpp_backend auto"
     ):

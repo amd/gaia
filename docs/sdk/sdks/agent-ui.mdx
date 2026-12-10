@@ -582,9 +582,9 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | `chat_model` / `embedding_model` | The selected loaded chat and embedding model, respectively; each has the loaded-model shape below or is `null` |
     | `loaded_models` | Other loaded models, excluding only the selected chat and embedding entries. This can include additional embedding models, vision, speech, transcription, reranking, image, or 3D models. |
     | `model_type` | Lemonade's type for a loaded model, such as `llm`, `embedding`, `vision`, `tts`, `transcription`, `reranking`, or `3d`; `null` when Lemonade did not report it |
-    | `backend` | What a loaded model actually runs on: `vulkan`, `rocm`, `metal`, `cpu`, `npu`, `remote` (a cloud model), or `null` when Lemonade did not say |
+    | `backend` | What a loaded model actually runs on: a llama.cpp backend (such as `vulkan`, `rocm`, `metal`, `cpu`), `npu`, `remote` (a cloud model), another Lemonade recipe name (such as `loom` or `gufo`), or `null` when Lemonade did not say |
     | `backend_source` | `requested` (named by the load), `launch` (read from the llama-server path), or `lemonade_default` |
-    | `available_backends` | llama.cpp backends Lemonade can run here: those GAIA has tested (today only `vulkan`), plus `rocm`, `metal` and `cpu` when `experimental_backends` is on. `tested` is `false` on the untested ones; `unsupported` ones are never listed |
+    | `available_backends` | llama.cpp backends Lemonade can run here: those GAIA has tested (today only `vulkan`), plus any other runnable backend Lemonade reports when `experimental_backends` is on. `tested` is `false` on the untested ones; `unsupported` ones are never listed |
     | `preferred_backend` | The saved choice, which may be an untested one; `null` means none was saved and Lemonade picks |
     | `preferred_backend_tested` | `false` when the saved choice is a backend GAIA hasn't tested |
     | `experimental_backends` | Whether backends and engines GAIA hasn't tested are offered |

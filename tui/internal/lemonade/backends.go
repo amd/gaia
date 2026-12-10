@@ -60,6 +60,14 @@ func configExperimentalBackends(raw []byte) bool {
 	return *cfg.Experimental
 }
 
+// stripUserPrefix normalises Lemonade's "user." prefix so keep-list checks match Python.
+func stripUserPrefix(id string) string {
+	if len(id) >= 5 && strings.EqualFold(id[:5], "user.") {
+		return id[5:]
+	}
+	return id
+}
+
 // OnlyTestedEngines drops models on an engine GAIA hasn't tested unless
 // experimental is on. A model in keep, one the user already chose, stays, so
 // an earlier choice still loads.
@@ -70,8 +78,9 @@ func OnlyTestedEngines(entries []Entry, keep []string, experimental bool) []Entr
 	out := entries[:0:0]
 	for _, e := range entries {
 		kept := false
+		entryID := stripUserPrefix(e.Model.ID)
 		for _, id := range keep {
-			kept = kept || strings.EqualFold(id, e.Model.ID)
+			kept = kept || strings.EqualFold(stripUserPrefix(id), entryID)
 		}
 		if e.BackendUntested() && !kept {
 			continue

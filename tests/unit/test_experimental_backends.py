@@ -107,6 +107,8 @@ def test_a_backend_chosen_with_the_switch_on_still_loads_after_it_goes_off(
 ):
     _save(config_file, experimental_backends=False, llamacpp_backend="cpu")
     assert config_mod.GaiaConfig.load().llamacpp_backend == "cpu"
+    _save(config_file, experimental_backends=False, llamacpp_backend="cuda")
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "cuda"
 
 
 # ── the llama.cpp backend list ─────────────────────────────────────────────

@@ -954,7 +954,7 @@ class GaiaConfig:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
                 kwargs["llamacpp_backend"],
                 f"GAIA config at {config_file}",
-                allow_any_name=bool(kwargs.get("experimental_backends")),
+                allow_any_name=True,
             )
         if "cloud_reasoning_effort" in kwargs:
             kwargs["cloud_reasoning_effort"] = cls._check_cloud_reasoning_effort(

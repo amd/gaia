@@ -11420,9 +11420,7 @@ class LemonadeClient:
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
                     engine_hint = _untested_engine_hint(
-                        recipe
-                        or self._known_recipe(model_name)
-                        or self._model_recipe(model_name)
+                        recipe or self._known_recipe(model_name)
                     )
                     message = (
                         f"Failed to load {model_name}: {original_error}. "
@@ -11445,13 +11443,12 @@ class LemonadeClient:
                 engine_hint = (
                     ""
                     if isinstance(e, LemonadeAuthError)
-                    else _untested_engine_hint(
-                        recipe
-                        or self._known_recipe(model_name)
-                        or self._model_recipe(model_name)
-                    )
+                    else _untested_engine_hint(recipe or self._known_recipe(model_name))
                 )
-                if engine_hint:
+                if engine_hint and (
+                    type(e) is LemonadeClientError
+                    or not isinstance(e, LemonadeClientError)
+                ):
                     raise LemonadeClientError(
                         f"Failed to load {model_name}: {original_error}.{engine_hint}"
                     ) from e
