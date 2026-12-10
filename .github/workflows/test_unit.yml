@@ -58,6 +58,14 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
+      - 'cpp/src/**'
+      - 'cpp/include/**'
+      - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/gaiacpp-reference.mdx'
+      - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.
@@ -153,6 +161,14 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
+      - 'cpp/src/**'
+      - 'cpp/include/**'
+      - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/gaiacpp-reference.mdx'
+      - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.
