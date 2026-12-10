@@ -17,6 +17,7 @@ import pytest
 
 from gaia import print_mode
 from gaia.cli import build_parser
+from gaia.cli import initialize_lemonade_for_agent as _real_initialize
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -134,9 +135,10 @@ def test_equals_form_carries_a_flag_like_prompt(parser):
 
 
 def _run_main(monkeypatch, argv):
+    """`gaia -p` on the Python agent; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
     from gaia import cli
 
-    monkeypatch.setattr(sys, "argv", ["gaia", *argv])
+    monkeypatch.setattr(sys, "argv", ["gaia", "--harness", "gaiapy", *argv])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     return exc.value.code
@@ -351,7 +353,7 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
     )
     with open(prompt, "rb") as stdin:
         done = subprocess.run(
-            [sys.executable, "-c", echo, "-p"],
+            [sys.executable, "-c", echo, "--harness", "gaiapy", "-p"],
             stdin=stdin,
             capture_output=True,
             cwd=tmp_path,
@@ -691,7 +693,9 @@ def test_server_is_started_quietly_for_the_chosen_model(stub_env):
 
 
 def _config(monkeypatch, *, default_model=None, last_model=None):
-    cfg = MagicMock(default_model=default_model, last_model=last_model)
+    cfg = MagicMock(
+        default_model=default_model, last_model=last_model, flagship_agent=None
+    )
     cfg.resolve_model = (
         lambda requested, fallback: requested or default_model or fallback
     )
@@ -1021,7 +1025,9 @@ def test_main_forwards_yes(monkeypatch):
     from gaia import cli
 
     for flag in ("--yes", "-y"):
-        monkeypatch.setattr(sys, "argv", ["gaia", "-p", "hi", flag])
+        monkeypatch.setattr(
+            sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", flag]
+        )
         with pytest.raises(SystemExit) as exit_info:
             cli.main()
         assert exit_info.value.code == 0
@@ -1397,6 +1403,64 @@ def test_a_stopped_server_the_user_chose_is_named_not_started(
     assert "gaia init" not in error and "gaia daemon" not in error
 
 
+def _real_server_start(monkeypatch, ensure_ready):
+    """Run the real start-up path, with only the server's answer stubbed."""
+    monkeypatch.setattr("gaia.cli.initialize_lemonade_for_agent", _real_initialize)
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_service.ensure_daemon_owns_lemonade", lambda: None
+    )
+    monkeypatch.setattr("gaia.cli._configured_device", lambda: "gpu")
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", ensure_ready
+    )
+
+
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_a_server_too_old_is_named_as_too_old_not_as_down(
+    stub_env, monkeypatch, capsys, output_format
+):
+    from gaia.llm.lemonade_client import LemonadeVersionError
+
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+
+    def too_old(**_kwargs):
+        raise LemonadeVersionError(
+            "11.8.1", "2026.44.1", "Update Lemonade Server, then try again.", url=url
+        )
+
+    _real_server_start(monkeypatch, too_old)
+    assert print_mode.run("q", model="m", output_format=output_format) == 1
+    captured = capsys.readouterr()
+    reason = (
+        f"Lemonade Server at {url} is v11.8.1, older than v2026.44.1, the "
+        "oldest version GAIA supports."
+    )
+    if output_format == "json":
+        error = json.loads(captured.out)["error"]
+        assert error.startswith(reason)
+        assert "Update Lemonade Server" in error
+    else:
+        assert captured.out == ""
+    assert reason in captured.err
+    assert "isn't answering" not in captured.out + captured.err
+    # Said once, as the run's result, not also as a stray start-up line.
+    assert captured.err.count("older than v2026.44.1") == 1
+    assert _StubAgent.instances == []
+
+
+def test_a_server_that_is_down_is_still_reported_as_not_answering(
+    stub_env, monkeypatch, capsys
+):
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+    _real_server_start(monkeypatch, lambda **_kwargs: False)
+    assert print_mode.run("q", model="m", output_format="json") == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error.startswith(f"The model server at {url} isn't answering.")
+    assert "older than" not in error
+
+
 def test_run_reads_the_prompt_from_stdin(stub_env, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", _FakeStdin("piped prompt\n"))
     assert print_mode.run(print_mode.READ_STDIN, model="m") == 0
@@ -1495,6 +1559,30 @@ def test_without_the_agent_package_the_turn_runs_on_the_agent_binary(
     # The agent works in the caller's folder, as an in-process -p would.
     assert kwargs["working_directory"] == str(tmp_path)
     assert kwargs["allowed_paths"] == [str(tmp_path)]
+
+
+def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
+    relay, capsys, monkeypatch
+):
+    """`gaiapy -p` never comes back from gaiacpp because Settings chose it."""
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
+    downloads = MagicMock()
+    monkeypatch.setattr(print_mode, "_model_on_disk", downloads)
+
+    assert print_mode.run("q", model="m", output_format="json") == 1
+
+    out, err = capsys.readouterr()
+    assert json.loads(out)["is_error"] is True
+    assert "set to run gaiacpp" in err
+    assert "Settings › Agent & model" in err
+    assert "gaia config set flagship_agent gaiapy" in err
+    assert relay == []
+    downloads.assert_not_called()
+
+
+def test_an_in_process_turn_ignores_the_services_harness(stub_env, capsys, monkeypatch):
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
+    assert print_mode.run("q", model="m") == 0
 
 
 _RELAY_USAGE = {

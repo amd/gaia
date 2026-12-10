@@ -16,6 +16,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
+#include "gaia/secrets.h"
 #include "lower_ascii.h"
 #include "shell_quote.h"
 
@@ -707,12 +708,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         size_t total = 0;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
-            if (checkPath && t != path) {
-                const std::string why = checkPath(t);
-                if (!why.empty()) {
-                    failed.push_back({{"file", t}, {"error", why}});
-                    continue;
-                }
+            std::string why = checkPath && t != path ? checkPath(t) : "";
+            // A passage from a credential file would hand over what file_read refuses to show.
+            if (why.empty()) why = credentialFileReason(t);
+            if (!why.empty()) {
+                failed.push_back({{"file", t}, {"error", why}});
+                continue;
             }
             try {
                 const size_t n = indexFile(t);

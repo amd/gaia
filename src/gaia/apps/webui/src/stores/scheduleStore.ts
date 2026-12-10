@@ -6,6 +6,8 @@
 import { create } from 'zustand';
 import type { Schedule, ScheduleResult } from '../types';
 import * as api from '../services/scheduleApi';
+import * as automationsApi from '../services/automationsApi';
+import type { Automation } from '../services/automationsApi';
 import { getT } from '../i18n/useT';
 import { log } from '../utils/logger';
 import { plainPreview } from '../utils/plainPreview';
@@ -120,6 +122,12 @@ export interface ScheduleDraft { when: string; name: string; prompt: string }
 
 interface ScheduleState {
     schedules: Schedule[];
+    /** What GAIA set up when asked in chat (`/api/automations`), listed beside the schedules. */
+    automations: Automation[];
+    /** False when no paired Discord DM would receive the automations; null when unknown. */
+    automationsDeliver: boolean | null;
+    /** Why the automations could not be read; the schedules still show. */
+    automationsError: string | null;
     loading: boolean;
     /** Why the last load failed. Owned by loadSchedules; replaces the list. */
     error: string | null;
@@ -139,12 +147,16 @@ interface ScheduleState {
     setDraft: (draft: ScheduleDraft | null) => void;
 
     loadSchedules: () => Promise<void>;
+    /** Reload the automations; loadSchedules calls it too. */
+    loadAutomations: () => Promise<void>;
     createSchedule: (name: string, interval: string, prompt: string) => Promise<void>;
     /** Change when a schedule runs and what it asks; throws so the form can show why. */
     editSchedule: (name: string, interval: string, prompt: string) => Promise<void>;
     updateScheduleStatus: (name: string, status: string) => Promise<void>;
     runScheduleNow: (name: string) => Promise<void>;
     deleteSchedule: (name: string) => Promise<void>;
+    setAutomationPaused: (id: string, paused: boolean) => Promise<void>;
+    removeAutomation: (id: string) => Promise<void>;
     selectSchedule: (name: string | null) => void;
     loadResults: (name: string) => Promise<void>;
     dismissActionError: () => void;
@@ -152,6 +164,9 @@ interface ScheduleState {
 
 export const useScheduleStore = create<ScheduleState>((set, get) => ({
     schedules: [],
+    automations: [],
+    automationsDeliver: null,
+    automationsError: null,
     loading: false,
     error: null,
     actionError: null,
@@ -168,6 +183,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         const isInitial = get().schedules.length === 0 && !get().error;
         if (isInitial) set({ loading: true });
         set({ error: null });
+        void get().loadAutomations();
         try {
             const data = await api.listSchedules();
             const schedules: Schedule[] = data.schedules || [];
@@ -257,6 +273,39 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         } catch (err) {
             log.api.error(`Failed to delete schedule "${name}"`, err);
             set({ actionError: parseApiError(err, 'Failed to delete schedule') });
+        }
+    },
+
+    loadAutomations: async () => {
+        try {
+            const list = await automationsApi.listAutomations();
+            set({ automations: list.automations, automationsDeliver: list.delivers, automationsError: null });
+        } catch (err) {
+            log.api.error('Failed to load automations', err);
+            set({ automationsError: parseApiError(err, 'Failed to load automations') });
+        }
+    },
+
+    setAutomationPaused: async (id, paused) => {
+        try {
+            const updated = await automationsApi.setAutomationPaused(id, paused);
+            set((state) => ({
+                automations: state.automations.map((a) => (a.id === id ? updated : a)),
+                actionError: null,
+            }));
+        } catch (err) {
+            log.api.error(`Failed to ${paused ? 'pause' : 'resume'} automation "${id}"`, err);
+            set({ actionError: parseApiError(err, 'Failed to update the automation') });
+        }
+    },
+
+    removeAutomation: async (id) => {
+        try {
+            await automationsApi.removeAutomation(id);
+            set((state) => ({ automations: state.automations.filter((a) => a.id !== id), actionError: null }));
+        } catch (err) {
+            log.api.error(`Failed to remove automation "${id}"`, err);
+            set({ actionError: parseApiError(err, 'Failed to remove the automation') });
         }
     },
 

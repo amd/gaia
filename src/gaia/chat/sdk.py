@@ -19,10 +19,13 @@ from typing import Any, Callable, Dict, List, Optional
 from gaia.chat.prompts import Prompts
 from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
 from gaia.llm import create_client
+from gaia.llm.base_client import LLMClient
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
+from gaia.llm.context_choice import cloud_context_window
+from gaia.llm.exceptions import NotSupportedError
 from gaia.llm.lemonade_client import (
-    GPU_CTX_SIZE,
     LemonadeClient,
+    cloud_model_info,
     cloud_model_provider,
     resolve_ctx_size,
     resolve_local_chat_model,
@@ -58,6 +61,19 @@ class LLMCallCancelled(Exception):
     """The caller cancelled a model call; nothing it produced is returned."""
 
 
+def _usage_as_stats(usage: Any) -> Dict[str, Any]:
+    """An OpenAI-shape ``usage`` dict as per-call stats, cached count lifted out."""
+    if not isinstance(usage, dict):
+        return {}
+    stats = dict(usage)
+    details = usage.get("prompt_tokens_details")
+    if "cached_tokens" not in stats and isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if cached is not None:
+            stats["cached_tokens"] = cached
+    return stats
+
+
 class RAGContextError(RuntimeError):
     """Document context could not be added, so the question was not sent."""
 
@@ -71,6 +87,7 @@ _TROUBLESHOOTING_URL = "https://amd-gaia.ai/docs/reference/troubleshooting"
 _LARGER_WINDOW_HINT = {
     "local": ", or load the model with a larger window (GAIA_CTX_SIZE)",
     "pin": ", or raise the client's ctx_size_override",
+    "cloud": ", or raise max_context_tokens if you capped it (gaia config set)",
 }
 
 
@@ -146,32 +163,43 @@ class AgentSDK:
         ```
     """
 
-    def __init__(self, config: Optional[AgentConfig] = None):
+    def __init__(
+        self,
+        config: Optional[AgentConfig] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
         """
         Initialize the AgentSDK.
 
         Args:
             config: Configuration options. If None, uses defaults.
+            llm_client: The model client to use. When given, no other client
+                is built and ``config.model`` is the id sent to it.
         """
         self.config = config or AgentConfig()
         self.log = get_logger(__name__)
         self.log.setLevel(getattr(logging, self.config.logging_level))
 
-        # Initialize LLM client - factory auto-detects provider and validates
-        self.llm_client = create_client(
-            use_claude=self.config.use_claude,
-            model=(
-                self.config.claude_model
-                if self.config.use_claude
-                else self.config.model
-            ),
-            base_url=self.config.base_url,
-            # The SDK supplies per-request prompts, including runtime overrides.
-            system_prompt=None,
-        )
+        if llm_client is not None:
+            self.llm_client = llm_client
+        else:
+            # Initialize LLM client - factory auto-detects provider and validates
+            self.llm_client = create_client(
+                use_claude=self.config.use_claude,
+                model=(
+                    self.config.claude_model
+                    if self.config.use_claude
+                    else self.config.model
+                ),
+                base_url=self.config.base_url,
+                # The SDK supplies per-request prompts, including runtime overrides.
+                system_prompt=None,
+            )
 
         # Store conversation history
         self.chat_history = deque(maxlen=self.config.max_history_length * 2)
+        # Cloud models whose window this client already looked up in the catalog.
+        self._catalog_read_for: set = set()
 
         # RAG support
         self.rag = None
@@ -1031,7 +1059,11 @@ class AgentSDK:
             Dictionary of performance stats
         """
         try:
-            return self.llm_client.get_performance_stats() or {}
+            try:
+                return self.llm_client.get_performance_stats() or {}
+            except NotSupportedError:
+                # A client that reports usage only: the same counts, per call.
+                return _usage_as_stats(self.llm_client.get_last_usage())
         except Exception as e:
             self.log.warning(f"Failed to get stats: {e}")
             return {}
@@ -1353,8 +1385,13 @@ class AgentSDK:
             else cloud_model_provider(model)
         )
         if cloud:
-            # Remote admission policy, as for the agent's own history budget.
-            return GPU_CTX_SIZE, "cloud"
+            read = self._catalog_read_for
+            if lemonade and model not in read and cloud_model_info(model) is None:
+                # Read once: an id the catalog never lists would re-read it every turn.
+                backend.refresh_cloud_models()
+                read.add(model)
+            # The same window the agent's own history budget is admitted with.
+            return cloud_context_window(model), "cloud"
         if lemonade:
             pin = backend.ctx_size_override
             if isinstance(pin, int) and not isinstance(pin, bool) and pin > 0:

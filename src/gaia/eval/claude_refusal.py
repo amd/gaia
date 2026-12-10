@@ -24,7 +24,8 @@ import re
 
 #: Matched case-insensitively. Each says the account is spent, not throttled.
 QUOTA_PHRASES: tuple[str, ...] = (
-    "hit your limit",
+    # Also "hit your Fable limit": a per-model cap on an account with other quota left.
+    "hit your",
     "limit reached",
     "limit resets",
     "spend limit",

@@ -9,12 +9,16 @@
     background: var(--bg-card);
     border: 1px solid var(--accent-light);
     border-radius: var(--radius-lg);
+    /* A long command scrolls inside the card, so its buttons and the composer stay on screen. */
+    max-height: 50vh;
 }
 
 .perm-card-head {
     display: flex;
     align-items: flex-start;
     gap: 10px;
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .perm-card-icon {
@@ -56,6 +60,11 @@
 /* Paths and commands keep their spaces exactly: "Team Docs  -  AMD" is not "Team Docs - AMD". */
 .perm-card code,
 .perm-card bdi[dir="ltr"] {
+    white-space: pre-wrap;
+}
+
+/* The re-run question is paragraphs, with the call set off by blank lines. */
+.perm-card-question {
     white-space: pre-wrap;
 }
 

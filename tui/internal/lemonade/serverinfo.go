@@ -69,6 +69,8 @@ type loadedEntry struct {
 	Device        string          `json:"device"`
 	LaunchCommand json.RawMessage `json:"launch_command"`
 	RecipeOptions json.RawMessage `json:"recipe_options"`
+	// The window of a recipe whose bundle fixes it (Loom), which takes no ctx_size.
+	MaxContextWindow int `json:"max_context_window"`
 }
 
 type healthReply struct {
@@ -103,6 +105,8 @@ func describeEntry(e loadedEntry, defaultBackend string) *LoadedModel {
 	_ = json.Unmarshal(e.RecipeOptions, &opts)
 	if n, err := opts.CtxSize.Int64(); err == nil && n > 0 {
 		m.CtxSize = int(n)
+	} else if e.Recipe == "loom" && e.MaxContextWindow > 0 {
+		m.CtxSize = e.MaxContextWindow
 	}
 	switch {
 	case e.Recipe == "llamacpp":

@@ -3,12 +3,18 @@
 
 #include <gtest/gtest.h>
 
+#include "support/env.h"
+
+#include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/automation_store.h>
@@ -45,6 +51,17 @@ double localEpoch(int year, int month, int day, int hour, int minute) {
 }
 
 }  // namespace
+
+TEST(AutomationStorePathTest, DefaultPathTrimsAndExpandsVariables) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9763_AUTOMATIONS_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-automations-home";
+    config.clear();
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_AUTOMATIONS_HOME}  ");
+    EXPECT_EQ(fs::path(AutomationStore::defaultPath()), dir / "automations" / "automations.json");
+}
 
 TEST(AutomationTimingTest, ParseIntervalsValidAndFloor) {
     EXPECT_EQ(AutomationStore::parseInterval("30m"), 1800);
@@ -383,6 +400,9 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
         "create_automation", json{{"name", "Call Sam"}, {"at", "10m"}, {"say", "Call Sam"}});
     ASSERT_EQ(created.value("status", ""), "success") << created.dump();
     EXPECT_EQ(confirmCalls, 1);
+    // The reply names where the user will find it in the app.
+    EXPECT_NE(created.value("message", "").find("under Scheduled in the GAIA app's sidebar"), std::string::npos)
+        << created.dump();
 
     // Second call must ask again even after ALWAYS_ALLOW was returned above.
     json second = agent.toolRegistry().executeTool(
@@ -393,4 +413,193 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json listed = agent.toolRegistry().executeTool("list_automations", json::object());
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
+
+    // Before approval: nothing delivers an automation until Discord is paired.
+    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
+    fs::create_directories(dir.path / "discord");
+    std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
 }
+
+// ---- The trigger check's own runner, on each OS ----
+
+namespace {
+
+// PATH for one test, put back after it.
+struct ScopedPath {
+#ifdef _WIN32
+    std::wstring prev;
+    explicit ScopedPath(const fs::path& only) {
+        if (const wchar_t* v = _wgetenv(L"PATH")) prev = v;
+        _wputenv_s(L"PATH", only.wstring().c_str());
+    }
+    ~ScopedPath() { _wputenv_s(L"PATH", prev.c_str()); }
+#else
+    std::string prev;
+    explicit ScopedPath(const fs::path& only) {
+        if (const char* v = std::getenv("PATH")) prev = v;
+        setenv("PATH", only.string().c_str(), 1);  // the fake scripts use shell builtins only
+    }
+    ~ScopedPath() { setenv("PATH", prev.c_str(), 1); }
+#endif
+};
+
+#ifndef _WIN32
+// An executable `gh` shell script in `dir`.
+void writeFakeGh(const fs::path& dir, const std::string& body) {
+    const fs::path gh = dir / "gh";
+    std::ofstream(gh, std::ios::binary) << "#!/bin/sh\n" << body;
+    fs::permissions(gh, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec,
+                    fs::perm_options::replace);
+}
+#endif
+
+}  // namespace
+
+TEST(AutomationCheckRunTest, ACheckWhoseProgramIsNotOnPathFailsAndNamesIt) {
+    TempDir empty;
+    ScopedPath path(empty.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.output.find("`gh` is not installed on this PC as a program."), std::string::npos) << r.output;
+}
+
+#ifdef GAIACPP_BIN
+// A real program in gh's place: its exit code and its error come back, on every OS. gaiacpp
+// refuses the word `pr` and exits 2.
+TEST(AutomationCheckRunTest, ARealProgramsExitCodeAndErrorComeBack) {
+    TempDir dir;
+    const fs::path bin = fs::u8path(GAIACPP_BIN);
+#ifdef _WIN32
+    fs::copy_file(bin, dir.path / "gh.exe");
+    // The DLLs the build placed beside it.
+    for (const auto& entry : fs::directory_iterator(bin.parent_path())) {
+        if (entry.path().extension() == ".dll") fs::copy_file(entry.path(), dir.path / entry.path().filename());
+    }
+#else
+    fs::copy_file(bin, dir.path / "gh");
+    fs::permissions(dir.path / "gh", fs::perms::owner_all, fs::perm_options::replace);
+#endif
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("`gh pr view 12 --repo amd/gaia` exited with 2"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("unknown argument 'pr'"), std::string::npos) << "its stderr is the reason: " << r.output;
+}
+#endif
+
+#ifdef _WIN32
+// Only a program runs: a gh.cmd or gh.bat would go through cmd.exe's own parsing.
+TEST(AutomationCheckRunTest, ABatchFileNamedGhIsNeverRun) {
+    TempDir dir;
+    const fs::path marker = dir.path / "ran.txt";
+    for (const char* name : {"gh.cmd", "gh.bat"}) {
+        std::ofstream(dir.path / name, std::ios::binary)
+            << "@echo off\r\necho ran> \"" << marker.string() << "\"\r\necho [{\"number\":1}]\r\n";
+    }
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr list --repo amd/gaia");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("is not installed on this PC as a program"), std::string::npos) << r.output;
+    EXPECT_FALSE(fs::exists(marker)) << "the batch file ran";
+}
+#else
+// The check's words reach gh as written, one argument each, with no shell in between.
+TEST(AutomationCheckRunTest, TheCheckGetsItsArgumentsAsWritten) {
+    TempDir dir;
+    writeFakeGh(dir.path, "for a in \"$@\"; do printf '[%s]\n' \"$a\"; done\n");
+    ScopedPath path(dir.path);
+    const auto r =
+        AutomationStore::runCheck(R"(gh issue list --repo amd/gaia --search "is:open label:bug" --json number)");
+    ASSERT_TRUE(r.ok) << r.output;
+    EXPECT_EQ(r.output, "[issue]\n[list]\n[--repo]\n[amd/gaia]\n[--search]\n[is:open label:bug]\n[--json]\n[number]");
+}
+
+TEST(AutomationCheckRunTest, AFailingCheckWithNoOutputSaysHowItFailed) {
+    TempDir dir;
+    writeFakeGh(dir.path, "echo 'HTTP 404: Not Found' >&2\nexit 4\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/nope");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("exited with 4"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("HTTP 404: Not Found"), std::string::npos) << r.output;
+}
+
+TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
+    TempDir dir;
+    // 100 x 50 = 5,000 characters, from shell builtins only.
+    writeFakeGh(dir.path,
+                "i=0\nwhile [ \"$i\" -lt 100 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; "
+                "i=$((i+1)); done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh run list --repo amd/gaia");
+    ASSERT_TRUE(r.ok) << r.output.substr(0, 200);
+    EXPECT_EQ(r.output.substr(0, AutomationStore::kMaxCheckOutputChars),
+              std::string(AutomationStore::kMaxCheckOutputChars, 'x'));
+    EXPECT_NE(r.output.find("(1000 more chars)"), std::string::npos)
+        << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
+    EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
+}
+#endif
+
+namespace {
+
+std::string readText(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+TEST(AutomationCheckRunTest, ACheckTimeoutOfZeroIsRefused) {
+    EXPECT_THROW(AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(0)),
+                 std::invalid_argument);
+}
+
+#ifdef CHECK_SLEEPER_BIN
+// A check that never finishes is killed at its deadline and reported as a failure, on every OS.
+TEST(AutomationCheckRunTest, ACheckThatOutlivesItsDeadlineIsKilledAndFails) {
+    TempDir dir;
+#ifdef _WIN32
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh.exe");
+#else
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh");
+    fs::permissions(dir.path / "gh", fs::perms::owner_all, fs::perm_options::replace);
+#endif
+    ScopedPath path(dir.path);
+    const auto started = std::chrono::steady_clock::now();
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    const auto took = std::chrono::steady_clock::now() - started;
+    EXPECT_FALSE(r.ok) << "a check cut off at its deadline is not a pass: " << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    EXPECT_GE(took, std::chrono::milliseconds(1500)) << "the deadline came early";
+    EXPECT_LT(took, std::chrono::seconds(20)) << "the deadline was not kept";
+
+    const fs::path beat = dir.path / "heartbeat.txt";
+    ASSERT_TRUE(fs::exists(beat)) << "the check never started, so its deadline went untested";
+    const std::string before = readText(beat);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(beat), before) << "the check kept running after its deadline";
+}
+#endif
+
+#ifndef _WIN32
+// The whole process group goes at the deadline, not just the program the check named.
+TEST(AutomationCheckRunTest, ACheckPastItsDeadlineTakesItsChildrenWithIt) {
+    TempDir dir;
+    const fs::path count = dir.path / "child-count.txt";
+    writeFakeGh(dir.path, "( i=0; while :; do i=$((i+1)); echo $i > '" + count.string() +
+                              "'; done ) &\nwhile :; do :; done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    ASSERT_TRUE(fs::exists(count)) << "the child never started";
+    // The child may have been cut off mid-write; give the kill a moment to land first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const std::string before = readText(count);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(count), before) << "the check's child outlived the deadline";
+}
+#endif

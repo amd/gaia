@@ -20,6 +20,7 @@ import copy
 import functools
 import json
 import logging
+import math
 import os
 import re as _re
 import sqlite3
@@ -33,11 +34,14 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 
 from fastapi import HTTPException
 
+from gaia.agents.base.history_compaction import compaction_enabled
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
+from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
     LemonadeModelUnavailableError,
@@ -64,6 +68,7 @@ from gaia.ui.sidecar.profiles import (
     SIDECAR_AGENT_IDS,
     api_version_supported,
     changes_supported,
+    complete_turns_supported,
     confirmations_supported,
     context_supported,
     documents_supported,
@@ -82,6 +87,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
 from . import permissions as session_permissions
@@ -108,7 +114,7 @@ logger = logging.getLogger(__name__)
 def _register_agent_memory_ops(agent) -> None:
     """Register LLM-powered memory operations from a ChatAgent with the memory router.
 
-    Consolidation and reconciliation require a live LLM + FAISS index, so they
+    Consolidation and reconciliation require a live LLM + vector index, so they
     cannot run from the router's standalone MemoryStore.  This function wires
     the agent's methods into module-level callables that the router can invoke.
 
@@ -130,6 +136,15 @@ def _register_agent_memory_ops(agent) -> None:
 # Active SSE handlers keyed by session_id.  The /api/chat/confirm-tool
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
+
+
+def active_turn_written_files(session_id: str) -> list[str]:
+    """Absolute paths written so far in *session_id*'s running turn."""
+    handler = _active_sse_handlers.get(session_id)
+    if handler is None or not hasattr(handler, "turn_ledger"):
+        return []
+    return handler.turn_ledger.written_files()
+
 
 # asyncio keeps only weak references to tasks; this set keeps them alive.
 _background_tasks: set = set()
@@ -696,23 +711,30 @@ _GUARD_MODEL_NAME_PATTERNS = (
 _CLASSIFIER_VERDICT_RE = _re.compile(
     r"^(safe|unsafe|yes|no)([\s,:]+s\d+)*$", _re.IGNORECASE
 )
-_TITLE_INSTRUCTION = (
+_TITLE_FORM = (
     "Summarise the user's task in 3 to 6 plain words for a tab/window "
     "title, in the language the user wrote in.  Never translate it into "
     "another language, whatever the reply or file names use.  Reply with ONLY the "
     "title, no quotes, no trailing "
-    "punctuation, no leading verbs like 'Task:' or 'Title:'.  If the "
-    "user has not asked for anything yet (only a greeting or small "
+    "punctuation, no leading verbs like 'Task:' or 'Title:'.  "
+)
+#: The sidebar shows titles to anyone at the screen; a secret the user shared stays out.
+_TITLE_NO_SECRETS = (
+    "Never put a password, PIN, code, key or account number in the title: "
+    "name what it is instead.  "
+)
+_TITLE_NOTHING_YET = (
+    "If the user has not asked for anything yet (only a greeting or small "
     "talk), reply with only: none"
 )
+_TITLE_INSTRUCTION = _TITLE_FORM + _TITLE_NO_SECRETS + _TITLE_NOTHING_YET
 _WORD_RE = _re.compile(r"[^\W\d_]{4,}")
-#: Models echo "Summarise" in either spelling.
+#: Models echo "Summarise" in either spelling. The secrets rule's words
+#: ("password", "code") are ordinary title words, so they don't count as an echo.
 _TITLE_INSTRUCTION_WORDS = frozenset(
-    _WORD_RE.findall(_TITLE_INSTRUCTION.lower()) + ["summarize"]
+    _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
-#: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -828,6 +850,7 @@ _OTHER_LATIN_WORDS = frozenset(
     "und ist nicht ich ein eine le les des et est une pour dans il che di het "
     "een en".split()
 )
+_LANGUAGE_HINT_CHARS = 2000
 #: Quoted text, links and paths or file names: none of it is the user's language.
 _NOT_USERS_WORDS_RE = _re.compile(
     r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"|“[^”]*”|«[^»]*»|`[^`]*`|\S*\w[/\\._:]\w\S*"
@@ -840,7 +863,8 @@ def _wrote_english(text: str) -> bool:
     Only a hint for the title prompt: no English word, any other script, or a
     word of another Latin-script language leaves the language to the model.
     """
-    words = _NOT_USERS_WORDS_RE.sub(" ", text.lower())
+    # The opening is enough for a hint; the pattern is quadratic on long tokens.
+    words = _NOT_USERS_WORDS_RE.sub(" ", text[:_LANGUAGE_HINT_CHARS].lower())
     if _scripts(words) - {"LATIN"}:
         return False
     tokens = _re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", words)
@@ -864,6 +888,57 @@ def _foreign_words(title: str, source: str) -> set:
     }
 
 
+#: A word that names a secret, then a value with a digit: "PIN 4471", "locker code is copper-heron-58".
+_TITLE_SECRET_VALUE_RE = _re.compile(
+    r"\b(?:pin|otp|passcode|password|passwort|kennwort|contrase(?:ñ|n)a|senha"
+    r"|(?:locker|door|alarm|gate|safe|access|entry|lock|security|verification|"
+    r"otp|2fa|wifi|wi-fi)\s+code|(?:spind|t(?:ü|ue)r|tresor|zugangs|sicherheits|schloss|safe|alarm)code)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*)",
+    _re.IGNORECASE,
+)
+#: A card, account number or IBAN, whose value runs on across spaced or dashed groups.
+_TITLE_NUMBER_VALUE_RE = _re.compile(
+    r"\b(?:account\s+number|card\s+number|iban|kontonummer)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*"
+    r"(?:[ \t-][A-Za-z0-9]*\d[A-Za-z0-9]*)*)",
+    _re.IGNORECASE,
+)
+_TITLE_SECRET_MASK = "•••"
+
+
+def _title_secrets(text: str) -> list[str]:
+    """The secret values in *text*: a password after "is", or a code, PIN or account number."""
+    from gaia.agents.base.memory import _PASSWORD_VALUE_RE
+
+    values = [m.group("value") for m in _PASSWORD_VALUE_RE.finditer(text or "")]
+    values += [m.group("value") for m in _TITLE_SECRET_VALUE_RE.finditer(text or "")]
+    for m in _TITLE_NUMBER_VALUE_RE.finditer(text or ""):
+        # A model title may repeat only some of the groups.
+        values += [m.group("value"), *_re.split(r"[ \t-]", m.group("value"))]
+    stripped = (v.strip(".,;:!?\"'`()[]‘’“”") for v in values)
+    return sorted({v for v in stripped if len(v) >= 3}, key=len, reverse=True)
+
+
+def _mask_title_secrets(title: str, source: str) -> str:
+    """*title* with every secret from *source* or the title itself masked."""
+    from gaia.agents.base.memory import MemoryMixin
+
+    for value in _title_secrets(f"{source}\n{title}"):
+        title = _re.sub(
+            rf"(?<!\w){_re.escape(value)}(?!\w)",
+            _TITLE_SECRET_MASK,
+            title,
+            flags=_re.IGNORECASE,
+        )
+    # Key shapes ("sk-…", card numbers) with no word before them.
+    for start, end in reversed(MemoryMixin._credential_spans(title)):
+        if _TITLE_SECRET_MASK not in title[start:end]:
+            title = title[:start] + _TITLE_SECRET_MASK + title[end:]
+    return title
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -872,9 +947,10 @@ def _title_from_question(user_msg: str) -> Optional[str]:
     """
     user_msg = _RESEARCH_COMMAND_RE.sub("", user_msg or "", count=1)
     words = UPLOAD_LINK_RE.sub(" ", user_msg)
-    text = " ".join(_MARKDOWN_LINK_RE.sub(r"\1", words).split())
+    text = " ".join(strip_markdown_links(words).split())
     if not text and (first := UPLOAD_LINK_RE.search(user_msg)):
         text = first.group("label").strip() or first.group("name")
+    text = _mask_title_secrets(text, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -950,6 +1026,7 @@ async def _generate_session_title(
         no_thinking_kwargs,
         reasoning_headroom,
     )
+    from gaia.llm.retry import RetryPolicy
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -981,6 +1058,8 @@ async def _generate_session_title(
         client = LemonadeClient(
             base_url=base_url, verbose=False, model_lease_priority="background"
         )
+        # A failed title just keeps the current one: never retry it.
+        client.retry_policy = RetryPolicy(max_attempts=1)
         # A thinking model would spend all 24 tokens reasoning and title nothing.
         kwargs = dict(no_thinking_kwargs(model_id))
         local = not _ui_cloud_provider(model_id)
@@ -1083,7 +1162,7 @@ async def _generate_session_title(
             "/".join(sorted(foreign)).lower(),
         )
         return _title_from_question(user_msg)
-    return title[:64]
+    return _mask_title_secrets(title, source)[:64]
 
 
 async def _has_side_slot(base_url: str, model_id: str) -> bool:
@@ -2562,8 +2641,14 @@ def relayed_context_reason_code(profile, api_version) -> Optional[str]:
 
 
 def forget_relayed_context(session_id: str) -> None:
+    """Drop everything kept in memory for a chat that was deleted."""
     with _relayed_contexts_lock:
         _relayed_contexts.pop(session_id, None)
+    _history_cuts.pop(session_id, None)
+    _relay_clips.pop(session_id, None)
+    _AUTO_TITLE_FAILURES.pop(session_id, None)
+    _AUTO_TITLE_ATTEMPTS.pop(session_id, None)
+    _AUTO_TITLE_SETTLED.discard(session_id)
 
 
 def relayed_context(session_id: str) -> Optional[dict]:
@@ -2668,6 +2753,7 @@ def _relayed_turns(
     query: str,
     sse_handler,
     session_id: str | None,
+    complete: bool = False,
 ) -> list:
     """The chat's recorded turns that fit *model_id*'s history budget, kept whole.
 
@@ -2677,6 +2763,10 @@ def _relayed_turns(
     """
     from gaia.agents.base.history import CutReporter, fit_turns, relayed_history_budget
 
+    if complete:
+        # The sidecar summarizes what no longer fits, so it gets every turn.
+        sse_handler.relay_hidden_turns = 0
+        return turns
     budget = relayed_history_budget(
         model_id, query, cloud=bool(model_id) and bool(_ui_cloud_provider(model_id))
     )
@@ -2839,7 +2929,7 @@ def cached_session_agent_of(session_id: str, agent_type: str):
 
 
 def _restore_model_history(
-    agent, db, session_id: str, query: str, sse_handler=None
+    agent, db, session_id: str, query: str, sse_handler=None, cancel=None
 ) -> None:
     """Reserve the current prompt and output before admitting completed turns.
 
@@ -2849,11 +2939,12 @@ def _restore_model_history(
     from gaia.agents.base.history import (
         CutReporter,
         context_usage,
+        fit_agent_turns,
         history_budget,
-        select_history,
     )
 
     turns = model_turns(agent, db, session_id)
+    agent._history_scope = f"session:{session_id}"
 
     def on_cut(cut):
         sse_handler._emit(
@@ -2866,11 +2957,13 @@ def _restore_model_history(
             }
         )
 
-    if sse_handler is not None:
+    summarizing = compaction_enabled()
+    if sse_handler is not None and not summarizing:
         sse_handler._emit(
             {"type": "context_usage", **context_usage(agent, turns, query)}
         )
-    agent.conversation_history = select_history(
+    kept = fit_agent_turns(
+        agent,
         turns,
         history_budget(agent, query),
         on_cut if sse_handler is not None else None,
@@ -2881,7 +2974,16 @@ def _restore_model_history(
             if sse_handler is not None
             else None
         ),
+        cancel=cancel,
     )
+    agent.conversation_history = [message for turn in kept for message in turn]
+    if sse_handler is not None and summarizing:
+        # With older turns summarized, the meter measures the view the model gets.
+        summarized = getattr(agent, "_history_summary_state", None) is not None
+        measured = kept if summarized else turns
+        sse_handler._emit(
+            {"type": "context_usage", **context_usage(agent, measured, query)}
+        )
 
 
 def _probe_is_only_unreachable(init_body: dict | None) -> bool:
@@ -3108,6 +3210,11 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    allowed_paths: list | None = None,
+    folders: list | None = None,
+    withheld: list | None = None,
+    internet_off: bool = False,
+    hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
 ) -> str | None:
     """One prompt through *agent_type*'s installed binary, with no chat history.
 
@@ -3116,6 +3223,10 @@ def relay_one_prompt(
     *handler* must be a background-mode ``SSEOutputHandler``: its events are
     read back here once the turn ends. *stats* receives the answer's token
     counts, failed runs included, so a caller can price the run.
+
+    *allowed_paths*, *folders*, *withheld*, *internet_off* and
+    *hold_internet_off* hold the run to a chat's scope and Internet switch, as
+    :func:`_dispatch_sidecar_query` does for a chat turn.
     """
     _dispatch_sidecar_query(
         handler,
@@ -3123,7 +3234,12 @@ def relay_one_prompt(
         history_pairs=[],
         model_id=model_id,
         agent_type=agent_type,
+        allowed_paths=allowed_paths,
+        folders=folders,
+        withheld=withheld,
         memory=memory,
+        internet_off=internet_off,
+        hold_internet_off=hold_internet_off,
         max_steps=max_steps,
     )
     # Drained only after the turn ends: safe because event_queue is unbounded.
@@ -3150,6 +3266,70 @@ def relay_one_prompt(
             raise ModelServerDownError(message)
         raise RuntimeError(message)
     return content
+
+
+def _relayed_vision_reader(
+    proxy, agent_type: str, model_id: str | None
+) -> tuple[str | None, str | None]:
+    """How gaiacpp reads pictures this turn: ``(model, None)``, ``(None, why)``
+    when nothing can, or ``(None, None)`` to leave it as launched.
+
+    gaiacpp has no model rules of its own, so the reader is picked here by the
+    Python agent's rule (:func:`vision_reader`). Nothing is sent to the Python
+    agent, which picks its own, or to a gaiacpp too old to take it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import LemonadeClient, vision_reader
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None, None
+    if proxy.capabilities().get("vision_model") is not True:
+        return None, None
+    model, why = vision_reader(model_id, LemonadeClient(verbose=False))
+    return model, _agent_ui_wording(why) if why else None
+
+
+def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str | None:
+    """The thinking level the user chose for *model_id*, for gaiacpp to send.
+
+    None for the Python agent, whose model client reads the same setting.
+
+    Raises:
+        ThinkingChoiceError: a level is saved and this gaiacpp cannot take it,
+            or the model no longer lists it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.thinking_choice import ThinkingChoiceError, saved_thinking_level
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    level = saved_thinking_level(model_id)
+    if level is not None and proxy.capabilities().get("reasoning_effort") is not True:
+        raise ThinkingChoiceError(
+            f"{model_id} is set to the {level} thinking level, which this version "
+            "of the agent can't apply. Choose Automatic under Settings › Agent & "
+            "model, or update GAIA."
+        )
+    return level
+
+
+def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
+    """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
+
+    gaiacpp loads its own model, and without this reloads it at its launch
+    window after an idle unload or a crash. None for the Python agent, which
+    sizes its own loads, for a cloud model, and for a gaiacpp too old to take one.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import resolve_ctx_size
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    if not model_id or _ui_cloud_provider(model_id):
+        return None
+    if proxy.capabilities().get("ctx_size") is not True:
+        return None
+    return resolve_ctx_size(model_id)
 
 
 def _dispatch_sidecar_query(
@@ -3223,6 +3403,7 @@ def _dispatch_sidecar_query(
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.thinking_choice import ThinkingChoiceError
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
@@ -3448,6 +3629,14 @@ def _dispatch_sidecar_query(
         if turns is not None and turns_supported(profile, handle.api_version)
         else None
     )
+    # The whole chat goes to an agent that summarizes; it needs the chat's id too.
+    turns_complete = (
+        relayed_turns is not None
+        and bool(session_id)
+        and session_id_supported(profile, handle.api_version)
+        and complete_turns_supported(profile, handle.api_version)
+        and compaction_enabled()
+    )
     context: list = []
     try:
         if relayed_turns is None:
@@ -3456,7 +3645,12 @@ def _dispatch_sidecar_query(
             )
         else:
             relayed_turns = _relayed_turns(
-                relayed_turns, model_id, query, sse_handler, session_id
+                relayed_turns,
+                model_id,
+                query,
+                sse_handler,
+                session_id,
+                complete=turns_complete,
             )
     except (LemonadeClientError, ModelFitError, GaiaConfigError) as exc:
         sse_handler._emit(
@@ -3495,6 +3689,63 @@ def _dispatch_sidecar_query(
                 }
             )
             return
+
+    try:
+        vision_model, vision_unavailable = _relayed_vision_reader(
+            proxy, agent_type, model_id
+        )
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent which model "
+                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    "message again; if it keeps failing, restart the agent from "
+                    "its card."
+                ),
+            }
+        )
+        return
+
+    try:
+        thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+    except ThinkingChoiceError as exc:
+        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        return
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent whether it "
+                    f"takes a thinking level, so this turn was stopped: {exc}. "
+                    "Send the message again; if it keeps failing, restart the "
+                    "agent from its card."
+                ),
+            }
+        )
+        return
+
+    try:
+        ctx_size = _relayed_ctx_size(proxy, agent_type, model_id)
+    except (
+        LemonadeClientError,
+        ModelFitError,
+        GaiaConfigError,
+        SidecarError,
+        requests.exceptions.RequestException,
+    ) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Could not work out the context window for {model_id}, so "
+                    f"this turn was stopped: {exc}"
+                ),
+            }
+        )
+        return
 
     run_id = str(uuid.uuid4())
     inbox = None
@@ -3567,8 +3818,13 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            vision_model=vision_model,
+            vision_unavailable=vision_unavailable,
+            reasoning_effort=thinking_level,
+            ctx_size=ctx_size,
             max_steps=max_steps,
             turns=relayed_turns,
+            turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
@@ -3965,19 +4221,24 @@ def _empty_answer_outcome(
 def _turn_inference_stats(
     backend_stats: Optional[dict], answer_event: Optional[dict]
 ) -> Optional[dict]:
-    """Merge the backend's last-call rate/TTFT with the agent's turn totals.
+    """Merge the backend's last-call rate with the agent's turn totals.
 
-    Token counts and the step count come only from the agent's ``answer``
-    event, which covers every model call in the turn. Lemonade's ``/stats``
-    describes just the last call, so its counts are dropped rather than shown
-    as the turn's.
+    Token counts, the first-word time and the step count come only from the
+    agent's ``answer`` event, which covers the turn. Lemonade's ``/stats``
+    describes the last request it served, which may not even be this turn's,
+    so its counts and first-word time are dropped rather than shown as the
+    turn's. :func:`_with_turn_first_token` later prefers the turn's measured
+    first call.
     """
     stats = {
         k: v
         for k, v in (backend_stats or {}).items()
-        if k not in ("input_tokens", "output_tokens")
+        if k not in ("input_tokens", "output_tokens", "time_to_first_token")
     }
     answer_event = answer_event or {}
+    ttft = answer_event.get("ttft")
+    if _positive_seconds(ttft):
+        stats["time_to_first_token"] = round(ttft, 3)
     output_tokens = answer_event.get("tokens")
     if isinstance(output_tokens, int) and output_tokens > 0:
         stats["output_tokens"] = output_tokens
@@ -3991,6 +4252,28 @@ def _turn_inference_stats(
     if isinstance(steps, int) and steps > 0:
         stats["steps"] = steps
     return stats or None
+
+
+def _positive_seconds(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+def _with_turn_first_token(stats: dict) -> dict:
+    """*stats* with the footer's first-word time set from the turn's performance.
+
+    ``performance.first_token_seconds`` is the turn's first model call, the
+    one the user waited on. Without it the answer event's figure stays, or
+    none does.
+    """
+    first = (stats.get("performance") or {}).get("first_token_seconds")
+    if _positive_seconds(first):
+        stats["time_to_first_token"] = round(first, 3)
+    return stats
 
 
 def _agent_location(agent) -> InferenceLocation | None:
@@ -4307,7 +4590,7 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
         "Pre-flight for %s: GAIA's Lemonade Server at %s has stopped; asking "
         "the daemon to start it",
         model_id,
-        client.base_url,
+        redact_url_userinfo(client.base_url),
     )
 
     def on_status(message: str) -> None:
@@ -4467,7 +4750,7 @@ def _preflight_load(
         active_ctx = 0
         for m in chat_models:
             if _model_ids_match(m.get("model_name"), model_id):
-                active_ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                active_ctx = entry_ctx_size(m) or 0
                 break
         # Reload conditions:
         #   - no chat model active
@@ -4476,8 +4759,12 @@ def _preflight_load(
         # The previous guard ``active_ctx and active_ctx < required``
         # let a 0-ctx state pass through, which is exactly the broken-model
         # state where reload is most needed.
-        ctx_too_small = active_is_expected and (
-            active_ctx == 0 or active_ctx < required_ctx
+        # A server the user runs keeps the window its owner loaded the model at.
+        users_server = is_users_server(base_url)
+        ctx_too_small = (
+            active_is_expected
+            and not users_server
+            and (active_ctx == 0 or active_ctx < required_ctx)
         )
         needs_load = not chat_models or not active_is_expected or ctx_too_small
         if not needs_load:
@@ -4540,8 +4827,7 @@ def _preflight_load(
                     _forget_models_not_loaded(resident_chat_models)
                     if any(
                         _model_ids_match(m.get("model_name"), model_id)
-                        and (m.get("recipe_options", {}).get("ctx_size") or 0)
-                        >= required_ctx
+                        and (users_server or (entry_ctx_size(m) or 0) >= required_ctx)
                         for m in resident_chat_models
                     ):
                         logger.debug(
@@ -4554,7 +4840,7 @@ def _preflight_load(
                 load_started = _time.monotonic()
                 replaced = []
                 # A server the user runs keeps its models: GAIA only loads there.
-                may_unload = not is_users_server(base_url)
+                may_unload = not users_server
                 if may_unload:
                     # The same model at too small a window is reloaded, not
                     # loaded twice: a copy this UI loaded, or one Lemonade
@@ -4564,7 +4850,7 @@ def _preflight_load(
                     for m in resident_chat_models:
                         if not _model_ids_match(m.get("model_name"), model_id):
                             continue
-                        window = (m.get("recipe_options") or {}).get("ctx_size") or 0
+                        window = entry_ctx_size(m) or 0
                         # No window reported is the broken state #1030 needs
                         # a reload for, whoever loaded it.
                         nobody_chose = window == 0 or window in _auto_load_windows()
@@ -4893,7 +5179,7 @@ async def _get_chat_response(
             message += "\n\n" + "\n".join(index_failures)
         query = with_folder_note(message, load_environment(db, session_id)["folders"])
 
-        _restore_model_history(agent, db, session_id, query)
+        _restore_model_history(agent, db, session_id, query, cancel=cancel_event)
 
         # Pre-flight on agent's ACTUAL effective model. When model_id kwarg was
         # omitted, the agent's __init__ set model_id via kwargs.setdefault —
@@ -5483,7 +5769,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     session_id, agent, _followup_taken
                 )
 
-                _restore_model_history(agent, db, session_id, query, sse_handler)
+                _restore_model_history(
+                    agent, db, session_id, query, sse_handler, cancel=cancel_event
+                )
 
                 # Early-exit if consumer disconnected
                 if sse_handler.cancelled.is_set():
@@ -5665,6 +5953,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 event_type = event.get("type", "")
                 if event_type in ("answer", "agent_error") and event.get("content"):
                     event = {**event, "content": _agent_ui_wording(event["content"])}
+                if event_type in ("answer", "agent_error") and isinstance(
+                    event.get("failure"), str
+                ):
+                    event = {**event, "failure": _agent_ui_wording(event["failure"])}
                 if (
                     event_type == "agent_error"
                     and event.get("fatal")
@@ -6198,9 +6490,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "tokens_per_second": round(
                                 stats_data.get("tokens_per_second", 0), 1
                             ),
-                            "time_to_first_token": round(
-                                stats_data.get("time_to_first_token", 0), 3
-                            ),
                             "input_tokens": stats_data.get("input_tokens", 0),
                             "output_tokens": stats_data.get("output_tokens", 0),
                         }
@@ -6209,7 +6498,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "Lemonade /stats returned %d at %s — perf telemetry "
                             "missing for this turn",
                             stats_resp.status_code,
-                            base_url,
+                            redact_url_userinfo(base_url),
                         )
                     if not turn_location.remote:
                         turn_place = await _local_place(
@@ -6242,6 +6531,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         failed=unanswered,
                         stats=inference_stats,
                     )
+                    _with_turn_first_token(inference_stats)
                     # The footer's answer time leaves out the user's own thinking time.
                     perf_time = inference_stats["performance"].get("time") or {}
                     waited = perf_time.get("waiting_seconds") or 0
@@ -6821,7 +7111,14 @@ def _settled_quietly(future) -> None:
 # docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
 # empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
-    {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
+    {
+        "corrupted",
+        "encrypted",
+        "empty",
+        "empty_file",
+        "unsupported_workbook",
+        "workbook_too_large",
+    }
 )
 
 

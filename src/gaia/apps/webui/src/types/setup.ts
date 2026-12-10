@@ -17,8 +17,8 @@ export interface SetupModelProgress {
     eta_s: number | null;
     error: string | null;
     /** `verify`: the file didn't load, so Retry deletes and downloads it again. A test kind
-     *  (`memory`, `memory_in_use`, `stuck`, `answer`, `window`) leaves the file alone: Retry tests it again. */
-    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | null;
+     *  (`memory`, `memory_in_use`, `stuck`, `answer`, `window`, `refused`) leaves the file alone: Retry tests it again. */
+    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | 'refused' | null;
     in_use_models?: string[];
     in_use_chats?: string[];
     can_retry: boolean;
@@ -72,7 +72,7 @@ export interface SetupTest {
     state: 'running' | 'passed' | 'failed' | 'skipped';
     error: string | null;
     /** Why it failed. Only `broken`, a model file that didn't load, offers a fresh download. */
-    kind: 'memory' | 'memory_in_use' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | null;
+    kind: 'memory' | 'memory_in_use' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | 'refused' | null;
     /** Set on a failed chat test that ran on gaiacpp: that agent, not the model, failed it. */
     agent?: 'gaiacpp' | null;
     /** What that agent said went wrong. */
@@ -109,6 +109,10 @@ export interface SetupCatalogEntry {
     support: 'verified' | 'untested' | null;
     /** GAIA reads images with this model itself, so no second model loads. */
     reads_images: boolean;
+    /** Lemonade labels it `vision`; GAIA may not have tested it for reading images. */
+    vision_label?: boolean;
+    /** An image model already on the server that setup offers beside SDXL-Turbo. */
+    image_choice?: boolean;
     /** `compact` withholds image creation and other tools. */
     feature_tier: 'compact' | 'full';
     /** Where it downloads from; null when the server doesn't say. */
@@ -311,7 +315,9 @@ export interface SetupNpuStatus {
 /** GET /api/setup/plan: what setup will use and download, before it starts. */
 export interface SetupPlan {
     /** `url` is null while GAIA's own server isn't running: it has no address yet. */
-    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean };
+    /** `remote`: the server is on another PC, so nothing about it is "this PC". */
+    /** models_folder: the folder GAIA's own server keeps models in, when one was chosen. */
+    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean; models_folder?: string | null };
     chat_model: { id: string; user_set: boolean; size_gb: number | null; downloaded: boolean | null };
     recommended_model: string | null;
     /** GAIA's own server isn't running yet, so the final pick comes once it is. */
@@ -320,6 +326,8 @@ export interface SetupPlan {
     left_for_apps_gb?: number | null;
     memory_gb: number | null;
     memory_source: string | null;
+    /** The GPU whose memory capacity_gb is; null for system RAM or a GPU Lemonade didn't name. */
+    gpu_name?: string | null;
     options: Array<{ id: string; size_gb: number | null; fits: boolean | null; reason: string | null }>;
     models: Array<{ id: string; role: 'chat' | 'embedding'; size_gb: number | null }>;
     download_gb: number | null;
@@ -339,6 +347,8 @@ export interface SetupPlan {
     components?: SetupComponent[];
     /** The model the user chose to read images; null is GAIA's choice. */
     vision_model?: string | null;
+    /** The image-creation model saved in Settings; null is SDXL-Turbo. */
+    image_model?: string | null;
 }
 
 /** A task a new chat offers, from what is set up on this PC. */
