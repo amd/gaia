@@ -1025,6 +1025,8 @@ jobs:
       sidecar: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}
       agent_ui_artifact: windows-installer
       gaiacpp: artifact
+      # The core build-desktop-installers froze and real-engine checked.
+      core_artifact: gaia-core-win32-x64
 
   # A final does not publish without the setup: its notes promise it. An RC
   # ships without it and its notes say so; this job turns the run red so that
