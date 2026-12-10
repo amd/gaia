@@ -63,6 +63,29 @@
     font-weight: 500;
 }
 
+/* flex: none, over .settings-input, or the column would stretch the field. */
+.settings-nav .settings-nav-search {
+    flex: none;
+    margin-block-end: 8px;
+}
+
+.settings-nav-hit {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    overflow-wrap: anywhere;
+}
+
+.settings-nav-hit-section {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.settings-nav-empty {
+    padding: 6px 10px;
+    overflow-wrap: anywhere;
+}
+
 .settings-body {
     position: relative;
     display: flex;
@@ -908,6 +931,11 @@
 
     .settings-nav-title {
         display: none;
+    }
+
+    .settings-nav .settings-nav-search {
+        flex-basis: 100%;
+        margin-block-end: 0;
     }
 
     .settings-nav-item {
