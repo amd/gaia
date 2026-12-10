@@ -542,6 +542,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [notFetched, setNotFetched] = useState<string[]>([]);
     // GAIA uses a Lemonade the user runs, so the Connect step changes nothing there.
     const [usersServer, setUsersServer] = useState(false);
+    /** The user typed in another server after GAIA's own run: that run's error is no longer theirs. */
+    const [leftOwnRun, setLeftOwnRun] = useState(false);
     /** GAIA restarted during a download; the plan offers to pick it up. */
     const [interrupted, setInterrupted] = useState(false);
     // What the last run was started with, so Resume and Retry repeat it.
@@ -713,6 +715,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         starting.current = true;
         setStartError(null);
         setActionError(null);
+        setLeftOwnRun(false);
         setResumeOffer(false);
         setInterrupted(false);
         try {
@@ -1044,6 +1047,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     /** The user's server, typed in: it replaces GAIA's own, even one still being set up. */
     const chooseOtherServer = useCallback(() => {
         if (run?.server_only && run.state === 'running') void cancel();
+        setLeftOwnRun(true);
         setUsersServer(true);
         setLemonadeChoice('external');
         setLemonadeSettled(true);
@@ -1521,7 +1525,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>
                             )}
-                            {serverRun && runFailed && plan?.lemonade.mode !== 'external' && (
+                            {serverRun && runFailed && !leftOwnRun && (
                                 <>
                                     <RunError run={serverRun} />
                                     {serverRun.problem
