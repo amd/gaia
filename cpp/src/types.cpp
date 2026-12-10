@@ -315,6 +315,10 @@ void AgentConfig::validate() const {
     // "none" is deliberately rejected: it would declare tools, forbid their use,
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
+    if (reasoningBudget < 0)
+        throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
+    if (timeLimitSec < 0)
+        throw std::invalid_argument("timeLimitSec must be >= 0 (0 = no limit)");
     if (!validReasoningEffort(reasoningEffort))
         throw std::invalid_argument("reasoningEffort must be a word such as low or high, got \"" +
                                     reasoningEffort + "\"");
@@ -495,6 +499,11 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.structuredEvents      = j.value("structuredEvents",      c.structuredEvents);
     c.temperature           = j.value("temperature",           c.temperature);
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
+    c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
+    c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
+    c.finalCheck            = j.value("finalCheck",            c.finalCheck);
+    c.freshReview           = j.value("freshReview",           c.freshReview);
+    c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     for (const auto& [key, field] : {std::pair<const char*, std::string*>{"skillSet", &c.skillSet},
@@ -591,6 +600,11 @@ json AgentConfig::toJson() const {
         {"structuredEvents",      structuredEvents},
         {"temperature",           temperature},
         {"cardSampling",          cardSampling},
+        {"reasoningBudget",       reasoningBudget},
+        {"timeLimitSec",          timeLimitSec},
+        {"finalCheck",            finalCheck},
+        {"freshReview",           freshReview},
+        {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},

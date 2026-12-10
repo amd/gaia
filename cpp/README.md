@@ -200,6 +200,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools without asking, except installs, learned-skill changes, folders outside the allowed ones and shell commands that change anything |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
+| `GAIA_CHECK` | gaiacpp | `basic` | With `-p`, how an answer after changes is checked before it stands, as `--check`: `off` (the first answer stands), `basic` (against the task) or `full` (also the passing tests rerun in a clean copy of the change, and a reviewer's tests) |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
@@ -208,6 +209,8 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
+| `GAIA_FINAL_CHECK` | gaiacpp | - | **Deprecated:** the old name of `GAIA_CHECK`, read when that is unset. `0` is `off`, `1` turns the check on |
+| `GAIA_FRESH_REVIEW` | gaiacpp | - | **Deprecated:** the old name of `GAIA_CHECK`, read when that is unset. `1` is `full`, `0` is `basic` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
@@ -226,10 +229,12 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `16384`, otherwise none | Stops a streamed reply whose reasoning passes about this many tokens before it answers or calls a tool, and asks the model to act; `0` for none. As `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
+| `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit`: the model is told it, tools are cut to it, and the run stops for a closing answer just before |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
@@ -309,6 +314,7 @@ The public headers, and which ones are stable:
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
+| `gaia/final_check.h` | Experimental | The unattended check before finishing (gaiacpp -p), in stages: a requirement checklist the model keeps in a file, the either/or choices it weighed while working (read from its own reasoning), and what a fresh check of its final diff found |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
 | `gaia/ignore.h` | Experimental | Glob matching and .gitignore evaluation for the GAIA C++ agent framework |

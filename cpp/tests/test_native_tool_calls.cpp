@@ -1661,6 +1661,53 @@ TEST(LoopDetectionTest, LoopAfterNudgeStopsWithClosingAnswer) {
     EXPECT_EQ(closing["tool_choice"], "none") << "the closing call must not let the model call tools";
 }
 
+// Unattended, a loop after the warning gets two firmer turns before the turn stops: in DeepSWE
+// katex the model re-ran one probe after the warning and the run ended with nothing changed.
+TEST(LoopDetectionTest, UnattendedALoopAfterTheWarningIsAskedToActTwiceBeforeItStops) {
+    bench::MockLlmServer mock;
+    int id = 0;
+    for (int i = 0; i < 8; ++i) mock.pushResponse(nativeEcho("same", ++id));
+    mock.pushResponse(nativeEcho("the edit", ++id));
+    mock.pushResponse(kPlainAnswer);
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 40;
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("go", 40);
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_FALSE(result.contains("stop_reason")) << result.dump();
+    // 3 run, the 4th warned; 3 run, the 8th asked to act; then the different call runs.
+    ASSERT_EQ(agent.executed.size(), 7u);
+    const json last = json::parse(mock.receivedBodies().back());
+    const auto& msgs = last["messages"];
+    bool asked = false;
+    for (const auto& m : msgs) {
+        if (m.value("role", "") == "tool" && m["content"].is_string() &&
+            m["content"].get<std::string>().find("You are stuck exploring") != std::string::npos) {
+            asked = true;
+        }
+    }
+    EXPECT_TRUE(asked);
+
+    // One that keeps looping is still stopped, after its two turns.
+    bench::MockLlmServer mock2;
+    id = 0;
+    for (int i = 0; i < 16; ++i) mock2.pushResponse(nativeEcho("same", ++id));
+    mock2.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"Partial: echoed same."}}]})");
+    AgentConfig cfg2 = makeCfg(mock2.baseUrl(), kToolCallingModel);
+    cfg2.maxSteps = 40;
+    cfg2.headless = true;
+    cfg2.finalCheck = false;
+    ToolAgent agent2(cfg2);
+    agent2.initForTest();
+    json result2 = agent2.processQuery("go", 40);
+    EXPECT_EQ(result2["result"], "Partial: echoed same.");
+    EXPECT_EQ(result2.value("stop_reason", ""), "loop");
+    EXPECT_EQ(agent2.executed.size(), 12u);
+}
+
 TEST(LoopDetectionTest, LargeThresholdNeedsTheFullRun) {
     // With maxConsecutiveRepeats = 6 the window keeps 5 calls; 5 identical
     // calls are allowed and only the 6th is refused.

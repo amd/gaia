@@ -108,6 +108,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
     ),
+    "GAIA_CHECK": EnvVar(
+        "`basic`",
+        "With `-p`, how an answer after changes is checked before it stands, as `--check`: "
+        "`off` (the first answer stands), `basic` (against the task) or `full` (also the "
+        "passing tests rerun in a clean copy of the change, and a reviewer's tests)",
+    ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
         "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
@@ -130,8 +136,14 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_FINAL_CHECK": EnvVar(
+        "-", "", replaced_by="GAIA_CHECK", note="`0` is `off`, `1` turns the check on"
+    ),
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
+    ),
+    "GAIA_FRESH_REVIEW": EnvVar(
+        "-", "", replaced_by="GAIA_CHECK", note="`1` is `full`, `0` is `basic`"
     ),
     "GAIA_GAIA_SIDECAR_TOKEN": EnvVar(
         "-", "Set by the GAIA daemon: the token that starts the sidecar"
@@ -185,6 +197,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_POLICY_FILE": EnvVar(
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
+    "GAIA_REASONING_BUDGET": EnvVar(
+        "gaiacpp `-p` `16384`, otherwise none",
+        "Stops a streamed reply whose reasoning passes about this many tokens before it "
+        "answers or calls a tool, and asks the model to act; `0` for none. As "
+        "`--reasoning-budget`",
+    ),
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
     ),
@@ -198,6 +216,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TIME_LIMIT": EnvVar(
+        "`0` (none)",
+        "The whole task's time limit in seconds, as `--time-limit`: the model is told it, "
+        "tools are cut to it, and the run stops for a closing answer just before",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
