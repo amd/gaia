@@ -135,15 +135,13 @@ jobs:
 
   test-webui-vitest:
     # #10120: one lane per platform. The component tests read the real
-    # navigator.platform, so a Linux or Windows assumption only shows up when
-    # they run there. macOS is left out until its RTL visual suite is steady on
-    # the runner; it fails there for font-metric reasons this change does not
-    # touch, and a red lane would block every Agent UI PR.
+    # navigator.platform, so a macOS, Linux or Windows assumption only shows up
+    # when they run there.
     name: Test Agent UI Components (Vitest, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
@@ -178,7 +176,7 @@ jobs:
 
       # Main pushes and dispatches measure coverage; a PR skips the cost. Only
       # the Linux lane measures it: the scripts below are bash and the artifact
-      # name is fixed, so both lanes would collide and the ratchet would read
+      # name is fixed, so three lanes would collide and the ratchet would read
       # a Windows run.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
@@ -219,7 +217,7 @@ jobs:
         run: |
           npx playwright install chromium
 
-      # --with-deps/install-deps is Linux-only; Windows needs none.
+      # --with-deps/install-deps is Linux-only; Windows and macOS need none.
       - name: Install Playwright OS dependencies
         if: runner.os == 'Linux'
         working-directory: src/gaia/apps/webui

@@ -77,7 +77,7 @@ describe('Sidebar desktop context menu', () => {
 
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(ID_A));
-        expect(screen.getByText('Session ID copied')).toBeInTheDocument();
+        expect(await screen.findByText('Session ID copied')).toBeInTheDocument();
     });
 
     it('copies the chat title and shows confirmation', async () => {
@@ -87,7 +87,7 @@ describe('Sidebar desktop context menu', () => {
 
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith('Tax questions'));
-        expect(screen.getByText('Title copied')).toBeInTheDocument();
+        expect(await screen.findByText('Title copied')).toBeInTheDocument();
     });
 
     it('surfaces an error alert when copying to the clipboard fails', async () => {

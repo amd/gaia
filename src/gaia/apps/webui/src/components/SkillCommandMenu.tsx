@@ -81,7 +81,7 @@ export function SkillCommandMenu({ menu, onPick }: SkillCommandMenuProps) {
 
     // Before paint, so the highlighted row is never drawn scrolled out of the list.
     useLayoutEffect(() => {
-        if (rows > 0) document.getElementById(skillOptionId(menu.selected))?.scrollIntoView?.({ block: 'nearest' });
+        if (rows > 0) document.getElementById(skillOptionId(menu.selected))?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
     }, [menu.selected, rows, placement]);
 
     if (!menu.open) return null;

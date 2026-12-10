@@ -66,10 +66,12 @@
 
 /* Windows draws minimize, maximize and close over the top right: the tab row
    stops short of them and reaches below them, so the address row keeps its
-   width. A margin, not padding: the row scrolls, and overflow paints into padding. */
+   width. A margin, not padding: the row scrolls, and overflow paints into padding.
+   The extra 8px keeps fractional layout from rounding the row's edge under the
+   controls when the last tab is partly scrolled. */
 :root[data-titlebar="overlay"]:not([dir="rtl"]) .bp-tabs {
     min-height: calc(var(--titlebar-h) - 4px);
-    margin-right: var(--titlebar-controls-w);
+    margin-right: calc(var(--titlebar-controls-w) + 8px);
 }
 /* Right to left the pane sits at the window's left, under the macOS buttons. */
 :root[data-titlebar="mac"][dir="rtl"] .bp-toolbar {
