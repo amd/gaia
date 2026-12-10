@@ -69,7 +69,7 @@ shows **Customized from** its mode and a **Reset** button. Changes apply from
 your next message in any chat, and GAIA restarts the agent for them; while a
 chat is answering, they are refused until it finishes. Turning image reading
 off can move chat to a text-only build of the model, and the page says so. The
-terminal UI shares the setting (`/features`). See [Features](/guides/features). The first time GAIA picks less than Full, a notice on the chat screen says so once and offers **Use everything**. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
+terminal UI shares the setting (`/features`). See [Features](/guides/features). When an earlier launch ran Full and Automatic now picks Light or Balanced, a one-time notice on the chat screen offers **Use everything**. A first launch on Light or Balanced has no notice; this page shows which parts are off. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
 
 ### Image creation
 
@@ -78,6 +78,9 @@ steps add detail and time). The models are the image models downloaded in
 Lemonade, plus the older SD models that download the first time you use them;
 each offers only the sizes it handles well. **Automatic** keeps the model's own
 size or steps. Asking for a size or a model in the chat still overrides these.
+When the chosen model isn't downloaded yet, the section says so and offers
+**Download now**, showing the progress; if the download fails it shows why and
+offers **Download again**.
 On a chat model too small to be offered image creation (Gemma 4 E4B), the
 section says so and links to **Settings → Agent & model**. A created image shows in the
 chat, and the activity line reads "Created an image". The
@@ -107,6 +110,8 @@ Reminders, summaries, alerts and triggers. See [Automations](/guides/agent-ui/ex
 
 Turn memory on or off. See [Memory](/guides/agent-ui/extend#memory).
 
+**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It applies in every mode, Light included. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See [Long chats](/guides/agent-ui/chat#long-chats-are-summarized).
+
 ### Notifications
 
 A banner, a badge or nothing for each event, and keeping the PC awake. See [Notifications](/guides/agent-ui/control#notifications).
@@ -117,7 +122,7 @@ The voice, the speed, and whether every reply is read. See [Read aloud](/guides/
 
 ### Privacy
 
-Local only, where your data is kept, **Delete all chats** and undo history. See [Privacy](/guides/agent-ui/control#privacy).
+Local only, where your data is kept, **Delete all chats**, **Delete chats older than** a number of days, and undo history. See [Privacy](/guides/agent-ui/control#privacy).
 
 ### Advanced
 

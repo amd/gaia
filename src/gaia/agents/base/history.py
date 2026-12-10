@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.llm.context_choice import cloud_context_window
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -550,28 +551,6 @@ def _is_cloud(agent: Any) -> bool:
 #: Reply room reserved when the answering agent's own setting is not known.
 DEFAULT_REPLY_TOKENS = 8192
 
-#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
-CLOUD_DEFAULT_CTX = 131_072
-
-#: The largest cloud window history is fitted to: every turn resends its
-#: history, so a larger window would make each message cost more for little gain.
-CLOUD_MAX_CTX = 262_144
-
-
-def cloud_context_window(model: Optional[str]) -> int:
-    """The window a turn on cloud *model* is admitted with.
-
-    The provider's own window from Lemonade's catalogue, up to
-    :data:`CLOUD_MAX_CTX`; :data:`CLOUD_DEFAULT_CTX` when the catalogue lists
-    none (Lemonade leaves ``max_context_window`` out for some provider models).
-    """
-    from gaia.llm.lemonade_client import cloud_model_info
-
-    listed = (cloud_model_info(model) or {}).get("ctx_size")
-    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
-        return min(listed, CLOUD_MAX_CTX)
-    return CLOUD_DEFAULT_CTX
-
 
 def model_context_window(
     model: Optional[str],
@@ -584,9 +563,10 @@ def model_context_window(
     from gaia.llm.lemonade_client import resolve_ctx_size
 
     if claude:
+        from gaia.llm.context_choice import capped
         from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
-        return CLAUDE_CTX_SIZE
+        return capped(CLAUDE_CTX_SIZE)
     if cloud:
         return cloud_context_window(model)
     return resolve_ctx_size(model=model, device=device)
@@ -605,6 +585,14 @@ def context_window(agent: Any) -> int:
     if not (claude or cloud):
         chat = getattr(agent, "chat", None)
         backend = getattr(getattr(chat, "llm_client", None), "_backend", None)
+        model = getattr(chat, "effective_model", None)
+        if not (isinstance(model, str) and model):
+            model = getattr(agent, "model_id", None)
+        # GAIA never reloads on the user's server, so its loaded window is the budget.
+        if isinstance(backend, LemonadeClient) and isinstance(model, str) and model:
+            loaded = backend.users_server_window(model)
+            if isinstance(loaded, int) and not isinstance(loaded, bool) and loaded > 0:
+                return loaded
         # A client pinned to an exact window loads every model at that size.
         pin = getattr(backend, "ctx_size_override", None)
         if (
@@ -615,9 +603,11 @@ def context_window(agent: Any) -> int:
         ):
             return pin
         # The model actually sent, so a mid-session switch is sized correctly.
-        model = getattr(chat, "effective_model", None)
-        if isinstance(model, str) and model:
-            return model_context_window(model, device=getattr(agent, "device", None))
+        effective = getattr(chat, "effective_model", None)
+        if isinstance(effective, str) and effective:
+            return model_context_window(
+                effective, device=getattr(agent, "device", None)
+            )
     return model_context_window(
         getattr(agent, "model_id", None),
         device=getattr(agent, "device", None),
@@ -694,7 +684,12 @@ def fit_pushed_history(
     """
     if not messages:
         return []
-    return select_history(pushed_turns(messages), history_budget(agent, query), on_cut)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    turns = pin_turns(
+        agent, pushed_turns(messages), history_budget(agent, query), on_cut
+    )
+    return [message for turn in turns for message in turn]
 
 
 def fit_history_to_turn(
@@ -712,7 +707,28 @@ def fit_history_to_turn(
     budget = history_budget(agent, query)
     if sum(_turn_cost(turn) for turn in turns) <= budget:
         return messages
-    return select_history(turns, budget)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    return [m for turn in pin_turns(agent, turns, budget) for m in turn]
+
+
+def fit_agent_turns(
+    agent: Any,
+    turns: list[list[dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Optional[CutReporter] = None,
+    cancel: Optional[threading.Event] = None,
+) -> list[list[dict[str, Any]]]:
+    """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
+
+    Only a caller holding every turn, first turn first, may use this; a
+    re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
+    turn's Stop, which ends a summary the turn is waiting for.
+    """
+    from gaia.agents.base.history_compaction import compact_turns
+
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -1002,6 +1018,10 @@ class SessionHistory(list):
         from pathlib import Path
 
         super().__init__()
+        #: Names this transcript's conversation for its stored chat summaries.
+        self.scope: Optional[str] = (
+            f"transcript:{Path(path).resolve()}" if path is not None else None
+        )
         if path is not None:
             path = Path(path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1097,13 +1117,19 @@ class SessionHistory(list):
     ) -> None:
         """Rebuild the bounded view for the currently selected model."""
         turns = self.turns(agent)
+        agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
-        self[:] = select_history(
-            turns,
-            history_budget(agent, query),
-            on_cut,
-            self._cuts if on_cut is not None else None,
-        )
+        self[:] = [
+            message
+            for turn in fit_agent_turns(
+                agent,
+                turns,
+                history_budget(agent, query),
+                on_cut,
+                self._cuts if on_cut is not None else None,
+            )
+            for message in turn
+        ]
 
     @_locked
     def turns(self, agent: Any) -> list[list[dict]]:
@@ -1130,6 +1156,10 @@ class SessionHistory(list):
     def clear(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM turns")
+        if self.scope is not None:
+            from gaia.agents.base.history_compaction import forget_chat
+
+            forget_chat(self.scope)
         super().clear()
         self._cuts = CutReporter()
         self._pending = None

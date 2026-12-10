@@ -265,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.33"`                  |
+| Contract version   | `API_VERSION = "2.34"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -486,6 +486,8 @@ sealed as the agent prints the answer, so a run still storing memory when
 `performance` is the one part that needs the loop to return, so it is absent
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
+
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default, in every harness mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides it. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
 
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):
@@ -895,7 +897,8 @@ the HTTP surface above instead (§6.1).
 It emits the identical canonical event vocabulary, but its input channel accepts
 a JSON line carrying a `gaia_control` key: a back-channel that answers a
 confirmation prompt *while* a turn is in flight, toggles full access or
-"accept edits" (file edits inside the starting folder run unasked; commands still
+"accept edits" (file edits inside the starting folder run unasked, except `.py`
+and pytest config files while a skill grants `python` or `pytest`; commands still
 ask), and stops a turn (`cancel`) without ending the process — so loaded skills,
 "always" grants, history and the permission mode survive a cancel. Clearing the
 conversation (the `clear_conversation` query or the `clear_history` control) drops

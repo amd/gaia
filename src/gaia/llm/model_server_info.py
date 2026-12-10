@@ -22,7 +22,9 @@ LLAMACPP_BACKENDS = ("vulkan", "rocm", "metal", "cpu")
 
 #: ``/system-info`` backend states that a load can use: installed now, or
 #: fetched by Lemonade on first use. ``unsupported`` is never offered.
-_USABLE_STATES = frozenset({"installed", "installable", "update_required"})
+_USABLE_STATES = frozenset(
+    {"installed", "installable", "update_required", "update_available"}
+)
 
 #: Shown with the backend when GAIA keeps its embedder off a ROCm GPU.
 EMBEDDER_ON_CPU_WITH_ROCM = (
@@ -57,6 +59,35 @@ def is_chat_model_entry(entry: Any) -> bool:
         isinstance(entry, dict)
         and str(entry.get("type") or "").lower() not in _NON_CHAT_TYPES
     )
+
+
+#: Recipes whose window is set by the model bundle, not by ``/load``: they take
+#: no ``ctx_size`` and report the window as the entry's ``max_context_window``.
+FIXED_WINDOW_RECIPES = frozenset({"loom"})
+
+
+def _positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def entry_ctx_size(entry: Any) -> Optional[int]:
+    """The window a loaded ``/health`` entry runs at, or None when unreported.
+
+    ``recipe_options.ctx_size`` for recipes that take one. A Loom model's
+    window is fixed by its bundle, so it reports none there and gives
+    ``max_context_window`` instead; for other recipes that field is only the
+    model's ceiling, never the loaded window.
+    """
+    if not isinstance(entry, dict):
+        return None
+    ctx = _positive_int(_as_dict(entry.get("recipe_options")).get("ctx_size"))
+    if ctx is not None:
+        return ctx
+    if entry.get("recipe") in FIXED_WINDOW_RECIPES:
+        return _positive_int(entry.get("max_context_window"))
+    return None
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -147,8 +178,8 @@ def describe_loaded_model(
         info["backend"] = "remote"
         return info
 
-    ctx = options.get("ctx_size")
-    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+    ctx = entry_ctx_size(entry)
+    if ctx is not None:
         info["ctx_size"] = resolve_effective_ctx_size(
             ctx, entry.get("max_context_window")
         )

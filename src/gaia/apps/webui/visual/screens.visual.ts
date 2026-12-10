@@ -46,7 +46,7 @@ test('settings, general', async ({ page }, info) => {
 
 test('scheduled tasks', async ({ page }, info) => {
     await open(page, themeOf(info.project.name));
-    await page.getByRole('button', { name: 'Scheduled tasks' }).click();
+    await page.getByRole('button', { name: 'Scheduled' }).click();
     await expect(page.getByText('Morning brief')).toBeVisible();
     await expect(page).toHaveScreenshot('scheduled-tasks.png');
 });

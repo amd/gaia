@@ -158,11 +158,13 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
         set(CMAKE_CXX_STANDARD 17)
         set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-        find_package(gaia_core REQUIRED)
+        find_package(gaia_core 0.27 REQUIRED)
 
         add_executable(my_agent main.cpp)
         target_link_libraries(my_agent PRIVATE gaia::gaia_core)
         ```
+
+        `0.27` accepts any 0.27.x and nothing else; see [Versions and header stability](#versions-and-header-stability).
 
         If you installed to a non-standard prefix, pass it at configure time:
         ```bash
@@ -193,6 +195,78 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     Consumer `CMakeLists.txt` is identical to the `find_package` method -- the installed config handles shared vs. static automatically.
   </Tab>
 </Tabs>
+
+---
+
+## Versions and Header Stability
+
+`gaia_core`'s version is the GAIA release it ships in: CMake reads it from
+`src/gaia/version.py`, so a `v0.27.2` checkout installs `gaia_core` 0.27.2. A
+release candidate carries its base version (`v0.27.2-rc1` installs 0.27.2), and
+building `cpp/` outside a GAIA checkout stops with an error naming the missing
+file.
+
+GAIA is on 0.x, where a minor release may break the API and a patch release does
+not, so the installed package uses CMake's `SameMinorVersion` rule:
+
+| Installed | `find_package(gaia_core ...)` | Result |
+|---|---|---|
+| 0.27.2 | `0.27` or `0.27.0` | Found |
+| 0.27.2 | none | Found |
+| 0.27.2 | `0.26`, `0.28`, `0.27.3` or `1.0` | Not found |
+
+**Which headers are stable.** The promise above covers source compatibility for
+the headers an embedder builds on. Everything else may change at any minor
+release, sometimes without a Breaking Changes entry. There is no ABI promise:
+rebuild against each release.
+
+| | Headers |
+|---|---|
+| Stable | `agent.h`, `types.h`, `tool_registry.h`, `console.h`, `security.h`, `export.h` |
+| Experimental | Every other header under `gaia/`, including `gaia/testing/mock_llm_server.h` |
+| Experimental for this release, though in a stable header | Events (`postEvent`, `processEvents`, `setEventReadyCallback`, `eventInbox`, `adoptEvents`), the run budget (`maxTurnTokens`, `maxTurnSeconds`, `stopReason`, `countTokensToward`), `addCancelCheck`, and `withholdTools` / `withheldPatterns` / `allowOnlyTools` / `allowedPatternSets` / `isWithheld` / `preApprove` / `AgentConfig::disallowedTools` / `AgentConfig::allowedTools` |
+
+The other additions of this release sit in experimental headers already: the MCP
+progress, cancel and `alwaysAllow` hooks (`mcp_client.h`), `JsonEventOutputHandler`'s
+`Stdio` schema (`json_event_handler.h`), `RunBudget`, `EventInbox`, `approval_text.h`, `utf8.h`, OS randomness (`secure_random.h`: `secureRandomBytes`, `secureRandomHex`), and
+`gaia::gaia_testing`. Their names may change before they are called stable.
+
+A stable header changes only at a minor release, and the change is listed under
+**Breaking Changes** in that release's notes. See
+[Releases and stability](/reference/stability) for the project-wide policy.
+
+---
+
+## Testing Your Agent Without a Model
+
+`gaia::gaia_testing` is the mock LLM server `gaia_core`'s own tests use. It serves
+the Lemonade API on a local port from a queue of canned replies, so a test can
+drive a real `processQuery()` through tool calls and answers with no model and no
+network. Its header needs no HTTP library.
+
+```cmake title="CMakeLists.txt"
+find_package(gaia_core 0.27 REQUIRED COMPONENTS testing)
+target_link_libraries(my_agent_tests PRIVATE gaia::gaia_core gaia::gaia_testing)
+```
+
+```cpp
+#include <gaia/testing/mock_llm_server.h>
+
+gaia::testing::MockLlmServer mock;
+mock.pushResponse(gaia::testing::chatToolCall("c1", "get_time", "{}"));
+mock.pushResponse(gaia::testing::chatAnswer("It is noon."));
+
+gaia::AgentConfig cfg;
+cfg.baseUrl = mock.baseUrl();
+cfg.modelId = "Gemma-4-E4B-it-GGUF";  // a model that calls tools natively
+MyAgent agent(cfg);
+auto result = agent.processQuery("What time is it?");
+// result["result"] == "It is noon."; mock.receivedBodies() holds each request
+```
+
+A top-level build installs it by default; a FetchContent or submodule build adds
+it with `-DGAIA_BUILD_TESTING_LIB=ON`. Asking for `COMPONENTS testing` from an
+install made without it fails at configure time with that remedy.
 
 ---
 
@@ -285,7 +359,7 @@ target_link_libraries(time_agent PRIVATE gaia::gaia_core)
 
 ## Using Alternative LLM Backends
 
-The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Endpoints that require a bearer token are supported through `AgentConfig::apiKey`, `AgentConfig::apiKeyEnv`, or `GAIA_API_KEY`. Switch backends by changing two fields:
+The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Endpoints that require a bearer token are supported through `AgentConfig::apiKey`, `AgentConfig::apiKeyEnv`, or `GAIA_API_KEY`; set `AgentConfig::apiKeyHeader` for one that takes its key in a named header such as `api-key`. Switch backends by changing two fields:
 
 ```cpp
 gaia::AgentConfig cfg;

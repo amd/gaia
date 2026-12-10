@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/automation_store.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
 #include "gaia/visible_text.h"
 #include "path_utils.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <array>
@@ -226,26 +228,8 @@ void writeJsonAtomic(const fs::path& target, const json& data) {
         throw std::runtime_error("Failed writing " + target.u8string() + ": " + std::strerror(savedErr));
     }
 
-#ifdef _WIN32
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        if ((err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) &&
-            std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            continue;
-        }
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + " (Windows error " + std::to_string(err) +
-                                 ").");
-    }
-#else
-    if (::rename(tmp.c_str(), target.c_str()) != 0) {
-        const int renameErr = errno;
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + ": " + std::strerror(renameErr));
-    }
-#endif
+    const std::string why = detail::replaceFile(tmp, target);
+    if (!why.empty()) throw std::runtime_error("Cannot replace " + target.u8string() + ": " + why + ".");
 }
 
 json automationToJson(const Automation& a) {
@@ -321,7 +305,7 @@ std::vector<Automation> loadUnlocked(const fs::path& path) {
     }
     json root;
     try {
-        in >> root;
+        root = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error(path.u8string() + " is not valid JSON: " + e.what() +
                                  ". Delete it to clear your automations.");
@@ -471,7 +455,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + deliveryNote(paired);
+    return msg + " It shows under Scheduled in the GAIA app's sidebar." + deliveryNote(paired);
 }
 
 }  // namespace
@@ -1318,7 +1302,7 @@ bool AutomationStore::discordPaired(const std::string& storePath) const {
     if (!fs::is_regular_file(bridge, ec)) return false;
     std::ifstream in(bridge, std::ios::binary);
     if (!in) return false;
-    const json j = json::parse(in, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(in);
     if (!j.is_object() || !j.contains("owner_id") || !j["owner_id"].is_string()) return false;
     return !trim(j["owner_id"].get<std::string>()).empty();
 }
@@ -1338,7 +1322,7 @@ void AutomationStore::dropWaitingFor(const std::string& storePath, const std::st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1379,7 +1363,7 @@ std::optional<Automation> AutomationStore::dropWaitingById(const std::string& st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1425,7 +1409,7 @@ std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& 
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1764,8 +1748,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows in "
-        "Settings > Automations (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
+        "Scheduled in the GAIA app's sidebar (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "

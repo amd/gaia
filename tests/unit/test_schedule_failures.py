@@ -18,7 +18,7 @@ from gaia.schedule import daemon, runner
 from gaia.schedule.store import Schedule, TomlScheduleStore
 
 HOURLY = "0 * * * *"
-NOT_DOWNLOADED = "Model Qwen3.6-35B-A3B-GGUF is not downloaded. Run `gaia init` first."
+NOT_DOWNLOADED = "Model Qwen4-35B-A3B-GGUF is not downloaded. Run `gaia init` first."
 
 
 def _hour(dt: datetime) -> datetime:

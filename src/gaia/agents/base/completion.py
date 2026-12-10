@@ -222,7 +222,10 @@ _NOT_REQUEST = re.compile(
     re.I,
 )
 # Quoting allows spaces; bare paths are scanned as tokens, never suffix matches.
-_TARGET = re.compile(r"`([^`\n]+)`|\"([^\"\n]+)\"|'([^'\n]+)'|([^\s`\"'<>]+)")
+# A single quote opens or closes a path only at a word edge: "turn's" is no quote.
+_TARGET = re.compile(
+    r"`([^`\n]+)`|\"([^\"\n]+)\"|(?<![\w'])'([^'\n]+)'(?!\w)|([^\s`\"'<>]+)"
+)
 # Write-tool errors from the path allowlist, the write blocklist or the
 # overwrite prompt (security.py, browser_tools.py).
 _PERMISSION_REFUSALS = (
@@ -406,7 +409,8 @@ def _payload(value: Any) -> dict:
 
 #: Marks of a code identifier rather than a file or folder name: a leading
 #: underscore, a call, a scope or an assignment.
-_CODE_NAME = re.compile(r"^_|[()=<>]|::")
+# A command-line flag (`--trace`, `-v`) is code too.
+_CODE_NAME = re.compile(r"^[_-]|[()=<>]|::")
 
 #: A date or a fraction written with slashes (10/15, 1/2, 10/15/2026), which
 #: reads as a path only because of the slash.
@@ -490,16 +494,32 @@ def mentioned_paths(text: str) -> list[str]:
     )
 
 
+_CLAUSE_BREAK = re.compile(
+    r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
+    r"use|return|tell|report)\b)|\s[—–-]\s|;",
+    re.I,
+)
+_ASIDE = re.compile(r",\s*which\b", re.I)
+
+
+def claimed_clause(sentence: str, claims: Callable[[str], bool]) -> str:
+    """*sentence* from the first clause that makes the save claim on its own."""
+    start = 0
+    for brk in [*_CLAUSE_BREAK.finditer(sentence), None]:
+        end = brk.start() if brk else len(sentence)
+        if claims(sentence[start:end]):
+            # Keep the original breaks so destination_paths still stops at them.
+            # ", which needs `x.py`" describes another thing, not the save.
+            return _ASIDE.split(sentence[start:], maxsplit=1)[0]
+        if brk:
+            start = brk.end()
+    return sentence
+
+
 def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> list[str]:
     """Read a destination noun phrase, stopping at the next action."""
     # A later 'email it to me' must not replace the save's destination.
-    clause = re.split(
-        r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
-        r"use|return|tell|report)\b)|\s[—–-]\s|;",
-        text,
-        maxsplit=1,
-        flags=re.I,
-    )[0]
+    clause = _CLAUSE_BREAK.split(text, maxsplit=1)[0]
     destinations = [
         match
         for match in prepositions.finditer(clause)
@@ -834,6 +854,8 @@ class CompletionEvidence:
         self.bulk_read = False
         # (started ns, ended ns, succeeded, ledger sequence) per executor run.
         self.exec_windows: list[tuple[int, int, bool, int]] = []
+        # Folders a script or shell command ran in: where its bare outputs land.
+        self.exec_folders: list[str] = []
         # (ledger sequence, what the run named) for runs that printed something.
         self.summaries: list[tuple[int, str]] = []
         self._exec_started = 0
@@ -1029,6 +1051,11 @@ class CompletionEvidence:
             target, url_name = _download_target(args)
             if target and "\x00" not in target:
                 self.failed_downloads[self.key(target)] = url_name
+        ran_in = _payload(result).get("cwd") if tool in _EXEC_TOOLS else None
+        if isinstance(ran_in, str) and ran_in and "\x00" not in ran_in:
+            folder = self.key(ran_in)
+            if folder not in self.exec_folders:
+                self.exec_folders.append(folder)
         if tool in _EXEC_TOOLS:
             self.exec_windows.append(
                 (self._exec_started, time.time_ns(), successful, self.sequence)
@@ -1228,6 +1255,9 @@ class CompletionEvidence:
         # A script or shell command that produced the file counts as its write.
         for path in paths:
             self._find_executor_writes(self.request_key(path))
+        self._find_bare_outputs(
+            {path for path in paths if path and ntpath.basename(path) == path}
+        )
         written = {key for key, item in self.files.items() if item.written}
         written_names = {os.path.normcase(ntpath.basename(key)) for key in written}
         pending = []
@@ -1419,6 +1449,7 @@ class CompletionEvidence:
                     if item.written
                 ]
                 + self.named_folders
+                + self.exec_folders
             )
         )
         for path in bare:
@@ -1533,7 +1564,7 @@ class CompletionEvidence:
             )
             if not claims_file_write(sentence):
                 continue
-            named = destination_paths(sentence)
+            named = destination_paths(claimed_clause(sentence, claims_file_write))
             # A write tool's own backup is its by-product, not a claimed output.
             paths = [path for path in named if not self._is_backup(path)]
             if named and not paths:

@@ -32,6 +32,7 @@ from ..lemonade_client import (
     FULL_TOOLS_SLOT,
     KV_CACHE_SHARED_PHRASES,
     OUTPUT_CORRUPTED_MESSAGE,
+    CloudContentFilteredError,
     CloudContextOverflowError,
     CloudModelUnavailableError,
     CloudProviderDisconnectedError,
@@ -580,6 +581,15 @@ class LemonadeCloudAccountError(LemonadeError):
     )
 
 
+class LemonadeCloudContentFilteredError(LemonadeError):
+    """A cloud provider's content filter refused the prompt (often HTTP 403).
+
+    A verdict on the text, not the account: resending it is refused again.
+    """
+
+    retryable = False
+
+
 class LemonadeCloudModelUnavailableError(LemonadeError):
     """The cloud provider answered 404 for the model (not deployed, renamed,
     or no access). Retrying the same model can never succeed."""
@@ -1047,6 +1057,8 @@ def classify_lemonade_exception(exc: BaseException) -> Optional[LemonadeError]:
             return LemonadeCloudDisconnectedError(user_message=str(cur))
         if isinstance(cur, CloudModelUnavailableError):
             return LemonadeCloudModelUnavailableError(cur.model_id, cur.provider)
+        if isinstance(cur, CloudContentFilteredError):
+            return LemonadeCloudContentFilteredError(user_message=str(cur))
         if isinstance(cur, CloudContextOverflowError):
             # A hosted model has no wrong-size load to fix: never reloadable.
             return LemonadeContextOverflowError()
@@ -1069,6 +1081,14 @@ def classify_lemonade_exception(exc: BaseException) -> Optional[LemonadeError]:
     )
     if refused:
         return LemonadeCloudAccountError(user_message=refused.group(0).strip())
+    # ``CloudContentFilteredError`` flattened to text; its advice is kept whole.
+    filtered = re.search(
+        r"[^\n:]*content filter blocked this request[^\n]*?another model\.",
+        "\n".join(chain_text),
+        re.IGNORECASE,
+    )
+    if filtered:
+        return LemonadeCloudContentFilteredError(user_message=filtered.group(0).strip())
     # ``CloudModelUnavailableError`` flattened to text by a wrapper.
     if "selected cloud model is unavailable (http 404)" in " ".join(chain_text).lower():
         return LemonadeCloudModelUnavailableError()

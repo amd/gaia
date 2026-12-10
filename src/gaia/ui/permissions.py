@@ -30,7 +30,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Dict, List, Optional
 
-from gaia.agents.base.tool_grants import grant_scope
+from gaia.agents.base.tool_grants import GrantScope, grant_scope
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -60,7 +60,7 @@ class SessionPermissions:
     def __init__(self, full_access: bool = False) -> None:
         self._lock = threading.Lock()
         self._full_access = full_access
-        self._grants: Dict[str, str] = {}
+        self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
         self._handler: Any = None
@@ -85,7 +85,10 @@ class SessionPermissions:
     def grants(self) -> List[Dict[str, str]]:
         """Every grant in this chat: its own, then the relayed agent's."""
         with self._lock:
-            merged = {**self._grants, **self._relayed}
+            merged = {
+                **{k: scope.label for k, scope in self._grants.items()},
+                **self._relayed,
+            }
             return [{"key": k, "label": v} for k, v in merged.items()]
 
     @property
@@ -116,26 +119,35 @@ class SessionPermissions:
         if scope is None:
             return None
         with self._lock:
-            self._grants[scope.key] = scope.label
+            self._grants[scope.key] = scope
         return scope.label
 
     def revoke(self, key: Optional[str] = None) -> int:
-        """Revoke one grant, or every grant when *key* is None. Returns the count."""
+        """Revoke one grant, or every grant when *key* is None. Returns the count.
+
+        Takes effect on the next gated call, including one in a running turn.
+        A family another remaining grant also covers stays granted.
+        """
         with self._lock:
-            keys = list(self._grants) if key is None else [key]
-            removed = 0
-            for k in keys:
-                if self._grants.pop(k, None) is not None:
-                    removed += 1
-                if self._handler is not None:
-                    self._handler.session_grants().discard(k)
-            return removed
+            targets = list(self._grants) if key is None else [key]
+            removed = [self._grants.pop(k) for k in targets if k in self._grants]
+            if self._handler is not None and removed:
+                # The turn checks calls against each family, not the combined key.
+                kept = {f for scope in self._grants.values() for f in scope.keys}
+                dropped = {f for scope in removed for f in scope.keys} - kept
+                self._handler.session_grants().difference_update(dropped)
+                for scope in removed:
+                    self._handler.session_grant_scopes().pop(scope.key, None)
+            return len(removed)
 
     def attach(self, handler: Any) -> None:
         """Give a turn's handler this chat's mode and grants."""
         with self._lock:
             self._apply(handler)
-            handler.session_grants().update(self._grants)
+            handler.session_grants().update(
+                f for scope in self._grants.values() for f in scope.keys
+            )
+            handler.session_grant_scopes().update(self._grants)
             handler.confirm_timeout_seconds = CONFIRM_TIMEOUT_SECONDS
             self._handler = handler
 

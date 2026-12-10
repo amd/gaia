@@ -28,6 +28,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
+STRESS_SUITE = "tests/hardware/test_halo_gaiacpp_stress.py"
 FETCH = "util/fetch_ci_gaiacpp.py"
 FIND_BUILT_GAIACPP = "find cpp/build -type f"
 
@@ -275,6 +276,18 @@ def test_the_hardware_lane_runs_both_agents_on_a_real_model():
     assert "LEMONADE_BASE_URL" not in suite
 
 
+def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    index = _running(job, STRESS_SUITE)
+    step = job["steps"][index]
+    assert _running(job, HARDWARE_SUITE) < index
+    assert "--junitxml=" in step["run"]
+    assert step["timeout-minutes"] <= 45
+    _loud(job, step)
+    suite = (REPO_ROOT / STRESS_SUITE).read_text(encoding="utf-8")
+    assert "strict=True" in suite, "a case that is expected to fail must say so"
+
+
 def test_the_fetched_gaiacpp_is_the_one_build_agents_packages(fetch):
     """The fetch helper and build_agents.yml agree on platforms and file names."""
     job = _job("build_agents.yml", "build")
@@ -319,3 +332,124 @@ def test_an_expired_artifact_on_the_newest_run_falls_back_to_an_older_run(
     listings[1] = []
     with pytest.raises(fetch.FetchError, match="none of the last 3 green"):
         fetch.newest_with_artifact("amd/gaia", "main", "cpp-agents-linux-x64", "t")
+
+
+class _Clock:
+    """A clock that moves only when the code under test sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.naps = 0
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.naps += 1
+
+
+def _builds(fetch, monkeypatch, polls, artifacts=None):
+    """Answer each poll for the commit's runs with the next list in *polls*."""
+    answers = iter(polls)
+    last = []
+
+    def fake_runs(repo, sha, token):
+        nonlocal last
+        last = next(answers, last)
+        return last
+
+    monkeypatch.setattr(fetch, "runs_of_commit", fake_runs)
+    monkeypatch.setattr(
+        fetch,
+        "_live_artifact",
+        lambda repo, run, name, token: (artifacts or {}).get(run["id"]),
+    )
+
+
+def _wait(fetch, minutes, clock):
+    return fetch.build_of_commit(
+        "amd/gaia",
+        "abc123def4567890",
+        "cpp-agents-linux-x64",
+        "t",
+        wait_minutes=minutes,
+        sleep=clock.sleep,
+        clock=lambda: clock.now,
+    )
+
+
+def test_a_tag_waits_for_its_own_build_then_takes_it(fetch, monkeypatch):
+    going = {"id": 7, "status": "in_progress", "conclusion": None}
+    done = {"id": 7, "status": "completed", "conclusion": "success"}
+    _builds(fetch, monkeypatch, [[going], [going], [done]], {7: {"id": "a7"}})
+    clock = _Clock()
+    run, artifact = _wait(fetch, 120, clock)
+    assert run["id"] == 7 and artifact == {"id": "a7"} and clock.naps == 2
+
+
+def test_a_tag_whose_build_failed_fails_loudly(fetch, monkeypatch):
+    _builds(
+        fetch,
+        monkeypatch,
+        [[{"id": 7, "status": "completed", "conclusion": "failure"}]],
+    )
+    with pytest.raises(fetch.FetchError, match="gaiacpp did not build"):
+        _wait(fetch, 120, _Clock())
+
+
+def test_a_tag_never_settles_for_a_build_of_another_commit(fetch, monkeypatch):
+    # A green run with its artifact expired is no build of this commit either.
+    _builds(
+        fetch,
+        monkeypatch,
+        [[{"id": 7, "status": "completed", "conclusion": "success"}]],
+    )
+    with pytest.raises(fetch.FetchError, match="7 success"):
+        _wait(fetch, 120, _Clock())
+
+
+def test_a_build_still_running_at_the_deadline_names_the_run(fetch, monkeypatch):
+    _builds(fetch, monkeypatch, [[{"id": 7, "status": "queued", "conclusion": None}]])
+    clock = _Clock()
+    with pytest.raises(fetch.FetchError, match="run 7 .* still queued after 5"):
+        _wait(fetch, 5, clock)
+    assert clock.now >= 5 * 60
+
+
+def test_a_commit_the_build_never_ran_on_fails_after_the_wait(fetch, monkeypatch):
+    _builds(fetch, monkeypatch, [[]])
+    clock = _Clock()
+    with pytest.raises(fetch.FetchError, match="never ran on abc123def456"):
+        _wait(fetch, 3, clock)
+    assert clock.now >= 3 * 60
+
+
+def test_a_rerun_after_a_failure_is_taken_once_green(fetch, monkeypatch):
+    failed = {"id": 7, "status": "completed", "conclusion": "failure"}
+    rerun = {"id": 8, "status": "in_progress", "conclusion": None}
+    green = {"id": 8, "status": "completed", "conclusion": "success"}
+    _builds(fetch, monkeypatch, [[rerun, failed], [green, failed]], {8: {"id": "a8"}})
+    run, _ = _wait(fetch, 120, _Clock())
+    assert run["id"] == 8
+
+
+def test_the_hardware_lane_tests_the_gaiacpp_its_tag_built():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, FETCH)]
+    assert '--sha "$TAG_SHA"' in step["run"] and "--wait-minutes" in step["run"]
+    assert (
+        step["env"]["TAG_SHA"] == "${{ github.ref_type == 'tag' && github.sha || '' }}"
+    )
+    # build_agents.yml must build every tag this lane runs on.
+    assert "v*" in _triggers("build_agents.yml")["push"]["tags"]
+    _loud(job, step)
+
+
+def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
+    """TheNoise runs only on Linux, so this lane is the one place it is proven."""
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, "tests/hardware/test_halo_thenoise.py")]
+    assert "--junitxml=" in step["run"]
+    _loud(job, step)
+    # The step's own limit fits inside the job's, with the other steps' too.
+    assert step["timeout-minutes"] < job["timeout-minutes"]
+    suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
+    assert "LEMONADE_BASE_URL" not in suite

@@ -80,8 +80,9 @@ class TestSingleKeychainEntry:
         discord_credentials.save("discord-bot-tok")
         browser_key = browser_session._load_key()
 
-        # Every stored secret round-trips through its normal API, and the only
-        # OS keyring item read is the vault master key.
+        # Every stored secret round-trips through its normal API, and a freshly
+        # started process reads one OS keyring item, once: the vault master key.
+        vault._forget_master_key()
         reads = _record_reads(monkeypatch, _autouse_in_memory_keyring)
         assert (
             store.load_connection("google", current_client_id_hash="h1")[
@@ -102,7 +103,7 @@ class TestSingleKeychainEntry:
         assert slack_credentials.load().app_token == "xapp-app-tok"
         assert discord_credentials.load() == "discord-bot-tok"
         assert browser_session._load_key() == browser_key
-        assert set(reads) == {vault.MASTER_KEY_USERNAME}
+        assert reads == [vault.MASTER_KEY_USERNAME]
 
         # On-disk vault is ciphertext, not plaintext, and 0600 on POSIX.
         raw_disk = vault.vault_path().read_bytes()
@@ -212,6 +213,7 @@ class TestEnvelopeContract:
     ):
         store.save_secret("demo", "value")
         _autouse_in_memory_keyring._store.clear()
+        vault._forget_master_key()  # as a newly started process
         with pytest.raises(ConnectorsError, match="master key.*missing"):
             store.peek_secret("demo")
 
@@ -626,3 +628,99 @@ class TestConcurrency:
 
         monkeypatch.setattr(vault, "_vault_locked", remint_before_lock)
         assert store.peek_secret("demo") == "new-val"
+
+
+class TestMasterKeyReadOnce:
+    """A process reads the master key from the OS store once, then reuses it.
+
+    On an unsigned macOS build every Keychain read opens its own password
+    dialog until the user picks Always Allow, so repeat reads were a flood.
+    """
+
+    def _remint_elsewhere(self, backend, entries):
+        """Another process deletes and re-creates the vault under a new key."""
+        new_key = os.urandom(32)
+        backend._store[(vault.SERVICE_NAME, vault.MASTER_KEY_USERNAME)] = new_key.hex()
+        vault.vault_path().write_bytes(vault.encrypt_envelope(new_key, entries))
+
+    def test_many_reads_and_writes_ask_the_keyring_once(
+        self, _autouse_in_memory_keyring, monkeypatch
+    ):
+        store.save_secret("a", "1")
+        store.save_secret("b", "2")
+        vault._forget_master_key()
+        reads = _record_reads(monkeypatch, _autouse_in_memory_keyring)
+
+        for _ in range(5):
+            assert store.peek_secret("a") == "1"
+            assert store.peek_secret("b") == "2"
+        store.save_secret("c", "3")
+        store.delete_secret("a")
+        assert store.peek_secret("c") == "3"
+
+        assert reads.count(vault.MASTER_KEY_USERNAME) == 1
+
+    def test_save_recovers_when_another_process_reminted(
+        self, _autouse_in_memory_keyring
+    ):
+        store.save_secret("demo", "old-val")
+        self._remint_elsewhere(
+            _autouse_in_memory_keyring, {store._secret_username("demo"): "new-val"}
+        )
+
+        store.save_secret("other", "x")
+
+        assert store.peek_secret("demo") == "new-val"
+        assert store.peek_secret("other") == "x"
+
+    def test_delete_recovers_when_another_process_reminted(
+        self, _autouse_in_memory_keyring
+    ):
+        store.save_secret("demo", "old-val")
+        self._remint_elsewhere(
+            _autouse_in_memory_keyring,
+            {
+                store._secret_username("demo"): "new-val",
+                store._secret_username("keep"): "kept",
+            },
+        )
+
+        store.delete_secret("demo")
+
+        assert store.peek_secret("demo") is None
+        assert store.peek_secret("keep") == "kept"
+
+    def test_save_after_vault_deleted_elsewhere_mints_a_key_the_keyring_holds(
+        self, _autouse_in_memory_keyring
+    ):
+        store.save_secret("demo", "v1")
+        vault.vault_path().unlink()
+        _autouse_in_memory_keyring._store.pop(
+            (vault.SERVICE_NAME, vault.MASTER_KEY_USERNAME)
+        )
+
+        store.save_secret("demo", "v2")
+
+        vault._forget_master_key()  # as a newly started process
+        assert store.peek_secret("demo") == "v2"
+
+    def test_deleting_the_last_secret_forgets_the_key(self, _autouse_in_memory_keyring):
+        store.save_secret("only", "v")
+        store.delete_secret("only")
+        assert vault.vault_path() not in vault._master_key_cache
+
+        store.save_secret("again", "w")
+        vault._forget_master_key()
+        assert store.peek_secret("again") == "w"
+
+    def test_a_damaged_key_is_not_remembered(self, _autouse_in_memory_keyring):
+        store.save_secret("demo", "v")
+        slot = (vault.SERVICE_NAME, vault.MASTER_KEY_USERNAME)
+        good = _autouse_in_memory_keyring._store[slot]
+        vault._forget_master_key()
+        _autouse_in_memory_keyring._store[slot] = "not-hex"
+        with pytest.raises(ConnectorsError):
+            store.peek_secret("demo")
+
+        _autouse_in_memory_keyring._store[slot] = good
+        assert store.peek_secret("demo") == "v"

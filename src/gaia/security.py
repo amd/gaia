@@ -705,10 +705,12 @@ SCRATCH_PREFIX = "gaia-scratch-"
 
 
 def is_scratch_path(path: Path) -> bool:
-    """True when *path* lies in an agent scratch directory under the temp dir."""
+    """True when *path* lies in an agent scratch directory: under the temp
+    dir, or one GAIA made in a chat's folder."""
     temp = Path(tempfile.gettempdir()).resolve()
     return any(
-        parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX)
+        (parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX))
+        or (parent.name == FOLDER_SCRATCH_NAME and _made_by_gaia(parent))
         for parent in Path(path).resolve().parents
     )
 
@@ -868,6 +870,54 @@ def acquire_scratch_dir(anchor: str) -> Path:
     return path
 
 
+#: The scratch folder's name inside a chat's own folder.
+FOLDER_SCRATCH_NAME = ".gaia-scratch"
+
+
+#: What GAIA writes to ``.gitignore`` in a scratch folder it makes in a chat's
+#: folder: git ignores the folder, and GAIA knows the folder is its own.
+_FOLDER_SCRATCH_MARKER = (
+    "# Made by GAIA for throwaway files; removed when the chat closes.\n*\n"
+)
+
+
+def _made_by_gaia(path: Path) -> bool:
+    """Whether *path* is a scratch folder GAIA made, by its marker."""
+    try:
+        marker = (path / ".gitignore").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return marker == _FOLDER_SCRATCH_MARKER
+
+
+def _mark_as_gaias(path: Path) -> None:
+    (path / ".gitignore").write_text(_FOLDER_SCRATCH_MARKER, encoding="utf-8")
+
+
+def acquire_folder_scratch_dir(folder: str) -> Path:
+    """A scratch directory inside *folder*, counted as held like the temp one.
+
+    Throwaway files the agent writes in its chat's folder stay in scope, so
+    running or reading them later raises no "outside this chat" prompt. The
+    directory is ignored by git and removed when the last agent lets go of it
+    (:func:`release_scratch_dir`).
+
+    Raises:
+        OSError: If *folder* is missing, the directory cannot be made private,
+            or a ``.gaia-scratch`` GAIA didn't make is already there.
+    """
+    path = Path(folder).resolve() / FOLDER_SCRATCH_NAME
+    # It is deleted on close, so one GAIA didn't make is never taken over.
+    if (path.exists() or path.is_symlink()) and not _made_by_gaia(path):
+        raise OSError(f"{path} already exists and was not made by GAIA")
+    _make_private_dir(path)
+    _mark_as_gaias(path)
+    with _scratch_lock:
+        key = _scratch_key(path)
+        _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
+    return path
+
+
 def release_scratch_dir(path: Path) -> bool:
     """Give back one hold on *path*; True when no agent in this process holds it.
 
@@ -904,6 +954,8 @@ def ensure_scratch_dir(path: Path) -> bool:
     if path.is_dir() and not path.is_symlink():
         return False
     _make_private_dir(path)
+    if path.name == FOLDER_SCRATCH_NAME:
+        _mark_as_gaias(path)
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 
@@ -1171,6 +1223,9 @@ class PathValidator:
         self.read_only_paths: Set[Path] = set()
         if self._env_scope is None:
             self.read_only_paths.add(Path(_scope_root(gaia_home() / "transcripts")))
+        # Readable folders whose scripts may also be run, e.g. a loaded skill's
+        # ``scripts/``. Never writable.
+        self.runnable_paths: Set[Path] = set()
         # Folders the user took away from this chat: refused, never prompted for.
         self.withheld_paths: Set[Path] = set()
         # Those that were files when withheld: a document taken off the chat.
@@ -1430,6 +1485,39 @@ class PathValidator:
             path: The path that was granted.
         """
         self.read_only_paths.discard(Path(_real_path(path)))
+
+    def add_runnable_path(self, path: str) -> None:
+        """Let scripts under *path* be run, and read, without widening writes.
+
+        Args:
+            path: The folder holding the scripts.
+
+        Raises:
+            ValueError: *path* resolves to a drive root or covers the home folder.
+        """
+        self.add_read_only_path(path)
+        self.runnable_paths.add(Path(_real_path(path)))
+        logger.debug("Added runnable path: %s", path)
+
+    def remove_runnable_path(self, path: str) -> None:
+        """Withdraw a grant made by :meth:`add_runnable_path`, its read included."""
+        real = Path(_real_path(path))
+        if real in self.runnable_paths:
+            self.runnable_paths.discard(real)
+            self.read_only_paths.discard(real)
+
+    def is_runnable(self, path: str) -> bool:
+        """Whether *path* is a script under a :meth:`add_runnable_path` grant.
+
+        ``..`` and links are resolved first; a withheld or secret file is not.
+        """
+        try:
+            real = Path(_real_path(path))
+        except UncheckablePathError:
+            return False
+        if not any(_path_is_within(real, root) for root in self.runnable_paths):
+            return False
+        return self.validate_read(path, prompt_user=False)[0]
 
     def withhold_path(self, path: str, *, document: Optional[bool] = None) -> None:
         """Refuse everything under *path* until :meth:`release_path`.

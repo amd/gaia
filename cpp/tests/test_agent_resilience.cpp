@@ -240,6 +240,122 @@ TEST(AgentResilience, ClientErrorIsNotRetried) {
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
+namespace {
+
+const std::string kSecret = "private-upstream-text";
+
+// The body Lemonade forwards when the AMD LLM Gateway's filter flags a prompt.
+std::string filterBody(const std::string& padding = "") {
+    const std::string inner =
+        "The request was filtered due to content filtering by AzureOpenAI. " + padding +
+        "| {\"choices\":[{\"finish_reason\":\"content_filter\",\"content_filter_results\":{\"error\":"
+        "{\"code\":\"content_filter\",\"message\":\"Response content blocked by label 'Jailbreak'. " +
+        kSecret + "\"}}}]}";
+    return json{{"error",
+                 {{"details", {{"response", {{"error", {{"code", "403"}, {"message", inner}}}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"},
+                  {"type", "backend_error"}}}}
+        .dump();
+}
+
+std::string denialBody(const std::string& message) {
+    return json{{"error",
+                 {{"details", {{"response", {{"statusCode", 403}, {"message", message}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"}}}}
+        .dump();
+}
+
+// Four of the same answer, so a retry would be seen in requestCount.
+void pushRefusals(bench::MockLlmServer& mock, const std::string& body, int status) {
+    for (int i = 0; i < 4; ++i) mock.pushResponse(body, status);
+}
+
+json runCloud(bench::MockLlmServer& mock, const std::string& model, bool streaming = false) {
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = model;
+    cfg.llmRetries = 3;
+    cfg.streaming = streaming;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    return agent.processQuery("go");
+}
+
+}  // namespace
+
+TEST(AgentResilience, AGatewayContentFilterRefusalSaysSoAndIsNotRetried) {
+    for (int status : {400, 403}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), status);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_NE(text.find("The AMD LLM Gateway's content filter blocked this request as a possible jailbreak (HTTP " +
+                            std::to_string(status) + ")"),
+                  std::string::npos)
+            << text;
+        EXPECT_NE(text.find("Reword the message"), std::string::npos) << text;
+        EXPECT_EQ(text.find(kSecret), std::string::npos) << "the provider's body is never shown: " << text;
+        EXPECT_EQ(text.find("AzureOpenAI"), std::string::npos) << text;
+        EXPECT_EQ(mock.requestCount(), 1) << "the same prompt is refused again, so it is sent once";
+    }
+}
+
+TEST(AgentResilience, AStreamedFilterRefusalCutAt512BytesIsStillRecognised) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, filterBody(std::string(600, '.')), 403);  // the label falls past the cut
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash", /*streaming=*/true);
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("content filter blocked this request (HTTP 403)"), std::string::npos) << text;
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentResilience, OtherCloudProvidersGetTheirOwnName) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, R"({"error":{"code":"content_filter","message":"content management policy"}})", 400);
+    const json r = runCloud(mock, "fireworks.some-model");
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("Fireworks AI's content filter blocked this request (HTTP 400)"), std::string::npos) << text;
+}
+
+TEST(AgentResilience, AKeyDenialIsNotMistakenForAFilterRefusal) {
+    // Adversarial: the word "Jailbreak" alone, outside a filter refusal, changes nothing.
+    for (const std::string& body : {denialBody("Forbidden."), denialBody("Access denied. Jailbreak detection is on.")}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, body, 403);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        EXPECT_EQ(r["result"].get<std::string>().find("content filter"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentResilience, RequestTextEchoedInADenialIsNotReadAsAVerdict) {
+    // Adversarial: a relay that echoes the request beside a key denial must not
+    // turn a chat that mentions content_filter into "your key is fine".
+    const std::string body =
+        json{{"error", {{"code", "403"}, {"message", "Forbidden."}}},
+             {"request", {{"messages", json::array({{{"role", "user"}, {"content", "why did content_filter fire?"}}})},
+                          {"note", {{"message", "content filtering by AzureOpenAI"}}}}}}
+            .dump();
+    bench::MockLlmServer mock;
+    pushRefusals(mock, body, 403);
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+    EXPECT_EQ(r["result"].get<std::string>().find("content filter blocked"), std::string::npos) << r.dump();
+}
+
+TEST(AgentResilience, AFilterBodyOnA401OrFromALocalModelIsNotAVerdict) {
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 401);
+        EXPECT_EQ(runCloud(mock, "amd.DeepSeek-V4.1-Flash")["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 403);
+        EXPECT_EQ(runCloud(mock, kModel)["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
+}
+
 TEST(AgentResilience, LargeOutputIsClippedAndReadable) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "big", "{}"));
@@ -597,7 +713,7 @@ TEST(WebToolsTest, DetectsDuckDuckGoChallengePagesAndRejectsEmptyQuery) {
     EXPECT_NE(r["error"].get<std::string>().find("empty"), std::string::npos);
 }
 
-TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
+TEST(WebToolsTest, OpenUrlAsksBeforeOpeningAPublicLinkAndRefusesTheRest) {
     std::vector<std::string> opened;
     bool browserStarts = true;
     ToolRegistry reg;
@@ -605,17 +721,36 @@ TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
         opened.push_back(url);
         return browserStarts;
     }));
+    EXPECT_EQ(reg.findTool("open_url")->policy, ToolPolicy::CONFIRM);
+
+    // No one to ask: nothing opens.
+    json unasked = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
+    EXPECT_NE(unasked["status"], "success") << unasked.dump();
+    EXPECT_TRUE(opened.empty());
+
     int cards = 0;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
     reg.setConfirmCallback([&](const std::string&, const json&) {
         ++cards;
-        return ToolConfirmResult::DENY;
+        return answer;
     });
+    // Nobody at the screen (a headless run): asked, not opened.
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 1);
 
+    answer = ToolConfirmResult::DENY;
+    json declined = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/declined"}});
+    EXPECT_EQ(declined["status"], "denied") << declined.dump();
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 2);
+
+    answer = ToolConfirmResult::ALLOW_ONCE;
     json r = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
     EXPECT_EQ(r["status"], "success") << r.dump();
     ASSERT_EQ(opened.size(), 1u);
     EXPECT_EQ(opened[0], "https://93.184.216.34/page");
-    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(cards, 3);
 
     for (const char* url : {"http://127.0.0.1:4200/", "file:///etc/passwd", "javascript:alert(1)",
                             "https://example.com/a b"}) {
@@ -632,6 +767,68 @@ TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
     ToolRegistry all;
     WebTools::registerAll(all);
     EXPECT_NE(all.findTool("open_url"), nullptr);
+}
+
+// A link the user typed this turn opens without a card; anything the model changed or made up asks.
+TEST(WebToolsTest, OpenUrlOpensALinkTheUserTypedWithoutAsking) {
+    std::vector<std::string> opened;
+    std::string typed = "Please open https://93.184.216.34/page.";
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl(
+        [&](const std::string& url) {
+            opened.push_back(url);
+            return true;
+        },
+        [&] { return typed; }));
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+
+    EXPECT_EQ(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 0);
+    for (const char* changed : {"https://93.184.216.34/page?d=secret", "https://93.184.216.34/pag",
+                                "https://93.184.216.34/page/../x", "http://93.184.216.34/page",
+                                "https://93.184.216.34/other"}) {
+        EXPECT_NE(reg.executeTool("open_url", json{{"url", changed}})["status"], "success") << changed;
+    }
+    EXPECT_EQ(cards, 5);
+    typed = "Thanks, that's all.";  // the next turn: the link is no longer the user's own words
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 6);
+    EXPECT_EQ(opened, std::vector<std::string>{"https://93.184.216.34/page"});
+}
+
+TEST(WebToolsTest, AUserTypedLinkMustAppearWhole) {
+    const std::string url = "https://a.example/p";
+    for (const char* text : {"https://a.example/p", "open https://a.example/p please", "(https://a.example/p)",
+                             "<https://a.example/p>", "\"https://a.example/p\"", "go to https://a.example/p, then",
+                             "is it https://a.example/p?", "see https://a.example/p.\nThanks"}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    for (const char* text : {"", "https://a.example/page", "https://a.example/p/next", "xhttps://a.example/p",
+                             "https://a.example/p?d=1", "https://a.example/p.evil.test", "https://a.example/p#frag",
+                             "evil.test/?u=https://a.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open https://a.example/p", ""));
+}
+
+// A link typed the way people write it still counts: no scheme, a trailing '/', a capitalised host.
+TEST(WebToolsTest, AUserTypedLinkMatchesAsAPersonWouldNameIt) {
+    for (const char* text : {"open a.example/p", "open a.example/p/", "open https://a.example/p/",
+                             "open HTTPS://A.Example/p", "go to (a.example/p)."}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, "https://a.example/p")) << text;
+    }
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example", "https://a.example/"));
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example/p", "http://a.example/p")) << "no scheme typed, either opens";
+    for (const char* text : {"open https://a.example/p", "open a.example/P", "open a.example/p/x", "open b.example/p",
+                             "open xa.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, "http://a.example/p")) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "ftp://a.example/p"));
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "a.example/p")) << "the model's link needs a scheme";
 }
 
 TEST(AgentResilience, EmptyReplyIsRetriedOnce) {
@@ -1610,6 +1807,26 @@ TEST(AgentStreaming, AStreamThatFailsAfterTextWasShownIsNotSentAgain) {
     EXPECT_NE(why.find("upstream overloaded"), std::string::npos) << why;
 }
 
+TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "Once upon"}}).dump() + "\n\n" +
+                       "data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n");
+    mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    const json messages = json::parse(mock.receivedBodies()[1])["messages"];
+    ASSERT_EQ(rolesOf(messages), (std::vector<std::string>{"system", "user", "assistant", "user"})) << messages.dump(2);
+    const std::string note = messages[2]["content"];
+    EXPECT_NE(note.find("This reply failed before it finished"), std::string::npos) << note;
+    EXPECT_NE(note.find("unless they ask again"), std::string::npos) << note;
+    EXPECT_EQ(note.find("Once upon"), std::string::npos) << "none of the failed reply is kept as an answer";
+}
+
 TEST(AgentResilience, ALoopWarningIsEarnedAgainAfterADifferentCallSucceeds) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 3; ++i) mock.pushResponse(call("a" + std::to_string(i), "add", R"({"a":1})"));
@@ -2099,4 +2316,54 @@ TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {
         EXPECT_EQ(r["status"], "error") << url;
         EXPECT_NE(r["error"].get<std::string>().find("user:password@"), std::string::npos) << url << r.dump();
     }
+}
+
+TEST(AgentResilience, MalformedCallsAfterAResultAreAnsweredFromIt) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("The sum is 5."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_EQ(r["result"], "The sum is 5.") << r.dump();
+    EXPECT_EQ(r["stop_reason"], "tool_call_format");
+    ASSERT_EQ(mock.receivedBodies().size(), 5u);
+    // Every advertised call is answered before the closing call, or the server refuses it.
+    const json closing = json::parse(mock.receivedBodies()[4]);
+    int calls = 0, replies = 0;
+    for (const auto& m : closing["messages"]) {
+        if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+            calls += static_cast<int>(m["tool_calls"].size());
+        }
+        replies += m["role"] == "tool";
+    }
+    EXPECT_EQ(calls, replies);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[4]).find("tool calls could not be read"), std::string::npos);
+}
+
+TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("never asked for"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 4);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
 }

@@ -156,7 +156,7 @@
 #   dispatch                   `tier` (default smoke), or a targeted selection
 #                                through `categories` / `scenarios`
 #
-# THE MODEL UNDER TEST on this pool is Qwen3.6-35B-A3B, what `gaia init`
+# THE MODEL UNDER TEST on this pool is Qwen4-35B-A3B, what `gaia init`
 # installs on a 64 GB+ Strix Halo, pinned in every category's GAIA home and
 # checked per scenario (--agent-model). It compares only against the Qwen
 # baseline (tests/fixtures/eval_baselines/gaia-flagship-qwen); until one is
@@ -217,14 +217,14 @@ on:
         type: choice
         options: [smoke, full, backlog]
         default: smoke
-      # Qwen is what a 64 GB+ Strix Halo runs. Gemma compares against the
+      # Qwen4 is what a 64 GB+ Strix Halo runs. Gemma compares against the
       # Gemma-on-Halo baseline: use it to re-run part of a Gemma tag run.
       model:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
-        default: Qwen3.6-35B-A3B-GGUF
+        options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
+        default: Qwen4-35B-A3B-GGUF
       harness:
         description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
         required: false
@@ -512,7 +512,7 @@ jobs:
       TASK_SUITES: ${{ github.event.inputs.task_suite || (github.event_name == 'push' && 'everyday therock') || 'core' }}
       # The local model the expectations were measured on. Changing it means
       # measuring and committing new expectations for it first.
-      TASK_MODEL: Qwen3.6-35B-A3B-GGUF
+      TASK_MODEL: Qwen4-35B-A3B-GGUF
       TASK_JUDGE_MODEL: claude-opus-5-5
       TASKS_OUT: eval-out\tasks
     steps:
@@ -818,9 +818,9 @@ jobs:
     # lane finishing early costs nothing on a machine that is discarded anyway:
     #
     #   eval step (see above)                                          -> 360
-    #   setup on a COLD machine (venv, npm, Lemonade install + model)  ->  45
+    #   setup on a COLD machine (venv, npm, Lemonade install + model)  ->  65
     #   collect + scrub + integrity + compare + upload                 ->  15
-    #   job: 360+45+15                                                 -> 420
+    #   job: 360+65+15                                                 -> 440
     #
     # Serial, all 82 scenarios in one job, this was 347 min expected / 552 ceiling.
     # The split trades that for four ~2 h lanes that finish together.
@@ -837,7 +837,7 @@ jobs:
     # skips the `!cancelled()` collect/integrity/compare steps AND the upload,
     # which on an ephemeral machine destroys the partial results permanently.
     # That is how run 30869194618 threw away 124 min of rag_quality data.
-    timeout-minutes: 420
+    timeout-minutes: 440
     env:
       # The venv's interpreter and CLI by full path. A bare `python` resolves
       # through PATH, which a runner's own setup can put ahead of the venv.
@@ -1017,9 +1017,9 @@ jobs:
         uses: ./.github/actions/install-lemonade
 
       - name: Start Lemonade Server (version-matched, warmed)
-        # 15 min for the server and Gemma, plus up to 30 min to pull a 23 GB
-        # Qwen3.6 onto a fresh machine.
-        timeout-minutes: 50
+        # 15 min for the server and Gemma, plus up to 50 min to pull a 37 GB
+        # Qwen4 onto a fresh machine.
+        timeout-minutes: 65
         env:
           HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
@@ -1045,6 +1045,46 @@ jobs:
             }
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
+
+      # A scenario tagged requires_asr, requires_sd or requires_music records
+      # SKIPPED_NO_MODEL unless its model is on the server, and transcription
+      # also needs ffmpeg. Give the lanes that hold them what they need.
+      - name: Setup FFmpeg (transcription scenarios)
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        uses: ./.github/actions/setup-ffmpeg
+
+      - name: Pull the speech, image and music models this lane needs
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        timeout-minutes: 45
+        env:
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          $want = @('Whisper-Large-v3-Turbo')
+          if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
+          $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
+          foreach ($model in $want) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $body = @{ model_name = $model } | ConvertTo-Json
+            try {
+              Invoke-RestMethod "$base/api/v1/pull" -Method POST -ContentType "application/json" -Body $body -TimeoutSec 1800 | Out-Null
+            } catch {
+              throw "Could not pull $model into Lemonade at $base : $($_.Exception.Message). The scenarios that need it would skip, so the lane stops here. Check the runner's network and disk, then re-run."
+            }
+            Write-Host "Pulled $model in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
+          }
+
+      # Before any scenario, prove on this machine that the large default loads
+      # at GAIA's window, chats, calls a tool, reads an image and follows its
+      # thinking switch (tests/integration/test_large_default_model_live.py).
+      - name: Live checks for the model under test
+        if: env.AGENT_MODEL == 'Qwen4-35B-A3B-GGUF'
+        timeout-minutes: 20
+        env:
+          GAIA_LIVE_MODEL_CHECKS: '1'
+        run: |
+          & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
+          if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
 
       - name: Build gaiacpp for dispatched ref
         if: needs.lanes.outputs.harness == 'gaiacpp'
@@ -1709,9 +1749,11 @@ jobs:
             # Deliberately not asserting a literal "gaia": the id is read from
             # gaia.eval.config so the registration check below tracks the default
             # instead of becoming a second place to update.
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -2249,12 +2291,17 @@ jobs:
           # "no regression" when nothing was checked is the failure mode the
           # whole gate exists to avoid. The preflight already hard-failed the
           # enforce=true case, so reaching here with no baseline means report mode.
+          # A dispatch other than a full sweep was run to check a change, so with
+          # nothing compared it fails; tag runs and full sweeps capture baselines.
+          $mustCompare = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:EVAL_TIER -ne 'full'
+          $notChecked = "::error::NOT CHECKED: this dispatch scored $env:AGENT_MODEL but no baseline for it is committed at $env:BASELINE_DIR, so nothing was compared and this run cannot stand as evidence of no regression. Capture the baseline from a full sweep (dispatch with tier=full, then commit its scorecards unedited; see $env:BASELINE_DIR/README.md), or re-dispatch with a model that has one (eval/ci_tiers.json). The scorecards are in the 'eval-$env:EVAL_LANE' artifact."
           if (-not (Test-Path $env:BASELINE_DIR)) {
             Write-Host "::warning::NO REGRESSION VERDICT: no baseline at $env:BASELINE_DIR, so nothing was compared. The scorecards this lane produced are uploaded as the 'eval-$env:EVAL_LANE' artifact - they are the raw material for the first flagship baseline, not a pass."
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "### Regression check, lane ``$env:EVAL_LANE``: NOT PERFORMED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "No flagship baseline is committed at ``$env:BASELINE_DIR``, so this run measured quality but compared it to nothing. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
           # The model's baseline directory exists but holds no scorecards yet
@@ -2266,6 +2313,7 @@ jobs:
             "### Regression check, lane ``$env:EVAL_LANE``: NO $env:AGENT_MODEL BASELINE YET" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "``$env:BASELINE_DIR`` holds no scorecards, so this run compared nothing. It is not compared with another model's baseline. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
 
@@ -2548,6 +2596,16 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: flagship-tier-${{ needs.lanes.outputs.tier }}
+          path: tier/tier.json
+          retention-days: 90
+      # Which model the lanes measured. A PR that changes a default model needs
+      # one on its own commits (util/check_default_model_eval.py), so it is
+      # uploaded only when the lanes ran.
+      - name: Upload the model marker
+        if: needs.agent-eval.result == 'success' || needs.agent-eval.result == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: flagship-model-${{ needs.lanes.outputs.agent_model }}
           path: tier/tier.json
           retention-days: 90
 
