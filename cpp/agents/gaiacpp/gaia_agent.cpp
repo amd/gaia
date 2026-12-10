@@ -92,6 +92,8 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 GaiaAgent::~GaiaAgent() {
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
+    // A subagent can hold the workspace past this agent; its skill folders go with this agent.
+    if (workspace_) workspace_->setReadOnlyRoots({});
 }
 
 bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set) {
@@ -484,11 +486,15 @@ void GaiaAgent::registerTools() {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         // The prompt lists the folders the tools really accept.
         if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
+        // A loaded skill's files are read without a card, as the Python agent does; never written.
+        ws->setReadOnlyRoots([this] {
+            return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
+        });
         auto& reg = toolRegistry();
-        reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -500,7 +506,8 @@ void GaiaAgent::registerTools() {
             std::string cmd = " " + command + " ";
             if (!isReadOnlyShellCommand(cmd, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
-            if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), ws.get()).inside()) {
+            const std::shared_ptr<const Workspace> view = ws->forReading();  // a read may also open a loaded skill
+            if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), view.get()).inside()) {
                 return false;
             }
             // An exported PATH or preload decides which program `ls` is.
@@ -518,7 +525,7 @@ void GaiaAgent::registerTools() {
             }
             std::vector<std::vector<std::string>> segments;
             if (!splitShellCommand(cmd, posix, segments)) return false;
-            return ws->readsStayInside(segments, session.cwd(), posix);
+            return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
@@ -823,7 +830,11 @@ void GaiaAgent::registerTools() {
                 }
             }
         } else if (args.contains("path") && args["path"].is_string()) {
-            why = openOutside([&] { return ws->judgePath(args["path"].get<std::string>()); });
+            const bool reads = tool.name == "file_read" || tool.name == "file_search";
+            why = openOutside([&] {
+                return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
+                    ->judgePath(args["path"].get<std::string>());
+            });
             if (why.empty() && tool.name == "file_write") {
                 const std::string beside = besidePath(turnRequest(), args["path"].get<std::string>());
                 if (!beside.empty()) {

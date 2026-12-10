@@ -574,6 +574,16 @@ bool SkillLibrary::isLoaded(const std::string& name) const {
     return loaded_.count(name) > 0;
 }
 
+std::vector<std::string> SkillLibrary::loadedDirectories() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    std::vector<std::string> out;
+    for (const auto& [name, skill] : loaded_) {
+        const std::string dir = skill.directory();
+        if (!dir.empty()) out.push_back(dir);
+    }
+    return out;
+}
+
 std::string SkillLibrary::loadedVersion(const std::string& name) const {
     std::lock_guard<std::mutex> lock(loadedMutex_);
     auto it = loaded_.find(name);

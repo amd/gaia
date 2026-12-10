@@ -133,6 +133,9 @@ public:
     bool isLoaded(const std::string& name) const override;
     std::string loadedVersion(const std::string& name) const override;
 
+    /// The folder of each loaded skill that came from disk.
+    std::vector<std::string> loadedDirectories() const;
+
 private:
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
