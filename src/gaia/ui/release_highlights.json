@@ -3,15 +3,15 @@
   "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
   "new": [
     "Qwen4-35B-A3B is the large default model",
-    "Thinking follows each model",
+    "Each model gets its full context window",
     "Long chats keep their early turns",
-    "Models keep the context window sized for your PC",
-    "Faster replies on Fast and light"
+    "Ask before private text leaves through web tools",
+    "Search your settings"
   ],
   "fixed": [
     "Quitting GAIA stops its background service",
-    "A \"no\" to one step no longer ends a folder-scoped task",
-    "Fewer needless approval cards"
+    "Your own Lemonade model keeps its window",
+    "Approvals are clearer and fewer"
   ],
-  "more": 13
+  "more": 28
 }
