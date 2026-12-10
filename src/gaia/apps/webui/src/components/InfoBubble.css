@@ -35,7 +35,12 @@
     font-size: var(--fs-label);
     line-height: 1.45;
     pointer-events: none;
+    animation: fadeIn var(--duration-fast) var(--ease);
 }
+
+/* Any element can own a bubble; it reads as text until hovered or focused. */
+.bubble-trigger { cursor: default; border-radius: var(--radius-sm); }
+.bubble-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .info-bubble-title {
     font-weight: 500;

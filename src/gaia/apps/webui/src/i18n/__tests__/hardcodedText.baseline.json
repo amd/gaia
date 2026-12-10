@@ -5,14 +5,13 @@
   "components/ConnectorsSection.tsx": 1,
   "components/ContextPanel.tsx": 1,
   "components/DocumentLibrary.tsx": 1,
-  "components/FolderChip.tsx": 2,
   "components/MemoryDashboard.tsx": 1,
   "components/MessageBubble.tsx": 3,
   "components/RetryWithMenu.tsx": 1,
   "components/SetupScreen.tsx": 2,
   "components/render/CardErrorBoundary.tsx": 1,
   "components/render/UnsupportedCard.tsx": 3,
-  "components/session-panel/ChangesSection.tsx": 23,
+  "components/session-panel/ChangesSection.tsx": 3,
   "components/settings/AddCustomModel.tsx": 1,
   "components/settings/LemonadeServerSection.tsx": 1
 }

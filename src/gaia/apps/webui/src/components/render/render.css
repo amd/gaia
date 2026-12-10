@@ -244,6 +244,131 @@
     font-family: var(--font-mono);
 }
 
+/* Numbered diff lines. Code reads left to right in every language. */
+.diff-lines {
+    --diff-no-w: 5ch;
+    display: flex;
+    flex-direction: column;
+    min-width: max-content;
+    /* Code can hold a comment in any script; the Arabic faces sit ahead of the generic mono. */
+    font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', 'Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', Tahoma, monospace;
+    text-align: left;
+}
+
+.diff-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--diff-no-w) var(--diff-no-w) minmax(0, 1fr);
+    align-items: baseline;
+}
+
+/* Lines that take comments keep a gutter for the button, so it never covers a line number. */
+.diff-lines.is-commentable .diff-row { padding-left: 20px; }
+
+.diff-lines.is-plain .diff-row { grid-template-columns: minmax(0, 1fr); }
+.diff-lines.is-plain .diff-no { display: none; }
+
+.diff-no {
+    padding: 0 6px;
+    text-align: right;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    opacity: 0.8;
+}
+
+.diff-code { padding-inline: 6px; }
+
+.diff-row.is-added,
+.diff-row.is-added .render-diff__line--added { background: var(--accent-green-dim); }
+.diff-row.is-removed,
+.diff-row.is-removed .render-diff__line--removed { background: var(--danger-dim); }
+.diff-row.is-hunk { color: var(--text-muted); background: var(--bg-secondary); }
+.diff-hunk-where { margin-left: 8px; white-space: pre; }
+
+/* On the hunk's own row, pinned to the visible right edge however far the code scrolls. */
+.diff-row.is-hunk:has(.diff-discard-btn),
+.diff-row.is-hunk:has(.diff-discard-confirm) { grid-template-columns: var(--diff-no-w) var(--diff-no-w) minmax(0, 1fr) auto; align-items: center; }
+
+.diff-discard-btn,
+.diff-discard-confirm {
+    position: sticky;
+    right: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 8px;
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+
+.diff-discard-btn { border-radius: var(--radius-sm); opacity: 0; }
+.diff-row.is-hunk:hover .diff-discard-btn,
+.diff-discard-btn:focus-visible { opacity: 1; }
+.diff-discard-btn:hover:not(:disabled) { color: var(--danger); }
+.diff-discard-btn:disabled { cursor: not-allowed; }
+.diff-discard-confirm { color: var(--text-primary); flex-wrap: wrap; max-width: 62ch; white-space: normal; overflow-wrap: anywhere; }
+.render-diff__line--note { color: var(--text-muted); font-style: italic; }
+.diff-row.has-note { box-shadow: inset 2px 0 0 var(--accent-solid); }
+
+.diff-comment-btn {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    display: inline-flex;
+    align-items: center;
+    width: 20px;
+    justify-content: center;
+    color: var(--accent-fill-text);
+    background: var(--accent-fill);
+    border-radius: var(--radius-sm);
+    opacity: 0;
+}
+
+.diff-row:hover .diff-comment-btn,
+.diff-comment-btn:focus-visible { opacity: 1; }
+
+.diff-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 2px 0 4px calc(var(--diff-no-w) * 2 + 20px);
+    padding: 6px 8px;
+    max-width: 640px;
+    font-family: var(--font-sans);
+    white-space: normal;
+    background: var(--accent-fill);
+    border-radius: var(--radius-md);
+}
+
+.diff-note.is-editing { flex-direction: column; background: var(--bg-secondary); }
+
+.diff-note textarea {
+    width: 100%;
+    padding: 4px 6px;
+    font: inherit;
+    color: var(--text-primary);
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    resize: vertical;
+}
+
+.diff-note-text {
+    flex: 1;
+    font: inherit;
+    color: var(--text-primary);
+    text-align: start;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.diff-note-actions { display: flex; gap: 4px; }
+
 .render-diff__line {
     white-space: pre;
 }

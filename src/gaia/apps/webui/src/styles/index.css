@@ -346,7 +346,9 @@ a:hover { text-decoration: underline; }
 /* Arabic script needs more room between lines than Latin at the same size. */
 :root[lang="ar"] #root { line-height: 1.7; }
 /* Arabic letters join: tracking set for Latin caps pulls a word apart into separate letters. */
-:root[lang="ar"] #root * { letter-spacing: normal; }
+/* Dialogs portaled onto <body> (the git review) too. */
+:root[lang="ar"] #root *,
+:root[lang="ar"] body > .modal-overlay * { letter-spacing: normal; }
 /* The mono faces have no Arabic; without a sans before `monospace`, Arabic falls to a
    fixed-width face and its letters come apart. Latin keeps the mono face. */
 :root[lang="ar"] {

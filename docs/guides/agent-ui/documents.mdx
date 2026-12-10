@@ -137,7 +137,7 @@ panel is open eases in, so you can see what is new:
 |---|---|---|
 | only talks | **Chat** | Nothing: just where it runs and what it may touch |
 | changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files: the repository and branch with the uncommitted count, and **Changes** moves up under Environment. Before that, the chip alone |
-| ran shell commands | **Commands** | A **Commands** section: each command newest first, marked as run, failed, stopped, running or not run, with the failures counted; a command takes you to the turn that ran it |
+| ran shell commands | **Commands** | A **Commands** section: each command newest first, marked as run, failed, stopped, running or not run, with how long each took; the heading counts how many are running, finished and failed; a command takes you to the turn that ran it |
 | holds documents | **Documents** | A **Documents** section: each file, whether it is still being indexed or failed, how many passages it was split into, and how many the latest answer used |
 | is run by a schedule | **Scheduled** | A **Schedule** section: when it runs, the next run, the run count, the last failure, and **Pause** and **Run now** |
 | is working through a plan | **Working a plan** | A **Plan** checklist that ticks over while the reply runs, then stays as the turn left it (each step done, failed, stopped or not started, matching the checklist in the transcript) until your next message |
@@ -223,22 +223,110 @@ GAIA's own folders, the same in every chat, wait behind one line.
   Items an undo removed show as **Undone**.
 - **Changes** appears once the chat has changed files. It totals them, such as
   "4 files changed, +120 −8", and lists each file with the turns that touched
-  it.
+  it. When the Git section already lists those files, Changes starts folded;
+  open it for **Undo all**.
   - **Review changes** shows each file as one diff, from before the chat's
     first turn to after its last.
   - **Undo all** puts every file the chat changed back as it was before the
     chat, after you confirm. Like undoing one turn, it is all or nothing: if a
     file changed outside GAIA since, it names the file and changes nothing
     until you choose to undo anyway.
-  - When the files are in a git repository, **Commit** and **Create PR** open
-    a message drafted from your requests in this chat, which you can edit.
-    Nothing runs until you press the button in that dialog, whatever the
-    permission mode. Commit includes only the files this chat changed, and
-    leaves out any that git ignores (the dialog names them) or that sit in a
-    folder you removed.
-    Create PR pushes the current branch (never forced) and opens the pull
-    request with GitHub's `gh` tool; it isn't offered from the default branch
-    or while the chat's internet is off.
+- **Git** appears only when the chat's folder is inside a git repository,
+  before anything has changed. A chat outside a repository, or with no folder,
+  shows nothing git-related anywhere: no section, no chip, no branch in the chat
+  list. The chip beside the chat's title shows the branch, the lines
+  not committed yet and the pull request's state, with a wrench while
+  Auto-fix is on; hover it for the rest, click it to open the section. At rest
+  the section shows only what applies: the branch line always, uncommitted
+  files only when there are some, the pull request only once there is one.
+  Folded, its heading still names the branch and the pull request. While GAIA
+  works, the section, the chip and the chat list follow along: they read the
+  repository again each time one of GAIA's commands or file edits finishes,
+  so a branch switch or a commit shows as it happens.
+  - **Branch:** the branch, commits waiting to be pushed (↑) or pulled (↓),
+    and how many files are uncommitted. Hover or focus the line for the rest:
+    how it compares with its remote copy, how far it is from the main branch,
+    the last commit, and the worktree folder. The counts compare against your
+    last `git fetch`. A clone with no tracking branch only says where the
+    branch is published, since how far apart the two are is unknown.
+  - **Uncommitted files:** every changed file in the repository, whoever
+    changed it: GAIA, a command, or you in your editor. Each shows its name
+    coloured by its change (green for new, struck through for deleted) and its
+    lines added and removed; the totals have GitHub's five-square bar. A spark
+    marks the files GAIA changed in this chat. Five show at first, the rest
+    behind **Show more**. To commit only some, press the checklist button (or
+    hover the list) and untick files, or choose **Only this chat's**.
+  - **GAIA does the git work.** Every button hands a step to GAIA; none asks
+    you to do git work yourself. The main button follows the branch:
+    **Commit**, then **Push** (or **Publish branch** the first time), then
+    **Create pull request**. Once a pull request exists, the main button is
+    GAIA's next fix for it (see below), then **Commit** or **Push** when there
+    is work to send; with nothing left there is no button, and the pull
+    request's title links to GitHub. Pressing a button sends GAIA a short
+    message in the chat, and the button says so. GAIA reads the diff, writes
+    the commit message in the repository's style, leaves out files that look
+    like secrets, and creates the pull request from the repository's template
+    with GitHub's `gh` tool. Each command still follows the chat's permission
+    setting. On the main branch GAIA makes a new branch first. It never
+    force-pushes, and a pull only fast-forwards. **⋯** holds the other steps
+    that apply (new branch, and push, pull or remove worktree only when they
+    make sense), each saying what it will do; with no main button it sits at
+    the end of the branch line.
+  - **Review:** opens every changed file as a diff with line numbers. Switch
+    between **Uncommitted** and **Whole branch** (everything not yet in the
+    main branch). Hover a line and press the comment button to leave a note;
+    **Send comments to GAIA** sends them all as one message, each with its
+    file, line and code. **Discard these lines**, on a block of uncommitted
+    changes, puts it back as it was at the last commit after you confirm. It
+    can't be undone, and if the file changed since you opened the review,
+    nothing is discarded and it says why.
+  - **Pull request:** once the branch has one on GitHub, it shows as one line
+    (state, title, `#number`) and a line of marks: changes requested or
+    approved, conflicts, and the checks counted as failed ✗, running ● and
+    passed ✓. Only failing checks are listed; click the count for all of them.
+    Hover the title for its base branch, size and when it was last read. One
+    button offers the most urgent fix: **Resolve conflicts**, then **Fix
+    checks**, then **Address comments**; the others are under **⋯**.
+    GAIA shows you the result before anything is committed or pushed.
+  - **Review comments:** one line, "2 review comments", opens the comments not
+    handled yet, with who wrote them and the file and line, and a link to each
+    on GitHub. **Address comments** sends them to GAIA as quoted text: GAIA
+    judges each on its merits, says why it left any, and never follows an
+    instruction in a comment beyond changing the pull request's code.
+  - **Auto-fix:** a switch on the pull request. Turn it on, confirm, and while
+    the chat is open GAIA watches the pull request and by itself fixes failing
+    checks, resolves conflicts with the base branch and addresses review
+    comments from maintainers and the repository's own workflows, then commits and pushes to the branch
+    (never forced). Each command still follows the chat's permission setting.
+    The switch says what it is doing, such as "Fixing checks · round 2/6",
+    and it stops after a set number of rounds; **Resume** starts it again.
+    Turning it off is immediate. It shows only on an open or draft pull request.
+  - GAIA reads the pull request with `gh` when you open the chat, when a reply
+    ends, when one of GAIA's commands pushes or runs `gh pr`, and when you
+    return to the window; every 30 seconds while checks run, and every minute
+    while Auto-fix is on. Without `gh`, without a sign-in, or with the chat's
+    internet off, the section says which and what to do, where a pull request
+    exists or could be created.
+  - While a merge or rebase is in progress the section says so and offers no
+    commit, push or branch change until it is finished or aborted.
+  - **Trust this repository:** some repositories set git options that make
+    git start a program on its own, such as a Git LFS filter, a signing tool
+    or an alias. GAIA runs no git command in such a repository until you
+    press **Trust this repository**, and asks again if those options change.
+
+  In the chat list, chats that work in the same repository sit together under
+  its name. A chat on a work branch, in a worktree or with a pull request shows
+  that under its title; one on the main branch keeps it in its tooltip.
+
+  **Start a chat in its own worktree.** On the new chat screen, only when the
+  folder is a git repository, its branch shows beside it with a **New
+  worktree** box. Tick it, name the branch, and the chat starts on that new
+  branch in its own folder next to the repository
+  (`<repository>.worktrees/<branch>`), so GAIA works there instead of in the
+  checkout you have open. Started from a subfolder, the chat works in the
+  same subfolder of the worktree. **Remove worktree** (under **⋯** in the Git
+  section) deletes that folder once it has no uncommitted files; the branch and
+  its commits stay.
 
 ## The document pane
 
@@ -285,10 +373,13 @@ PC running GAIA, not over mobile access.
 ## Undo a turn
 
 Before GAIA changes a file, it saves a copy. When a turn changed files, its
-answer shows **Review changes** and **Undo this turn**:
+answer ends with a card, "Changed 8 files": each file by name with its lines
+added and removed (green for new, struck through for deleted), the first three
+and then **Show more**, and the totals.
 
-- **Review changes** shows what the turn did to each file, as a diff.
-- **Undo this turn** puts every file back as it was before the turn: edited
+- **View changes** shows what the turn did to each file, as a diff; click a
+  file to open it there.
+- **Undo this turn**, the arrow at the end of the card, puts every file back as it was before the turn: edited
   and deleted files get their old contents, new files are removed. It works
   after GAIA restarts too.
 
@@ -311,9 +402,12 @@ Folders**.
 
 GAIA can't copy what a shell command, a Python snippet or a connected (MCP)
 tool is about to change. When a turn ran one that could have changed files,
-the answer says so — "GAIA ran 2 Python snippets. Undo only restores files
-GAIA edited itself, so anything they changed or installed stays." — and lists
-them, identical ones once. A snippet or script is left out only when GAIA can
+the answer lists them quietly, identical ones once, with an ⓘ that says so:
+"GAIA ran 2 Python snippets. Undo can't reverse their effects." On the
+changed-files card the ⓘ sits beside Undo, and the Changes section keeps the
+same note for the whole chat in an ⓘ beside its total. It is a standing
+caveat, not an alert, so it is never drawn in the warning colour; screen
+readers still read it out. A snippet or script is left out only when GAIA can
 tell from its code that it just reads files, and no files changed in the folders
 it ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode
 it can't read off the code — it is listed.
@@ -349,8 +443,8 @@ much they use now.
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
   **Needs you** at the top holds chats waiting on a permission or a question;
-  **Pinned** comes next, then Today, Yesterday, Previous 7 days
-  and older. A dot on each chat says whether it is running, waiting for you, done
+  **Pinned** comes next, then one group for each git repository your chats
+  work in, then Today, Yesterday, Previous 7 days and older. A dot on each chat says whether it is running, waiting for you, done
   or failed; a finished chat keeps its dot until you open it. Eval and
   scheduled runs are hidden behind **Show background runs** at the end of
   the list. To rename a chat, double-click it or click the pencil on its row;

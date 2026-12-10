@@ -6158,28 +6158,62 @@ def _git_repo_config_is_plain(start: str) -> bool:
     plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
     value, an include, or a config git can't read makes it ask.
     """
+    return _git_config_not_plain(start) == []
+
+
+def _git_config_files(start: str) -> Optional[List[Path]]:
+    """The repository config files a git run in *start* reads, or None if odd."""
     dirs = _git_dirs(start)
     if dirs is None:
-        return False
-    files = [
+        return None
+    return [
         gitdir / name
         for gitdir in dirs
         for name in ("config", "config.worktree")
         if (gitdir / name).is_file()
     ]
-    if files:
-        from gaia.automations.checks import program_on_path
 
-        git = program_on_path("git")
-        if git is None:
-            return False
-        for path in files:
-            entries = _git_config_entries(path, git)
-            if entries is None or any(
-                _git_config_runs_program(k, v) for k, v in entries
-            ):
-                return False
-    return True
+
+def _git_config_not_plain(start: str) -> Optional[List[str]]:
+    """The settings of the repository around *start* that can start a program.
+
+    Each is ``key=value`` as git parsed it (an include counts as one). None
+    when git's view of the repository, or git itself, can't be read.
+    """
+    files = _git_config_files(start)
+    if files is None:
+        return None
+    if not files:
+        return []
+    from gaia.automations.checks import program_on_path
+
+    git = program_on_path("git")
+    if git is None:
+        return None
+    found = []
+    for path in files:
+        entries = _git_config_entries(path, git)
+        if entries is None:
+            return None
+        found += [f"{k}={v}" for k, v in entries if _git_config_runs_program(k, v)]
+    return found
+
+
+def _git_config_includes(path: Path) -> Optional[List[str]]:
+    """The ``include.path`` and ``includeIf.<cond>.path`` values in *path*, as written."""
+    from gaia.automations.checks import program_on_path
+
+    git = program_on_path("git")
+    entries = None if git is None else _git_config_entries(path, git)
+    if entries is None:
+        return None
+    return [
+        value
+        for key, value in entries
+        if value
+        and key.lower().endswith(".path")
+        and (key.lower() == "include.path" or key.lower().startswith("includeif."))
+    ]
 
 
 _GIT_DIFF_FLAG = re.compile(
