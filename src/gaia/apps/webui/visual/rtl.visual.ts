@@ -3350,6 +3350,16 @@ test('settings', async ({ page }) => {
     expect(await audit(page)).toEqual([]);
 });
 
+// A short window fills the tab column, so a squeezed two-line tab label shows on any OS's fonts.
+test('settings tabs keep their wrapped labels whole in a short window (ar)', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 640 });
+    await open(page, '', 'ar');
+    await page.getByRole('button', { name: /Settings/ }).first().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await shot(page, 'settings-short-window-ar');
+    expect(await audit(page)).toEqual([]);
+});
+
 test('settings in the dark theme', async ({ page }) => {
     await open(page, '', 'ar', undefined, 'dark');
     await page.getByRole('button', { name: /Settings/ }).first().click();
