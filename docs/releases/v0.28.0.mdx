@@ -8,30 +8,37 @@ description: "Qwen4-35B-A3B as the large default model, each model at its full c
 ## What's New
 
 - **Qwen4-35B-A3B is the large default model** — `gaia init` sets it up on a 64 GB+ Strix Halo or a 48 GB GPU, and moves a PC it had put on Qwen3.6 to Qwen4 where Qwen4 fits. A 32 GB GPU now defaults to Gemma, and Qwen3.6 stays selectable. (PRs [#9897](https://github.com/amd/gaia/pull/9897), [#9957](https://github.com/amd/gaia/pull/9957))
-- **Each model gets its full context window** — a model loads at its full trained window wherever memory holds it (Gemma 4 E4B to 128K, Qwen3.5 and Qwen3.8 Flash to 256K) and never below 64K, with an optional **Context cap** that is off by default. (PR [#9930](https://github.com/amd/gaia/pull/9930))
+- **Thinking follows each model** — GAIA turns a model's thinking on or off the way that model expects, and a request's own `reasoning_effort` sets the matching switch on models that have one. (PR [#9897](https://github.com/amd/gaia/pull/9897))
 - **Long chats keep their early turns** — once a chat outgrows the model's window, its oldest turns are folded into a summary that quotes your questions, instead of being dropped. On by default, including in Light mode; turn it off under Settings › Memory. (PRs [#9712](https://github.com/amd/gaia/pull/9712), [#10256](https://github.com/amd/gaia/pull/10256))
+- **Models keep the context window sized for your PC** — a model loads at its full trained window wherever memory holds it (Gemma 4 E4B to 128K, Qwen3.5 and Qwen3.8 Flash to 256K) and never below 64K, with an optional **Context cap** that is off by default. (PR [#9930](https://github.com/amd/gaia/pull/9930))
+- **Faster replies on Fast and light** — a changed file or a new folder no longer makes the model re-read the whole chat. (PR [#9945](https://github.com/amd/gaia/pull/9945))
 - **Ask before private text leaves through web tools** — a web search, page fetch, typed text or MCP call that carries text from your mail, memory, clipboard or documents now asks first, naming where the text came from. Chats can also be set to delete after N days (off by default). (PR [#10139](https://github.com/amd/gaia/pull/10139))
 - **Search your settings** — Settings has a search box that matches a setting by name, synonym or typo. (PR [#10304](https://github.com/amd/gaia/pull/10304))
-- **Thinking follows each model** — GAIA turns a model's thinking on or off the way that model expects, and a request's own `reasoning_effort` sets the matching switch on models that have one. (PR [#9897](https://github.com/amd/gaia/pull/9897))
 - **`gaia -p` runs the native agent headless** — a `gaia -p "<prompt>"` run uses gaiacpp and takes its switches: `--resume` / `--continue` a session, `--json-schema` for a checked answer, `--allowed-tools`, turn limits, `--append-system-prompt`, and a different model server. (PRs [#9973](https://github.com/amd/gaia/pull/9973), [#10181](https://github.com/amd/gaia/pull/10181), [#10182](https://github.com/amd/gaia/pull/10182), [#10194](https://github.com/amd/gaia/pull/10194), [#10179](https://github.com/amd/gaia/pull/10179), [#10210](https://github.com/amd/gaia/pull/10210), [#10234](https://github.com/amd/gaia/pull/10234), [#10268](https://github.com/amd/gaia/pull/10268))
 - **Setup works with a Lemonade Server on another PC** — setup connects to a server on any port, asks for its admin key, offers that server's NPU and image models, and sizes the chat model for a PC with two GPUs. (PRs [#10124](https://github.com/amd/gaia/pull/10124), [#10225](https://github.com/amd/gaia/pull/10225), [#10309](https://github.com/amd/gaia/pull/10309), [#10176](https://github.com/amd/gaia/pull/10176), [#10134](https://github.com/amd/gaia/pull/10134))
 - **The native agent is steadier on real work** — gaiacpp uses the MCP servers you connected, bundles GAIA's starter skills so `/research` works on a clean install, and catches a reply that claims a program ran or a file was fixed when it wasn't. (PRs [#9965](https://github.com/amd/gaia/pull/9965), [#10063](https://github.com/amd/gaia/pull/10063), [#10276](https://github.com/amd/gaia/pull/10276), [#9356](https://github.com/amd/gaia/pull/9356), [#10085](https://github.com/amd/gaia/pull/10085))
 - **Download the image model from Settings** — image creation shows when SDXL-Turbo isn't downloaded and offers **Download now** with progress, and setup can reuse models another Lemonade already has on this PC. (PR [#10260](https://github.com/amd/gaia/pull/10260))
 - **Start a new chat with Cmd/Ctrl+N** — and the `/` menu matches partial and plugin skill names. (PRs [#10293](https://github.com/amd/gaia/pull/10293), [#10289](https://github.com/amd/gaia/pull/10289))
-- **Faster replies on Fast and light** — a changed file or a new folder no longer makes the model re-read the whole chat. (PR [#9945](https://github.com/amd/gaia/pull/9945))
 - **Attached pictures work on cloud chats in Fast and light** — a local image model reads them. (PR [#9902](https://github.com/amd/gaia/pull/9902))
-- **Embed the native agent library** — an app embedding the C++ agent gets per-turn token and time limits, cancellable MCP calls, idle notifications and tool scoping as library features. (PR [#9761](https://github.com/amd/gaia/pull/9761))
-- **Lemonade 2026.50.3** — required for Qwen4; an older Lemonade is not offered it and setup says to update. (PRs [#9909](https://github.com/amd/gaia/pull/9909), [#9957](https://github.com/amd/gaia/pull/9957))
 
 ## Bug Fixes
 
 - **Quitting GAIA stops its background service** — the daemon exits 30 s after the last app closes, and a second one never starts for the same home. (PR [#9863](https://github.com/amd/gaia/pull/9863))
+- **A "no" to one step no longer ends a folder-scoped task** — scratch files stay in the chat's folder. (PR [#9857](https://github.com/amd/gaia/pull/9857))
+- **Fewer needless approval cards** — a re-run of a declined call asks on the permission card, read-only `git` after a `cd` into the chat's folder runs unasked, and a long command no longer pushes a card's buttons off-screen. (PRs [#9882](https://github.com/amd/gaia/pull/9882), [#10273](https://github.com/amd/gaia/pull/10273), [#9866](https://github.com/amd/gaia/pull/9866), [#9850](https://github.com/amd/gaia/pull/9850), [#9851](https://github.com/amd/gaia/pull/9851))
 - **Your own Lemonade model keeps its window** — GAIA no longer reloads a model you loaded yourself, so it stays at the context window you gave it. (PRs [#10275](https://github.com/amd/gaia/pull/10275), [#10303](https://github.com/amd/gaia/pull/10303), [#10035](https://github.com/amd/gaia/pull/10035))
-- **Approvals are clearer and fewer** — a re-run of a declined call asks on the permission card, read-only `git` after a `cd` into the chat's folder runs unasked, and a long command no longer pushes a card's buttons off-screen. (PRs [#9882](https://github.com/amd/gaia/pull/9882), [#10273](https://github.com/amd/gaia/pull/10273), [#9866](https://github.com/amd/gaia/pull/9866), [#9850](https://github.com/amd/gaia/pull/9850), [#9851](https://github.com/amd/gaia/pull/9851))
 - **Fast and light keeps your context window** — it no longer loads a local model at 32K, keeps the app-sized window after a reload, sizes cloud chat history to the model's real window, and reloads at a size you pick in Settings. (PRs [#9951](https://github.com/amd/gaia/pull/9951), [#9948](https://github.com/amd/gaia/pull/9948), [#9907](https://github.com/amd/gaia/pull/9907), [#10274](https://github.com/amd/gaia/pull/10274), [#10247](https://github.com/amd/gaia/pull/10247))
 - **NPU chats and downloads** — NPU context is measured without a traceback each turn, a failed download says why instead of a namespace error, a stale FastFlowLM is updated so the model downloads, and NPU models are offered from a Lemonade forwarded to a local port. (PRs [#10171](https://github.com/amd/gaia/pull/10171), [#10109](https://github.com/amd/gaia/pull/10109), [#10123](https://github.com/amd/gaia/pull/10123), [#10315](https://github.com/amd/gaia/pull/10315))
 - **Setup recovers and finishes** — a cloud setup completes when the local backend download fails, setup shows **Try again** when your own model server won't start, and first-run setup recovers from broken state and failed downloads. (PRs [#10267](https://github.com/amd/gaia/pull/10267), [#10318](https://github.com/amd/gaia/pull/10318), [#10133](https://github.com/amd/gaia/pull/10133))
 - **Work in the folder you allow** — a chat with no folder of its own works in one you allow, and a missing-file search stays inside the working folder. (PRs [#10298](https://github.com/amd/gaia/pull/10298), [#9940](https://github.com/amd/gaia/pull/9940))
+
+## More Improvements
+
+- **Embed the native agent library** — an app embedding the C++ agent gets per-turn token and time limits, cancellable MCP calls, idle notifications and tool scoping as library features. (PR [#9761](https://github.com/amd/gaia/pull/9761))
+- **Lemonade 2026.50.3** — required for Qwen4; an older Lemonade is not offered it and setup says to update. (PRs [#9909](https://github.com/amd/gaia/pull/9909), [#9957](https://github.com/amd/gaia/pull/9957))
+
+## More Fixes
+
 - **macOS stops re-prompting for the keychain** — the vault key is read once per process. (PR [#10279](https://github.com/amd/gaia/pull/10279))
 - **A web fetch that forwards your address asks first.** (PR [#9592](https://github.com/amd/gaia/pull/9592))
 - **Windows cleans up leftover model servers** — an orphaned backend on a reused pid is reaped. (PR [#10324](https://github.com/amd/gaia/pull/10324))
@@ -41,7 +48,6 @@ description: "Qwen4-35B-A3B as the large default model, each model at its full c
 - **A failed reply is not answered again on the next turn**, and Copy on a stopped turn copies what it wrote. (PRs [#9947](https://github.com/amd/gaia/pull/9947), [#9860](https://github.com/amd/gaia/pull/9860))
 - **Chat titles make one attempt** instead of retrying a failed request for up to two minutes. (PR [#9871](https://github.com/amd/gaia/pull/9871))
 - **Chats with hundreds of attached documents answer in seconds**, not minutes. (PR [#9931](https://github.com/amd/gaia/pull/9931))
-- **A "no" to one step no longer ends a folder-scoped task** — scratch files stay in the chat's folder. (PR [#9857](https://github.com/amd/gaia/pull/9857))
 - **Fast and light is hardened** — credential-file reads ask first, request and download limits apply everywhere, detached programs end at a command's limit, screen, clipboard, window, browser and link tools ask before running, local MCP listeners require a token on loopback, and GAIA's data on disk stays private and is gone when deleted. (PRs [#9876](https://github.com/amd/gaia/pull/9876), [#9869](https://github.com/amd/gaia/pull/9869), [#9874](https://github.com/amd/gaia/pull/9874), [#9875](https://github.com/amd/gaia/pull/9875), [#9858](https://github.com/amd/gaia/pull/9858), [#9867](https://github.com/amd/gaia/pull/9867), [#9861](https://github.com/amd/gaia/pull/9861), [#9864](https://github.com/amd/gaia/pull/9864), [#10090](https://github.com/amd/gaia/pull/10090), [#10092](https://github.com/amd/gaia/pull/10092), [#10093](https://github.com/amd/gaia/pull/10093), [#10094](https://github.com/amd/gaia/pull/10094), [#10135](https://github.com/amd/gaia/pull/10135), [#10138](https://github.com/amd/gaia/pull/10138), [#10141](https://github.com/amd/gaia/pull/10141), [#10142](https://github.com/amd/gaia/pull/10142), [#10143](https://github.com/amd/gaia/pull/10143), [#9938](https://github.com/amd/gaia/pull/9938))
 - **Fast and light finds your GAIA folder on Windows** through `USERPROFILE` and `GAIA_CONFIG_DIR` the way Python does. (PRs [#9926](https://github.com/amd/gaia/pull/9926), [#9922](https://github.com/amd/gaia/pull/9922))
 - **The Hardware Advisor example sees GPU memory on Linux.** (PR [#9935](https://github.com/amd/gaia/pull/9935))
@@ -69,8 +75,9 @@ Thanks to the community members who contributed to this release:
 
 ## Full Changelog
 
-**229 commits** since v0.27.2:
+**230 commits** since v0.27.2:
 
+- `d4815909b4` — docs(release): bring the v0.28.0 notes up to the release (#10334)
 - `966b096657` — chore(release): pin flagship agent 0.3.13's published hashes (#10332)
 - `918c7cb74f` — chore(release): flagship agent 0.3.13 (#10330)
 - `f30b27b51e` — fix(webui): keep a chat reminder's Delete confirmation open through polls (#10326)
