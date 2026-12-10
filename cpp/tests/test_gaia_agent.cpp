@@ -4465,6 +4465,66 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     }
 }
 
+// The model opens a skill with load_skill; its references are then read without a card, never written.
+TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const fs::path skill = home.path / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string reference = (skill / "references" / "layout.md").u8string();
+
+    json r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_EQ(asked.size(), 1u) << "not loaded yet, so the folder is asked for: " << r.dump();
+
+    asked.clear();
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "deck-notes"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "cat \"" + (skill / "references" / "layout.md").generic_u8string() + "\""}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+
+    r = agent.toolRegistry().executeTool("file_write",
+                                         json{{"path", (skill / "references" / "new.md").u8string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());

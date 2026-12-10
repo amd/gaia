@@ -133,7 +133,7 @@ public:
     bool isLoaded(const std::string& name) const override;
     std::string loadedVersion(const std::string& name) const override;
 
-    /// The folder of each loaded skill that came from disk.
+    /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;
 
 private:
@@ -146,6 +146,7 @@ private:
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    std::set<std::string> opened_;         // folders of skills the model opened with load_skill
 };
 
 } // namespace gaia

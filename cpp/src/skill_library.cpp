@@ -250,6 +250,13 @@ void SkillLibrary::refresh() {
         if (skills_.find(it->first) == skills_.end()) it = loaded_.erase(it);
         else ++it;
     }
+    // A folder no installed skill lives in any more is not read without asking.
+    std::set<std::string> installed;
+    for (const auto& [name, skill] : skills_) installed.insert(skill.directory());
+    for (auto it = opened_.begin(); it != opened_.end();) {
+        if (installed.count(*it)) ++it;
+        else it = opened_.erase(it);
+    }
 }
 
 std::string SkillLibrary::renderPrompt() const {
@@ -347,6 +354,10 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
+        }
+        if (!s.directory().empty()) {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            opened_.insert(s.directory());
         }
         json out = {{"status", "success"},
                     {"name", s.name},
@@ -577,9 +588,13 @@ bool SkillLibrary::isLoaded(const std::string& name) const {
 std::vector<std::string> SkillLibrary::loadedDirectories() const {
     std::lock_guard<std::mutex> lock(loadedMutex_);
     std::vector<std::string> out;
+    std::set<std::string> seen;
     for (const auto& [name, skill] : loaded_) {
         const std::string dir = skill.directory();
-        if (!dir.empty()) out.push_back(dir);
+        if (!dir.empty() && seen.insert(dir).second) out.push_back(dir);
+    }
+    for (const auto& dir : opened_) {
+        if (seen.insert(dir).second) out.push_back(dir);
     }
     return out;
 }
