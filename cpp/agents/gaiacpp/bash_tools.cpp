@@ -246,8 +246,9 @@ ToolInfo BashTools::envInspect() {
     info.name = "env_inspect";
     info.description =
         "Inspect the shell environment: detect shell version, OS info, "
-        "PATH entries, and check for common developer tools "
-        "(shellcheck, bats, jq, yq, curl, git, docker).";
+        "PATH entries, common developer tools (shellcheck, bats, jq, yq, curl, git, docker), "
+        "and which Python libraries for documents and data are installed (pandas, openpyxl, "
+        "python-docx as docx, python-pptx as pptx, pypdf, pdfplumber, numpy, matplotlib).";
     info.parameters = {};  // no args
     info.callback = doEnvInspect;
     info.policy = ToolPolicy::ALLOW;
@@ -297,6 +298,68 @@ ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
     info.policy = ToolPolicy::ALLOW;
     return info;
 }
+
+namespace {
+
+// Python and which of the libraries for documents and data it has, found by
+// find_spec, which imports nothing.
+// Asked each call: the model may have just installed one.
+json pythonLibraries(bool (*available)(const std::string&)) {
+    const std::vector<std::string> libraries = {"pandas", "openpyxl", "docx", "pptx",
+                                                "pypdf", "pdfplumber", "numpy", "matplotlib"};
+    std::string list;
+    for (const auto& name : libraries) list += (list.empty() ? "'" : ",'") + name + "'";
+    // Drops the working folder from the module path, keeping user site-packages that -I would hide.
+    const std::string code = "import sys;sys.path[:1]==['']and sys.path.pop(0);import importlib.util as u;"
+                             "print(' '.join(n for n in [" + list + "] if u.find_spec(n)))";
+    std::string probe;
+    std::string shown;
+#ifdef _WIN32
+    (void)available;
+    // By full path, skipping the Store's app alias, which runs nothing.
+    for (const auto& program : findProgramsOnPath("python")) {
+        if (program.find("WindowsApps") != std::string::npos) continue;
+        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+        probe = "\"\"" + program + "\" -c \"" + code + "\"\"";
+        shown = "python";
+        break;
+    }
+    if (probe.empty()) {
+        const std::string launcher = findProgramOnPath("py");
+        if (!launcher.empty()) {
+            probe = "\"\"" + launcher + "\" -3 -c \"" + code + "\"\"";
+            shown = "py -3";
+        }
+    }
+#else
+    for (const char* program : {"python3", "python"}) {
+        if (!available(program)) continue;
+        probe = std::string(program) + " -c \"" + code + "\"";
+        shown = program;
+        break;
+    }
+#endif
+    if (probe.empty()) return json{{"found", false}};
+    try {
+        const ProcessResult r = ProcessRunner::run(probe, 15000);
+        if (r.exitCode != 0) {
+            return json{{"found", true}, {"command", shown}, {"error", r.stderr_output.substr(0, 300)}};
+        }
+        std::istringstream words(r.stdout_output);
+        std::vector<std::string> have;
+        for (std::string w; words >> w;) have.push_back(w);
+        json installed = json::array();
+        json missing = json::array();
+        for (const auto& name : libraries) {
+            (std::find(have.begin(), have.end(), name) != have.end() ? installed : missing).push_back(name);
+        }
+        return json{{"found", true}, {"command", shown}, {"installed", installed}, {"missing", missing}};
+    } catch (const std::exception& e) {
+        return json{{"found", true}, {"command", shown}, {"error", e.what()}};
+    }
+}
+
+}  // namespace
 
 json BashTools::doEnvInspect(const json& /*args*/) {
     json result;
@@ -384,6 +447,7 @@ json BashTools::doEnvInspect(const json& /*args*/) {
         tools[name] = isToolAvailable(name);
     }
     result["tools"] = tools;
+    result["python"] = pythonLibraries(&isToolAvailable);
 
     return result;
 }
