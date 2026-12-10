@@ -5688,8 +5688,11 @@ Do NOT wrap conversational replies in JSON.
 
     def _work_in(self, folder: Path) -> None:
         """Make *folder* the working folder, moving an idle shell along with it."""
-        previous = Path(self.config.working_directory).expanduser().resolve()
-        self.config.working_directory = str(folder)
+        config = getattr(self, "config", None)
+        if config is None:
+            return
+        previous = Path(config.working_directory).expanduser().resolve()
+        config.working_directory = str(folder)
         # A shell still where it started is recreated there; one the model
         # moved with ``cd`` stays put.
         self._drop_shell_session_in(previous, below=False)
@@ -5716,7 +5719,8 @@ Do NOT wrap conversational replies in JSON.
             return
         cwd = Path(session.cwd).resolve()
         if cwd == folder or (below and folder in cwd.parents):
-            self._shell_session = None
+            # Owned by ShellToolsMixin, which creates it again on first use.
+            setattr(self, "_shell_session", None)
 
     def _write_target_outside_scope(
         self, tool_name: str, prompt_args: Any
