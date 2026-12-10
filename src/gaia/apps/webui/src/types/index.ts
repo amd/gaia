@@ -982,9 +982,8 @@ export interface AgentStep {
     data?: unknown;
     /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
     needsModel?: 'vision';
-    /** Each helper a delegate_task call ran, as sent or saved; read it with parseHelperRun. */
+    /** delegate_task helpers: saved (parseHelperRun) and live (parseLiveHelpers). */
     helpers?: unknown;
-    /** Each helper's row while the call still runs; read it with parseLiveHelpers. Never saved. */
     liveHelpers?: unknown;
 }
 
