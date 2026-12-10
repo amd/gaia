@@ -799,6 +799,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `app_help`: answer questions about the GAIA app from its guides, and show a setting or an Open Settings button in the Agent UI |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn; silence is never taken as an answer |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
+| `delegate` | `gaia.agents.tools.delegate_tools.DelegateToolsMixin` | `delegate_task`: hand independent pieces of reading to read-only helpers, each in its own context; only their conclusions come back |
 
 When adding a new tool mixin, register it in `KNOWN_TOOLS` so other agents can compose it by name.
 

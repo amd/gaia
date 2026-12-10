@@ -121,6 +121,7 @@ def test_core_is_the_list_every_session_starts_on():
         "analyze_data_file",
         "app_help",
         "browse_directory",
+        "delegate_task",
         "edit_file",
         "fetch_page",
         "find_files",

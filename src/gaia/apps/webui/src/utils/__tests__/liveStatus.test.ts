@@ -49,6 +49,9 @@ describe('localizeLiveStatus', () => {
             'The model server stopped. GAIA is restarting it…',
             'Starting the model server…',
             'Reading page 4 of 12…',
+            '2 of 4 helpers done',
+            '1 of 1 helper done',
+            '3 of 4 helpers done, 1 failed',
             'Waiting for the GPU — 3rd in line',
             'Waiting for the GPU — 11th in line',
         ]) {
@@ -152,6 +155,22 @@ describe('localizeLiveStatus', () => {
         ]) {
             expect(ar(label)).toBe(label);
         }
+    });
+
+    it("says delegate_task's helper progress in Arabic, failures included", () => {
+        expect(ar('2 of 4 helpers done')).toBe('أنهى المساعدون: 2 من 4 (2 of 4 helpers done)');
+        expect(ar('3 of 4 helpers done, 1 failed')).toBe('أنهى المساعدون: 3 من 4، فشل منهم: 1 (3 of 4 helpers done, 1 failed)');
+        // Another wording is not the progress line, so it is shown as written.
+        expect(ar('2 helpers done')).toBe('2 helpers done');
+    });
+
+    it('says a long tool call being written in Arabic, and leaves a tool’s own progress alone', () => {
+        expect(ar('Preparing work for helpers — 12,345 characters so far'))
+            .toBe('جارٍ تجهيز العمل للمساعدين — الأحرف حتى الآن: 12,345 (Preparing work for helpers — 12,345 characters so far)');
+        expect(ar('Writing a file edit — 900 characters so far')).toContain('جارٍ كتابة تعديل على ملف — الأحرف حتى الآن: 900');
+        expect(ar('Preparing search_file_content — 900 characters so far')).toContain('جارٍ تجهيز استدعاء أداة — الأحرف حتى الآن: 900');
+        expect(localizeLiveStatus(tEn, 'Preparing work for helpers — 12,345 characters so far')).toBe('Preparing work for helpers — 12,345 characters so far');
+        expect(ar('Writing file — 120 characters so far')).toBe('Writing file — 120 characters so far');
     });
 
     it('recognises the lines the UI itself writes', () => {

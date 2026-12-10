@@ -34,6 +34,10 @@ WRITE_TOOLS = frozenset(
     }
 )
 READ_TOOLS = frozenset({"read_file", "read_python_file", "read_markdown_file"})
+#: Tools that run code or fetch a file, and so can leave one on disk.
+_OTHER_SAVERS = frozenset(
+    {"run_python", "execute_python_file", "run_shell_command", "download_file"}
+)
 SIDE_EFFECT_PATHS = {
     "transcribe_media": ("transcript_path",),
     "refine_transcript": ("refined_path", "output_path"),
@@ -780,6 +784,16 @@ def _download_target(args: dict) -> tuple[str | None, str | None]:
     return folder, url_name
 
 
+def scope_can_save(scope: Any) -> bool:
+    """Whether an agent limited to the tools in *scope* can leave a file on disk.
+
+    No scope is every tool, so yes.
+    """
+    if scope is None:
+        return True
+    return bool((WRITE_TOOLS | _OTHER_SAVERS | set(SIDE_EFFECT_PATHS)) & set(scope))
+
+
 class CompletionEvidence:
     """Evidence for this turn, with no reads outside the tool permission boundary."""
 
@@ -790,8 +804,11 @@ class CompletionEvidence:
         scratch: Any = None,
         validator: Any = None,
         backups: tuple[set[str], set[str]] | None = None,
+        can_save: bool = True,
     ):
         self.root = root or os.getcwd()
+        # False for an agent with no tool that writes: it owes no saved file.
+        self.can_save = can_save
         self.validator = validator
         # The agent's scratch folder is deleted on close: never the user's save.
         self.scratch = self.key(str(scratch)) if scratch else None
@@ -1224,7 +1241,7 @@ class CompletionEvidence:
         A bare name ("bom.xlsx") counts as written wherever it landed, matching
         how :meth:`gaps` judges it.
         """
-        return self._unwritten(self.requested)
+        return self._unwritten(self.requested) if self.can_save else []
 
     def unwritten_outputs(self) -> list[str]:
         """Every file the request asks to produce that nothing has written yet.
@@ -1232,6 +1249,8 @@ class CompletionEvidence:
         A write that was turned down, or whose approval expired, is left out:
         the completion check already tells the model not to retry those.
         """
+        if not self.can_save:
+            return []
         return [
             path
             for path in self._unwritten(self.outputs)
@@ -1530,6 +1549,8 @@ class CompletionEvidence:
         was saved"); it decides whether an answer owned up to a save that was
         refused or failed, and defaults to *claims_file_write*.
         """
+        if not self.can_save:
+            return []
         asserts_file_write = asserts_file_write or claims_file_write
         required = {self.request_key(path) for path in self.requested}
         # "out\res.csv" with no folder to tie it to: any write ending in it counts.

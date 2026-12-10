@@ -262,6 +262,16 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Chatting with GAIA › While GAIA works › Work GAIA hands to helpers",
+        "When a job splits into independent pieces, such as one per file, GAIA can hand\neach piece to a read-only helper. It shows as one step:",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › While GAIA works › Work GAIA hands to helpers",
+        '- **While GAIA writes a long request for its helpers**, the thinking row says\n  so: "Preparing work for helpers — 10,000 characters so far".\n- **A folder this chat can\'t use yet** is asked for first, on the same step,\n  before any helper starts.\n- **While the helpers work**, the step says "Handing work to helpers", then\n  counts them from the start: "0 of 4 helpers done", "2 of 4 helpers done",\n  or "3 of 4 helpers done, 1 failed". Open the step while it runs to watch\n  each helper: its task, whether it is waiting, working or done, and the\n  steps, seconds and tokens it has used so far, with the tokens of all of\n  them added up above the list.\n- **When they are done**, the step says how they went: "4 of 4 helpers\n  finished." A step where some helpers stopped short or failed, but some work\n  came back, is marked with a warning sign; one where no helper returned\n  anything shows as failed. Helpers you stopped show as stopped, in grey, not\n  as failures. GAIA reads every helper\'s status and redoes a missing part\n  itself or tells you it is missing.\n- **Open the step** to see each helper in the order GAIA asked, up to 64: its\n  task, whether it finished, stopped short (and why: out of steps, kept\n  repeating a step, ran into an error, the model service was busy) or failed,\n  what it found, and how many steps, seconds and tokens it took, with the\n  tokens of all of them added up above the list. A helper you stopped keeps\n  the steps and tokens it had used. A long answer opens with **Show more**. A\n  chat you reopen keeps the list.',
+    ),
+    (
+        "agent_ui",
         "Chatting with GAIA › The line under an answer",
         '- **The line under an answer** says how long it took and where it ran\n  ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).\n  Time a permission prompt spent waiting for you is left out of that figure and\n  listed on its own ("Waited 1 min 20 s for you").\n  Hover or click it for the rest: when the first word came, how many steps GAIA\n  took, and the exact numbers, including the tokens the whole turn read and\n  wrote across every model call. "Steps" is the agent\'s own count, the same\n  figure the TUI and evals report.\n  Files the answer names by full path,\n  such as a saved deliverable, open in your file explorer when clicked. So does\n  a file the answer names only by file name, in code formatting, when it is one\n  of the files that turn wrote; two written files with the same name stay plain.',
     ),

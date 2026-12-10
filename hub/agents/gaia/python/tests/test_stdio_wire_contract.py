@@ -240,6 +240,12 @@ def _translated_events():
             "phase": "tool_call",
             "chars": 2000,
         },
+        {
+            "type": "status",
+            "message": "0 of 1 helper done",
+            "phase": "helpers",
+            "helpers": [{"id": 1, "task": "Read a.txt", "status": "running"}],
+        },
         {"type": "chunk", "content": "partial "},
         {"type": "tool_start", "tool": "read_file"},
         {"type": "tool_args", "tool": "read_file", "args": {"path": "a.txt"}},

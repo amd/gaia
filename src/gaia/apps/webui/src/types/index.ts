@@ -982,6 +982,9 @@ export interface AgentStep {
     data?: unknown;
     /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
     needsModel?: 'vision';
+    /** delegate_task helpers: saved (parseHelperRun) and live (parseLiveHelpers). */
+    helpers?: unknown;
+    liveHelpers?: unknown;
 }
 
 /** The text an MCP tool returned, capped by the server. */

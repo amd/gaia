@@ -1417,6 +1417,15 @@ def build_parser():
         "reviews and answers for about N+1 times the tokens",
     )
     parser.add_argument(
+        "--max-helpers",
+        dest="print_max_helpers",
+        type=_non_negative_int,
+        default=None,
+        metavar="N",
+        help="With -p: how many read-only delegate_task helpers run at once; 0 "
+        "removes the tool (default: GAIA_MAX_HELPERS, else sized to the model)",
+    )
+    parser.add_argument(
         "--dangerously-skip-permissions",
         dest="print_skip_permissions",
         action="store_true",
@@ -5318,6 +5327,7 @@ def main(argv=None):
         "--max-steps": args.print_max_steps is not None,
         "--time-limit": args.print_time_limit is not None,
         "--attempts": args.print_attempts is not None,
+        "--max-helpers": args.print_max_helpers is not None,
         "--dangerously-skip-permissions": args.print_skip_permissions,
         "--full-access": args.print_full_access,
         "--disallowed-tools": bool(args.print_disallowed_tools),
@@ -5434,6 +5444,7 @@ def main(argv=None):
                 full_access=args.print_full_access,
                 base_url=args.base_url,
                 time_limit=args.print_time_limit,
+                max_helpers=args.print_max_helpers,
                 disallowed_tools=args.print_disallowed_tools or (),
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,

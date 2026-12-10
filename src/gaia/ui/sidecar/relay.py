@@ -56,6 +56,12 @@ from gaia.ui.event_narration import (
     sanitize_memory_args,
     sanitize_memory_result,
 )
+from gaia.ui.helper_results import (
+    DELEGATE_TOOL,
+    HELPERS_PHASE,
+    helpers_view,
+    live_helpers_view,
+)
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
@@ -492,6 +498,11 @@ def _dispatch_one(
                 status[key] = event[key]
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
+        if event.get("phase") == HELPERS_PHASE:
+            # Each helper's row while the call runs.
+            rows = live_helpers_view(event.get("helpers"))
+            if rows is not None:
+                status["helpers"] = rows
         handler._emit(status)
 
     elif etype == "draft":
@@ -594,13 +605,22 @@ def _dispatch_one(
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
-        success = _derive_success(data)
+        # A relayed delegate_task result carries text for the model alone.
+        helpers = helpers_view(data) if tool == DELEGATE_TOOL else None
+        if helpers is not None:
+            data = helpers
+        # A run the user stopped is not a failed step; the view says so.
+        success = helpers["success"] if helpers is not None else _derive_success(data)
         handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(sent_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": (
+                helpers["summary"]
+                if helpers is not None
+                else native_result_summary(sent_tool, data)
+                or _derive_summary(tool, data, profile)
+            ),
             "success": success,
             "data": data if data is not None else {},
         }

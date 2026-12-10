@@ -552,11 +552,12 @@ class OutputHandler(ABC):
     def report_progress(self, message: str) -> None:
         """A live line for long work that has nothing else to show yet. Optional."""
 
-    def report_phase(self, phase: str, message: str, **counts: int) -> None:
+    def report_phase(self, phase: str, message: str, **counts: Any) -> None:
         """Name what the model is doing right now (loading, reading, reasoning).
 
         ``phase`` is a stable id a client can phrase for itself; ``message`` is
-        the same thing in words for clients that only show text. Optional.
+        the same thing in words for clients that only show text. ``counts`` are
+        the phase's own figures (words so far, each helper's row). Optional.
         """
 
     def report_draft(self, tool: str, text: str, target: str = "") -> None:
@@ -2161,7 +2162,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
 
         self.progress.start(message, show_timer=show_timer)
 
-    def report_phase(self, phase: str, message: str, **counts: int) -> None:
+    def report_phase(self, phase: str, message: str, **counts: Any) -> None:
         """A terminal shows a phase as its spinner line."""
         if message:
             self.start_progress(message)

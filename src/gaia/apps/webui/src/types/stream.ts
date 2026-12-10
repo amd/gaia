@@ -69,6 +69,8 @@ export interface StreamEvent {
     phase?: string;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
+    /** On a `helpers` phase: each helper's row while the call runs; read it with parseLiveHelpers. */
+    helpers?: unknown;
     /** On `speed`: tokens written after the first, and milliseconds since it. */
     tokens?: number;
     ms?: number;

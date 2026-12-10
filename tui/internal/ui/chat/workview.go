@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,13 +167,8 @@ func isOpen(it ActivityItem) bool {
 func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 	items = settleFailures(items, finished)
 	live := -1
-	for i := len(items) - 1; i >= 0 && !finished; i-- {
-		if isStep(items[i]) {
-			if isOpen(items[i]) && items[i].Approval != approvalWaiting {
-				live = i
-			}
-			break
-		}
+	if at := liveIndex(items); !finished && at >= 0 && items[at].Approval != approvalWaiting {
+		live = at
 	}
 	var out []workEntry
 	for i, it := range items {
@@ -557,8 +553,13 @@ func (m ChatModel) renderActExpanded(e workEntry, recovered bool, width int) []s
 				lines = append(lines, "      "+style.Render(r))
 			}
 		}
-		if it.Done && len(it.Helpers) > 0 {
-			lines = append(lines, m.renderHelperLines(it, 0)...)
+		if len(it.Helpers) > 0 {
+			rows := 0
+			if !it.Done {
+				// The live region is a few rows tall; the saved step lists them all.
+				rows = liveHelperRows
+			}
+			lines = append(lines, m.renderHelperLines(it, rows)...)
 		}
 	}
 	return append(lines, m.renderChanges(e, diffRowsExpanded, width)...)
@@ -693,7 +694,12 @@ func (m ChatModel) renderLiveRegion() string {
 		groups[i] = m.renderEntries(entries[i:i+1], false)
 	}
 	plan := m.renderPlan(m.logWidth() + 4)
-	budget := max(m.logRows()-len(plan), 1)
+	// The running step is on the status line; expanded, its helpers are listed above it.
+	var helpers []string
+	if it, ok := m.liveItem(); ok && m.expandWork && len(it.Helpers) > 0 {
+		helpers = m.renderHelperLines(it, min(liveHelperRows, max(m.logRows()-len(plan)-1, 2)))
+	}
+	budget := max(m.logRows()-len(plan)-len(helpers), 1)
 	total := 0
 	for _, g := range groups {
 		total += len(g)
@@ -724,6 +730,7 @@ func (m ChatModel) renderLiveRegion() string {
 	}
 	// Last, so it sits right above the running step on the status line.
 	lines = append(lines, plan...)
+	lines = append(lines, helpers...)
 	return strings.Join(lines, "\n")
 }
 
@@ -734,16 +741,29 @@ func (m ChatModel) renderLiveRegion() string {
 // so a tip coming and going never changes the transcript's height mid-turn.
 const statusRows = 2
 
+// liveIndex is where the action running right now sits in items, or -1. A
+// call that asks for something while it runs (a folder it may not read yet)
+// is still the one running once that question is answered.
+func liveIndex(items []ActivityItem) int {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if !isStep(it) {
+			continue
+		}
+		if isOpen(it) {
+			return i
+		}
+		if it.Kind != "confirm" {
+			return -1
+		}
+	}
+	return -1
+}
+
 // liveItem is the action running right now, if any.
 func (m ChatModel) liveItem() (ActivityItem, bool) {
-	for i := len(m.activity) - 1; i >= 0; i-- {
-		it := m.activity[i]
-		if isStep(it) {
-			if isOpen(it) {
-				return it, true
-			}
-			return ActivityItem{}, false
-		}
+	if at := liveIndex(m.activity); at >= 0 {
+		return m.activity[at], true
 	}
 	return ActivityItem{}, false
 }
@@ -765,9 +785,20 @@ func (m ChatModel) statusPhrase() string {
 		head, _ := headline(it)
 		if it.Progress != "" {
 			progress := helperProgress(it.Progress)
-			head += " · " + progress
+			if n := helperRunningCount(it.Helpers); n > 0 {
+				progress += ", " + strconv.Itoa(n) + " working"
+			}
+			// Shorten the title, not the count: the count is what changes.
+			room := max(m.width-displayWidth(progress)-16, 16)
+			head = truncateRunes(head, room) + " · " + progress
 		}
 		return head
+	}
+	// A long tool call being written says so, even after a sentence of narration.
+	if m.phase.name == phaseToolCall {
+		if p := m.phasePhrase(); p != "" {
+			return p
+		}
 	}
 	if m.buffer != "" {
 		return "Writing your answer"

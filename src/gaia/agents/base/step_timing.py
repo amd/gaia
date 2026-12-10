@@ -205,8 +205,8 @@ class StepTimer:
             "overhead_seconds": round(r_wall - r_llm - r_tools, _ROUND),
             # First call only: a later call's ttft is not what the step waited.
             "ttft_seconds": (
-                round(first["ttft_seconds"], _ROUND)
-                if first and first["ttft_seconds"] is not None
+                round(ttft, _ROUND)
+                if first and (ttft := first["ttft_seconds"]) is not None
                 else None
             ),
             # The last call's, since its output is what the step acted on.

@@ -127,7 +127,8 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 		// Helper progress rides on the step running the helpers; with none open it is an ordinary status.
 		if e.Phase == phaseHelpers {
-			if m.setHelperProgress(e.Message) {
+			// After Esc the step is already saved; a late count has nowhere to go.
+			if m.setHelperProgress(e.Message, e.Helpers) || m.cancelPending {
 				break
 			}
 		} else if e.Phase != "" {
@@ -181,7 +182,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		m.phase = modelPhase{}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
-			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
+			if at := m.closeDelegation(e.Tool, d); at >= 0 {
+				m.setToolOutputAt(at, e)
+			}
 			break
 		}
 		outcome, toolErr := event.ToolOutcomeOf(e)

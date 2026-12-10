@@ -39,6 +39,7 @@ Design commitments
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import PureWindowsPath
 from typing import Any, Dict, Mapping, Optional
@@ -195,6 +196,7 @@ _NARRATION_OVERRIDES = {
     "run_python": "Running Python",
     "execute_python_file": "Running a Python file",
     "bookmark": "Bookmarking a folder",
+    "delegate_task": "Handing work to helpers",
     "tree": "Listing folder tree",
     "file_info": "Getting file info",
     "browser_back": "Going back in the browser",
@@ -448,6 +450,25 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         return "Running a tool"
     if not isinstance(args, Mapping):
         args = {}
+    if name == "delegate_task":
+        # The tasks are briefs, not a detail to append; their number is.
+        tasks = args.get("tasks")
+        if not isinstance(tasks, list) or not tasks:
+            return _NARRATION_OVERRIDES[name]
+        # One task over many files is shared out among helpers: the files are the size of it.
+        paths = [
+            p
+            for t in tasks
+            if isinstance(t, Mapping) and isinstance(t.get("paths"), list)
+            for p in t["paths"]
+        ]
+        if len(paths) > len(tasks) and all(
+            isinstance(p, str) and os.path.splitext(p)[1] for p in paths
+        ):
+            return f"Handing {len(paths)} files to helpers"
+        return (
+            f"Handing {len(tasks)} {'task' if len(tasks) == 1 else 'tasks'} to helpers"
+        )
 
     audio = _audio_narration(name, args)
     if audio is not None:
