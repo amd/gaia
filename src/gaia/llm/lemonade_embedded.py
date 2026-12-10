@@ -1622,8 +1622,13 @@ class EmbeddedLemonade:
             return []
         bin_root = os.path.normcase(str(bin_dir.resolve()))
         killed = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            if (proc.info.get("name") or "").lower() not in names:
+        # Not process_iter: its per-pid cache keeps a reused pid's old name.
+        for pid in psutil.pids():
+            try:
+                proc = psutil.Process(pid)
+                if proc.name().lower() not in names:
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
             try:
                 exe = proc.exe()
