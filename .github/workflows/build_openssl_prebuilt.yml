@@ -1,0 +1,167 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# Builds the static OpenSSL gaiacpp links, once per platform, so a release can
+# download a checksum-pinned copy instead of compiling it on every tag.
+#
+# A pull request that touches this build only proves it and keeps the archives
+# as run artifacts. A maintainer's dispatch from main with a release tag
+# publishes them as assets of a new `deps-openssl-*` release and prints the
+# pins to commit into cpp/prebuilt/openssl.json. Nothing uses an archive until
+# that file names its checksum (util/openssl_prebuilt.py, build_agents.yml).
+#
+# The legs must match build_agents.yml's: same images, same triplets. An archive
+# built on a newer image would carry that image's glibc into the floor build.
+
+name: Prebuilt OpenSSL (gaiacpp)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish as this new release (deps-openssl-<openssl version>-<build number>). Empty builds only.
+        type: string
+        required: false
+        default: ''
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - '.github/workflows/build_openssl_prebuilt.yml'
+      - 'cpp/triplets/**'
+      - 'util/openssl_prebuilt.py'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: OpenSSL (${{ matrix.triplet }})
+    runs-on: ${{ matrix.os }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            triplet: x64-windows-static
+          - os: ubuntu-22.04
+            triplet: x64-linux-static
+          - os: macos-latest
+            triplet: arm64-osx-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # No cache is restored: what this job builds is what a release links.
+      - name: Build static OpenSSL from source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            echo "::error::VCPKG_INSTALLATION_ROOT is not set on this runner"
+            exit 1
+          fi
+          "${VCPKG_INSTALLATION_ROOT}/vcpkg" install "openssl:${{ matrix.triplet }}" \
+            --overlay-triplets="${GITHUB_WORKSPACE}/cpp/triplets" \
+            --x-install-root="${RUNNER_TEMP}/openssl-installed"
+          "${VCPKG_INSTALLATION_ROOT}/vcpkg" list \
+            --x-install-root="${RUNNER_TEMP}/openssl-installed" | tee "${RUNNER_TEMP}/packages.txt"
+
+      - name: Pack and checksum
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          python util/openssl_prebuilt.py pack --triplet "${{ matrix.triplet }}" \
+            --installed "${RUNNER_TEMP}/openssl-installed" --out prebuilt \
+            | tee "${RUNNER_TEMP}/checksum.txt"
+          {
+            echo "### ${{ matrix.triplet }}"
+            echo '```'
+            cat "${RUNNER_TEMP}/packages.txt" "${RUNNER_TEMP}/checksum.txt"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: openssl-${{ matrix.triplet }}
+          path: prebuilt/openssl-${{ matrix.triplet }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish as a release
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Refuse anything but a new deps-openssl release from main
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Prebuilt OpenSSL is published from main only, not ${GITHUB_REF}. Dispatch this workflow on main."
+            exit 1
+          fi
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^deps-openssl-[0-9][A-Za-z0-9_.]*-[0-9]+$'; then
+            echo "::error::'${RELEASE_TAG}' is not deps-openssl-<openssl version>-<build number>, for example deps-openssl-3.5.0-1."
+            exit 1
+          fi
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::Release ${RELEASE_TAG} already exists. A published archive is never replaced; raise the build number."
+            exit 1
+          fi
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: openssl-*
+          path: prebuilt
+          merge-multiple: true
+
+      - name: Create the release and print the pins
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd prebuilt
+          for triplet in x64-windows-static x64-linux-static arm64-osx-static; do
+            [ -f "openssl-${triplet}.tar.gz" ] || { echo "::error::no archive for ${triplet}; nothing was published"; exit 1; }
+          done
+          sha256sum openssl-*.tar.gz > SHA256SUMS
+          gh release create "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" --latest=false \
+            --title "Prebuilt OpenSSL for gaiacpp (${RELEASE_TAG#deps-openssl-})" \
+            --notes "Static OpenSSL built from source at ${GITHUB_SHA} for the gaiacpp release build. A build dependency, not a GAIA release. Checksums are in SHA256SUMS and pinned in cpp/prebuilt/openssl.json." \
+            openssl-*.tar.gz SHA256SUMS
+          {
+            echo "### Pins for cpp/prebuilt/openssl.json"
+            echo '```json'
+            python3 - "${RELEASE_TAG}" <<'PY'
+          import json, sys
+          pins = {}
+          for line in open("SHA256SUMS", encoding="utf-8"):
+              digest, name = line.split()
+              pins[name.removeprefix("openssl-").removesuffix(".tar.gz")] = digest
+          print(json.dumps({"release": sys.argv[1], "triplets": pins}, indent=2))
+          PY
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"

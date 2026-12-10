@@ -25,6 +25,7 @@ on:
     paths:
       - 'cpp/**'
       - 'util/check_glibc_floor.py'
+      - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
@@ -41,6 +42,7 @@ on:
     paths:
       - 'cpp/**'
       - 'util/check_glibc_floor.py'
+      - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
@@ -147,7 +149,18 @@ jobs:
           key: fetchcontent-agents-${{ matrix.os }}-${{ matrix.platform }}-${{ hashFiles('cpp/CMakeLists.txt') }}
           restore-keys: fetchcontent-agents-${{ matrix.os }}-${{ matrix.platform }}-
 
+      # A triplet pinned in cpp/prebuilt/openssl.json is downloaded and checked
+      # against its SHA-256; one with no pin is built from source below.
+      - name: Fetch the pinned OpenSSL (${{ matrix.triplet }})
+        id: openssl
+        shell: bash
+        run: |
+          set -euo pipefail
+          python util/openssl_prebuilt.py fetch --triplet "${{ matrix.triplet }}" \
+            --dest "${RUNNER_TEMP}/openssl-prebuilt"
+
       - name: Install static OpenSSL via vcpkg (${{ matrix.triplet }})
+        if: steps.openssl.outputs.installed_dir == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -163,10 +176,12 @@ jobs:
         shell: bash
         env:
           GAIACPP_VERSION: ${{ inputs.version }}
+          OPENSSL_INSTALLED: ${{ steps.openssl.outputs.installed_dir }}
         run: |
           set -euo pipefail
           # A release stamps its own version; any other build keeps the project's.
           cmake -B cpp/build -S cpp ${GAIACPP_VERSION:+"-DGAIACPP_VERSION=${GAIACPP_VERSION}"} \
+            ${OPENSSL_INSTALLED:+"-DVCPKG_INSTALLED_DIR=${OPENSSL_INSTALLED}"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DGAIA_BUILD_TESTS=OFF \
