@@ -137,9 +137,7 @@ env:
   BASELINE_DIR: ${{ inputs.baseline-dir }}
   AGENT_MODEL: ${{ inputs.agent-model }}
   BACKEND_URL: http://127.0.0.1:4200
-  # Without it every scenario with `setup.index_documents` 403s on this
-  # runner's systemprofile home (#3585).
-  GAIA_DOCUMENT_ROOTS: ${{ github.workspace }}\eval\corpus
+  # GAIA_DOCUMENT_ROOTS is set by the run step, to the staged copy of the corpus.
   ENFORCE: ${{ inputs.enforce }}
   EVAL_MODEL_OVERRIDE: ${{ inputs.eval-model }}
   NO_PROXY: 'localhost,127.0.0.1'
@@ -496,7 +494,19 @@ jobs:
           $fixture = $null
           $backend = $null
           $extraArgs = @()
-          $backendCwd = "$PWD"
+          # The checkout holds every scenario's expected answer, so the agent
+          # works in a copy of the corpus documents outside it, which is also
+          # its only declared document root (#3585).
+          $agentRoot = Join-Path $env:RUNNER_TEMP "gaia-eval-agent"
+          if (Test-Path $agentRoot) { Remove-Item $agentRoot -Recurse -Force }
+          $stagedCorpus = & $env:VENV_PY -m gaia.eval.agent_corpus --root $agentRoot | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or -not $stagedCorpus) {
+            Write-Host "::error::Staging the agent's corpus into $agentRoot failed (see the error above); without it the agent could read the expected answers."
+            exit 1
+          }
+          $env:GAIA_EVAL_CORPUS_DIR = "$stagedCorpus".Trim()
+          $env:GAIA_DOCUMENT_ROOTS = $env:GAIA_EVAL_CORPUS_DIR
+          $backendCwd = $agentRoot
           if ($env:GAIA_FIXTURES -eq '1') {
             $backendCwd = Join-Path $env:USERPROFILE "gaia-eval"
             $env:GAIA_HUB_URL = "http://127.0.0.1:8765/fixture_hub"

@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.claude_outage import (
     CREDENTIAL,
@@ -1162,9 +1163,11 @@ def build_scenario_prompt(
     scenario_yaml = scenario_yaml.replace("{{eval_today}}", eval_today.isoformat())
     manifest_json = json.dumps(manifest_data, indent=2)
 
-    corpus_root = str(CORPUS_DIR / "documents").replace("\\", "/")
-    adversarial_root = str(CORPUS_DIR / "adversarial").replace("\\", "/")
-    real_world_root = str(REAL_WORLD_CORPUS_DIR).replace("\\", "/")
+    # The agent may read only the staged copy; the checkout's holds the answers.
+    corpus_dir = agent_corpus_from_env() or CORPUS_DIR
+    corpus_root = str(corpus_dir / "documents").replace("\\", "/")
+    adversarial_root = str(corpus_dir / "adversarial").replace("\\", "/")
+    real_world_root = str(corpus_dir / "real_world").replace("\\", "/")
     # Inline all three prompt files so the full rubric is always available — the claude
     # subprocess runs with ``--tools ""`` and cannot read these paths from disk.
     # JSON examples below use {{ and }} as f-string escaped literal braces.
@@ -3134,13 +3137,17 @@ def fixture_provenance() -> dict:
     """Which fixtures a run measured and where it served them from.
 
     Raises:
-        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed.
+        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed,
+            or ``GAIA_EVAL_CORPUS_DIR`` exposes the expected answers.
     """
     root, port = fixture_env_from_env()
+    corpus = agent_corpus_from_env()
     return {
         "fingerprint": fixture_fingerprint(REPO_ROOT),
         "root": str(root) if root is not None else "~/gaia-eval",
         "port": port if port is not None else 8765,
+        # None: the agent was given the checkout's corpus, manifest included.
+        "agent_corpus": str(corpus) if corpus is not None else None,
     }
 
 
