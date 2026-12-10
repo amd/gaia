@@ -42,7 +42,12 @@ FINAL_VERSION = "0.25.1"
 # The packages a release waits for. The Intel Mac one attaches later
 # (github-release-intel), so nothing here gates on it.
 PACKAGE_PLATFORMS = ("darwin-arm64", "linux-x64")
-INTEL_JOBS = ("rc-flagship-intel", "tui-installers-intel", "github-release-intel")
+INTEL_JOBS = (
+    "rc-flagship-intel",
+    "core-intel",
+    "tui-installers-intel",
+    "github-release-intel",
+)
 LOCK = Path("hub/agents/gaia/npm/binaries.lock.json")
 SIDECAR = "${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}"
 
@@ -799,7 +804,13 @@ def test_the_intel_mac_builds_run_beside_the_release(publish):
     assert "needs.validate.outputs.intel_mac_package == 'true'" in tui["if"]
     assert "needs.rc-flagship-intel.result == 'success'" in tui["if"]
     assert "rc-flagship" not in tui["needs"]
-    for job in (flagship, tui):
+    # A final with no Intel package still freezes the Intel core for install.sh.
+    core = publish["core-intel"]
+    assert core["uses"] == "./.github/workflows/build_core.yml"
+    assert core["with"]["platforms"] == "darwin-x64"
+    assert core["with"]["artifact_prefix"] == "tui-"
+    assert "needs.validate.outputs.intel_mac_package != 'true'" in core["if"]
+    for job in (flagship, tui, core):
         assert "environment" not in job
 
 
@@ -809,6 +820,7 @@ def test_the_late_attach_runs_for_every_tag_once_the_release_exists(publish):
         "github-release",
         ATTACH_JOB,
         "rc-flagship-intel",
+        "core-intel",
         "tui-installers-intel",
     }
     assert "!cancelled()" in job["if"]
@@ -830,7 +842,19 @@ def test_the_release_attaches_no_intel_mac_file_itself(publish):
     pattern = steps["Download the flagship agent builds (release candidate)"]["with"][
         "pattern"
     ]
-    assert pattern == "gaia-agent-{win32-x64.exe,darwin-arm64,linux-x64}"
+    # Artifacts are named gaia-agent-<key>; only the file inside carries .exe.
+    freeze = next(j for j in _jobs("build_gaiapy.yml").values() if "strategy" in j)
+    upload = next(
+        st
+        for st in freeze["steps"]
+        if "upload-artifact" in st.get("uses", "")
+        and "matrix.key" in st["with"]["name"]
+    )
+    assert upload["with"]["name"] == "gaia-agent-${{ matrix.key }}"
+    keys = "win32-x64,darwin-arm64,linux-x64"
+    assert pattern == f"gaia-agent-{{{keys}}}"
+    built = {leg["key"] for leg in freeze["strategy"]["matrix"]["include"]}
+    assert set(keys.split(",")) <= built
     core = steps["Attach and checksum the gaia core"]["run"]
     assert "darwin-x64" not in core
 

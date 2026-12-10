@@ -923,6 +923,18 @@ jobs:
       gaiacpp_tag: ${{ needs.validate.outputs.tag_name }}
       platforms: darwin-x64
 
+  # A final whose lock pins no Intel agent ships no Intel package, but install.sh
+  # still needs the Intel Mac core, so it freezes alone.
+  core-intel:
+    name: Intel Mac core (no package)
+    needs: validate
+    if: needs.validate.result == 'success' && needs.validate.outputs.intel_mac_package != 'true'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: darwin-x64
+      version: ${{ needs.validate.outputs.npm_version }}
+      artifact_prefix: tui-
+
   # installers_ok means every leg that ran passed its clean-runner install. It
   # does not mean every package exists, so this checks the files by name BEFORE
   # anything publishes, and a release never ships short of one. The Intel Mac
@@ -1344,7 +1356,7 @@ jobs:
         if: needs.validate.outputs.is_rc == 'true'
         uses: actions/download-artifact@v8
         with:
-          pattern: gaia-agent-{win32-x64.exe,darwin-arm64,linux-x64}
+          pattern: gaia-agent-{win32-x64,darwin-arm64,linux-x64}
           path: flagship
 
       - name: Attach the flagship agent (release candidate)
@@ -1567,7 +1579,7 @@ jobs:
   # note.
   github-release-intel:
     name: Attach Intel Mac assets
-    needs: [validate, github-release, github-release-installers, rc-flagship-intel, tui-installers-intel]
+    needs: [validate, github-release, github-release-installers, rc-flagship-intel, core-intel, tui-installers-intel]
     if: >-
       !cancelled() &&
       needs.github-release.result == 'success'
