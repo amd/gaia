@@ -497,6 +497,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Chatting with GAIA › While GAIA works › Work GAIA hands to helpers",
+        'When a job splits into independent pieces, such as one per file, GAIA can hand\neach piece to a read-only helper. It shows as one step:\n\n- **While the helpers work**, the step says "Handing work to helpers", then\n  counts them as they end: "2 of 4 helpers done", or "3 of 4 helpers done,\n  1 failed".\n- **When they are done**, the step says how they went: "4 of 4 helpers\n  finished." A step where some helpers stopped short or failed, but some work\n  came back, is marked with a warning sign; one where no helper returned\n  anything shows as failed. GAIA reads every helper\'s status and redoes a missing part itself\n  or tells you it is missing.\n- **Open the step** to see each helper in the order GAIA asked: its task,\n  whether it finished, stopped short (and why: out of steps, kept repeating a\n  step, the model server failed) or failed, what it found, and how many steps\n  and seconds it took. A long answer opens with **Show more**. A chat you reopen\n  keeps the list.',
+    ),
+    (
+        "agent_ui",
         "Chatting with GAIA › The line under an answer",
         'Under each answer, a line says how long it took and where it ran, for example "Answered in 40 s on your GPU". Hover or click it for the details.',
     ),

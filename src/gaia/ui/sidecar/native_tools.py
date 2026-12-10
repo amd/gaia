@@ -42,7 +42,6 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "git_log": "Reading git history",
     "git_show": "Reading a commit",
     "env_inspect": "Checking this machine",
-    "delegate_task": "Handing work to helpers",
     "tasks": "Tracking progress",
     "list_mcp_prompts": "Listing a connector's prompts",
     "get_mcp_prompt": "Reading a connector's prompt",
