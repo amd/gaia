@@ -81,19 +81,29 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
 When a job splits into independent pieces, such as one per file, GAIA can hand
 each piece to a read-only helper. It shows as one step:
 
+- **While GAIA writes a long request for its helpers**, the thinking row says
+  so: "Preparing work for helpers — 10,000 characters so far".
+- **A folder this chat can't use yet** is asked for first, on the same step,
+  before any helper starts.
 - **While the helpers work**, the step says "Handing work to helpers", then
-  counts them as they end: "2 of 4 helpers done", or "3 of 4 helpers done,
-  1 failed".
+  counts them from the start: "0 of 4 helpers done", "2 of 4 helpers done",
+  or "3 of 4 helpers done, 1 failed". Open the step while it runs to watch
+  each helper: its task, whether it is waiting, working or done, and the
+  steps, seconds and tokens it has used so far, with the tokens of all of
+  them added up above the list.
 - **When they are done**, the step says how they went: "4 of 4 helpers
   finished." A step where some helpers stopped short or failed, but some work
   came back, is marked with a warning sign; one where no helper returned
-  anything shows as failed. GAIA reads every helper's status and redoes a missing part itself
-  or tells you it is missing.
-- **Open the step** to see each helper in the order GAIA asked: its task,
-  whether it finished, stopped short (and why: out of steps, kept repeating a
-  step, the model server failed) or failed, what it found, and how many steps
-  and seconds it took. A long answer opens with **Show more**. A chat you reopen
-  keeps the list.
+  anything shows as failed. Helpers you stopped show as stopped, in grey, not
+  as failures. GAIA reads every helper's status and redoes a missing part
+  itself or tells you it is missing.
+- **Open the step** to see each helper in the order GAIA asked, up to 64: its
+  task, whether it finished, stopped short (and why: out of steps, kept
+  repeating a step, ran into an error, the model service was busy) or failed,
+  what it found, and how many steps, seconds and tokens it took, with the
+  tokens of all of them added up above the list. A helper you stopped keeps
+  the steps and tokens it had used. A long answer opens with **Show more**. A
+  chat you reopen keeps the list.
 
 ## The line under an answer
 

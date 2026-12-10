@@ -100,6 +100,7 @@ from gaia.ui.event_narration import (
     derive_narration,
     derive_preview,
 )
+from gaia.ui.helper_results import HELPERS_PHASE, live_helpers_view
 
 # HTTP-style status codes for the canonical ``error`` event's ``status`` field.
 _ERROR_STATUS_AGENT = 500  # an agent-loop failure
@@ -405,6 +406,10 @@ class CanonicalTranslator:
             # Never deduplicated: each one takes back the text since the last.
             self._last_status = message
             out = [{"type": "status", "message": message, "retracts_answer": True}]
+        elif event.get("phase") == HELPERS_PHASE and "helpers" in event:
+            # Never deduplicated: the count can stand still while the rows move.
+            self._last_status = message
+            out = [{"type": "status", "message": message}]
         else:
             out = self._user_status(message)
         if out and event.get("status") == "warning":
@@ -417,6 +422,10 @@ class CanonicalTranslator:
                 value = event.get(key)
                 if isinstance(value, int) and not isinstance(value, bool):
                     out[0][key] = value
+            if phase == HELPERS_PHASE:
+                rows = live_helpers_view(event.get("helpers"))
+                if rows is not None:
+                    out[0]["helpers"] = rows
             queue = event.get("queue")
             if phase == "model_queue" and isinstance(queue, dict):
                 out[0]["queue"] = {k: queue[k] for k in _QUEUE_FIELDS if k in queue}

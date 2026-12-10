@@ -39,6 +39,7 @@ Design commitments
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import PureWindowsPath
 from typing import Any, Dict, Mapping, Optional
@@ -454,6 +455,17 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         tasks = args.get("tasks")
         if not isinstance(tasks, list) or not tasks:
             return _NARRATION_OVERRIDES[name]
+        # One task over many files is shared out among helpers: the files are the size of it.
+        paths = [
+            p
+            for t in tasks
+            if isinstance(t, Mapping) and isinstance(t.get("paths"), list)
+            for p in t["paths"]
+        ]
+        if len(paths) > len(tasks) and all(
+            isinstance(p, str) and os.path.splitext(p)[1] for p in paths
+        ):
+            return f"Handing {len(paths)} files to helpers"
         return (
             f"Handing {len(tasks)} {'task' if len(tasks) == 1 else 'tasks'} to helpers"
         )

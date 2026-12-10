@@ -246,7 +246,7 @@ def _write_private(path: Path, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".vault-tmp-")
     try:
         if os.name != "nt":
-            os.fchmod(fd, 0o600)
+            os.fchmod(fd, 0o600)  # pylint: disable=no-member
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()

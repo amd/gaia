@@ -164,6 +164,15 @@ describe('localizeLiveStatus', () => {
         expect(ar('2 helpers done')).toBe('2 helpers done');
     });
 
+    it('says a long tool call being written in Arabic, and leaves a tool’s own progress alone', () => {
+        expect(ar('Preparing work for helpers — 12,345 characters so far'))
+            .toBe('جارٍ تجهيز العمل للمساعدين — الأحرف حتى الآن: 12,345 (Preparing work for helpers — 12,345 characters so far)');
+        expect(ar('Writing a file edit — 900 characters so far')).toContain('جارٍ كتابة تعديل على ملف — الأحرف حتى الآن: 900');
+        expect(ar('Preparing search_file_content — 900 characters so far')).toContain('جارٍ تجهيز استدعاء أداة — الأحرف حتى الآن: 900');
+        expect(localizeLiveStatus(tEn, 'Preparing work for helpers — 12,345 characters so far')).toBe('Preparing work for helpers — 12,345 characters so far');
+        expect(ar('Writing file — 120 characters so far')).toBe('Writing file — 120 characters so far');
+    });
+
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
     });

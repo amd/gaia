@@ -572,6 +572,7 @@ _TOOL_CALL_PROGRESS_LABELS = {
     "write_markdown_file": "Writing a file",
     "run_python": "Writing Python code",
     "run_shell_command": "Writing a command",
+    "delegate_task": "Preparing work for helpers",
 }
 
 

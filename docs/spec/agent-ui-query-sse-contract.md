@@ -237,7 +237,7 @@ the wire; a receiver applies the §7 unknown-type rule to anything else.
 
 | `type` | Payload | UI effect |
 |---|---|---|
-| `status` | `{message, level?, phase?, words?, chars?, queue?, retracts_answer?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place. With phase `answer_check` it means the end-of-turn check is rewriting the answer: drop that text the same way, so the turn shows one answer |
+| `status` | `{message, level?, phase?, words?, chars?, queue?, helpers?, retracts_answer?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place. With phase `answer_check` it means the end-of-turn check is rewriting the answer: drop that text the same way, so the turn shows one answer |
 | `token` | `{delta}` | stream assistant text |
 | `reasoning` | `{delta, retracts_answer?}` | stream the model's reasoning, apart from the answer. Sent only when the request asked for it (`reasoning: true`, contract ≥ 2.22); pieces keep their own spacing, so a client joins them as they come. `retracts_answer: true` means the `token` text since the last `tool_call` was this reasoning (a model whose template opened the block sends only `</think>`): drop it from the answer shown so far |
 | `tool_call` | `{tool, args}` | "using tool" card |
@@ -269,6 +269,7 @@ indistinguishable from a dead one.
     "words":   { "type": "integer" },  // with phase "reasoning"
     "chars":   { "type": "integer" },  // with phase "tool_call"
     "queue":   { "type": "object" },   // with phase "model_queue", §4.4
+    "helpers": { "type": "array" },    // with phase "helpers", §4.4
     "retracts_answer": { "type": "boolean" }  // with phase "answer_restart" or "answer_check", §4.4
   } }
 
@@ -470,8 +471,8 @@ and the Agent UI relay):
 | `status` | `"success"` (every helper `ok`), `"partial"` (some usable work came back), `"error"` (none did) |
 | `success` | `false` only for `"error"`; a `partial` run is a success with a warning |
 | `summary` | One line for a person: `"3 of 4 helpers finished, 1 failed."` |
-| `helpers` | At most 16, in task order: `{ id: integer, task: string, status: "ok"\|"partial"\|"failed", reason?: "step_limit"\|"loop"\|"empty"\|"error"\|"timeout"\|"cancelled", conclusion?: string, steps?: integer, wall_s?: number }`; `reason` is absent when `ok` |
-| `hidden` | Helpers past the 16 shown, when there were more (omitted otherwise) |
+| `helpers` | At most 64, in task order: `{ id: integer, task: string, status: "ok"\|"partial"\|"failed", reason?: "step_limit"\|"loop"\|"empty"\|"error"\|"timeout"\|"rate_limit"\|"cancelled", conclusion?: string, steps?: integer, wall_s?: number, tokens?: integer }`; `reason` is absent when `ok`, and `tokens` is what the helper read and wrote |
+| `hidden` | Helpers past the 64 shown, when there were more (omitted otherwise) |
 | `width` | How many helpers ran at once |
 | `width_note` | Present when the model served helpers one at a time; a client says so in its own words |
 
@@ -534,10 +535,11 @@ is on the wire. It is sent when the phase actually starts, never on a timer, and
 | `answer_restart` | a reply was cut off part-way (the model server stopped or the connection dropped) and the step starts over; carries `retracts_answer: true` | — |
 | `answer_check` | the end-of-turn check is rewriting the answer already streamed; sent before the new text or the check's next tool call, and carries `retracts_answer: true`. A check that keeps the answer sends none | — |
 | `model_queue` | the turn is queued for the model behind another request, then every ~2 s while it waits, then once when it gets the model | `queue` (below) |
-| `helpers` | while `delegate_task` runs, once each time a helper ends (`message` "2 of 4 helpers done", or "3 of 4 helpers done, 1 failed" once any failed; "1 of 1 helper done" for one). It belongs on the running `delegate_task` row, replacing its label, not on the live line or as a step of its own; it ends with that call's `tool_result` | — |
+| `helpers` | while `delegate_task` runs, once each time a helper ends (`message` "2 of 4 helpers done", or "3 of 4 helpers done, 1 failed" once any failed; "1 of 1 helper done" for one). It belongs on the running `delegate_task` row, replacing its label, not on the live line or as a step of its own; it ends with that call's `tool_result`. The Python agent also sends it when a helper starts and every ~2 s while helpers work, so the rows below stay current | `helpers`: one row per helper, at most 64, in task order: `{ id, task, status: "waiting"\|"running"\|"ok"\|"partial"\|"failed", reason?, steps?, wall_s?, tokens? }`, the figures being what it has used so far. A receiver that ignores it loses nothing but the list |
 
-`model_queue` is the one phase sent on a timer: the steady updates are what let a
-receiver tell a queued turn from a dead one. Its `queue` object has `event`
+`model_queue` and `helpers` are the phases sent on a timer. For `model_queue` the
+steady updates are what let a receiver tell a queued turn from a dead one; for
+`helpers` they keep each helper's time and tokens current. The `queue` object has `event`
 (`queued`, then `granted`), `scope` (`daemon` for another process, `process` for
 another request in the same agent), `position` and `queue_length` (1-based),
 `holder` and `holder_model` (who holds the model, for what), `held_for_s` and

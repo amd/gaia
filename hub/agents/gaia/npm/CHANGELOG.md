@@ -95,11 +95,25 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   `read_tool_output`) inside the agent's folders, never asks for approval and
   inherits none of the agent's grants, and cannot start helpers of its own.
   Each helper reports `ok`, `partial` or `failed`, and a failed one is never
-  reported as done. A cloud model runs 8 at once, a local model 1. `gaia -p
+  reported as done. A cloud model runs up to 64 at once, a local model 1. `gaia -p
   --max-helpers N` and `GAIA_MAX_HELPERS` set the number, and `0` removes the
   tool; a compact model gets it only when the number is above 0. `gaia -p
   --output-format json` adds a `helpers` block when helpers ran, and their
-  tokens count in the turn's totals once. The registered tool count is 108.
+  tokens count in the turn's totals once. A task that names a folder has its
+  files shared among helpers, each told which files are its part; each helper
+  sees the user's own request beside its brief; a path that
+  does not exist is refused before any helper starts; and helpers you stop are
+  counted as stopped, not failed, and keep the steps and tokens they had used.
+  While helpers run, each `helpers` status carries one row per helper (task,
+  state, steps, seconds, tokens), so an app can list them as they work.
+  Helpers the model service turned away for too many requests at once run
+  again one at a time, and one still refused reports `rate_limit`. The log
+  tells a run's story under `[helpers]`. A folder the chat can't reach yet is
+  asked for before the helpers start, instead of the call failing first.
+  Helpers start one at a time, so 64 no longer queue on the config file's
+  lock, and a helper is no longer marked as stopped short for a file it has no
+  tool to save. The
+  registered tool count is 108.
 - **Older turns are summarized instead of dropped (contract 2.34).** A long
   chat used to lose its oldest turns once it outgrew the model's window. A
   `/query` that sends every turn with `turns_complete: true` and a `session_id`

@@ -1669,7 +1669,7 @@ back each helper's `status` (`ok`, `partial` or `failed`), its `conclusion` and
 its tokens. The host needs a `path_validator`; call
 `configure_delegation(max_helpers=-1)` before `_register_tools()` and
 `register_delegate_tools()` inside it. `max_helpers=0` registers nothing; a
-number above 0 fixes how many run at once. Otherwise a cloud model runs 8 and a
+number above 0 fixes how many run at once. Otherwise a cloud model runs up to 64 and a
 local model 1, since this process sends one request at a time to a local model.
 
 A helper is a `HelperAgent`: `read_file`, `search_file_content`,

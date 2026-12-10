@@ -984,6 +984,8 @@ export interface AgentStep {
     needsModel?: 'vision';
     /** Each helper a delegate_task call ran, as sent or saved; read it with parseHelperRun. */
     helpers?: unknown;
+    /** Each helper's row while the call still runs; read it with parseLiveHelpers. Never saved. */
+    liveHelpers?: unknown;
 }
 
 /** The text an MCP tool returned, capped by the server. */

@@ -56,6 +56,8 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         return;
     }
     if (event.phase && msg) store.setLiveStatus(msg, event.phase);
+    // Each helper's row rides on the running call's step, so opening the row lists them.
+    if (event.phase === HELPERS_PHASE && Array.isArray(event.helpers)) store.updateLastToolStep({ liveHelpers: event.helpers });
     // The client's own wait notice is not a step of the turn.
     if (event.phase === 'waiting' || event.phase === HELPERS_PHASE) return;
     if (isProgressTick(event)) return;

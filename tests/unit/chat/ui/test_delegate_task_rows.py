@@ -26,7 +26,16 @@ ADVICE = (
     "A FAILED helper returned nothing usable: do that work yourself or tell the "
     "user it is missing."
 )
-VIEW_HELPER_KEYS = {"id", "task", "status", "reason", "conclusion", "steps", "wall_s"}
+VIEW_HELPER_KEYS = {
+    "id",
+    "task",
+    "status",
+    "reason",
+    "conclusion",
+    "steps",
+    "wall_s",
+    "tokens",
+}
 
 
 def _helper(number, status, **over):
@@ -140,6 +149,7 @@ def test_the_view_keeps_what_a_person_reads_and_drops_the_rest():
         "conclusion": "Decision 2: keep the Friday review.",
         "steps": 2,
         "wall_s": 3.1,
+        "tokens": 980,
     }
     _assert_browser_safe(view)
 
@@ -321,3 +331,95 @@ async def test_relayed_helpers_are_saved_too(runtime):  # noqa: F811
 
     [step] = runtime.get_messages(sid)[-1]["agent_steps"]
     assert step["helpers"] == helpers_view(MIXED)
+
+
+ALL_STOPPED = _result(
+    [
+        _helper(1, "failed", reason="cancelled", conclusion=None),
+        _helper(2, "failed", reason="cancelled", conclusion=None),
+    ],
+    "error",
+    "0 of 2 helpers finished, 2 stopped.",
+)
+
+
+def test_a_run_the_user_stopped_is_not_a_failed_step():
+    view = helpers_view(ALL_STOPPED)
+    assert view["success"] is True
+    assert _in_process(ALL_STOPPED)["success"] is True
+    assert _relayed(ALL_STOPPED)["success"] is True
+    assert helpers_view(ALL_FAILED)["success"] is False
+
+
+# --- while the helpers run ---------------------------------------------------
+
+LIVE_ROWS = [
+    {"id": 1, "task": "notes_01.md: list each decision", "status": "ok",
+     "steps": 2, "wall_s": 3.1, "tokens": 980},
+    {"id": 2, "task": "notes_02.md: list each decision", "status": "running",
+     "steps": 1, "wall_s": 1.4, "tokens": 410, "error": "for the model only"},
+    {"id": 3, "task": "notes_03.md: list each decision", "status": "waiting"},
+    {"id": 4, "task": "bad row", "status": "exploded"},
+]  # fmt: skip
+SHOWN_LIVE_ROWS = [
+    LIVE_ROWS[0],
+    {k: v for k, v in LIVE_ROWS[1].items() if k != "error"},
+    LIVE_ROWS[2],
+]
+
+
+def test_a_running_call_sends_each_helpers_row_in_process():
+    handler = SSEOutputHandler()
+    handler.report_phase("helpers", "1 of 3 helpers done", helpers=LIVE_ROWS)
+    (event,) = _drain(handler)
+    assert event["phase"] == "helpers"
+    assert event["message"] == "1 of 3 helpers done"
+    assert event["helpers"] == SHOWN_LIVE_ROWS
+
+
+def test_the_translator_sends_rows_even_when_the_count_stands_still():
+    translator = CanonicalTranslator(run_id="run-1", agent_id="gaia")
+    status = {
+        "type": "status",
+        "status": "working",
+        "message": "1 of 3 helpers done",
+        "phase": "helpers",
+        "helpers": LIVE_ROWS,
+    }
+    [first] = translator.translate(dict(status))
+    [second] = translator.translate(dict(status))
+    assert first["helpers"] == second["helpers"] == SHOWN_LIVE_ROWS
+    assert second["phase"] == "helpers"
+
+
+def test_the_relay_passes_each_helpers_row_to_the_browser():
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": "1 of 3 helpers done",
+            "phase": "helpers",
+            "helpers": LIVE_ROWS,
+        },
+        GAIA_PROFILE,
+    )
+    (event,) = _drain(handler)
+    assert event["helpers"] == SHOWN_LIVE_ROWS
+    assert "for the model only" not in repr(event)
+
+
+def test_rows_on_another_phase_are_not_forwarded():
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": "Reading",
+            "phase": "reading",
+            "helpers": LIVE_ROWS,
+        },
+        GAIA_PROFILE,
+    )
+    (event,) = _drain(handler)
+    assert "helpers" not in event

@@ -106,6 +106,7 @@ SAVED_STEPS = [
                     "conclusion": "Keep the Friday review.",
                     "steps": 2,
                     "wall_s": 3.1,
+                    "tokens": 980,
                 },
                 {
                     "id": 2,
@@ -115,6 +116,7 @@ SAVED_STEPS = [
                     "conclusion": "Found two of three.",
                     "steps": 30,
                     "wall_s": 41.0,
+                    "tokens": 15200,
                 },
             ],
         },

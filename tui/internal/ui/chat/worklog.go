@@ -113,17 +113,8 @@ func (m *ChatModel) commitWork() {
 	work := m.activity
 	m.activity = nil
 	m.approvalAt = -1
-	var steps []ActivityItem
-	for _, item := range work {
-		if isStep(item) {
-			steps = append(steps, item)
-		}
-	}
-	var copyText []string
-	for _, item := range collapseActivity(settleFailures(steps, true)) {
-		copyText = append(copyText, stepText(item))
-	}
-	if len(copyText) == 0 {
+	copyText := workCopyText(work)
+	if copyText == "" {
 		return
 	}
 	kept := append([]ActivityItem(nil), work...)
@@ -135,9 +126,24 @@ func (m *ChatModel) commitWork() {
 	m.messages = append(m.messages, Message{
 		Role: RoleWork,
 		// Plain text, so double-click copies the steps rather than nothing.
-		Content: strings.Join(copyText, "\n"),
+		Content: copyText,
 		Work:    kept,
 	})
+}
+
+// workCopyText is a work record's steps as plain text, one per line; "" when none.
+func workCopyText(work []ActivityItem) string {
+	var steps []ActivityItem
+	for _, item := range work {
+		if isStep(item) {
+			steps = append(steps, item)
+		}
+	}
+	var copyText []string
+	for _, item := range collapseActivity(settleFailures(steps, true)) {
+		copyText = append(copyText, stepText(item))
+	}
+	return strings.Join(copyText, "\n")
 }
 
 // commitAnsweredWork commits a turn that ends in an answer. A closing status

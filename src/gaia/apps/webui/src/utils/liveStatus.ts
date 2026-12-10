@@ -65,6 +65,15 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Starting the model server…': 'live.serverStarting',
 };
 
+/** What a long tool call is, as `_TOOL_CALL_PROGRESS_LABELS` in tools.py words it; any other is "a tool call". */
+const CALL_LABELS: Record<string, MessageKey> = {
+    'Writing a file edit': 'live.call.fileEdit',
+    'Writing a file': 'live.call.file',
+    'Writing Python code': 'live.call.python',
+    'Writing a command': 'live.call.command',
+    'Preparing work for helpers': 'live.call.helpers',
+};
+
 const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
     ['its files could not be found', 'live.skillReloadMissing'],
     ['the current model does not offer the tools it needs', 'live.skillReloadModel'],
@@ -95,6 +104,13 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
     m = /^Reasoning — ([\d,]+) words? so far$/.exec(label);
     if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
+    // A long tool call being written (`tool_call_progress_message` in tools.py).
+    m = /^(.+) — ([\d,]+) characters so far$/.exec(label);
+    if (m) {
+        // A tool's own progress can end the same way ("Writing file — 120 characters so far"); it stays as sent.
+        const call = CALL_LABELS[m[1]] ?? (/^Preparing (?:a tool call|\S+)$/.test(m[1]) ? 'live.call.other' : undefined);
+        if (call) return t('live.callChars', { label: ref(call), n: m[2] });
+    }
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);
     if (m) return t('live.reconnectingStream', { attempt: m[1], max: m[2] });
     // A model id has no spaces, so "Downloading the embedding model …" is not one of these.

@@ -73,7 +73,12 @@ from gaia.ui.event_narration import (
     tool_phrase,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
-from gaia.ui.helper_results import DELEGATE_TOOL, helpers_view
+from gaia.ui.helper_results import (
+    DELEGATE_TOOL,
+    HELPERS_PHASE,
+    helpers_view,
+    live_helpers_view,
+)
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
 from gaia.utils.json_string import (
@@ -1246,6 +1251,8 @@ class SSEOutputHandler(OutputHandler):
             # The summary a person reads; the error and advice are for the model.
             event["summary"] = helpers["summary"]
             event["result_data"] = helpers
+            # Helpers the user stopped are not a failed step.
+            event["success"] = helpers["success"]
 
         connect = connect_card_in(data)
         if connect is not None:
@@ -1381,7 +1388,11 @@ class SSEOutputHandler(OutputHandler):
         if self._text_since_tool.strip():
             self._superseded_answer = message
 
-    def report_phase(self, phase: str, message: str, **counts: int):
+    def report_phase(self, phase: str, message: str, **counts: Any):
+        if phase == HELPERS_PHASE and "helpers" in counts:
+            rows = live_helpers_view(counts.pop("helpers"))
+            if rows is not None:
+                counts["helpers"] = rows
         self._emit(
             {
                 "type": "status",

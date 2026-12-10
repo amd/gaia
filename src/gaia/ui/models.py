@@ -740,6 +740,8 @@ class HelperResponse(BaseModel):
     conclusion: Optional[str] = None
     steps: Optional[int] = None
     wall_s: Optional[float] = None
+    # Tokens read and written, so a person can see which helper cost the most.
+    tokens: Optional[int] = None
 
 
 class HelpersRunResponse(BaseModel):
@@ -750,7 +752,7 @@ class HelpersRunResponse(BaseModel):
     success: bool = True
     summary: str
     helpers: List[HelperResponse] = []
-    # Helpers past the 16 a call can run; the view shows that many more exist.
+    # Helpers past the 64 a call can run; the view shows that many more exist.
     hidden: Optional[int] = None
     width: Optional[int] = None
     width_note: Optional[str] = None

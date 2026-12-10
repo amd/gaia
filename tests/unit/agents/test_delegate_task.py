@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -411,6 +412,10 @@ def test_cancelling_the_parent_stops_its_helpers(work):
         )
 
     parent = _parent(work, max_helpers=3)
+    progress = []
+    parent.console.report_phase = lambda _phase, message, **_rows: progress.append(
+        message
+    )
     parent._cancel_event = TurnCancel()
     stopper = threading.Timer(0.5, parent._cancel_event.set)
     stopper.start()
@@ -424,7 +429,58 @@ def test_cancelling_the_parent_stops_its_helpers(work):
     for helper in result["helpers"]:
         assert helper["status"] == "failed"
         assert helper["reason"] == "cancelled"
-    assert not [t for t in threading.enumerate() if t.name.startswith("gaia-helper")]
+    # Stopped by the user is not a failure, in the summary a person reads.
+    assert result["summary"] == "0 of 8 helpers finished, 8 stopped."
+    assert not [p for p in progress if "failed" in p]
+    _no_helper_threads_left()
+
+
+def _no_helper_threads_left(within_s: float = 5.0):
+    """A stopped helper may finish its current step after the call returns, then ends."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        if not [t for t in threading.enumerate() if t.name.startswith("gaia-helper")]:
+            return
+        time.sleep(0.05)
+    alive = [t.name for t in threading.enumerate() if t.name.startswith("gaia-helper")]
+    raise AssertionError(f"helper threads still running: {alive}")
+
+
+def test_stopping_returns_the_finished_helpers_without_waiting_for_the_rest(work):
+    """A local model's step can take a minute; the finished work must not be lost."""
+    slow_started = threading.Event()
+    release = threading.Event()
+
+    def respond(messages, *_):
+        if "slow" in _text(messages):
+            slow_started.set()
+            release.wait(10)
+        return _answer("found it")
+
+    parent = _parent(work, max_helpers=3)
+    parent._cancel_event = TurnCancel()
+
+    def stop_when_slow_runs():
+        slow_started.wait(5)
+        time.sleep(0.3)
+        parent._cancel_event.set()
+
+    stopper = threading.Thread(target=stop_when_slow_runs)
+    stopper.start()
+    started = time.monotonic()
+    try:
+        result = _delegate(
+            parent, _Model(respond), _tasks("fast one", "fast two", "slow")
+        )
+        took = time.monotonic() - started
+    finally:
+        release.set()
+        stopper.join()
+    assert took < 5, "it answered without waiting for the slow helper"
+    assert [h["status"] for h in result["helpers"]] == ["ok", "ok", "failed"]
+    assert result["helpers"][2]["reason"] == "cancelled"
+    assert result["summary"] == "2 of 3 helpers finished, 1 stopped."
+    _no_helper_threads_left()
 
 
 # ---------------------------------------------------------------------------
@@ -917,12 +973,20 @@ def test_a_task_naming_many_files_is_shared_among_helpers(work):
     assert "shared_out" not in one
     assert one["helpers"][0]["task"] == "Read the notes"
 
+    folder_model = _Model(_echo())
     folder = _delegate(
         parent,
-        _Model(_echo()),
-        {"tasks": [{"task": "Read the folder", "paths": [str(work), paths[0]]}]},
+        folder_model,
+        {"tasks": [{"task": "Read the folder", "paths": [str(work)]}]},
     )
-    assert len(folder["helpers"]) == 1
+    assert "shared_out" in folder, "a folder is shared out as its files"
+    briefs = {
+        next(m["content"] for m in r["messages"] if m.get("role") == "user")
+        for r in folder_model.requests
+    }
+    assert len(briefs) == len(folder["helpers"])
+    for i in range(6):
+        assert sum(f"doc_{i}.md" in b for b in briefs) == 1, "each file read once"
 
     many = []
     for i in range(40):
@@ -934,6 +998,235 @@ def test_a_task_naming_many_files_is_shared_among_helpers(work):
     )
     assert len(capped["helpers"]) == 20, "two short files each, and more than sixteen"
     assert capped["status"] == "success"
+
+
+def test_a_helper_asked_for_every_item_is_not_held_to_a_tool_it_lacks(work):
+    notes = work / "notes.md"
+    notes.write_text("Owner: Priya\nDeadline: Friday\nBudget: 4200\n")
+    parent = _parent(work)
+    replies = iter(
+        [
+            _call("read_file", {"file_path": str(notes)}),
+            _answer("Owner: Priya; Deadline: Friday; Budget: 4200 (notes.md line 1-3)"),
+            _answer("Owner: Priya; Deadline: Friday; Budget: 4200 (notes.md line 1-3)"),
+        ]
+    )
+    model = _Model(lambda _m, _s, _k: next(replies))
+    result = _delegate(
+        parent,
+        model,
+        {
+            "tasks": [
+                {
+                    "task": "List EVERY owner, deadline and budget in this note.",
+                    "paths": [str(notes)],
+                }
+            ]
+        },
+    )
+    helper = result["helpers"][0]
+    assert helper["status"] == "ok", helper
+    sent = " ".join(_text(r["messages"]) for r in model.requests)
+    assert "extract_document_items" not in sent
+
+
+def test_a_path_that_does_not_exist_is_refused_before_anything_runs(work):
+    parent = _parent(work)
+    model = _Model(_echo())
+    result = _delegate(
+        parent,
+        model,
+        {"tasks": [{"task": "Read it", "paths": [str(work / "missing.md")]}]},
+    )
+    assert result["status"] == "error"
+    assert "does not exist" in result["error"]
+    assert not model.requests
+
+
+def test_a_shared_out_helper_is_told_which_files_are_its_part(work):
+    parent = _parent(work, max_helpers=8)
+    paths = []
+    for i in range(4):
+        path = work / f"ticket_{i}.md"
+        path.write_text("t" * 40000)
+        paths.append(str(path))
+    model = _Model(_echo())
+    _delegate(
+        parent,
+        model,
+        {
+            "tasks": [
+                {"task": "Read all 4 tickets and list each refund", "paths": paths}
+            ]
+        },
+    )
+    briefs = {
+        next(m["content"] for m in r["messages"] if m.get("role") == "user")
+        for r in model.requests
+    }
+    assert len(briefs) == 4
+    for brief in briefs:
+        assert "Your part is only the 1 file below" in brief
+
+
+def test_each_helper_sees_the_users_own_request_beside_its_brief(work):
+    """A small model's brief can drop the user's definitions; the helper still sees them."""
+    parent = _parent(work)
+    parent._current_query = (
+        "Sort each email into billing, shipping, defect, account or warranty, "
+        "where warranty means a repair under the guarantee."
+    )
+    model = _Model(_echo())
+    _delegate(parent, model, _tasks("Give each email's category"))
+    sent = next(
+        m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"
+    )
+    assert sent.startswith("Give each email's category")
+    assert "warranty means a repair under the guarantee" in sent
+    assert "not as more work" in sent
+
+    parent._current_query = "Give each email's category"
+    model = _Model(_echo())
+    _delegate(parent, model, _tasks("Give each email's category"))
+    sent = next(
+        m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"
+    )
+    assert "Background" not in sent, "a brief that is the request is not repeated"
+
+
+def test_a_long_helper_request_being_written_is_named_in_plain_words():
+    from gaia.agents.base.tools import tool_call_progress_message
+
+    assert (
+        tool_call_progress_message("delegate_task", 12345)
+        == "Preparing work for helpers — 12,345 characters so far"
+    )
+
+
+def test_progress_shows_the_count_before_any_helper_ends(work):
+    parent = _parent(work, max_helpers=2)
+    seen = []
+    parent.console.report_phase = lambda phase, message, **_rows: seen.append(
+        (phase, message)
+    )
+    result = _delegate(parent, _Model(_echo()), _tasks("one", "two", "three"))
+    assert result["status"] == "success", result
+    assert seen[0] == ("helpers", "0 of 3 helpers done")
+    assert seen[-1] == ("helpers", "3 of 3 helpers done")
+    assert len(seen) == 4
+
+
+def _expand(paths, readable=lambda _p: True):
+    from gaia.agents.tools import delegate_tools
+
+    task = delegate_tools._Task("Read them", paths=[str(p) for p in paths])
+    (out,) = delegate_tools._expand_folders([task], readable)
+    return out
+
+
+def test_a_named_folder_becomes_its_files_and_says_what_it_left(work):
+    tickets = work / "tickets"
+    (tickets / "2026").mkdir(parents=True)
+    (tickets / ".git").mkdir()
+    (tickets / "node_modules").mkdir()
+    for i in range(3):
+        (tickets / f"t_{i}.md").write_text("x" * 12000)
+        (tickets / "2026" / f"u_{i}.md").write_text("x" * 12000)
+    (tickets / ".hidden.md").write_text("x")
+    (tickets / ".git" / "HEAD").write_text("x")
+    (tickets / "node_modules" / "dep.js").write_text("x")
+    other = work / "notes.md"
+    other.write_text("x")
+
+    expanded = _expand([tickets, other])
+    names = [os.path.relpath(p, work).replace(os.sep, "/") for p in expanded.paths]
+    assert names == [
+        "tickets/t_0.md",
+        "tickets/t_1.md",
+        "tickets/t_2.md",
+        "tickets/2026/u_0.md",
+        "tickets/2026/u_1.md",
+        "tickets/2026/u_2.md",
+        "notes.md",
+    ]
+    assert expanded.hidden_left_out == 3, ".hidden.md, .git and node_modules"
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["a file is off limits", "too many files", "too many entries walked", "too small"],
+)
+def test_a_folder_stays_a_folder_rather_than_lose_anything(work, monkeypatch, why):
+    from gaia.agents.tools import delegate_tools
+
+    folder = work / "docs"
+    folder.mkdir()
+    for i in range(6):
+        (folder / f"d_{i}.md").write_text("x" * (10 if why == "too small" else 12000))
+    readable = lambda _p: True  # noqa: E731
+    if why == "a file is off limits":
+        readable = lambda p: not p.endswith("d_3.md")  # noqa: E731
+    elif why == "too many files":
+        monkeypatch.setattr(delegate_tools, "MAX_EXPANDED_FILES", 4)
+    elif why == "too many entries walked":
+        for i in range(10):
+            (folder / f".skip_{i}").write_text("x")
+        monkeypatch.setattr(delegate_tools, "MAX_WALKED_ENTRIES", 8)
+    assert _expand([folder], readable).paths == [str(folder)]
+
+
+def test_delegate_tells_the_model_about_hidden_files_it_left_out(work):
+    folder = work / "docs"
+    folder.mkdir()
+    for i in range(4):
+        (folder / f"d_{i}.md").write_text("x" * 12000)
+    (folder / ".notes.md").write_text("x")
+    parent = _parent(work, max_helpers=4)
+    result = _delegate(
+        parent,
+        _Model(_echo()),
+        {"tasks": [{"task": "Summarise each", "paths": [str(folder)]}]},
+    )
+    assert "shared_out" in result
+    assert result["left_out"].startswith("1 hidden or binary file")
+
+
+def test_a_folder_named_beside_its_own_files_is_not_shared_out_again(work):
+    """16 tasks each naming 4 files plus their folder once became 48 helpers."""
+    folder = work / "tickets"
+    folder.mkdir()
+    for i in range(8):
+        (folder / f"t_{i}.md").write_text("x" * 12000)
+    mine = [str(folder / f"t_{i}.md") for i in range(2)]
+    task = _expand([folder, *mine])
+    assert sorted(task.paths) == sorted(mine), "the files are the task's share"
+
+    parent = _parent(work, max_helpers=8)
+    result = _delegate(
+        parent,
+        _Model(_echo()),
+        {
+            "tasks": [
+                {"task": "Read yours", "paths": [str(folder), *mine]},
+                {"task": "Read yours", "paths": [str(folder), str(folder / "t_5.md")]},
+            ]
+        },
+    )
+    assert len(result["helpers"]) <= 3, result["summary"]
+
+
+def test_binary_files_in_a_folder_go_to_no_helper(work):
+    folder = work / "tickets"
+    (folder / "results").mkdir(parents=True)
+    for i in range(4):
+        (folder / f"t_{i}.md").write_text("x" * 12000)
+    (folder / "results" / "run.db").write_bytes(b"SQLite format 3\0" + b"\0" * 4000)
+    (folder / "report.pdf").write_bytes(b"%PDF-1.4\n\0binary body")
+    expanded = _expand([folder])
+    names = sorted(os.path.basename(p) for p in expanded.paths)
+    assert "run.db" not in names, "a database is not something a helper can read"
+    assert "report.pdf" in names, "a document read_file extracts is kept"
+    assert expanded.hidden_left_out == 1
 
 
 def test_a_helper_answering_in_json_is_done_not_asked_again(work):
@@ -948,3 +1241,460 @@ def test_a_helper_answering_in_json_is_done_not_asked_again(work):
         "notes_01.md": {"owner": "Ada", "budget": 4200}
     }
     assert len(model.requests) <= 2, "it was not sent round again and again"
+
+
+def test_the_one_kind_on_offer_may_be_named_left_out_or_sent_empty(work):
+    parent = _parent(work)
+    model = _Model(_echo("fine"))
+    tasks = [
+        {"task": "a", "agent": "explore"},
+        {"task": "b", "agent": ""},
+        {"task": "c", "agent": None},
+        {"task": "d", "agent": " Explore "},
+    ]
+    result = _delegate(parent, model, {"tasks": tasks})
+    assert result["status"] == "success", result
+    assert len(result["helpers"]) == 4
+
+
+@pytest.mark.parametrize("kind", ["code", "review", 3, ["explore"]])
+def test_a_kind_that_is_not_offered_is_refused_never_swapped(work, kind):
+    parent = _parent(work)
+    model = _Model(_echo("fine"))
+    tasks = [{"task": "a"}, {"task": "b", "agent": kind}]
+    result = _delegate(parent, model, {"tasks": tasks})
+    assert result["status"] == "error" and result["executed"] is False
+    assert "Task 2" in result["error"] and "explore" in result["error"]
+    assert model.requests == [], "nothing ran, not even the task that was fine"
+
+
+def test_a_helper_sees_the_users_words_not_the_memory_text_put_before_them(work):
+    """With memory on, _current_query is the framed message; the user's words are kept apart."""
+    parent = _parent(work)
+    parent._original_user_input = "Sort the emails; warranty means a repair."
+    parent._current_query = (
+        "[GAIA Memory Context]\nThe user's dog is called Rex.\n\n"
+        "Sort the emails; warranty means a repair."
+    )
+    model = _Model(_echo())
+    _delegate(parent, model, _tasks("Give each email's category"))
+    sent = next(
+        m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"
+    )
+    assert "warranty means a repair" in sent
+    assert "Memory Context" not in sent and "Rex" not in sent
+
+
+def test_a_stopped_helper_keeps_the_steps_and_tokens_it_had_spent(work):
+    """Stop must not zero a running helper: its finished model calls were paid for."""
+    second_call = threading.Event()
+    release = threading.Event()
+
+    def respond(messages, *_):
+        if "call_1" in _text(messages):
+            second_call.set()
+            release.wait(10)
+            return _answer("late answer", prompt_tokens=700, completion_tokens=70)
+        return _call(
+            "search_file_content",
+            {"pattern": "x", "directory": str(work)},
+            call_id="call_1",
+        )
+
+    parent = _parent(work, max_helpers=1)
+    parent._cancel_event = TurnCancel()
+
+    def stop_mid_second_call():
+        second_call.wait(5)
+        time.sleep(0.2)
+        parent._cancel_event.set()
+
+    stopper = threading.Thread(target=stop_mid_second_call)
+    stopper.start()
+    try:
+        result = _delegate(parent, _Model(respond), _tasks("slow"))
+    finally:
+        stopper.join()
+    helper = result["helpers"][0]
+    assert (helper["status"], helper["reason"]) == ("failed", "cancelled")
+    assert helper["input_tokens"] == 100 and helper["output_tokens"] == 10
+    assert helper["steps"] >= 1 and helper["wall_s"] > 0
+    assert result["usage"]["input_tokens"] == 100
+    assert parent.helper_stats()["input_tokens"] == 100
+
+    # The request in flight at Stop still comes back; it is counted when it does.
+    release.set()
+    _no_helper_threads_left()
+    assert parent.helper_stats()["input_tokens"] == 800
+    assert parent.helper_stats()["output_tokens"] == 80
+
+
+def test_each_helpers_row_is_sent_while_the_helpers_run(work):
+    """A person watching sees every helper's task, state, steps, seconds and tokens."""
+    first_done = threading.Event()
+    release = threading.Event()
+
+    def respond(messages, *_):
+        if "TASK-slow" in _text(messages):
+            first_done.wait(5)
+            release.wait(5)
+        return _answer("done", prompt_tokens=400, completion_tokens=40)
+
+    parent = _parent(work, max_helpers=2)
+    sent = []
+
+    def report(phase, message, **fields):
+        sent.append((phase, message, fields.get("helpers")))
+        if message.startswith("1 of 3"):
+            first_done.set()
+        states = [row["status"] for row in fields["helpers"]]
+        if states.count("ok") == 2 and "running" in states:
+            release.set()
+
+    parent.console.report_phase = report
+    try:
+        result = _delegate(
+            parent, _Model(respond), _tasks("TASK-fast", "TASK-slow", "TASK-last")
+        )
+    finally:
+        release.set()
+    assert result["status"] == "success", result
+    assert all(phase == "helpers" for phase, _, _ in sent)
+    first, last = sent[0][2], sent[-1][2]
+    assert [row["status"] for row in first] == ["waiting"] * 3
+    assert [row["task"] for row in first] == ["TASK-fast", "TASK-slow", "TASK-last"]
+    assert [row["status"] for row in last] == ["ok"] * 3
+    assert all(row["tokens"] == 440 and row["steps"] >= 1 for row in last)
+    assert all("wall_s" in row for row in last)
+    # The slow helper was seen running beside finished ones.
+    assert any(
+        [row["status"] for row in rows][1] == "running"
+        and "ok" in [row["status"] for row in rows]
+        for _, _, rows in sent
+    )
+
+
+def test_a_run_tells_its_story_in_the_log(work, caplog):
+    import logging
+
+    for i in range(3):
+        (work / f"n{i}.txt").write_text("x" * 30000)
+    with caplog.at_level(logging.INFO, logger="gaia.agents.tools.delegate_tools"):
+        _delegate(
+            _parent(work, max_helpers=3),
+            _Model(_echo()),
+            {"tasks": [{"task": "Sum these up", "paths": [str(work)]}]},
+        )
+    lines = [r.getMessage() for r in caplog.records if "[helpers]" in r.getMessage()]
+    assert "run of 3 helper(s), 3 at once (override); 1 task(s) shared out" in lines[0]
+    assert sum(" started: " in line for line in lines) == 3
+    ended = [line for line in lines if " ok: " in line]
+    assert len(ended) == 3 and all("tool call(s)" in line for line in ended)
+    assert all(" in + " in line and " out tokens, " in line for line in ended)
+    assert "run ended: 3 ok, 0 partial, 0 failed, 0 stopped of 3; " in lines[-1]
+
+
+def test_a_stop_is_in_the_log(work, caplog):
+    import logging
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def respond(*_):
+        started.set()
+        release.wait(5)
+        return _answer("x")
+
+    parent = _parent(work, max_helpers=1)
+    parent._cancel_event = TurnCancel()
+    stopper = threading.Thread(
+        target=lambda: (started.wait(5), parent._cancel_event.set())
+    )
+    stopper.start()
+    with caplog.at_level(logging.INFO, logger="gaia.agents.tools.delegate_tools"):
+        try:
+            _delegate(parent, _Model(respond), _tasks("a", "b"))
+        finally:
+            release.set()
+            stopper.join()
+    assert any(
+        "stopped by the user: 0 had ended, 2 still running or waiting" in r.getMessage()
+        for r in caplog.records
+    )
+    assert any(
+        "run ended: 0 ok, 0 partial, 0 failed, 2 stopped of 2; " in r.getMessage()
+        for r in caplog.records
+    )
+    _no_helper_threads_left()
+
+
+def test_a_second_folder_is_still_shared_out_beside_a_folder_named_with_its_files(work):
+    mine, other = work / "mine", work / "other"
+    for folder in (mine, other):
+        folder.mkdir()
+        for i in range(4):
+            (folder / f"f{i}.md").write_text("x" * 20000)
+    picked = str(mine / "f0.md")
+    task = _expand([mine, picked, other])
+    assert sorted(task.paths) == sorted(
+        [picked, *(str(other / f"f{i}.md") for i in range(4))]
+    )
+
+
+def _rate_limit():
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    return LemonadeClientError(
+        "Cloud rate limit reached (HTTP 429). Wait before retrying; check your "
+        "provider's usage limits and account settings."
+    )
+
+
+def test_helpers_the_provider_turned_away_run_again_one_at_a_time(work):
+    """Many at once can be more than a provider takes; the same work, queued, gets through."""
+    lock = threading.Lock()
+    state = {"calls": 0, "in_flight": 0, "peak_after": 0}
+
+    def respond(*_):
+        with lock:
+            state["calls"] += 1
+            first_round = state["calls"] <= 4
+            state["in_flight"] += 1
+            if not first_round:
+                state["peak_after"] = max(state["peak_after"], state["in_flight"])
+        try:
+            if first_round and state["calls"] % 2 == 0:
+                raise _rate_limit()
+            time.sleep(0.05)
+            return _answer("done")
+        finally:
+            with lock:
+                state["in_flight"] -= 1
+
+    parent = _parent(work, max_helpers=4)
+    seen = []
+    parent.console.report_phase = lambda _p, message, **_r: seen.append(message)
+    result = _delegate(parent, _Model(respond), _tasks("a", "b", "c", "d"))
+    assert result["status"] == "success", result
+    assert result["summary"] == "4 of 4 helpers finished."
+    assert state["peak_after"] == 1, "the second go is one at a time"
+    assert seen[-1] == "4 of 4 helpers done"
+
+
+def test_a_helper_still_turned_away_says_the_service_was_busy(work):
+    def respond(*_):
+        raise _rate_limit()
+
+    result = _delegate(_parent(work, max_helpers=2), _Model(respond), _tasks("a", "b"))
+    assert result["status"] == "error"
+    assert {h["reason"] for h in result["helpers"]} == {"rate_limit"}
+    assert "limiting requests" in result["advice"]
+
+
+def test_the_agent_asks_for_a_folder_the_chat_cannot_reach_then_helpers_read_it(
+    work, tmp_path, monkeypatch
+):
+    """Refusing outright showed a failed step right before the folder prompt."""
+    # GAIA never offers a folder under the system temp directory for approval.
+    monkeypatch.setattr(
+        "gaia.security._system_temp_roots", lambda: {str(tmp_path / "systemp")}
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "note.txt").write_text("the code is 7")
+    parent = _parent(work)
+    asked = []
+
+    def approve(path):
+        asked.append(str(path))
+        return True
+
+    parent.path_validator.set_access_prompt(approve)
+
+    def respond(messages, system, _kwargs):
+        if "call_1" in _text(messages):
+            return _answer("the code is 7")
+        return _call("read_file", {"path": str(outside / "note.txt")}, "call_1")
+
+    model = _Model(respond)
+    result = _delegate(
+        parent, model, {"tasks": [{"task": "Find the code", "paths": [str(outside)]}]}
+    )
+    assert asked == [str(outside)], "asked once, for the folder named"
+    assert result["status"] == "success", result
+    assert "the code is 7" in result["helpers"][0]["conclusion"]
+
+
+def test_a_folder_the_user_declines_still_runs_nothing(work, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = _parent(work)
+    parent.path_validator.set_access_prompt(lambda _path: False)
+    model = _Model(_echo())
+    result = _delegate(
+        parent, model, {"tasks": [{"task": "Read it", "paths": [str(outside)]}]}
+    )
+    assert result["error"].startswith("Nothing ran. Task 1")
+    assert model.sdks == 0
+
+
+def test_a_stop_during_the_second_go_keeps_both_goes_tokens(work):
+    """The first go's tokens stay in the record; the late ones still reach the totals."""
+    second_go = threading.Event()
+    release = threading.Event()
+    turned_away = threading.Event()
+
+    def respond(messages, *_):
+        text = _text(messages)
+        if "TASK-b" not in text:
+            return _answer("done")
+        if turned_away.is_set():
+            second_go.set()
+            release.wait(10)
+            return _answer("late", prompt_tokens=700, completion_tokens=70)
+        if "call_1" in text:
+            turned_away.set()
+            raise _rate_limit()
+        return _call(
+            "search_file_content",
+            {"pattern": "x", "directory": str(work)},
+            call_id="call_1",
+        )
+
+    parent = _parent(work, max_helpers=2)
+    parent._cancel_event = TurnCancel()
+    rows = []
+    parent.console.report_phase = lambda _p, _m, **f: rows.append(f["helpers"])
+
+    def stop_in_second_go():
+        second_go.wait(10)
+        time.sleep(0.2)
+        parent._cancel_event.set()
+
+    stopper = threading.Thread(target=stop_in_second_go)
+    stopper.start()
+    try:
+        result = _delegate(parent, _Model(respond), _tasks("TASK-a", "TASK-b"))
+    finally:
+        stopper.join()
+    helper = result["helpers"][1]
+    assert helper["reason"] == "cancelled", result
+    assert helper["input_tokens"] == 100, "the first go's finished call"
+    # Once it was sent round again, its row never dropped below the first go's 110.
+    again = [r[1] for r in rows if r[1]["status"] in ("waiting", "running")]
+    retried = again[again.index(next(r for r in again if r.get("tokens"))) :]
+    assert retried and all(r["tokens"] >= 110 for r in retried)
+    assert rows[-1][1]["tokens"] == 110
+    release.set()
+    _no_helper_threads_left()
+    assert parent.helper_stats()["input_tokens"] == 100 + 100 + 700
+
+
+def test_a_stop_in_the_second_go_is_counted_right_in_the_log(work, caplog):
+    import logging
+
+    second_go = threading.Event()
+    release = threading.Event()
+    turned_away = threading.Event()
+
+    def respond(messages, *_):
+        if "TASK-b" not in _text(messages):
+            return _answer("done")
+        if turned_away.is_set():
+            second_go.set()
+            release.wait(10)
+            return _answer("late")
+        turned_away.set()
+        raise _rate_limit()
+
+    parent = _parent(work, max_helpers=3)
+    parent._cancel_event = TurnCancel()
+    stopper = threading.Thread(
+        target=lambda: (second_go.wait(10), parent._cancel_event.set())
+    )
+    stopper.start()
+    with caplog.at_level(logging.INFO, logger="gaia.agents.tools.delegate_tools"):
+        try:
+            _delegate(parent, _Model(respond), _tasks("TASK-a", "TASK-b", "TASK-c"))
+        finally:
+            stopper.join()
+            release.set()
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(
+        "stopped by the user: 2 had ended, 1 still running or waiting" in li
+        for li in lines
+    ), lines
+    _no_helper_threads_left()
+
+
+def test_a_helper_that_cannot_be_built_still_ends_in_the_log(work, caplog):
+    import logging
+
+    parent = _parent(work)
+    with patch.object(parent, "_build_helper", side_effect=RuntimeError("no model")):
+        with caplog.at_level(logging.INFO, logger="gaia.agents.tools.delegate_tools"):
+            result = _delegate(parent, _Model(_echo()), _tasks("a"))
+    assert result["helpers"][0]["reason"] == "error"
+    assert any("[helpers] 1 failed (error)" in r.getMessage() for r in caplog.records)
+
+
+def test_a_badly_formed_task_is_refused_before_anyone_is_asked(
+    work, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "gaia.security._system_temp_roots", lambda: {str(tmp_path / "systemp")}
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    parent = _parent(work)
+    asked = []
+    parent.path_validator.set_access_prompt(lambda p: asked.append(p) or True)
+    result = _delegate(
+        parent,
+        _Model(_echo()),
+        {"tasks": [{"task": "Read it", "paths": [str(outside)]}, {"task": "  "}]},
+    )
+    assert "no text" in result["error"]
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["I saved the totals: a.md | 5", "I wrote the results to a.md. a.md | 5"],
+)
+def test_a_helper_that_says_it_saved_something_is_not_held_to_a_file_it_cannot_write(
+    work, said
+):
+    """A helper has no tool that writes, so "no successful write" can never be met."""
+    (work / "a.md").write_text("INVOICE TOTAL DUE: 5")
+
+    def respond(messages, *_):
+        if "call_1" in _text(messages):
+            return _answer(said)
+        return _call("read_file", {"path": str(work / "a.md")}, "call_1")
+
+    result = _delegate(
+        _parent(work),
+        _Model(respond),
+        {"tasks": [{"task": "Write out a.md's total", "paths": [str(work / "a.md")]}]},
+    )
+    helper = result["helpers"][0]
+    assert helper["status"] == "ok", helper
+    assert helper["conclusion"].startswith(said)
+    assert "No successful write" not in helper["conclusion"]
+
+
+def test_only_an_agent_with_no_tool_that_writes_is_let_off_a_save():
+    from gaia.agents.base.completion import CompletionEvidence, scope_can_save
+
+    assert scope_can_save(None)
+    assert scope_can_save(("read_file", "write_file"))
+    assert scope_can_save(("read_file", "run_python"))
+    assert not scope_can_save(HELPER_TOOL_NAMES)
+    claims = lambda _answer: True  # noqa: E731
+    owed = CompletionEvidence("Save the totals to out.csv", None)
+    assert owed.gaps("Saved out.csv.", claims)
+    let_off = CompletionEvidence("Save the totals to out.csv", None, can_save=False)
+    assert let_off.gaps("Saved out.csv.", claims) == []
+    assert let_off.unwritten_outputs() == []
+    assert owed.unwritten_requests() and let_off.unwritten_requests() == []

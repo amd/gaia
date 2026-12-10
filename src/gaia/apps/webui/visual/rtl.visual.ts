@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, HELPER_QUESTION, HELPER_RUNS, helperChat, holdOnHelperProgress, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withChat, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, HELPER_QUESTION, HELPER_RUNS, LIVE_HELPER_ROWS, helperChat, holdOnHelperProgress, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withChat, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -114,7 +114,7 @@ const audit = async (page: Page): Promise<string[]> => {
             }
             return false;
         };
-        // Text a one-line row cuts with "…", like a bracketed label's English it drops:
+        // Text a one-line row cuts with "…" or a fade, like a bracketed label's English it drops:
         // past the window's edge only inside a row that is on screen, so never seen there.
         const clippedOnScreen = (el: Element) => {
             for (let at = el.parentElement; at && at !== document.body; at = at.parentElement) {
@@ -9626,7 +9626,8 @@ const HELPER_SUMMARY = {
     ok: { en: '4 of 4 helpers finished.', ar: 'أنهى المساعدون: 4 من 4.' },
     mixed: { en: '2 of 4 helpers finished, 1 stopped short, 1 failed.', ar: 'أنهى المساعدون: 2 من 4، توقف قبل الإتمام: 1، فشل: 1.' },
     failed: { en: '0 of 3 helpers finished, 3 failed.', ar: 'أنهى المساعدون: 0 من 3، فشل: 3.' },
-    sixteen: { en: '14 of 16 helpers finished, 1 stopped short, 1 failed.', ar: 'أنهى المساعدون: 14 من 16، توقف قبل الإتمام: 1، فشل: 1.' },
+    // One helper was stopped by the user: counted as stopped, not failed.
+    sixteen: { en: '14 of 16 helpers finished, 1 stopped short, 1 stopped.', ar: 'أنهى المساعدون: 14 من 16، توقف قبل الإتمام: 1، أُوقف: 1.' },
 } as const;
 
 /** The delegate_task row of the saved answer, with its run of steps opened. */
@@ -9710,6 +9711,31 @@ for (const locale of ['ar', 'en'] as const) {
             expect(await row.evaluate((el) => getComputedStyle(el).direction)).toBe(locale === 'ar' ? 'rtl' : 'ltr');
             await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
             await shot(page, `helpers-running-${tag}`);
+            expect(await helperAudit(page, variant.width)).toEqual([]);
+        });
+
+        test(`a running delegate_task row, opened, lists each helper as it works (${tag})`, async ({ page }) => {
+            await page.setViewportSize({ width: variant.width, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => holdOnHelperProgress(p, '2 of 6 helpers done, 1 failed', LIVE_HELPER_ROWS), variant.theme);
+            const box = page.getByRole('textbox').first();
+            await box.fill(HELPER_QUESTION);
+            await box.press('Enter');
+            const row = page.locator('.flow-tool.active').last();
+            await expect(row.locator('.flow-tool-header .step-glyph .gaia-eyes')).toBeVisible();
+            await row.locator('.flow-tool-header').click();
+            await expect(page.locator('.helper-item')).toHaveCount(LIVE_HELPER_ROWS.length);
+            const states = page.locator('.helper-outcome');
+            await expect.poll(() => shownText(states.nth(0))).toBe(locale === 'ar' ? 'يعمل' : 'Working');
+            await expect.poll(() => shownText(page.locator('.helper-item.waiting .helper-outcome').first())).toBe(locale === 'ar' ? 'ينتظر' : 'Waiting');
+            // A helper at work spins, one in line shows an empty ring, and only a failure is red.
+            await expect(page.locator('.helper-item.running .flow-tool-spinner')).toHaveCount(2);
+            await expect(page.locator('.helper-item.waiting .helper-icon-waiting')).toHaveCount(2);
+            await expect.poll(() => shownText(page.locator('.helpers-total'))).toContain('37,080');
+            // The list stands for the arguments while the call runs too.
+            await expect(row.locator('.step-detail-args')).toHaveCount(0);
+            await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+            await shot(page, `helpers-live-${tag}`);
+            expect(await helperListProblems(page)).toEqual([]);
             expect(await helperAudit(page, variant.width)).toEqual([]);
         });
 

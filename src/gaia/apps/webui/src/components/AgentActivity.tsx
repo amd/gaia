@@ -53,8 +53,9 @@ import { QuietNote } from './QuietNote';
 import { isMessageKey, pluralKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { useChatStore } from '../stores/chatStore';
 import { ensureModel } from '../stores/modelNeededStore';
-import { DELEGATE_TOOL, helperOutcome, helperRunSummary, parseHelperRun, type HelperItem, type HelperRun, type HelperState } from '../utils/helperRun';
+import { DELEGATE_TOOL, helperOutcome, helperRunSummary, helperTokens, isCancelled, parseHelperRun, parseLiveHelpers, type HelperItem, type HelperRun, type HelperState } from '../utils/helperRun';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
@@ -1047,6 +1048,9 @@ function FlowNote({ text }: { text: string }) {
 
 // ── Flow: Reasoning (collapsed unless it is streaming right now) ──────────
 
+/** The live phase a long tool call reports while it is written (sse_handler._report_call_progress). */
+const TOOL_CALL_PHASE = 'tool_call';
+
 /** Live reasoning shorter than this needs no clock. */
 const THINKING_ELAPSED_MIN_MS = 3000;
 
@@ -1066,6 +1070,8 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
     const t = useT();
     const text = (step.detail || '').trim();
     const [open, setOpen] = useState(false);
+    // A long tool call being written says so, rather than "Thinking" for a minute.
+    const preparing = useChatStore((s) => (live && s.livePhase === TOOL_CALL_PHASE ? s.liveStatus : null));
 
     if (!text) return null;
 
@@ -1077,7 +1083,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
                 aria-expanded={open}
             >
                 <StepGlyph live={live} phase="think" settled={settled} host={host} />
-                <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
+                <span>{preparing ? localizeLiveStatus(t, preparing) : thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
             {open && <div className="flow-thought-hacker">{text}</div>}
@@ -1222,6 +1228,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     const delegated = step.tool === DELEGATE_TOOL && !step.active;
     const run = delegated ? parseHelperRun(step.helpers) : null;
+    // While the call runs, each helper's row as last reported.
+    const liveHelpers = step.tool === DELEGATE_TOOL && step.active ? parseLiveHelpers(step.liveHelpers) : [];
     // Some helpers stopped short or failed, but some work came back: a warning, not a failure.
     const partial = run?.status === 'partial' && step.success !== false;
     // A missing vision model is said by the offer under the row, not by the tool's raw error.
@@ -1303,9 +1311,10 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     </div>
                     {/* Helpers: the list already shows each task, so no arguments or raw result */}
                     {run && <HelpersView run={run} />}
+                    {liveHelpers.length > 0 && <HelpersList helpers={liveHelpers} />}
 
                     {/* Arguments (except for commands and helpers) */}
-                    {step.detail && !step.commandOutput && !run && (
+                    {step.detail && !step.commandOutput && !run && liveHelpers.length === 0 && (
                         <div className="step-detail-args">
                             <span className="detail-section-label">{t('activity.detail.arguments')}</span>
                             <div className="detail-args-content">
@@ -1358,7 +1367,12 @@ const HELPER_STATUS_LABEL: Record<HelperState, MessageKey> = {
     ok: 'activity.helpers.status.ok',
     partial: 'activity.helpers.status.partial',
     failed: 'activity.helpers.status.failed',
+    running: 'activity.helpers.status.running',
+    waiting: 'activity.helpers.status.waiting',
 };
+
+/** Token counts with the same separators whatever the browser's locale. */
+const TOKEN_COUNT = new Intl.NumberFormat('en');
 
 /** Digits kept left to right inside a line of either direction. */
 function ltrNumbers(text: string): React.ReactNode {
@@ -1367,7 +1381,10 @@ function ltrNumbers(text: string): React.ReactNode {
     return parts.map((part, i) => (i % 2 ? <bdi key={i} dir="ltr">{part}</bdi> : part));
 }
 
-function HelperStatusIcon({ status, label }: { status: HelperState; label: string }) {
+function HelperStatusIcon({ status, label, cancelled }: { status: HelperState; label: string; cancelled?: boolean }) {
+    if (cancelled) return <Ban size={13} className="helper-icon-cancelled" role="img" aria-label={label} />;
+    if (status === 'running') return <Loader2 size={13} className="flow-tool-spinner" role="img" aria-label={label} />;
+    if (status === 'waiting') return <Circle size={13} className="helper-icon-waiting" role="img" aria-label={label} />;
     if (status === 'ok') return <CheckCircle2 size={13} className="plan-icon-done" role="img" aria-label={label} />;
     if (status === 'partial') return <AlertTriangle size={13} className="helper-icon-partial" role="img" aria-label={label} />;
     return <AlertCircle size={13} className="plan-icon-failed" role="img" aria-label={label} />;
@@ -1380,8 +1397,10 @@ function HelperRow({ item }: { item: HelperItem }) {
     const [open, setOpen] = useState(false);
     const [cut, setCut] = useState(false);
     const task = item.task.trim() || t.bare('activity.helpers.untitled', { n: item.id });
-    const status = t.bare(HELPER_STATUS_LABEL[item.status]);
-    const outcome = helperOutcome(item, t);
+    const cancelled = isCancelled(item);
+    const status = cancelled ? t.bare('activity.helpers.cancelled') : t.bare(HELPER_STATUS_LABEL[item.status]);
+    // A helper at work or in line says so where a finished one says what went wrong.
+    const outcome = item.status === 'running' || item.status === 'waiting' ? status : helperOutcome(item, t);
     const conclusion = item.conclusion?.trim() ?? '';
     const said = [outcome, conclusion].filter(Boolean).join(' · ');
 
@@ -1397,22 +1416,25 @@ function HelperRow({ item }: { item: HelperItem }) {
     }, [conclusion, open]);
 
     const meta: React.ReactNode[] = [];
-    if (item.steps != null) meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.steps', item.steps), { n: item.steps })));
+    if (item.steps != null && item.steps > 0) meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.steps', item.steps), { n: item.steps })));
     // The unit stays with its number in either direction.
-    if (item.wallS != null) meta.push(<bdi dir="ltr">{formatToolLatency(item.wallS * 1000)}</bdi>);
+    if (item.wallS != null && item.status !== 'waiting') meta.push(<bdi dir="ltr">{formatToolLatency(item.wallS * 1000)}</bdi>);
+    if (item.tokens != null && item.tokens > 0) {
+        meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.tokens', item.tokens), { n: TOKEN_COUNT.format(item.tokens) })));
+    }
 
     return (
         <li
-            className={`helper-item ${item.status}`}
+            className={`helper-item ${cancelled ? 'cancelled' : item.status}`}
             aria-label={said
                 ? t.bare('activity.helpers.item', { task, status, text: said })
                 : t.bare('activity.helpers.itemNoText', { task, status })}
         >
-            <HelperStatusIcon status={item.status} label={status} />
+            <HelperStatusIcon status={item.status} label={status} cancelled={cancelled} />
             <div className="helper-main">
                 <div className="helper-body">
                     <span className="helper-task" dir="auto" title={item.task || undefined}>{task}</span>
-                    {outcome && <span className={`helper-outcome ${item.status}`}>{outcome}</span>}
+                    {outcome && <span className={`helper-outcome ${cancelled ? 'cancelled' : item.status}`}>{outcome}</span>}
                     {conclusion && (
                         // Its own words' direction, so a clamped line's "…" falls at their end.
                         <div id={noteId} ref={noteRef} className={`helper-note${open ? ' is-open' : ''}`} dir="auto">
@@ -1445,20 +1467,42 @@ function HelperRow({ item }: { item: HelperItem }) {
     );
 }
 
+/** One row per helper, in the order they were asked; a running call's list also totals the tokens so far. */
+function HelpersList({ helpers, bare = false }: { helpers: HelperItem[]; bare?: boolean }) {
+    const t = useT();
+    const tokens = bare ? 0 : helperTokens(helpers);
+    const list = (
+        <ol className="helpers-list" aria-label={t('activity.helpers.list')}>
+            {helpers.map((item, i) => <HelperRow key={`${item.id}-${i}`} item={item} />)}
+        </ol>
+    );
+    if (bare) return list;
+    return (
+        <div className="helpers-view live">
+            {tokens > 0 && (
+                <div className="helpers-head">
+                    <span className="helpers-total">{ltrNumbers(t.bare(pluralKey('activity.helpers.totalTokens', tokens), { n: TOKEN_COUNT.format(tokens) }))}</span>
+                </div>
+            )}
+            {list}
+        </div>
+    );
+}
+
 /** Each helper's task, how it went and what it found, in the order they were asked. */
 function HelpersView({ run }: { run: HelperRun }) {
     const t = useT();
+    const tokens = helperTokens(run.helpers);
     return (
         <div className="helpers-view">
             <div className="helpers-head">
                 <span className="helpers-summary" dir="auto">{helperRunSummary(run, t)}</span>
+                {tokens > 0 && (
+                    <span className="helpers-total">{ltrNumbers(t.bare(pluralKey('activity.helpers.totalTokens', tokens), { n: TOKEN_COUNT.format(tokens) }))}</span>
+                )}
                 {run.oneAtATime && <span className="helpers-width-note">{t('activity.helpers.oneAtATime')}</span>}
             </div>
-            {run.helpers.length > 0 && (
-                <ol className="helpers-list" aria-label={t('activity.helpers.list')}>
-                    {run.helpers.map((item, i) => <HelperRow key={`${item.id}-${i}`} item={item} />)}
-                </ol>
-            )}
+            {run.helpers.length > 0 && <HelpersList helpers={run.helpers} bare />}
             {run.hidden > 0 && (
                 <div className="helpers-hidden">{t.plural('activity.helpers.more', run.hidden)}</div>
             )}
