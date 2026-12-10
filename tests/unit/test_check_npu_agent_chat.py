@@ -361,6 +361,19 @@ def test_the_allowlist_does_not_hide_another_lemonade_404(tmp_path):
     assert "POST /api/v1/load" in problem
 
 
+def test_a_model_lookup_404_is_not_allowed(tmp_path):
+    # get_model_details() asks GET /models/<id>. Nothing in `gaia init
+    # --force-models` calls it, so a 404 there is a real missing model, not the
+    # harmless unload; the allowlist must not grow a GET entry to hide it.
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        "[Error] (Server) Error 404: GET /api/v1/models/Gemma-4-E4B-it-GGUF\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "GET /api/v1/models/Gemma-4-E4B-it-GGUF" in problem
+
+
 def test_a_404_from_another_service_is_ignored(tmp_path):
     write_log(
         tmp_path,
