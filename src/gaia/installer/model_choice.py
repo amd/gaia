@@ -80,9 +80,6 @@ _NON_CHAT_LABELS = frozenset(
         "realtime-transcription",
     }
 )
-#: Engines GAIA has evaluated chat models on; setup offers no local chat model on another.
-TESTED_CHAT_RECIPES = frozenset({"llamacpp", "flm"})
-
 _NETWORK_RE = re.compile(
     r"connection|connect|timed out|timeout|network|reset by peer|"
     r"temporarily unavailable|name resolution|unreachable|remote end closed|"
@@ -121,13 +118,18 @@ def ids_match(a: Optional[str], b: Optional[str]) -> bool:
     return _model_ids_match(a, b)
 
 
-def is_chat_catalog_entry(entry: Dict[str, Any]) -> bool:
-    """True for a Lemonade ``/models`` entry that can be the chat model."""
-    from gaia.llm.lemonade_client import is_cloud_model_entry
+def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
+    """True for a Lemonade ``/models`` entry that can be the chat model.
+
+    One on an engine GAIA hasn't tested passes only when *experimental*.
+    """
+    from gaia.llm.backend_support import recipe_untested
 
     labels = {str(label).lower() for label in entry.get("labels") or []}
-    recipe = str(entry.get("recipe") or "").lower()
-    if recipe and recipe not in TESTED_CHAT_RECIPES and not is_cloud_model_entry(entry):
+    if recipe_untested(entry) and not experimental:
+        return False
+    # A collection routes to other models; it is never one itself.
+    if str(entry.get("recipe") or "").startswith("collection."):
         return False
     if "embed" in str(entry.get("id") or "").lower():
         return False
@@ -230,6 +232,14 @@ def skipped_models() -> List[str]:
     from gaia.config import GaiaConfig
 
     return list(GaiaConfig.load().skipped_models)
+
+
+def saved_chat_models() -> List[str]:
+    """``default_model`` and ``last_model``: chosen already, so always listed."""
+    from gaia.config import GaiaConfig
+
+    config = GaiaConfig.load()
+    return [m for m in (config.default_model, config.last_model) if m]
 
 
 def is_skipped(model_id: str, skipped: Iterable[str]) -> bool:

@@ -70,7 +70,9 @@ def config_file(tmp_path, monkeypatch):
 
 
 def test_only_tested_backends_this_machine_can_run_are_offered():
-    names = [b["name"] for b in available_llamacpp_backends(SYSINFO)]
+    names = [
+        b["name"] for b in available_llamacpp_backends(SYSINFO, experimental=False)
+    ]
     # rocm and cpu run here but GAIA hasn't tested them; metal is unsupported.
     assert names == ["vulkan"]
 

@@ -1,0 +1,359 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The Experimental backends switch (#10328).
+
+Off, every picker shows only backends GAIA has tested. On, Lemonade's other
+engines (Loom, gufo) and llama.cpp backends (ROCm, CPU) can be chosen, and
+their models are listed with ``backend_untested``. A model or backend the user
+already chose keeps working after the switch goes off.
+"""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gaia import config as config_mod
+from gaia.llm import lemonade_client
+from gaia.llm.lemonade_client import (
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MODEL_NAME,
+    LemonadeClient,
+    LemonadeClientError,
+)
+from gaia.llm.model_server_info import available_llamacpp_backends
+from gaia.ui import setup_plan as sp
+from gaia.ui.routers import providers
+
+LOOM = "Qwen3-8B-Loom"
+GUFO = "Llama-3.2-3B-gufo"
+SYSINFO = {
+    "recipes": {
+        "llamacpp": {
+            "default_backend": "vulkan",
+            "backends": {
+                "vulkan": {"state": "installed"},
+                "rocm": {"state": "installable"},
+                "metal": {"state": "unsupported"},
+                "cpu": {"state": "installed"},
+                "cuda": {"state": "installed"},
+            },
+        }
+    }
+}
+# A fake /models: GAIA's tested Gemma, plus one model each on Loom and gufo.
+MODELS = [
+    {
+        "id": DEFAULT_MODEL_NAME,
+        "recipe": "llamacpp",
+        "labels": ["chat", "vision"],
+        "downloaded": True,
+        "size": 5.6,
+    },
+    {
+        "id": DEFAULT_EMBEDDING_MODEL.removeprefix("user."),
+        "recipe": "llamacpp",
+        "labels": ["embeddings"],
+        "downloaded": True,
+        "size": 0.3,
+    },
+    {"id": LOOM, "recipe": "loom", "labels": ["chat"], "downloaded": True, "size": 5},
+    {"id": GUFO, "recipe": "gufo", "labels": [], "downloaded": True, "size": 2.1},
+]
+
+
+@pytest.fixture(autouse=True)
+def config_file(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", path)
+    return path
+
+
+def _save(config_file, **values):
+    config_file.write_text(json.dumps(values))
+
+
+# ── the setting ───────────────────────────────────────────────────────────
+
+
+def test_the_switch_is_off_by_default_and_round_trips(config_file):
+    assert config_mod.GaiaConfig.load().experimental_backends is False
+    cfg = config_mod.GaiaConfig.load()
+    cfg.set("experimental_backends", "true")
+    cfg.save()
+    assert json.loads(config_file.read_text())["experimental_backends"] is True
+    assert config_mod.GaiaConfig.load().experimental_backends is True
+
+
+def test_an_untested_llamacpp_backend_can_be_chosen_only_with_the_switch_on(
+    config_file,
+):
+    cfg = config_mod.GaiaConfig()
+    with pytest.raises(config_mod.GaiaConfigError, match="experimental_backends"):
+        cfg.set("llamacpp_backend", "rocm")
+    cfg.set("experimental_backends", "true")
+    cfg.set("llamacpp_backend", "rocm")
+    assert cfg.llamacpp_backend == "rocm"
+    # Any new backend Lemonade adds (e.g. cuda) is accepted when the switch is on.
+    cfg.set("llamacpp_backend", "cuda")
+    assert cfg.llamacpp_backend == "cuda"
+    # Malformed names stay refused either way.
+    with pytest.raises(config_mod.GaiaConfigError, match="llamacpp_backend"):
+        cfg.set("llamacpp_backend", "rocm;rm")
+
+
+def test_a_backend_chosen_with_the_switch_on_still_loads_after_it_goes_off(
+    config_file,
+):
+    _save(config_file, experimental_backends=False, llamacpp_backend="cpu")
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "cpu"
+
+
+# ── the llama.cpp backend list ─────────────────────────────────────────────
+
+
+def test_off_offers_only_tested_backends():
+    assert available_llamacpp_backends(SYSINFO, experimental=False) == [
+        {"name": "vulkan", "state": "installed", "tested": True}
+    ]
+
+
+def test_on_offers_every_runnable_backend_tested_first():
+    offered = available_llamacpp_backends(SYSINFO, experimental=True)
+    assert offered == [
+        {"name": "vulkan", "state": "installed", "tested": True},
+        {"name": "rocm", "state": "installable", "tested": False},
+        {"name": "cpu", "state": "installed", "tested": False},
+        {"name": "cuda", "state": "installed", "tested": False},
+    ]
+
+
+# ── setup and Settings list the same models ────────────────────────────────
+
+
+class _Lemonade:
+    def health_check(self):
+        return {"status": "ok", "version": "2026.50.3"}
+
+    def check_model_available(self, model_id):
+        return True
+
+    def get_system_info(self, timeout=None):
+        return {
+            "Physical Memory": "64.00 GB",
+            "devices": {"amd_igpu": {"available": True, "vram_gb": 48}},
+            "model_storage": {"free_bytes": 500e9},
+            **SYSINFO,
+        }
+
+    def list_models(self, show_all=False):
+        return {"data": [dict(m) for m in MODELS]}
+
+
+@pytest.fixture
+def lemonade(monkeypatch):
+    fake = _Lemonade()
+    monkeypatch.setattr(
+        sp, "_lemonade", lambda: {"mode": "gaia", "url": "http://127.0.0.1:9/api/v1"}
+    )
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+
+    def answer(method, path, *a, **kw):
+        if path.startswith("models"):
+            return 200, fake.list_models()
+        return 200, fake.get_system_info()
+
+    monkeypatch.setattr(providers, "_lemonade", answer)
+    return fake
+
+
+def _setup_rows():
+    return {e["id"]: e for e in sp.build_plan()["catalog"]}
+
+
+def _settings_rows():
+    return {m["id"]: m for m in providers._list_models("local", offer_optional=False)}
+
+
+def _engine_models(rows):
+    return {i for i in rows if i in (LOOM, GUFO)}
+
+
+def test_off_hides_untested_engine_models_from_setup_and_settings(lemonade):
+    assert _engine_models(_setup_rows()) == set()
+    assert _engine_models(_settings_rows()) == set()
+    assert _settings_rows()[DEFAULT_MODEL_NAME]["backend_untested"] is False
+
+
+def test_on_lists_them_in_both_tagged_untested_backend(lemonade, config_file):
+    _save(config_file, experimental_backends=True)
+    setup, settings = _setup_rows(), _settings_rows()
+    assert _engine_models(setup) == _engine_models(settings) == {LOOM, GUFO}
+    for model_id in (LOOM, GUFO):
+        assert setup[model_id]["backend_untested"] is True
+        assert setup[model_id]["chat_choice"] is True
+        assert settings[model_id]["backend_untested"] is True
+    assert setup[DEFAULT_MODEL_NAME]["backend_untested"] is False
+    # The engine tag is separate from the model's own verified/untested tag.
+    assert setup[LOOM]["support"] == "untested"
+
+
+def test_off_still_lists_the_model_the_user_chose_tagged(lemonade, config_file):
+    _save(config_file, default_model=LOOM, last_model=LOOM)
+    setup, settings = _setup_rows(), _settings_rows()
+    assert _engine_models(setup) == _engine_models(settings) == {LOOM}
+    assert setup[LOOM]["backend_untested"] and setup[LOOM]["chat_choice"]
+    assert settings[LOOM]["backend_untested"]
+
+
+# ── the switch endpoint ────────────────────────────────────────────────────
+
+
+class _Server:
+    base_url = "http://localhost:13305/api/v1"
+
+    def health_check(self, timeout=None):
+        return {}
+
+    def get_system_info(self, timeout=None):
+        return SYSINFO
+
+
+@pytest.fixture
+def ui(monkeypatch, config_file):
+    from gaia.ui.server import create_app
+
+    monkeypatch.setattr(lemonade_client, "LemonadeClient", lambda **_: _Server())
+    monkeypatch.setattr(lemonade_client, "_read_embedded_lemonade_state", lambda: None)
+    return TestClient(create_app(db_path=":memory:"))
+
+
+@pytest.mark.allow_network
+def test_turning_the_switch_on_offers_rocm_and_lets_it_be_chosen(ui, config_file):
+    assert ui.get("/api/system/model-server").json()["experimental_backends"] is False
+    refused = ui.put("/api/system/model-server/backend", json={"backend": "rocm"})
+    assert refused.status_code == 400
+
+    body = ui.put("/api/system/model-server/experimental", json={"enabled": True})
+    assert body.status_code == 200
+    body = body.json()
+    assert body["experimental_backends"] is True
+    assert {b["name"]: b["tested"] for b in body["available_backends"]} == {
+        "vulkan": True,
+        "rocm": False,
+        "cpu": False,
+        "cuda": False,
+    }
+    chosen = ui.put("/api/system/model-server/backend", json={"backend": "rocm"})
+    assert chosen.status_code == 200
+    assert chosen.json()["preferred_backend_tested"] is False
+    assert json.loads(config_file.read_text())["llamacpp_backend"] == "rocm"
+
+
+@pytest.mark.allow_network
+def test_turning_it_off_keeps_the_saved_backend_shown_as_untested(ui, config_file):
+    _save(config_file, experimental_backends=True, llamacpp_backend="rocm")
+    body = ui.put(
+        "/api/system/model-server/experimental", json={"enabled": False}
+    ).json()
+    assert body["experimental_backends"] is False
+    assert body["preferred_backend"] == "rocm"
+    assert body["preferred_backend_tested"] is False
+    assert [b["name"] for b in body["available_backends"]] == ["vulkan"]
+
+
+# ── a failed load names the untested backend ───────────────────────────────
+
+
+def _failing_client(recipe):
+    client = LemonadeClient(verbose=False)
+
+    def send(method, url, data=None, **kwargs):
+        endpoint = url.split("?")[0].rsplit("/", 1)[-1]
+        if endpoint == "models":
+            return {"data": [{"id": LOOM, "recipe": recipe}]}
+        if endpoint == "system-info":
+            return SYSINFO
+        if endpoint == "load":
+            raise LemonadeClientError("engine exited with code 3")
+        return {"status": "success"}
+
+    client._send_request = send
+    return client
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    monkeypatch.setattr(lemonade_client.time, "sleep", lambda s: None)
+    monkeypatch.setattr(LemonadeClient, "_check_free_memory", lambda *a: None)
+
+
+def test_a_failed_load_on_an_untested_engine_names_it(no_sleep):
+    with pytest.raises(LemonadeClientError) as err:
+        _failing_client("loom").load_model(
+            LOOM, ctx_size=32768, prompt=False, load_retries=0
+        )
+    message = str(err.value)
+    assert "engine exited with code 3" in message
+    assert "Lemonade's loom backend, which GAIA hasn't tested" in message
+
+
+def test_a_failed_load_on_a_tested_engine_names_no_engine(no_sleep):
+    with pytest.raises(LemonadeClientError) as err:
+        _failing_client("llamacpp").load_model(
+            LOOM, ctx_size=32768, prompt=False, load_retries=0
+        )
+    assert "hasn't tested" not in str(err.value)
+
+
+def test_a_failed_load_on_an_untested_llamacpp_backend_names_it(no_sleep, config_file):
+    _save(config_file, experimental_backends=True, llamacpp_backend="cpu")
+    with pytest.raises(LemonadeClientError) as err:
+        _failing_client("llamacpp").load_model(
+            LOOM, ctx_size=32768, prompt=False, load_retries=0
+        )
+    assert "llama.cpp's cpu backend, which GAIA hasn't tested" in str(err.value)
+
+
+def test_tui_tested_engines_match_python():
+    import re
+    from pathlib import Path
+
+    from gaia.llm.backend_support import TESTED_CHAT_RECIPES
+
+    rel = Path(__file__).resolve().parents[2] / "tui/internal/lemonade/backends.go"
+    body = re.findall(r"var testedChatRecipes = \[\]string\{([^}]*)\}", rel.read_text())
+    assert len(body) == 1, f"{rel}: testedChatRecipes line moved; update this pattern"
+    assert set(re.findall(r'"([^"]+)"', body[0])) == set(TESTED_CHAT_RECIPES), (
+        "tui/internal/lemonade/backends.go testedChatRecipes differs from "
+        "gaia.llm.backend_support.TESTED_CHAT_RECIPES; change both together."
+    )
+
+
+def test_local_only_allows_loom_and_gufo():
+    from gaia.llm.local_only import LOCAL_RECIPES
+
+    assert "loom" in LOCAL_RECIPES
+    assert "gufo" in LOCAL_RECIPES
+
+
+def test_loaded_loom_or_gufo_model_reports_its_recipe_as_backend():
+    from gaia.llm.model_server_info import describe_loaded_model
+
+    loom_info = describe_loaded_model(
+        {"model_name": LOOM, "recipe": "loom", "max_context_window": 32768}, {}
+    )
+    assert loom_info["backend"] == "loom"
+    gufo_info = describe_loaded_model({"model_name": GUFO, "recipe": "gufo"}, {})
+    assert gufo_info["backend"] == "gufo"
+
+
+def test_untested_tool_call_hint_names_backend():
+    from gaia.llm.lemonade_client import _untested_tool_call_hint
+
+    assert "gufo backend, which GAIA hasn't tested" in _untested_tool_call_hint("gufo")
+    assert "rocm backend, which GAIA hasn't tested" in _untested_tool_call_hint(
+        "llamacpp", "rocm"
+    )
+    assert _untested_tool_call_hint("llamacpp", "vulkan") == ""
+    assert _untested_tool_call_hint("flm") == ""
