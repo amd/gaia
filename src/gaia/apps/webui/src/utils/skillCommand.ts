@@ -78,8 +78,11 @@ export function commandAtCaret(text: string, caret: number): TypedCommand | null
  *   2: prefix of full name, or plugin prefix + exact skill (`/pd` -> `pdf`, `/ps:bro` -> `pstack:bro`)
  *   3: prefix of skill name after a plugin prefix (`/br` -> `pstack:bro`, `/ps:br` -> `pstack:bro`)
  *   4: prefix of a hyphen-separated word (`/report` -> `research-report`, `/words` -> `pstack:in-your-own-words`)
- *   5: substring anywhere in the name (`/teto` -> `pstack:poteto-mode`, `/stack` -> `pstack:bro`)
+ *   5: substring of 3+ letters anywhere in the name (`/teto` -> `pstack:poteto-mode`, `/stack` -> `pstack:bro`)
  */
+// Shorter words match inside too many names, and Enter would swap them for a skill.
+const MIN_SUBSTRING = 3;
+
 export function matchSkillCommandRank(skillName: string, typed: string): number | null {
     const query = (typed.startsWith('/') ? typed.slice(1) : typed).toLowerCase();
     if (!query) return 0;
@@ -100,7 +103,7 @@ export function matchSkillCommandRank(skillName: string, typed: string): number 
         if (bare === qSkill) return 2;
         if (bare.startsWith(qSkill)) return plugin === qPlugin ? 2 : 3;
         if (bare.includes(`-${qSkill}`)) return 4;
-        if (bare.includes(qSkill)) return 5;
+        if (qSkill.length >= MIN_SUBSTRING && bare.includes(qSkill)) return 5;
         return null;
     }
 
@@ -108,7 +111,7 @@ export function matchSkillCommandRank(skillName: string, typed: string): number 
     if (lower.startsWith(query)) return 2;
     if (colon >= 0 && bare.startsWith(query)) return 3;
     if (lower.includes(`-${query}`)) return 4;
-    if (lower.includes(query)) return 5;
+    if (query.length >= MIN_SUBSTRING && lower.includes(query)) return 5;
     return null;
 }
 

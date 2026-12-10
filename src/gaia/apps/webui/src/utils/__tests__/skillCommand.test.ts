@@ -119,6 +119,14 @@ describe('filterSkillCommands', () => {
         expect(matchSkillCommandRank('bro', '/pstack:bro')).toBeNull();
     });
 
+    it('needs three letters before matching inside a name, so a short slash word still sends', () => {
+        const list = ['sketch-notes', 'pstack:poteto-mode'];
+        expect(names(list, '/et')).toEqual([]);
+        expect(names(list, '/pstack:to')).toEqual([]);
+        expect(names(list, '/etc')).toEqual(['sketch-notes']);
+        expect(names(list, '/pstack:tet')).toEqual(['pstack:poteto-mode']);
+    });
+
     it('preserves original order when only / is typed', () => {
         const list = ['zeta', 'alpha', 'pstack:bro'];
         expect(names(list, '/')).toEqual(list);
