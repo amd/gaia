@@ -59,6 +59,8 @@ def _no_fix_installed(monkeypatch):
 @pytest.fixture
 def linux(monkeypatch):
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
+    # The reported NPU is this PC's; TestWhoseNpu exercises the real check.
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
 
 
 @pytest.fixture
@@ -93,35 +95,68 @@ class TestWhichLemonadeTheChecksSpeakFor:
         info["OS Version"] = "Windows 11 Pro 6.3 (Build 26300)"
         assert not npu_linux.applies_to(info)
 
-    @pytest.mark.parametrize(
-        "url",
-        ["http://192.168.1.50:8000/api/v1", "http://halo.local:13305/api/v1"],
-    )
-    def test_not_for_a_lemonade_on_another_pc(self, linux, monkeypatch, url):
-        # Its NPU is that PC's; this PC's driver probe must not veto it.
-        from gaia.llm import lemonade_choice
-
-        monkeypatch.setattr(lemonade_choice, "describe", lambda: {"base_url": url})
-        monkeypatch.setattr(
-            npu_linux, "_probe", lambda: pytest.fail("probed this PC's NPU")
-        )
-        assert not npu_linux.applies_to(linux_system_info())
-        assert npu_linux.check(linux_system_info()) == []
-
-    @pytest.mark.parametrize(
-        "url", [None, "http://127.0.0.1:13305/api/v1", "http://localhost:8000/api/v1"]
-    )
-    def test_still_for_a_lemonade_on_this_pc(self, linux, monkeypatch, url):
-        from gaia.llm import lemonade_choice
-
-        monkeypatch.setattr(lemonade_choice, "describe", lambda: {"base_url": url})
-        assert npu_linux.applies_to(linux_system_info())
-
     def test_not_without_an_npu(self, linux):
         info = linux_system_info()
         info["devices"]["amd_npu"]["available"] = False
         assert not npu_linux.applies_to(info)
         assert npu_linux.check(info) == []
+
+
+class TestWhoseNpu:
+    """rc5: a Strix Halo's Lemonade reached from another Linux PC, by address or
+    through a port forwarded to localhost, had its NPU judged by this PC."""
+
+    @pytest.fixture
+    def here(self, monkeypatch):
+        """This PC as the test sets it: its Lemonade and its sysfs NPU."""
+        from gaia.llm import lemonade_choice
+
+        monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
+        state = {"mode": "external", "base_url": None, "bound": []}
+        monkeypatch.setattr(
+            lemonade_choice,
+            "describe",
+            lambda: {"mode": state["mode"], "base_url": state["base_url"]},
+        )
+        monkeypatch.setattr(
+            npu_linux,
+            "bound_devices",
+            lambda root: state["bound"] if root == Path("/") else [],
+        )
+        monkeypatch.setattr(npu_linux, "_probe", lambda: [npu_linux._driver_problem()])
+        npu_linux.forget()
+        yield state
+        npu_linux.forget()
+
+    XDNA = [("accel0", Path("/sys/class/accel/accel0/device"))]
+
+    @pytest.mark.parametrize(
+        "url",
+        ["http://192.168.1.50:8000/api/v1", "http://halo.local:13305/api/v1"],
+    )
+    def test_a_server_on_another_pc_by_address(self, here, url):
+        here["base_url"] = url
+        here["bound"] = self.XDNA
+        assert not npu_linux.applies_to(linux_system_info())
+        assert npu_linux.check(linux_system_info()) == []
+
+    @pytest.mark.parametrize(
+        "url", ["http://127.0.0.1:13305/api/v1", "http://localhost:8000/api/v1"]
+    )
+    def test_a_port_forwarded_from_another_pc(self, here, url):
+        # It reports an NPU this PC has no amdxdna device for: not this PC's.
+        here["base_url"] = url
+        assert not npu_linux.applies_to(linux_system_info())
+        assert npu_linux.check(linux_system_info()) == []
+
+    @pytest.mark.parametrize(
+        "mode, url",
+        [("gaia", None), ("external", "http://127.0.0.1:13305/api/v1")],
+    )
+    def test_this_pcs_own_npu_is_still_checked(self, here, mode, url):
+        here.update(mode=mode, base_url=url, bound=self.XDNA)
+        assert npu_linux.applies_to(linux_system_info())
+        assert [p.code for p in npu_linux.check(linux_system_info())] == ["driver"]
 
 
 class TestHostProblems:
@@ -913,11 +948,12 @@ class TestInitOffersTheFix:
         assert cmd.printed == ["closed, nothing changed"]
 
 
-def test_a_remote_servers_npu_is_offered_though_this_pc_has_none(
-    not_set_up, monkeypatch
-):
-    """rc5: a Strix Halo Lemonade reached from a PC without the NPU driver had
-    its NPU models refused by this PC's driver check."""
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:13305/api/v1", "http://192.168.1.50:8000/api/v1"]
+)
+def test_a_strix_halo_on_another_pc_is_offered_its_npu_model(monkeypatch, url):
+    """rc5: GAIA on a Linux PC with no NPU driver, reaching a Strix Halo's Lemonade
+    by address or through a forwarded local port, refused its NPU models."""
     from gaia.installer.model_choice import memory_fit
     from gaia.llm import lemonade_choice
     from gaia.llm.lemonade_client import (
@@ -925,12 +961,18 @@ def test_a_remote_servers_npu_is_offered_though_this_pc_has_none(
         npu_chat_models_that_fit,
     )
     from gaia.llm.model_fit import capacity_from_system_info
+    from gaia.ui.setup_plan import _npu_status
 
+    monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(
-        lemonade_choice,
-        "describe",
-        lambda: {"base_url": "http://192.168.1.50:8000/api/v1"},
+        lemonade_choice, "describe", lambda: {"mode": "external", "base_url": url}
     )
+    monkeypatch.setattr(npu_linux, "bound_devices", lambda root: [])
+    # What this PC's own checks find: no driver. They must not be asked.
+    monkeypatch.setattr(npu_linux, "_probe", lambda: [npu_linux._driver_problem()])
+    npu_linux.forget()
+
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
     assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert _npu_status(capacity) == {"present": True, "ready": True, "problems": []}
