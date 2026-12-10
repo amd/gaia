@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace gaia {
@@ -30,21 +31,26 @@ double cachedInputPriceRatio(const std::string& modelId) {
 
 constexpr double kAutoEvictionMinRatio = 0.1;
 
-long positiveFromEnv(const char* name) {
-    const std::string raw = getEnvVar(name);
-    if (raw.empty()) return 0;
+// Set-but-empty is malformed, as in Python; only an unset variable means "use the default".
+long positiveFromEnv(const char* name, long long most) {
+    const std::string unset(1, '\0');
+    const std::string raw = getEnvVar(name, unset);
+    if (raw == unset) return 0;
+    std::string v = raw;
+    v.erase(0, v.find_first_not_of(" \t\r\n"));
+    v.erase(v.find_last_not_of(" \t\r\n") + 1);
     size_t used = 0;
-    long value = 0;
+    long long value = 0;
     try {
-        value = std::stol(raw, &used);
+        value = std::stoll(v, &used);
     } catch (const std::exception&) {
         used = 0;
     }
-    if (used != raw.size() || value < 1) {
-        throw std::invalid_argument(std::string(name) + " must be a whole number of tokens of at least 1, got '" +
-                                    raw + "'. Fix or unset it.");
+    if (v.empty() || used != v.size() || value < 1 || value > most) {
+        throw std::invalid_argument(std::string(name) + " must be a whole number from 1 to " + std::to_string(most) +
+                                    ", got '" + raw + "'. Fix or unset it.");
     }
-    return value;
+    return static_cast<long>(value);
 }
 
 // A worker's answer is the parent's only view of it. A read_tool_output page ages out
@@ -90,11 +96,15 @@ bool resolveContextEviction(const std::string& mode, const std::string& modelId,
 }
 
 void applyContextEvictionEnv(AgentConfig& cfg) {
-    const std::string mode = getEnvVar("GAIA_CONTEXT_EVICTION");
-    if (!mode.empty()) cfg.contextEviction = parseContextEvictionMode(mode, "GAIA_CONTEXT_EVICTION");
-    if (const long v = positiveFromEnv("GAIA_EVICT_THRESHOLD")) cfg.evictThresholdTokens = v;
-    if (const long v = positiveFromEnv("GAIA_EVICT_KEEP")) cfg.evictKeepSteps = static_cast<int>(v);
-    if (const long v = positiveFromEnv("GAIA_EVICT_MIN_BATCH")) cfg.evictMinBatchTokens = v;
+    const std::string unset(1, '\0');
+    const std::string mode = getEnvVar("GAIA_CONTEXT_EVICTION", unset);
+    if (mode != unset) cfg.contextEviction = parseContextEvictionMode(mode, "GAIA_CONTEXT_EVICTION");
+    constexpr long long kMostTokens = (std::numeric_limits<long>::max)();
+    if (const long v = positiveFromEnv("GAIA_EVICT_THRESHOLD", kMostTokens)) cfg.evictThresholdTokens = v;
+    if (const long v = positiveFromEnv("GAIA_EVICT_KEEP", (std::numeric_limits<int>::max)())) {
+        cfg.evictKeepSteps = static_cast<int>(v);
+    }
+    if (const long v = positiveFromEnv("GAIA_EVICT_MIN_BATCH", kMostTokens)) cfg.evictMinBatchTokens = v;
 }
 
 size_t resultBodyOffset(const Message& m) {
@@ -116,7 +126,14 @@ bool isEvictedStub(const std::string& body) {
 ContextEvictor::ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens)
     : keepSteps_(keepSteps), thresholdTokens_(thresholdTokens), minBatchTokens_(minBatchTokens) {
     if (keepSteps_ < 1) {
-        throw std::invalid_argument("evictKeepSteps must be at least 1, got " + std::to_string(keepSteps_) + ".");
+        throw std::invalid_argument("evictKeepSteps (GAIA_EVICT_KEEP) must be at least 1, got " +
+                                    std::to_string(keepSteps_) + "; 1 keeps only the latest step's results.");
+    }
+    if (thresholdTokens_ < 0 || minBatchTokens_ < 0) {
+        throw std::invalid_argument("evictThresholdTokens and evictMinBatchTokens (GAIA_EVICT_THRESHOLD, "
+                                    "GAIA_EVICT_MIN_BATCH) must be 0 for the window's share or a positive token "
+                                    "count, got " + std::to_string(thresholdTokens_) + " and " +
+                                    std::to_string(minBatchTokens_) + ".");
     }
 }
 

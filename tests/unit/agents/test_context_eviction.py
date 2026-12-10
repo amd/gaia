@@ -349,6 +349,23 @@ def test_a_server_that_reports_no_usage_is_measured_from_the_text():
     assert evictor.evict(messages, step=5, store=store, window=_WINDOW)
 
 
+def test_a_replayed_result_can_leave_the_next_turns_first_request():
+    """Earlier turns' results must not count as the new turn's latest step."""
+    store = ArtifactStore()
+    messages = [
+        {"role": "user", "content": "turn one"},
+        _tool_msg("read_file", "c1", "old " * 500),
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "turn two"},
+    ]
+    evictor = _hot_evictor()
+    evictor.begin_turn()
+    evictor.note_prompt_tokens({"prompt_tokens": 100})
+
+    assert evictor.evict(messages, step=1, store=store, window=_WINDOW)
+    assert messages[1]["content"][0]["text"].startswith("[evicted: read_file")
+
+
 def test_delegate_results_are_never_evicted():
     store = ArtifactStore()
     messages = [
@@ -393,7 +410,8 @@ def test_an_aged_page_is_evicted_and_points_back_at_its_range():
     assert store.read(handle, 100, 2000)["content"] == original[100:2100]
 
 
-def test_condensed_result_keeps_its_handle_and_index():
+def test_condensed_result_is_archived_itself_and_keeps_its_handle_and_index():
+    """The condensed text is the evicted output; its own handle stays valid inside it."""
     store = ArtifactStore()
     original = "\n".join(f"line {n}" for n in range(200))
     handle = store.put(original)
@@ -414,10 +432,12 @@ def test_condensed_result_keeps_its_handle_and_index():
         == 1
     )
     stub = messages[2]["content"][0]["text"]
+    archived = store.put_result(condensed)
     assert stub == (
         f"[evicted: read_file path=a.py; {len(condensed)} chars; "
-        f"read_tool_output(artifact={handle}, offset=0, limit=8000) fetches it]"
+        f"read_tool_output(artifact={archived}, entry=1) fetches it]"
     )
+    assert store.read(archived, entry=1)["content"] == condensed
     assert store.text(handle) == original
     assert store.read(handle, entry=1)["content"] == original[100:150]
 

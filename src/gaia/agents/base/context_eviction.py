@@ -74,6 +74,20 @@ _EVICTED_STUB_PREFIX = "[evicted: "
 #: What the overflow retry leaves in place of a result it moved out.
 _PUT_AWAY_PREFIX = "[Not shown, put away to save context: "
 _SHORTENED_PREFIX = "[shortened to fit the context window: "
+#: Every field a ``read_tool_output`` page carries.
+_PAGE_KEYS = frozenset(
+    {
+        "artifact",
+        "content",
+        "offset",
+        "next_offset",
+        "total_chars",
+        "remaining",
+        "entry",
+        "to_entry",
+        "next_entry",
+    }
+)
 
 
 def context_eviction_from_env() -> Optional[str]:
@@ -173,18 +187,6 @@ def _message_text(message: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _tool_calls_by_id(messages: List[Dict[str, Any]]) -> Dict[str, str]:
-    calls: Dict[str, str] = {}
-    for message in messages:
-        if message.get("role") != "assistant":
-            continue
-        for call in message.get("tool_calls") or []:
-            function = call.get("function") or {}
-            if isinstance(call.get("id"), str):
-                calls[call["id"]] = function.get("arguments") or ""
-    return calls
-
-
 def _arg_summary(arguments: str) -> str:
     """``k=v`` pairs on one line, values clipped, for the stub."""
     try:
@@ -208,22 +210,6 @@ def _arg_summary(arguments: str) -> str:
     if len(summary) > _SUMMARY_CHARS:
         summary = summary[: _SUMMARY_CHARS - 1] + "…"
     return summary
-
-
-def _existing_handle(text: str, store) -> Optional[str]:
-    """The archive a chunk-indexed result already points at, if it has one."""
-    if '"artifact"' not in text:
-        return None
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return None
-    if isinstance(parsed, list) and parsed and isinstance(parsed[-1], dict):
-        parsed = parsed[-1]
-    if not isinstance(parsed, dict):
-        return None
-    handle = parsed.get("artifact")
-    return handle if isinstance(handle, str) and store.has(handle) else None
 
 
 def is_stub(text: str) -> bool:
@@ -298,12 +284,20 @@ def _reread_page(text: str, store) -> Optional[Tuple[str, str]]:
         parsed.get("content"),
     )
     if not (
-        isinstance(handle, str)
+        set(parsed) <= _PAGE_KEYS
+        and isinstance(handle, str)
         and store.has(handle)
         and isinstance(offset, int)
         and not isinstance(offset, bool)
         and isinstance(content, str)
     ):
+        return None
+    try:
+        archived = store.text(handle)
+    except ValueError:
+        return None
+    # Only a true page re-reads to the same text; anything else is archived whole.
+    if archived[offset:][: len(content)] != content:
         return None
     first, last = parsed.get("entry"), parsed.get("to_entry")
     if all(isinstance(n, int) and not isinstance(n, bool) for n in (first, last)):
@@ -333,18 +327,21 @@ def is_protected_result(message: Dict[str, Any]) -> bool:
 
 
 def _archive(text: str, store) -> Tuple[str, str]:
-    """``(handle, fetch call)`` for *text*, reusing an archive it already names."""
+    """``(handle, fetch call)`` for *text*: a page points back at its range."""
     reread = _reread_page(text, store)
     if reread is not None:
         store.touch(reread[0])
         return reread
-    handle = _existing_handle(text, store)
-    if handle is not None:
-        store.touch(handle)
-        # Its own index stays valid; the whole archive pages from 0.
-        return handle, f"read_tool_output(artifact={handle}, offset=0, limit=8000)"
     handle = store.put_result(text)
-    return handle, f"read_tool_output(artifact={handle}, entry=1)"
+    return handle, _whole_fetch(handle)
+
+
+def _whole_fetch(handle: str) -> str:
+    return f"read_tool_output(artifact={handle}, entry=1)"
+
+
+def _text_tokens(messages: List[Dict[str, Any]]) -> int:
+    return sum(estimate_tokens(_message_text(m) or "") for m in messages)
 
 
 def message_tokens(message: Dict[str, Any]) -> int:
@@ -506,26 +503,71 @@ class ContextEvictor:
         threshold_tokens: Optional[int] = None,
         min_batch_tokens: Optional[int] = None,
     ):
+        for name, value, optional in (
+            ("threshold_tokens", threshold_tokens, True),
+            ("keep_steps", keep_steps, False),
+            ("min_batch_tokens", min_batch_tokens, True),
+        ):
+            if optional and value is None:
+                continue
+            # keep_steps 0 would mean nothing, since the latest step always stays whole.
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(
+                    f"ContextEvictor {name} must be a positive integer, got {value!r}."
+                )
         #: ``None`` takes a share of the window (:func:`eviction_limits`).
         self.threshold_tokens = threshold_tokens
         self.keep_steps = keep_steps
         self.min_batch_tokens = min_batch_tokens
         #: The last measured prompt size, less what was evicted since.
         self.live_tokens = 0
+        #: Message-text estimate when ``live_tokens`` was last set; ``None`` until the next step.
+        self._measured_text: Optional[int] = None
         self.total_evicted = 0
         self._result_step: Dict[Tuple[str, int], int] = {}
+        #: This turn's stubs: stub text -> (handle, original message, is a page).
+        self._stubs: Dict[str, Tuple[str, Dict[str, Any], bool]] = {}
+        #: The turn's first step (0 until it runs); results already there came
+        #: from earlier turns. ``None`` before any :meth:`begin_turn`.
+        self._first_step: Optional[int] = None
 
     def begin_turn(self) -> None:
         """Steps restart per turn; evictions carry over via each stub's own text.
 
-        Clearing ``_result_step`` means a result replayed from history (still
-        full text -- the turn log keeps the pre-eviction copy) gets a fresh
-        ``keep_steps`` grace window rather than resuming its true age. That
-        only delays re-eviction by a turn or two; it never prevents it, since
-        eligibility is now decided from the message's own text.
+        A result replayed from history (still full text -- the turn log keeps
+        the pre-eviction copy) is present at the turn's first step and counts
+        as older than ``keep_steps``, so it can leave the turn's first request.
         """
         self.live_tokens = 0
+        self._measured_text = None
         self._result_step.clear()
+        self._stubs.clear()
+        self._first_step = 0
+
+    def _keep_stubs_live(self, messages: List[Dict[str, Any]], store) -> None:
+        """Restart the TTL of every handle a stub sent this turn names.
+
+        A turn can outlast the store's TTL. A whole result that expired anyway
+        is archived again under the same content-hash handle; one that cannot
+        be (archive full, or a page whose source expired) goes back whole.
+        """
+        for i, message in enumerate(messages):
+            text = _message_text(message) if message.get("role") == "tool" else None
+            if text is None or text not in self._stubs:
+                continue
+            handle, original, is_page = self._stubs[text]
+            try:
+                if store.has(handle):
+                    store.touch(handle)
+                elif is_page:
+                    raise ValueError(f"Expired output handle {handle}.")
+                else:
+                    store.put_result(_message_text(original) or "")
+            except ValueError as e:
+                logger.warning(
+                    "Evicted tool result restored whole, its archive is gone: %s", e
+                )
+                messages[i] = original
 
     def note_prompt_tokens(self, stats: Optional[Dict[str, Any]]) -> None:
         if not isinstance(stats, dict):
@@ -537,6 +579,7 @@ class ContextEvictor:
             and value > 0
         ):
             self.live_tokens = int(value)
+            self._measured_text = None
 
     def evict(
         self, messages: List[Dict[str, Any]], step: int, store, *, window: int
@@ -552,6 +595,9 @@ class ContextEvictor:
         threshold, min_batch, keep_budget = eviction_limits(
             window, self.threshold_tokens, self.min_batch_tokens
         )
+        self._keep_stubs_live(messages, store)
+        if self._first_step == 0:
+            self._first_step = step
         live: List[Tuple[int, Tuple[str, int], str]] = []
         for i, message in enumerate(messages):
             if message.get("role") != "tool":
@@ -561,7 +607,11 @@ class ContextEvictor:
             # Some backends reuse call ids across responses; the text tells the results apart.
             key = (call_id if isinstance(call_id, str) else f"#{i}", hash(text))
             if key not in self._result_step:
-                self._result_step[key] = step - 1
+                self._result_step[key] = (
+                    step - 1
+                    if self._first_step is None or step > self._first_step
+                    else step - self.keep_steps - 1
+                )
             if (
                 message.get("name") in PROTECTED_TOOLS
                 or text is None
@@ -570,10 +620,15 @@ class ContextEvictor:
             ):
                 continue
             live.append((i, key, text))
-        # A server that reports no usage is measured from the text instead.
-        live_tokens = self.live_tokens or sum(
-            estimate_tokens(_message_text(m) or "") for m in messages
-        )
+        text_tokens = _text_tokens(messages)
+        if not self.live_tokens:
+            # A server that reports no usage is measured from the text instead.
+            live_tokens = text_tokens
+        else:
+            if self._measured_text is None:
+                self._measured_text = text_tokens
+            # Plan steps run with no model call: add what they appended since.
+            live_tokens = self.live_tokens + max(0, text_tokens - self._measured_text)
         if live_tokens <= threshold or not live:
             return None
         # Newest first, so recent steps claim the keep budget before older ones.
@@ -595,43 +650,45 @@ class ContextEvictor:
         if batch_tokens < min_batch:
             return None
 
-        arguments = _tool_calls_by_id(messages)
+        arguments = _arguments_by_position(messages)
+        evicted, evicted_tokens = 0, 0
         for i, key, text in candidates:
             message = messages[i]
             name = message.get("name") or "tool"
-            # An aged read_tool_output page points back at the range it read.
-            reread = _reread_page(text, store)
-            handle = None if reread else _existing_handle(text, store)
-            if reread:
-                store.touch(reread[0])
-                fetch = reread[1]
-            elif handle is None:
-                handle = store.put(text)
-                store.set_index(handle, [{"offset": 0, "length": len(text)}])
-                fetch = f"read_tool_output(artifact={handle}, entry=1)"
-            else:
-                # Its own index stays valid; the whole archive pages from 0.
-                fetch = f"read_tool_output(artifact={handle}, offset=0, limit=8000)"
-            summary = _arg_summary(arguments.get(key[0], ""))
+            try:
+                handle, fetch = _archive(text, store)
+            except ValueError as e:
+                # Archive full: keep it whole, since a stub naming no archive would lose it.
+                logger.warning("Cannot evict a tool result, keeping it whole: %s", e)
+                continue
+            summary = _arg_summary(arguments.get(i, ""))
             stub = (
                 f"{_EVICTED_STUB_PREFIX}{name} {summary}; {len(text)} chars; "
                 f"{fetch} fetches it]"
                 if summary
                 else f"{_EVICTED_STUB_PREFIX}{name}; {len(text)} chars; {fetch} fetches it]"
             )
+            self._stubs[stub] = (handle, message, fetch != _whole_fetch(handle))
             messages[i] = {**message, "content": [{"type": "text", "text": stub}]}
+            evicted += 1
+            evicted_tokens += estimate_tokens(text)
+        if not evicted:
+            return None
 
-        self.total_evicted += len(candidates)
-        # Re-measured from the text next step if no usage arrives.
-        self.live_tokens = 0
+        self.total_evicted += evicted
+        if self.live_tokens:
+            # Keep the measured overhead (system prompt, tools) for the next plan step.
+            after = _text_tokens(messages)
+            self.live_tokens = max(1, live_tokens - (text_tokens - after))
+            self._measured_text = after
         logger.info(
             "Evicted %d tool results (~%d tokens) from the sent context at step %d; "
             "each stays readable via read_tool_output",
-            len(candidates),
-            batch_tokens,
+            evicted,
+            evicted_tokens,
             step,
         )
         return {
-            "evicted_results": len(candidates),
-            "evicted_tokens_est": batch_tokens,
+            "evicted_results": evicted,
+            "evicted_tokens_est": evicted_tokens,
         }

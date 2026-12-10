@@ -605,7 +605,9 @@ private:
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// one retry after eliding old tool output when the context overflows.
-    LlmResult callLlmResilient(std::vector<Message>& messages, const std::string& systemPrompt,
+    /// Each elided result's whole text goes into `originals`, keyed by its stub.
+    LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
+                               const std::string& systemPrompt,
                                const AgentConfig& cfg, bool allowTools = true);
 
     // ---- Tool output store ----
@@ -621,8 +623,12 @@ private:
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
 
     /// Replace older tool outputs in `messages` with a pointer to the store,
-    /// keeping the newest `keepRecent`. Returns the characters freed.
-    size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent);
+    /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
+    size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
+                               std::map<std::string, std::string>& originals);
+
+    /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
+    void trimToolOutputs();
 
     /// Replace the results at `indices` with a stub naming the read_tool_output call
     /// that returns them whole, recording each stub's whole result in `originals`.
@@ -763,6 +769,8 @@ private:
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
     int nextToolOutputId_ = 1;
+    int turnFirstOutputId_ = 1;  // outputs from here on belong to the running turn
+    std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
 

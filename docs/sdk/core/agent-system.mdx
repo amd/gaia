@@ -573,15 +573,30 @@ uncached once; the policy therefore fires rarely and in batches:
 (the keep budget follows the threshold, so setting the threshold alone
 reproduces a smaller window); a malformed value is an error at construction. The
 native harness, gaiacpp, applies the same shares, defaults and variables, and
-reads the variables at the start of each turn. Eligibility is judged from each result's own text (a
-stub already, or not), never a remembered id — a result the turn log replays
-at full size on a later turn (the log always keeps the pre-eviction copy) is
-judged fresh, so a long session keeps getting evicted rather than drifting
-back to full size after its first turn. `delegate_task` results are never
-evicted, nor is a result of 400 characters or less, whose stub would be no smaller. A `read_tool_output` page ages out like any result, and its stub points
-back at the range it read, so a model that re-reads many evicted results still
-fits. User and assistant messages are never changed. Each batch adds
-`evicted_results` and `evicted_tokens_est` to that step's `stats` entry in the conversation log and logs one info line.
+reads the variables at the start of each turn; an empty or out-of-range value is an
+error too. Eligibility is judged from each result's own text (a stub already, or
+not), never a remembered id. A result the turn log replays at full size on a later
+turn (the log always keeps the pre-eviction copy) counts as older than
+`keep_steps` at that turn's first step, so it can leave the turn's first request.
+`delegate_task` results are never evicted, nor is a result of 400 characters or
+less, whose stub would be no smaller, nor real output that happens to start like a
+stub. A `read_tool_output` page ages out like any result, and its stub points back
+at the range it read, so a model that re-reads many evicted results still fits.
+User and assistant messages are never changed. Each batch adds `evicted_results`
+and `evicted_tokens_est` to that step's `stats` entry in the conversation log and
+logs one info line.
+
+Nothing evicted is lost:
+
+- Every stub names a handle that reads the result back byte for byte, binary and
+  unicode included, for the rest of the turn however long it runs. A turn's own
+  outputs are never dropped from the archive while it runs.
+- Steps that make no model call between them, such as a plan's tool steps, are
+  measured too: the last reported prompt size plus what the messages grew since.
+- If the archive is full, the result stays whole and a warning is logged; a stub
+  naming nothing would lose it.
+- The saved conversation, `model_messages` and resumed sessions always hold whole
+  results, never stubs, so no handle outlives the process that made it.
 
 **When the backend refuses a request as too long**, the overflow retry runs once,
 eviction on or off. It moves every older tool result out of the request the same
