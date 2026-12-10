@@ -45,7 +45,7 @@ def test_finds_a_variable_whatever_the_call_shape(tmp_path):
     root = _tree(
         tmp_path,
         {
-            "cpp/src/settings.cpp": 'const Setting kSettings[] = {{"GAIA_A_TABLE_ENTRY", 1}};',
+            "cpp/src/names.cpp": 'const Name kNames[] = {{"GAIA_A_TABLE_ENTRY", 1}};',
             "cpp/agents/gaiacpp/x.h": 'constexpr const char* kVar = "LEMONADE_SOMETHING";',
             "cpp/src/plain.cpp": 'std::getenv("GAIACPP_OTHER");',
         },
@@ -56,6 +56,33 @@ def test_finds_a_variable_whatever_the_call_shape(tmp_path):
         "GAIA_A_TABLE_ENTRY": ["library"],
         "LEMONADE_SOMETHING": ["gaiacpp"],
     }
+
+
+def test_a_settings_table_read_is_credited_where_its_id_is_used(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            gen.SETTINGS_TABLE: (
+                '{Setting::TurnLog, "GAIA_TURN_LOG", "", false, "x"},\n'
+                '{Setting::ModelId, "GAIA_MODEL_ID", "", false, "x"},\n'
+                '{Setting::Unused, "GAIA_UNUSED", "", false, "x"},\n'
+            ),
+            "cpp/agents/gaiacpp/main.cpp": "auto p = startupEnv()[gaia::Setting::TurnLog];",
+            "cpp/src/agent.cpp": "auto m = setting(Setting::ModelId);",
+            "cpp/examples/e.cpp": "auto m = gaia::setting(gaia::Setting::ModelId);",
+            "cpp/src/other.cpp": "auto x = Setting::NotInTheTable;",
+        },
+    )
+    assert gen.scan_env_vars(root) == {
+        "GAIA_MODEL_ID": ["library", "examples"],
+        "GAIA_TURN_LOG": ["gaiacpp"],
+    }
+
+
+def test_a_settings_table_the_generator_cannot_read_fails(tmp_path):
+    root = _tree(tmp_path, {gen.SETTINGS_TABLE: "constexpr int kNothing = 0;"})
+    with pytest.raises(gen.TableError, match="SETTING_ROW"):
+        gen.scan_env_vars(root)
 
 
 def test_ignores_tests_benchmarks_and_text_that_is_not_a_literal(tmp_path):

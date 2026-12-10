@@ -41,6 +41,12 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
 # table of names is still found.
 ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+)"')
 
+# The settings table names each variable once; a read is a use of its
+# `Setting::X` id, credited to the part of the code that uses it.
+SETTINGS_TABLE = "cpp/src/settings.cpp"
+SETTING_ROW = re.compile(r'\{\s*Setting::(\w+)\s*,\s*"([A-Z][A-Z0-9_]*)"')
+SETTING_USE = re.compile(r"\bSetting::(\w+)\b")
+
 STABLE_HEADERS = ("agent.h", "types.h", "tool_registry.h", "console.h", "security.h")
 
 # Headers whose opening comment doesn't start with a short sentence.
@@ -242,12 +248,27 @@ class TableError(RuntimeError):
 def scan_env_vars(root: Path = REPO_ROOT) -> dict[str, list[str]]:
     """Map each variable the shipped C++ names to the parts that name it."""
     found: dict[str, set[str]] = {}
+    table_path = root / SETTINGS_TABLE
+    settings: dict[str, str] = {}
+    if table_path.is_file():
+        settings = dict(SETTING_ROW.findall(table_path.read_text(encoding="utf-8")))
+        if not settings:
+            raise TableError(
+                f'{SETTINGS_TABLE} has no rows like {{Setting::X, "NAME", ...}}; '
+                "update SETTING_ROW in util/gen_cpp_doc_tables.py to match it."
+            )
     for rel, part in SCANNED.items():
         for path in sorted((root / rel).rglob("*")):
             if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
                 continue
+            if path == table_path:
+                continue
             text = path.read_text(encoding="utf-8", errors="surrogateescape")
-            for name in ENV_LITERAL.findall(text):
+            names = set(ENV_LITERAL.findall(text))
+            names.update(
+                settings[s] for s in SETTING_USE.findall(text) if s in settings
+            )
+            for name in names:
                 found.setdefault(name, set()).add(part)
     order = list(dict.fromkeys(SCANNED.values()))
     return {
