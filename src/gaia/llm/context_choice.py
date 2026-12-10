@@ -45,6 +45,27 @@ def capped(window: int, floor: int = 0) -> int:
     return window if cap is None else max(floor, min(window, cap))
 
 
+#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
+CLOUD_DEFAULT_CTX = 131_072
+
+
+def cloud_context_window(model: Optional[str]) -> int:
+    """The window a turn on cloud *model* is admitted with.
+
+    The provider's own window from Lemonade's catalogue, in full;
+    :data:`CLOUD_DEFAULT_CTX` when the catalogue lists none (Lemonade leaves
+    ``max_context_window`` out for some provider models). Either is limited by
+    the user's ``max_context_tokens``. The agent's history budget and the
+    SDK's document budget both read it, so the two never disagree.
+    """
+    from gaia.llm.lemonade_client import cloud_model_info
+
+    listed = (cloud_model_info(model) or {}).get("ctx_size")
+    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
+        return capped(listed)
+    return capped(CLOUD_DEFAULT_CTX)
+
+
 def cap_below_floor(cap: Optional[int], floor: int, model_name: str) -> Optional[str]:
     """Why *cap* does not apply to a model whose smallest window is *floor*, or None."""
     if cap is None or cap >= floor:

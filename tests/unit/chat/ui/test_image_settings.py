@@ -310,6 +310,22 @@ def test_a_fresh_install_creates_images_with_sdxl_turbo_at_its_defaults(
     assert body["chat_model_creates_images"] is True
 
 
+def test_a_model_downloading_from_settings_carries_its_progress(
+    client, catalog, monkeypatch
+):
+    from gaia.ui.routers import system
+
+    monkeypatch.setitem(
+        system._download_progress,
+        "SDXL-Turbo",
+        {"model_name": "SDXL-Turbo", "state": "downloading", "percent": 42.0},
+    )
+    models = {m["id"]: m for m in client.get("/api/images/settings").json()["models"]}
+    assert models["SDXL-Turbo"]["download_progress"]["state"] == "downloading"
+    assert models["SDXL-Turbo"]["download_progress"]["percent"] == 42.0
+    assert models["Z-Image-Turbo"]["download_progress"] is None
+
+
 def test_settings_save_to_the_config_the_tui_reads(client, catalog):
     reply = client.put(
         "/api/images/settings",

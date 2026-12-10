@@ -222,6 +222,7 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
+    lemonade_.setUsersServer(config.usersServer);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = getEnvVar("GAIA_BASE_URL");
@@ -355,6 +356,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
+    lemonade_.setUsersServer(newConfig.usersServer);
     lemonade_.setDebug(newConfig.debug);
 }
 
@@ -926,7 +928,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                      "` to download: the model server doesn't list it. Check the name for a "
                                      "typo. Pick another model with /model in the TUI.");
             }
-            throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body());
+            throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
+                            e.certificateRejected());
         }
     }
 
@@ -1201,6 +1204,7 @@ bool isTransientLlmFailure(const std::exception& e) {
     if (dynamic_cast<const UnreadableLlmReply*>(&e)) return true;
     if (const auto* he = dynamic_cast<const HttpError*>(&e)) {
         const int s = he->status();
+        if (he->certificateRejected()) return false;
         if (s == 0) {
             const std::string what = he->what();
             return what.find(" failed: ") != std::string::npos ||
@@ -1537,7 +1541,7 @@ int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) cons
     const std::string resolved = tools_.resolveName(tool);
     const auto it = all.find(resolved.empty() ? tool : resolved);
     // A token is about four characters, so the window's token count in characters is a quarter of it.
-    if (it != all.end() && it->second.wideResult) return (std::max)(cfg.toolResultCharLimit(), cfg.contextSize);
+    if (it != all.end() && it->second.wideResult) return (std::max)(cfg.toolResultCharLimit(), cfg.budgetWindow());
     return cfg.toolResultCharLimit();
 }
 
@@ -2693,13 +2697,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         resolveCloudProvider(cfg);
     }
 
-    if (cfg.maxTokensFromWindow) {
+    if (cfg.maxTokensFromWindow || cfg.usersServer) {
         // Another client may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
-        if (h.running && h.modelId == cfg.modelId && h.contextSize > cfg.contextSize) {
+        const bool loaded = h.running && h.modelId == cfg.modelId;
+        if (cfg.usersServer) {
+            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
+            cfg.loadedContextSize = loaded ? h.contextSize : 0;
+            std::lock_guard<std::mutex> lock(configMutex_);
+            config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
+        } else if (loaded && h.contextSize > cfg.contextSize) {
             cfg.loadedContextSize = h.contextSize;
         }
-        cfg.maxTokens = localMaxOutputTokens(std::max(cfg.contextSize, cfg.loadedContextSize));
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
     }
 
     int stepsLimit = (maxSteps > 0) ? maxSteps : cfg.maxSteps;
@@ -2767,7 +2777,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
-    const int window = std::max(cfg.contextSize, cfg.loadedContextSize);
+    const int window = cfg.servedWindow();
     if (cfg.maxTokens > window / 2) {
         console_->printWarning("Reply limit " + std::to_string(cfg.maxTokens) + " is more than half the " +
                                std::to_string(window) + "-token context window; replies are capped at " +
@@ -3661,7 +3671,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
             if (counted > 0) tokens = counted;
         }
-        int window = cfg.contextSize;
+        int window = cfg.budgetWindow();
         // A hosted model has its provider's window, not a local one.
         if (cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
             lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty()) {

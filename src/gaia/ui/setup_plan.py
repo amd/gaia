@@ -65,6 +65,10 @@ def _lemonade() -> Dict[str, Any]:
         "url": info["base_url"] if external else running_embedded_lemonade_url(),
     }
     lemonade["remote"] = not _is_local(lemonade)
+    if not external:
+        from gaia.config import GaiaConfig
+
+        lemonade["models_folder"] = GaiaConfig.load().lemonade_models_dir
     return lemonade
 
 
