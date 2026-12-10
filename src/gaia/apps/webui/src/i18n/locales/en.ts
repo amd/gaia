@@ -4162,7 +4162,7 @@ export const enMessages = {
     'schedules.card.pause': 'Pause',
     'schedules.card.resume': 'Resume',
     'schedules.card.delete': 'Delete',
-    'schedules.fromChat': 'GAIA set this up when you asked in chat. It reaches you through Discord.',
+    'schedules.fromChat': 'GAIA set this up when you asked in chat.',
     'schedules.delete.ask': 'Delete the schedule "{name}"?',
     'schedules.delete.what': "It won't run again, and the run history shown here is deleted. This can't be undone.",
     'schedules.delete.chatStays': 'Its chat stays, with the answers from past runs.',

@@ -152,4 +152,37 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         expect(card('Weekday tech news')).toBeInTheDocument();
         expect(screen.getByText('Failed to load schedules')).toBeInTheDocument();
     });
+
+    it('keeps a pause when an older list lands after it', async () => {
+        vi.mocked(automationsApi.setAutomationPaused).mockResolvedValue({ ...news, paused: true });
+        await open();
+        let answer!: (v: automationsApi.AutomationList) => void;
+        vi.mocked(automationsApi.listAutomations).mockReturnValueOnce(new Promise((r) => { answer = r; }));
+        const poll = useScheduleStore.getState().loadAutomations();
+
+        await act(async () => { fireEvent.click(within(card('Weekday tech news')).getByRole('button', { name: /Pause/ })); });
+        await act(async () => { answer({ automations: [news], delivers: true }); await poll; });
+
+        expect(within(card('Weekday tech news')).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
+    });
+
+    it('keeps a deleted automation gone when an older list lands after it', async () => {
+        vi.mocked(automationsApi.removeAutomation).mockResolvedValue(news);
+        await open();
+        let answer!: (v: automationsApi.AutomationList) => void;
+        vi.mocked(automationsApi.listAutomations).mockReturnValueOnce(new Promise((r) => { answer = r; }));
+        const poll = useScheduleStore.getState().loadAutomations();
+
+        await act(async () => { await useScheduleStore.getState().removeAutomation('9540878c'); });
+        await act(async () => { answer({ automations: [news], delivers: true }); await poll; });
+
+        expect(screen.queryByText('Weekday tech news')).not.toBeInTheDocument();
+    });
+});
+
+describe('the app-wide schedule poll', () => {
+    it('does not read the automations', async () => {
+        await act(async () => { await useScheduleStore.getState().loadSchedules(); });
+        expect(automationsApi.listAutomations).not.toHaveBeenCalled();
+    });
 });

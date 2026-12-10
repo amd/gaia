@@ -147,7 +147,7 @@ interface ScheduleState {
     setDraft: (draft: ScheduleDraft | null) => void;
 
     loadSchedules: () => Promise<void>;
-    /** Reload the automations; loadSchedules calls it too. */
+    /** Reload the automations; the Scheduled dialog polls it while open. */
     loadAutomations: () => Promise<void>;
     createSchedule: (name: string, interval: string, prompt: string) => Promise<void>;
     /** Change when a schedule runs and what it asks; throws so the form can show why. */
@@ -161,6 +161,9 @@ interface ScheduleState {
     loadResults: (name: string) => Promise<void>;
     dismissActionError: () => void;
 }
+
+/** Bumped by each pause, resume or delete, so a list fetched before it can't undo it. */
+let automationsVersion = 0;
 
 export const useScheduleStore = create<ScheduleState>((set, get) => ({
     schedules: [],
@@ -183,7 +186,6 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         const isInitial = get().schedules.length === 0 && !get().error;
         if (isInitial) set({ loading: true });
         set({ error: null });
-        void get().loadAutomations();
         try {
             const data = await api.listSchedules();
             const schedules: Schedule[] = data.schedules || [];
@@ -277,8 +279,11 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
     },
 
     loadAutomations: async () => {
+        const version = automationsVersion;
         try {
             const list = await automationsApi.listAutomations();
+            // A pause or delete landed while this list was in flight: it is older than the screen.
+            if (version !== automationsVersion) return;
             set({ automations: list.automations, automationsDeliver: list.delivers, automationsError: null });
         } catch (err) {
             log.api.error('Failed to load automations', err);
@@ -289,6 +294,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
     setAutomationPaused: async (id, paused) => {
         try {
             const updated = await automationsApi.setAutomationPaused(id, paused);
+            automationsVersion++;
             set((state) => ({
                 automations: state.automations.map((a) => (a.id === id ? updated : a)),
                 actionError: null,
@@ -302,6 +308,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
     removeAutomation: async (id) => {
         try {
             await automationsApi.removeAutomation(id);
+            automationsVersion++;
             set((state) => ({ automations: state.automations.filter((a) => a.id !== id), actionError: null }));
         } catch (err) {
             log.api.error(`Failed to remove automation "${id}"`, err);

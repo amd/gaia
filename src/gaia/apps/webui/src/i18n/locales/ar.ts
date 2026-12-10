@@ -4158,7 +4158,7 @@ const messages: Messages = {
     'schedules.card.pause': 'إيقاف مؤقت',
     'schedules.card.resume': 'استئناف',
     'schedules.card.delete': 'حذف',
-    'schedules.fromChat': 'أعدّ GAIA هذه المهمة عندما طلبتها في المحادثة. تصلك عبر Discord.',
+    'schedules.fromChat': 'أعدّ GAIA هذه المهمة عندما طلبتها في المحادثة.',
     'schedules.delete.ask': 'هل تريد حذف المهمة المجدولة «{name}»؟',
     'schedules.delete.what': 'لن تعمل مجددًا، وسيُحذف سجل تشغيلها المعروض هنا. لا يمكن التراجع عن ذلك.',
     'schedules.delete.chatStays': 'تبقى محادثتها، مع إجابات مرات التشغيل السابقة.',

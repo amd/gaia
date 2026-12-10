@@ -4078,7 +4078,7 @@ const messages: Messages = {
     'schedules.card.pause': 'Pausar',
     'schedules.card.resume': 'Retomar',
     'schedules.card.delete': 'Excluir',
-    'schedules.fromChat': 'O GAIA configurou isto quando você pediu no chat. Chega até você pelo Discord.',
+    'schedules.fromChat': 'O GAIA configurou isto quando você pediu no chat.',
     'schedules.delete.ask': 'Excluir o agendamento "{name}"?',
     'schedules.delete.what': 'Ele não vai rodar de novo, e o histórico de execuções mostrado aqui é excluído. Isso não pode ser desfeito.',
     'schedules.delete.chatStays': 'A conversa dele permanece, com as respostas das execuções anteriores.',
