@@ -188,4 +188,54 @@ describe('PermissionsSettings', () => {
             expect(toggle).not.toBeChecked();
         });
     });
+
+    describe('allowed in every chat', () => {
+        const SAVED = [
+            { key: 'run_shell_command:gh issue list', label: 'gh issue list', at: 1 },
+            { key: 'write_file:notes.md', label: 'editing notes.md', at: 2 },
+        ];
+
+        it('says how to add one when there is none', async () => {
+            render(<PermissionsSettings />);
+            const card = await screen.findByRole('region', { name: 'Allowed in every chat' });
+            expect(card).toHaveTextContent('Nothing is allowed in every chat');
+            expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+        });
+
+        it('never says nothing is allowed while one is', async () => {
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [], saved: SAVED });
+            render(<PermissionsSettings />);
+            await screen.findByText('gh issue list');
+            expect(screen.queryByText('No chat has full access or anything allowed without asking.')).not.toBeInTheDocument();
+        });
+
+        it('lists each one and removes it by its key, then reloads', async () => {
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [], saved: SAVED });
+            mockedApi.removeSavedGrants.mockResolvedValue({ saved: [SAVED[1]] });
+            render(<PermissionsSettings />);
+            const card = await screen.findByRole('region', { name: 'Allowed in every chat' });
+            expect(within(card).getByText('gh issue list')).toBeInTheDocument();
+            expect(within(card).getByText('editing notes.md')).toBeInTheDocument();
+            fireEvent.click(within(card).getByRole('button', { name: 'Remove gh issue list' }));
+            await waitFor(() => expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith('run_shell_command:gh issue list'));
+            await waitFor(() => expect(mockedApi.listAllPermissions).toHaveBeenCalledTimes(2));
+        });
+
+        it('removes them all at once', async () => {
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [], saved: SAVED });
+            mockedApi.removeSavedGrants.mockResolvedValue({ saved: [] });
+            render(<PermissionsSettings />);
+            fireEvent.click(await screen.findByRole('button', { name: 'Remove all' }));
+            await waitFor(() => expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith());
+        });
+
+        it('shows why a removal failed, and keeps the row', async () => {
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [], saved: SAVED });
+            mockedApi.removeSavedGrants.mockRejectedValue(new Error("Couldn't remove it (disk full), so it is still allowed."));
+            render(<PermissionsSettings />);
+            fireEvent.click(await screen.findByRole('button', { name: 'Remove gh issue list' }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('still allowed');
+            expect(screen.getByText('gh issue list')).toBeInTheDocument();
+        });
+    });
 });

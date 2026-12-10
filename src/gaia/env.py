@@ -157,6 +157,7 @@ GUARD_WEAKENING_SWITCHES: Dict[str, str] = {
     "GAIA_UI_ALLOWED_ORIGINS": "value",
     "GAIA_MCP_ALLOWED_ORIGINS": "value",
     "GAIA_POLICY_FILE": "value",
+    "GAIA_ALWAYS_ALLOW_FILE": "value",
 }
 
 

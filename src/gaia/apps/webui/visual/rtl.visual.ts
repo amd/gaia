@@ -7899,6 +7899,11 @@ for (const locale of ['ar', 'en'] as const) {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow writing file?');
         }
         await shot(page, `permission-always-${locale}`);
+        // "Keep for every chat" rewords the always button; it is never left in English.
+        await card.getByRole('checkbox').check();
+        await expect(card.locator('.perm-btn').nth(1)).toContainText(locale === 'ar' ? 'في كل المحادثات' : 'in every chat');
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+        await shot(page, `permission-always-everywhere-${locale}`);
     });
 
     // Read "Allow Creating an automation?" from the backend's step label (#9585).

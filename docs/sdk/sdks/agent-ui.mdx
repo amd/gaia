@@ -2008,35 +2008,56 @@ Used to reach the UI from a phone.
       "session_id": "abc-123",
       "approved": true,
       "always": false,
+      "everywhere": false,
       "confirm_id": "6f1c…"
     }
     ```
 
     `always` (with `approved: true`) grants this exact invocation for the rest
-    of the chat — see `gaia.agents.base.tool_grants`. `confirm_id` echoes the
-    prompt being answered.
+    of the chat — see `gaia.agents.base.tool_grants`. Adding `everywhere: true`
+    keeps that grant for every chat instead, across restarts, in
+    `~/.gaia/always_allow.json` (`GAIA_ALWAYS_ALLOW_FILE` moves it); it is saved
+    before the answer goes out, and dropped again if the prompt was no longer
+    waiting. `confirm_id` echoes the prompt being answered.
 
     **Response:** `{"status": "ok", "approved": true, "granted": "gh issue list"}`
-    — `granted` is the new grant's label, or `null`.
+    — `granted` is the new grant's label, or `null`. A grant kept for every
+    chat adds `"everywhere": true`.
 
     **Errors:** **404** when the chat has no running turn; **409** when
     `confirm_id` no longer matches the live prompt, or `always` was requested
-    for a call with no scope narrow enough to grant.
+    for a call with no scope narrow enough to grant, or for a re-run of a
+    declined call, which is allowed once at most; **403** for `everywhere` over
+    mobile access or from another computer; **500** when a grant for every chat
+    couldn't be saved, in which case the prompt is still waiting.
 
     A turn relayed to the GAIA agent sidecar offers `always_scope` only from
     agent contract 2.26, and never for a call that needs fresh consent each
     time (folder access, engineering-context sharing, skill capture). Its
     "always" is granted in the sidecar's session; the chat then re-reads the
-    sidecar's grants so they are listed and revocable here.
+    sidecar's grants so they are listed and revocable here. A grant kept for
+    every chat is the exception: the sidecar is answered "allow" once, and the
+    Agent UI answers its later prompts for the same tool and scope itself,
+    with no card, in every chat.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
     Every chat in this backend run that has full access on or at least one
     "always allow" grant, for the Settings → Permissions pane.
 
-    **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}]}`
+    **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
-    set in `~/.gaia/config.json`, otherwise `ask`.
+    set in `~/.gaia/config.json`, otherwise `ask`. `saved` lists the grants kept
+    for every chat, oldest first (`at` in seconds since the epoch). A damaged
+    `always_allow.json` is moved aside and reported as a **500** once; until
+    it is readable, nothing is pre-approved.
+  </Accordion>
+
+  <Accordion title="DELETE /api/chat/permissions/saved">
+    Remove one grant kept for every chat (`?key=<key from saved>`) or, without
+    `key`, all of them. Applies to turns already running. **Response:**
+    `{"saved": [...]}`, the list that remains. **404** when `key` names nothing
+    saved; **500** when the file can't be written, and the grant stays.
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions">

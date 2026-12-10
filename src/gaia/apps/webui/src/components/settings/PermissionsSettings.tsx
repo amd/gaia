@@ -6,15 +6,17 @@ import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
-import type { PermissionMode, SessionPermissions } from '../../types';
+import type { PermissionMode, SavedGrant, SessionPermissions } from '../../types';
 import { announcePermissionMode } from '../../utils/permissionModeEvents';
 import { SettingsDisclosure } from './SettingsDisclosure';
+import { visibleStrict } from '../CalendarApproval';
 
-/** Every chat with full access on or "always allow" grants, and the way to take them back. */
+/** Every chat with full access on or "always allow" grants, those kept for every chat, and the way to take them back. */
 export function PermissionsSettings() {
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const [rows, setRows] = useState<SessionPermissions[] | null>(null);
+    const [saved, setSaved] = useState<SavedGrant[] | null>(null);
     const [defaultMode, setDefaultMode] = useState<PermissionMode | null>(null);
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -24,6 +26,7 @@ export function PermissionsSettings() {
         try {
             const all = await api.listAllPermissions();
             setRows(all.sessions);
+            setSaved(all.saved ?? []);
             setDefaultMode(all.default_mode);
             // The new-chat chip follows the saved default without a reload.
             useChatStore.getState().setDefaultPermissionMode(all.default_mode);
@@ -96,8 +99,40 @@ export function PermissionsSettings() {
                 )}
             </section>
 
+            {saved && (
+                <section className="settings-card" aria-label={t('settings.permissions.saved')} data-testid="saved-grants">
+                    <h3 className="settings-label">{t('settings.permissions.saved')}</h3>
+                    <p className="settings-hint">
+                        {saved.length ? t('settings.permissions.savedLede') : t('settings.permissions.savedNone')}
+                    </p>
+                    {saved.length > 0 && (
+                        <ul className="grant-list">
+                            {saved.map((g) => (
+                                <li key={g.key} className="grant-row">
+                                    <code dir="ltr">{visibleStrict(g.label)}</code>
+                                    <button
+                                        type="button"
+                                        className="link-btn"
+                                        onClick={() => act(() => api.removeSavedGrants(g.key))}
+                                        aria-label={t('settings.permissions.removeAria', { name: visibleStrict(g.label) })}
+                                    >
+                                        {t('settings.permissions.remove')}
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {saved.length > 1 && (
+                        <button type="button" className="link-btn" onClick={() => act(() => api.removeSavedGrants())}>
+                            {t('settings.permissions.removeAll')}
+                        </button>
+                    )}
+                </section>
+            )}
+
             {error && <p className="settings-error" role="alert">{error}</p>}
-            {rows && rows.length === 0 && (
+            {/* Said only when it is true: a rule for every chat is allowed without asking too. */}
+            {rows && rows.length === 0 && saved?.length === 0 && (
                 <p className="settings-hint">{t('settings.permissions.none')}</p>
             )}
             {!!rows?.length && (
