@@ -183,29 +183,34 @@ one_shot() {
 # The Fedora container has no NPU driver, so init cannot finish the model
 # step here; the fake's request log proves which server it chose.
 init_uses_configured_server() {
-  local rc=0
+  local rc=0 before=0 requests="${LOGS}/init-fake-requests.jsonl"
   FAKE_LEMONADE_NPU=1 FAKE_LEMONADE_FLM_STATE=installable
   export FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
-  rm -f "${LOGS}/fake-requests.jsonl"  # only this run's requests prove the server
+  # The one-shot's requests stay in the shared log; this run's start after them.
+  if [ -f "${LOGS}/fake-requests.jsonl" ]; then
+    before=$(wc -l <"${LOGS}/fake-requests.jsonl")
+  fi
   run_fake --catalog
   LEMONADE_BASE_URL="${FAKE_URL}" target sh -c \
     'timeout 600 gaia init --profile npu --yes --skip-webui-build' \
     >"${LOGS}/flm-init.out" 2>"${LOGS}/flm-init.err" || rc=$?
   stop_fake
   unset FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
+  # This run's requests alone prove the server, and the one-shot's stay readable.
+  tail -n "+$((before + 1))" "${LOGS}/fake-requests.jsonl" >"${requests}"
   echo "init exit: ${rc}"
   echo '--- init stdout ---'; cat "${LOGS}/flm-init.out"
   echo '--- init stderr ---'; cat "${LOGS}/flm-init.err"
   echo '--- fake backend requests ---'
-  grep -E '"path": "/api/v1/(system-info|install|pull)' "${LOGS}/fake-requests.jsonl" \
+  grep -E '"path": "/api/v1/(system-info|install|pull)' "${requests}" \
     || echo '(none reached the fake)'
   grep -qF "Using Lemonade Server" "${LOGS}/flm-init.out" \
     || die "init did not say which Lemonade it uses"
   grep -qF "${FAKE_URL}" "${LOGS}/flm-init.out" \
     || die "init did not use the configured Lemonade server at ${FAKE_URL}"
-  grep -q '"path": "/api/v1/system-info"' "${LOGS}/fake-requests.jsonl" \
+  grep -q '"path": "/api/v1/system-info"' "${requests}" \
     || die "init did not ask the configured server for system-info"
-  grep -q '"path": "/api/v1/install"' "${LOGS}/fake-requests.jsonl" \
+  grep -q '"path": "/api/v1/install"' "${requests}" \
     || die "init did not install the FLM backend on the configured server"
 }
 
@@ -584,7 +589,6 @@ health)
       init_uses_configured_server
       ;;
     install-sh)
-      # The extra checks need the same PATH: gaia-agent lives in GAIA_HOME/bin.
       PATH="${GAIA_HOME}/bin:${PATH}" one_shot
       ;;
     *) one_shot ;;

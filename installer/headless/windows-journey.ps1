@@ -362,10 +362,15 @@ function InitFlmUnavailable {
     Write-Host '--- stderr (tail) ---'; Get-Content "$logs\flm.err" -Tail 60 -ErrorAction SilentlyContinue
     if ($rc -eq 0) { Fail 'with an installable FLM backend, init exited 0' }
     # The fixture release says "FLM backend" (Lemonade's 400); the newer core
-    # says "FastFlowLM" before pulling at all.
-    $namedFastFlow = Select-String -Path "$logs\flm.out", "$logs\flm.err" -Pattern 'FastFlowLM' -Quiet -ErrorAction SilentlyContinue
-    if (-not $namedFastFlow -and -not (Select-String -Path "$logs\flm.out", "$logs\flm.err" -Pattern 'FLM backend' -Quiet -ErrorAction SilentlyContinue)) {
-        Fail 'the refusal does not name the FLM backend'
+    # refuses before pulling with "FastFlowLM ... isn't ready". Match the
+    # refusal itself: a bare FastFlowLM mention can come from a progress or
+    # runtime line, and must not pass a timed-out or otherwise failed init.
+    $refusedFastFlow = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern "FastFlowLM.*isn't ready|isn't ready.*FastFlowLM" -Quiet -ErrorAction SilentlyContinue
+    $refusedLegacy = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern 'FLM backend' -Quiet -ErrorAction SilentlyContinue
+    if (-not $refusedFastFlow -and -not $refusedLegacy) {
+        Fail "the refusal does not say the FastFlowLM backend isn't ready"
     }
     # When the refusal is Lemonade's own 400, it must be a refused pull: that,
     # and not a preflight, is what the fake was set up to produce.
@@ -376,7 +381,7 @@ function InitFlmUnavailable {
         Write-Host ($pulls | Format-Table | Out-String)
         Fail 'the fake did not answer the FLM pull with a 400'
     }
-    if (-not $pulls -and -not $namedFastFlow) {
+    if (-not $pulls -and -not $refusedFastFlow) {
         Fail 'the FLM refusal came from neither Lemonade pull nor GAIA FastFlowLM message'
     }
 }
