@@ -1523,9 +1523,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
             // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
             // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
-            // 106 s while its closing answer kept failing.
+            // 106 s while its closing answer kept failing. A step's time left is counted to its
+            // cutoff, so a wait never sleeps into the closing answer's reserve.
             if (turnDeadline_) {
-                const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+                const double reserve = allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0;
+                const double left =
+                    std::chrono::duration<double>(*turnDeadline_ - turnClock()).count() - reserve;
                 if (left < 3.0) {
                     throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
                 }

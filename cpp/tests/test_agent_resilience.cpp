@@ -2792,6 +2792,55 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     EXPECT_LT(took, 6.0);
 }
 
+// A step's retry wait is counted to the step's cutoff, not the hard limit: the first retry (2 s)
+// is made, and when it fails with about 2 s left before the closing reserve (25 s of 100), no 4 s
+// wait is slept, as the retry after it could not be sent and the sleep would only eat the closing
+// answer's time.
+TEST(AgentHeadlessChecks, AStepsRetryNeverSleepsIntoTheClosingReserve) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 71));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "the failed step, its one retry, then the closing request";
+    EXPECT_LT(took, 4.5) << "the 2 s wait, but no 4 s wait slept past the step's cutoff";
+}
+
+// A retry's wait is cut to a quarter of the step's time left: with about 10 s left before the
+// closing reserve, the second retry waits 2 s, not the 4 s of the plain backoff.
+TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Done: the parser is written."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 63));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
+    EXPECT_LT(took, 5.4) << "2 s then a cut wait of 2 s, not 2 s then 4 s";
+    EXPECT_GT(took, 3.9) << "both waits are still made, the second of 2 s";
+}
+
 // A tool's own deadline is cut to the time left less the closing answer's room (25 s, a quarter of
 // a 100 s limit, plus 5); a default counts as given; other tools, whose units aren't known, and runs with no limit
 // are untouched.
