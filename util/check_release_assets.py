@@ -13,6 +13,11 @@ name. A final's terminal packages follow its flagship lock, the rule
 publish.yml's tui-installers-complete applies; an RC needs all of them, unless
 its tag allowed some to be missing (``--allow-missing``, from that job).
 
+The Intel Mac (darwin-x64) files are never promised: publish.yml attaches them
+after the release, when their runner delivers. Once attached, each must be a
+finished upload that its checksum file (or, for an RC's agent, its release
+manifest) vouches for, or the installers would refuse it.
+
 The desktop app's update manifests (latest*.yml) are read too: every file one
 names must be attached at the size it records. Through v0.25.4-rc4,
 latest-mac.yml named a .zip no release carried, so no Mac could update (#5682).
@@ -80,6 +85,10 @@ CORE_FILES = (
 # binaries, the pin file and their checksums.
 GAIACPP_FILES = tuple(gaiacpp_release_assets.release_files())
 UPDATE_FEEDS = ("latest.yml", "latest-mac.yml", "latest-linux.yml")
+INTEL_MAC = "darwin-x64"
+CORE_SUMS = "gaia-core-SHA256SUMS.txt"
+# What an RC core reads to install its agent from the pre-release.
+RC_AGENT_MANIFEST = "gaia-agent-release.json"
 
 
 def promised_assets(rel: ReleaseTag, windows_setup: bool = True) -> list[str]:
@@ -104,9 +113,81 @@ def promised_assets(rel: ReleaseTag, windows_setup: bool = True) -> list[str]:
     for platform in sorted(artifacts.ARTIFACTS):
         if platform == WINDOWS_SETUP_PLATFORM and not windows_setup:
             continue
+        if platform == INTEL_MAC:
+            continue
         if rel.is_rc or artifacts.platform_has_sidecar(platform):
             names += [n for n, _ in artifacts.artifacts_for(platform, rel.npm_version)]
     return names
+
+
+def intel_mac_assets(rel: ReleaseTag) -> dict[str, str]:
+    """Each Intel Mac file a release may carry -> the file that vouches for it."""
+    names = {f"gaia-core-{INTEL_MAC}.tar.gz": CORE_SUMS}
+    for name, _ in artifacts.artifacts_for(INTEL_MAC, rel.npm_version):
+        names[name] = INSTALLER_SUMS
+    if rel.is_rc:
+        names[f"gaia-agent-{INTEL_MAC}"] = RC_AGENT_MANIFEST
+    return names
+
+
+def _summed_names(text: str) -> set[str]:
+    """File names in a sha256sum listing (`<hash>  <name>` or `<hash> *<name>`)."""
+    names = set()
+    for line in text.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and len(parts[0]) == 64:
+            names.add(parts[1].lstrip("*").strip())
+    return names
+
+
+def intel_mac_vouchers(rel: ReleaseTag, assets: list[dict]) -> list[str]:
+    """The checksum files and manifest to read for the Intel Mac files attached."""
+    ready = _ready(assets)
+    wanted = {v for n, v in intel_mac_assets(rel).items() if n in ready}
+    return sorted(v for v in wanted if v in ready)
+
+
+def intel_mac_problems(
+    rel: ReleaseTag, assets: list[dict], texts: dict[str, str]
+) -> list[str]:
+    """Why each attached Intel Mac file would be refused, if it would.
+
+    ``texts`` maps a checksum file or the RC agent manifest to its content; an
+    absent one means the release does not carry it.
+    """
+    ready = _ready(assets)
+    present = {a["name"] for a in assets}
+    problems = []
+    for name, voucher in intel_mac_assets(rel).items():
+        if name not in present:
+            continue
+        if name not in ready:
+            problems.append(f"{name} is attached, but its upload failed or is empty")
+            continue
+        text = texts.get(voucher)
+        if text is None:
+            problems.append(f"{name} is attached, but {voucher} is not")
+            continue
+        if voucher == RC_AGENT_MANIFEST:
+            try:
+                entry = json.loads(text)["platforms"][INTEL_MAC]
+            except (ValueError, KeyError, TypeError):
+                entry = None
+            if (
+                not isinstance(entry, dict)
+                or entry.get("filename") != name
+                or entry.get("size") != ready[name]
+            ):
+                problems.append(
+                    f"{name} is attached, but {voucher} does not list it at its "
+                    "attached size, so an RC core on an Intel Mac cannot install it"
+                )
+        elif name not in _summed_names(text):
+            problems.append(
+                f"{name} is attached, but {voucher} has no checksum for it, so the "
+                "installers refuse it"
+            )
+    return problems
 
 
 def terminal_installers(rel: ReleaseTag) -> list[str]:
@@ -353,6 +434,10 @@ def main(argv: list[str] | None = None) -> int:
     ready = _ready(assets)
     feeds = [f for f in UPDATE_FEEDS if f in ready]
     problems = manifest_problems(fetch_manifests(args.repo, args.tag, feeds), ready)
+    vouchers = intel_mac_vouchers(rel, assets)
+    intel = intel_mac_problems(
+        rel, assets, fetch_manifests(args.repo, args.tag, vouchers)
+    )
     if missing:
         print(
             f"::error::release {args.tag} is missing {len(missing)} of {len(promised)} "
@@ -371,11 +456,19 @@ def main(argv: list[str] | None = None) -> int:
             "this run's installer artifacts, or fix the artifact that dropped them "
             "(the build matrix in build-installers.yml)."
         )
-    if missing or problems:
+    if intel:
+        print(
+            f"::error::release {args.tag}'s Intel Mac files are attached but "
+            f"unusable: {'; '.join(intel)}. Re-run 'Attach Intel Mac assets', which "
+            "re-uploads them with their checksums."
+        )
+    if missing or problems or intel:
         return 1
+    attached = sorted(n for n in intel_mac_assets(rel) if n in ready)
     print(
         f"OK: release {args.tag} carries all {len(promised)} promised files and "
-        f"every file its {len(feeds)} update manifests name"
+        f"every file its {len(feeds)} update manifests name; Intel Mac: "
+        f"{' '.join(attached) or 'not attached'}"
     )
     return 0
 
