@@ -4078,7 +4078,7 @@ const messages: Messages = {
     'schedules.card.pause': 'Pausar',
     'schedules.card.resume': 'Reanudar',
     'schedules.card.delete': 'Eliminar',
-    'schedules.fromChat': 'GAIA la configuró cuando se lo pediste en el chat. Te llega por Discord.',
+    'schedules.fromChat': 'GAIA la configuró cuando se lo pediste en el chat.',
     'schedules.delete.ask': '¿Eliminar la programación "{name}"?',
     'schedules.delete.what': 'No se volverá a ejecutar, y el historial de ejecuciones que se muestra aquí se elimina. Esto no se puede deshacer.',
     'schedules.delete.chatStays': 'Su chat se conserva, con las respuestas de las ejecuciones anteriores.',
