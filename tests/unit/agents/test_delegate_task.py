@@ -1700,6 +1700,8 @@ def test_only_an_agent_with_no_tool_that_writes_is_let_off_a_save():
     assert let_off.gaps("Saved out.csv.", claims) == []
     assert let_off.unwritten_outputs() == []
     assert owed.unwritten_requests() and let_off.unwritten_requests() == []
+
+
 # ---------------------------------------------------------------------------
 # The evidence check
 # ---------------------------------------------------------------------------
