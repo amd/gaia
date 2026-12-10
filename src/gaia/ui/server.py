@@ -80,6 +80,7 @@ from .routers import artifacts as artifacts_router_mod
 from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
+from .routers import cloud_media as cloud_media_router_mod
 from .routers import connectors as connectors_router_mod
 from .routers import documents as documents_router_mod
 from .routers import environment as environment_router_mod
@@ -935,6 +936,7 @@ def create_app(
     app.include_router(skills_router_mod.router)
     app.include_router(hub_router_mod.router)
     app.include_router(images_router_mod.router)
+    app.include_router(cloud_media_router_mod.router)
     app.include_router(agents_router_mod.router)
     app.include_router(sessions_router_mod.router)
     app.include_router(retention_router_mod.router)

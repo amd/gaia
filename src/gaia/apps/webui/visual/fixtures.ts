@@ -247,6 +247,29 @@ export const SYSTEM_STATUS = {
 };
 
 /** Settings on a PC where both agents are installed and the Python one runs. */
+const VENICE = { provider: 'venice', provider_name: 'Venice', has_key: true };
+const VENICE_IMAGE = { ...VENICE, value: 'venice:z-image-turbo', model: 'z-image-turbo', label: 'Z-Image Turbo', price: '$0.01 per image', sizes: ['1024x1024', '1536x1024', '1024x1536', '512x512'], voices: [], default_voice: null };
+const VENICE_VOICE = { ...VENICE, value: 'venice:tts-xai-v1', model: 'tts-xai-v1', label: 'xAI voice', price: '$0.019 per 1,000 characters', sizes: [], voices: ['altair', 'ara', 'eve', 'rex'], default_voice: 'eve' };
+const VENICE_WHISPER = { ...VENICE, value: 'venice:openai/whisper-large-v3', model: 'openai/whisper-large-v3', label: 'Whisper Large v3', price: '$0.36 per audio hour', sizes: [], voices: [], default_voice: null };
+
+/** Where images, speech and transcription run; *picked* moves all three to Venice. */
+export function cloudMedia({ picked = false, blocked = false, keyless = false } = {}): Record<string, unknown> {
+    const feature = (choice: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+        value: picked ? choice.value : null,
+        voice: null,
+        size: null,
+        choices: blocked ? [] : [{ ...choice, has_key: !keyless }],
+        problem: picked && blocked ? "Local only is on, so GAIA won't send requests to venice." : null,
+        ...(picked ? extra : {}),
+    });
+    return {
+        blocked,
+        image: feature(VENICE_IMAGE, { size: '1536x1024' }),
+        speech: feature(VENICE_VOICE, { voice: 'ara' }),
+        transcription: feature(VENICE_WHISPER),
+    };
+}
+
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
     history_compaction: true, history_compaction_locked: false,
@@ -461,6 +484,7 @@ const ROUTES: Record<string, unknown> = {
         ],
     },
     'GET /speech/model': { downloaded: true, size_gb: 0.3 },
+    'GET /cloud-media/settings': cloudMedia(),
     'GET /spending/prices/fireworks': { provider: 'fireworks', models: [], source: null, note: null },
     'GET /speech/settings': {
         voice: 'bf_emma', speed: 125, auto: true, min_speed: 50, max_speed: 200,

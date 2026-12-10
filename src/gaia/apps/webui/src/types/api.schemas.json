@@ -1156,6 +1156,152 @@
     "title": "ChatRetentionSettings",
     "type": "object"
   },
+  "CloudMediaSettings": {
+    "properties": {
+      "blocked": {
+        "title": "Blocked",
+        "type": "boolean"
+      },
+      "image": {
+        "$ref": "#/components/schemas/FeatureChoice"
+      },
+      "speech": {
+        "$ref": "#/components/schemas/FeatureChoice"
+      },
+      "transcription": {
+        "$ref": "#/components/schemas/FeatureChoice"
+      }
+    },
+    "required": [
+      "blocked",
+      "image",
+      "speech",
+      "transcription"
+    ],
+    "title": "CloudMediaSettings",
+    "type": "object"
+  },
+  "CloudMediaUpdate": {
+    "properties": {
+      "feature": {
+        "enum": [
+          "image",
+          "speech",
+          "transcription"
+        ],
+        "title": "Feature",
+        "type": "string"
+      },
+      "size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Size"
+      },
+      "value": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Value"
+      },
+      "voice": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Voice"
+      }
+    },
+    "required": [
+      "feature"
+    ],
+    "title": "CloudMediaUpdate",
+    "type": "object"
+  },
+  "CloudModelChoice": {
+    "properties": {
+      "default_voice": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Default Voice"
+      },
+      "has_key": {
+        "title": "Has Key",
+        "type": "boolean"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "price": {
+        "title": "Price",
+        "type": "string"
+      },
+      "provider": {
+        "title": "Provider",
+        "type": "string"
+      },
+      "provider_name": {
+        "title": "Provider Name",
+        "type": "string"
+      },
+      "sizes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Sizes",
+        "type": "array"
+      },
+      "value": {
+        "title": "Value",
+        "type": "string"
+      },
+      "voices": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Voices",
+        "type": "array"
+      }
+    },
+    "required": [
+      "value",
+      "provider",
+      "provider_name",
+      "model",
+      "label",
+      "price",
+      "sizes",
+      "voices",
+      "has_key"
+    ],
+    "title": "CloudModelChoice",
+    "type": "object"
+  },
   "CloudUsageTokens": {
     "properties": {
       "answers": {
@@ -2076,6 +2222,66 @@
       "attached"
     ],
     "title": "EvalMailboxRequest",
+    "type": "object"
+  },
+  "FeatureChoice": {
+    "properties": {
+      "choices": {
+        "items": {
+          "$ref": "#/components/schemas/CloudModelChoice"
+        },
+        "title": "Choices",
+        "type": "array"
+      },
+      "problem": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Problem"
+      },
+      "size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Size"
+      },
+      "value": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Value"
+      },
+      "voice": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Voice"
+      }
+    },
+    "required": [
+      "choices"
+    ],
+    "title": "FeatureChoice",
     "type": "object"
   },
   "FeaturesUpdate": {

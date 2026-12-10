@@ -32,6 +32,9 @@ export interface ApiSchemas {
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
   ChatRetentionSettings: ChatRetentionSettings;
+  CloudMediaSettings: CloudMediaSettings;
+  CloudMediaUpdate: CloudMediaUpdate;
+  CloudModelChoice: CloudModelChoice;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
@@ -57,6 +60,7 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  FeatureChoice: FeatureChoice;
   FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -542,6 +546,37 @@ export interface PickedRect {
  */
 export interface ChatRetentionSettings {
   days: number;
+}
+export interface CloudMediaSettings {
+  blocked: boolean;
+  image: FeatureChoice;
+  speech: FeatureChoice;
+  transcription: FeatureChoice;
+}
+export interface FeatureChoice {
+  choices: CloudModelChoice[];
+  problem?: string | null;
+  size?: string | null;
+  value?: string | null;
+  voice?: string | null;
+}
+export interface CloudModelChoice {
+  default_voice?: string | null;
+  has_key: boolean;
+  label: string;
+  model: string;
+  price: string;
+  provider: string;
+  provider_name: string;
+  sizes: string[];
+  value: string;
+  voices: string[];
+}
+export interface CloudMediaUpdate {
+  feature: "image" | "speech" | "transcription";
+  size?: string | null;
+  value?: string | null;
+  voice?: string | null;
 }
 export interface CloudUsageTokens {
   answers: number;

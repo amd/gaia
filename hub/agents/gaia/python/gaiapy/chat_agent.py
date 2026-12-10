@@ -4145,13 +4145,19 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 new_speech_file,
                 speech_settings,
             )
+            from gaia.audio.cloud_audio import (
+                CloudTTSClient,
+                speech_client,
+                voice_for,
+            )
             from gaia.audio.lemonade_tts import (
                 DEFAULT_TTS_MODEL,
                 SPEECH_CHUNK_CHARS,
-                LemonadeTTSClient,
                 LemonadeTTSError,
                 _split_text,
             )
+            from gaia.llm.cloud_media import CloudMediaError
+            from gaia.llm.local_only import CloudDisabledError
 
             # The same voice and speed the Agent UI and TUI read replies in.
             try:
@@ -4181,13 +4187,16 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             pieces = _split_text(text.strip(), SPEECH_CHUNK_CHARS)
             try:
                 audio = new_speech_file("speech", audio_format)
-                client = LemonadeTTSClient(
+                client = speech_client(
                     base_url=resolve_lemonade_base_url(
                         getattr(self, "_base_url", None)
                     ),
                     model=model,
                 )
                 client.check_model_available()
+                voice = voice_for(client, voice)
+                if isinstance(client, CloudTTSClient):
+                    model = f"{client.model} ({client.choice.provider_name})"
                 duration = client.synthesize_file(
                     pieces, audio, voice=voice, speed=speed, audio_format=audio_format
                 )
@@ -4195,7 +4204,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     copy_for_user(audio, destination, "text_to_speech")
             except CopyFailed as exc:
                 return {"status": "error", "error": str(exc), "kept_at": str(audio)}
-            except (ConnectionError, LemonadeTTSError, OSError, ValueError) as exc:
+            except (
+                ConnectionError,
+                LemonadeTTSError,
+                CloudMediaError,
+                CloudDisabledError,
+                OSError,
+                ValueError,
+            ) as exc:
                 return {"status": "error", "error": str(exc)}
             saved = destination or audio
             if not saved.is_file() or saved.stat().st_size == 0:

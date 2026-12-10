@@ -131,7 +131,10 @@ def _speech_model() -> SpeechModel:
         refuse_unless_speech_offered,
     )
     from gaia.installer.model_choice import download_size_gb
+    from gaia.llm import cloud_media
 
+    if cloud_media.resolve(cloud_media.SPEECH) is not None:
+        return SpeechModel(downloaded=True)
     refuse_unless_speech_offered()
     client = LemonadeTTSClient()
     entry = next((m for m in client.catalog() if m.get("id") == client.model), None)
@@ -149,6 +152,8 @@ def _speech_model() -> SpeechModel:
 @router.get("/api/speech/model", response_model=SpeechModel)
 async def get_speech_model() -> SpeechModel:
     from gaia.audio.lemonade_tts import LemonadeTTSError, SpeechUnavailableError
+    from gaia.llm.cloud_media import CloudMediaError
+    from gaia.llm.local_only import CloudDisabledError
 
     try:
         return await asyncio.to_thread(_speech_model)
@@ -156,16 +161,19 @@ async def get_speech_model() -> SpeechModel:
         raise HTTPException(status_code=503, detail=str(e)) from e
     except SpeechUnavailableError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-    except LemonadeTTSError as e:
+    except (LemonadeTTSError, CloudMediaError, CloudDisabledError) as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 def _speak(text: str, voice: str, speed: int) -> bytes:
-    from gaia.audio.lemonade_tts import LemonadeTTSClient, write_wav
+    from gaia.audio.cloud_audio import speech_client, voice_for
+    from gaia.audio.lemonade_tts import write_wav
 
-    client = LemonadeTTSClient()
+    client = speech_client()
     client.ensure_model()
-    samples, rate = client.synthesize(text, voice=voice, speed=speed / 100)
+    samples, rate = client.synthesize(
+        text, voice=voice_for(client, voice), speed=speed / 100
+    )
     buffer = io.BytesIO()
     write_wav(buffer, samples, rate)
     return buffer.getvalue()
@@ -179,6 +187,7 @@ async def speak(body: SpeakRequest) -> Response:
         LemonadeTTSError,
         SpeechUnavailableError,
     )
+    from gaia.llm.cloud_media import CloudMediaError
     from gaia.llm.local_only import CloudDisabledError
 
     if not body.text.strip():
@@ -199,7 +208,7 @@ async def speak(body: SpeakRequest) -> Response:
         raise HTTPException(status_code=503, detail=str(e)) from e
     except SpeechUnavailableError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-    except (LemonadeTTSError, CloudDisabledError) as e:
+    except (LemonadeTTSError, CloudMediaError, CloudDisabledError) as e:
         logger.error("Read aloud failed: %s", e)
         raise HTTPException(status_code=502, detail=str(e)) from e
     return Response(content=audio, media_type="audio/wav")

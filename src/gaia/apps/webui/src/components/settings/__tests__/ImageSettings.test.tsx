@@ -11,6 +11,16 @@ import { useChatStore } from '../../../stores/chatStore';
 import { useModelStore } from '../../../stores/modelStore';
 
 // Reading images has its own tests; here it stays empty.
+vi.mock('../../../services/cloudMediaApi', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/cloudMediaApi')>();
+    const none = { value: null, voice: null, size: null, choices: [], problem: null };
+    return {
+        ...actual,
+        getCloudMediaSettings: vi.fn(async () => ({ blocked: false, image: none, speech: none, transcription: none })),
+        updateCloudMediaSettings: vi.fn(),
+    };
+});
+
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getSetupPlan: vi.fn(() => new Promise(() => undefined)),

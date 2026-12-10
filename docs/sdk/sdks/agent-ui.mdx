@@ -1208,6 +1208,33 @@ Deleting a chat deletes its copies.
   </Accordion>
 </AccordionGroup>
 
+### Cloud images, speech and transcription
+
+<AccordionGroup>
+  <Accordion title="GET /api/cloud-media/settings">
+    Where each feature runs: `{"blocked": false, "image": {...}, "speech":
+    {...}, "transcription": {...}}`. Each feature has `value`
+    (`"<provider>:<model>"`, or `null` for this PC), `voice` (speech),
+    `size` (image), `problem` (why a saved choice can't be used now, or
+    `null`) and `choices`: the tested models on providers the user added,
+    each `{"value", "provider", "provider_name", "model", "label", "price",
+    "sizes", "voices", "default_voice", "has_key"}`. `blocked` is true under
+    Local only; `choices` is then empty, and a saved choice is kept but not
+    used. Stored as `image_cloud_model`, `image_cloud_size`,
+    `speech_cloud_model`, `speech_cloud_voice` and
+    `transcription_cloud_model` in `~/.gaia/config.json`.
+  </Accordion>
+
+  <Accordion title="PUT /api/cloud-media/settings">
+    `{"feature": "image" | "speech" | "transcription", "value", "voice",
+    "size"}`. An empty `value` runs the feature on this PC; fields left out
+    keep their value, and a voice or size the new model doesn't have goes back
+    to its default. **422** for a removed provider, an untested model, or a
+    voice or size the model doesn't have; **409** under Local only. Nothing is
+    saved on an error.
+  </Accordion>
+</AccordionGroup>
+
 ### Chat
 
 <AccordionGroup>

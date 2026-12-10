@@ -293,11 +293,21 @@ class SDToolsMixin:
                     )
                 listed.append(entry)
             saved = self._saved_image_settings()
-            return {
-                "status": "success",
-                "models": listed,
-                "default_model": saved["model"] if saved else self.sd_default_model,
-            }
+            default = saved["model"] if saved else self.sd_default_model
+            cloud = self._cloud_image_choice(None)
+            if isinstance(cloud, dict):
+                return cloud
+            if cloud is not None:
+                default = cloud.model.id
+                listed.insert(
+                    0,
+                    {
+                        "name": default,
+                        "provider": cloud.provider_name,
+                        "sizes": list(cloud.model.sizes),
+                    },
+                )
+            return {"status": "success", "models": listed, "default_model": default}
 
         @tool(
             atomic=True,
@@ -735,6 +745,12 @@ class SDToolsMixin:
         """
         import time
 
+        cloud = self._cloud_image_choice(model)
+        if isinstance(cloud, dict):
+            return cloud
+        if cloud is not None:
+            return self._generate_cloud_image(cloud, prompt, size)
+
         # Apply instance defaults first
         saved = self._saved_image_settings()
         # Naming the saved model, as list_sd_models suggests, keeps its saved size and steps.
@@ -965,6 +981,93 @@ class SDToolsMixin:
 
             logger.error(error_msg, exc_info=True)
             return {"status": "error", "error": error_msg}
+
+    def _cloud_image_choice(self, model: Optional[str]) -> Any:
+        """The cloud model chosen in image settings, None for this PC, or an error dict.
+
+        Followed only by agents that follow the user's image settings, and not
+        when the request names a different model.
+        """
+        if not getattr(self, "sd_follow_user_settings", False):
+            return None
+        from gaia.llm import cloud_media
+        from gaia.llm.local_only import CloudDisabledError
+
+        try:
+            value = cloud_media.saved_value(cloud_media.IMAGE)
+            if not value:
+                return None
+            choice = cloud_media.resolve(cloud_media.IMAGE, value)
+            if model and model != choice.model.id:
+                return None
+            return choice
+        except (cloud_media.CloudMediaError, CloudDisabledError) as e:
+            return {"status": "error", "error": str(e)}
+
+    def _generate_cloud_image(
+        self, choice: Any, prompt: str, size: Optional[str]
+    ) -> Dict[str, Any]:
+        """Make one image on the chosen cloud provider and save it like a local one."""
+        import time
+
+        from gaia.config import GaiaConfig
+        from gaia.llm import cloud_media
+        from gaia.llm.local_only import CloudDisabledError
+
+        model = choice.model.id
+        size = size or GaiaConfig.load().image_cloud_size or "1024x1024"
+        console = getattr(self, "console", None)
+        if console and hasattr(console, "start_progress"):
+            console.start_progress(
+                f"Creating the image with {model} on {choice.provider_name}..."
+            )
+        start_time = time.time()
+        try:
+            image_bytes = cloud_media.generate_image(choice, prompt, size)
+        except (cloud_media.CloudMediaError, CloudDisabledError, ConnectionError) as e:
+            logger.error("Cloud image generation failed for %s: %s", model, e)
+            return {"status": "error", "error": str(e)}
+        finally:
+            if console and hasattr(console, "stop_progress"):
+                console.stop_progress()
+        generation_time_s = round(time.time() - start_time, 1)
+        problem = image_problem(image_bytes)
+        if problem is not None:
+            return {
+                "status": "error",
+                "error": f"{model} on {choice.provider_name} returned no usable "
+                f"image: {problem}. Try again.",
+            }
+        try:
+            image_path = self._save_image(prompt, image_bytes, model)
+        except (OSError, SnapshotError) as e:
+            return {"status": "error", "error": f"Couldn't save the {model} image: {e}"}
+        if not image_path.is_file() or image_path.stat().st_size != len(image_bytes):
+            return {
+                "status": "error",
+                "error": f"{model} image was not written to {image_path}",
+            }
+        result = {
+            "status": "success",
+            "image_path": str(image_path),
+            "prompt": prompt,
+            "model": model,
+            "provider": choice.provider_name,
+            "size": size,
+            "steps": None,
+            "seed": None,
+            "image_hash": hashlib.sha256(image_bytes).hexdigest()[:16],
+            "generation_time_s": generation_time_s,
+            "display_message": f"Saved {image_path}",
+        }
+        self.sd_generations.append({**result, "created_at": datetime.now().isoformat()})
+        if console and hasattr(console, "print_image"):
+            console.print_image(
+                str(image_path),
+                caption=f"{model} on {choice.provider_name} • {size}",
+                prompt_to_open=False,
+            )
+        return result
 
     def _saved_image_settings(self) -> Optional[Dict[str, Any]]:
         """The user's saved image model, size and steps, when this agent follows them.
