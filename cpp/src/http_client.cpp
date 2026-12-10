@@ -136,6 +136,11 @@ bool isTlsError(httplib::Error err) {
            err == httplib::Error::SSLServerHostnameVerification;
 }
 
+bool isCertificateRejection(httplib::Error err) {
+    return err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
+}
+
 template <typename ClientT>
 void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
     cli.set_connection_timeout(connectTimeoutSec);
@@ -188,11 +193,13 @@ std::string redactUrlCredentials(const std::string& url) {
     return url.substr(0, start) + "***" + url.substr(start + at);
 }
 
-HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
+HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
+                     bool certificateRejected)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
-      body_(std::move(body)) {}
+      body_(std::move(body)),
+      certificateRejected_(certificateRejected) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -471,7 +478,7 @@ struct HttpClient::Impl {
                                 describeError(result.error(), connectTimeoutSec,
                                               readTimeoutSec) +
                                 tail,
-                            t.url);
+                            t.url, 0, "", isCertificateRejection(result.error()));
         }
 
         HttpResponse response;
@@ -788,7 +795,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         throw HttpError("POST " + t.url + " streaming failed: " +
                             describeError(result.error(), connectSec, readSec) +
                             tail,
-                        t.url);
+                        t.url, 0, "", isCertificateRejection(result.error()));
     }
 
     if (status < 200 || status >= 300) {

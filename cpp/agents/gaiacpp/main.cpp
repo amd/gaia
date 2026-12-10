@@ -2104,9 +2104,20 @@ int main(int argc, char** argv) {
                 usageError("--max-turn-tokens doesn't apply to the GAIA daemon's agent, which has no per-turn "
                            "token limit; only a time limit (time_limit on each /query) is available there");
             }
+            if (!cli.provider.empty() && cli.provider != "lemonade") {
+                usageError("--provider " + cli.provider + " doesn't apply to the GAIA daemon's agent, which runs "
+                           "every model through Lemonade: name another server with --base-url, or run "
+                           "`gaiacpp -p --provider " + cli.provider + "` for a headless run");
+            }
+            if (!cli.apiKeyEnv.empty() || cli.apiKeyHeader) {
+                usageError(std::string(cli.apiKeyEnv.empty() ? "--api-key-header" : "--api-key-env") +
+                           " doesn't apply to the GAIA daemon's agent: set GAIA_API_KEY to the key for the "
+                           "server --base-url names, which is sent as 'Authorization: Bearer <key>'");
+            }
             gaia::SidecarOptions so;
             so.host = cli.host;
             so.port = cli.port;
+            so.baseUrl = cli.baseUrl;
             so.defaultModel = cli.model.empty() ? startupEnv()[gaia::Setting::ModelId] : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
             std::string tier = cli.featureTier.empty() ? startupEnv()[gaia::Setting::FeatureTier] : cli.featureTier;

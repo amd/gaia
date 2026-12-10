@@ -761,8 +761,8 @@ describe('New chat right after sending a first message', () => {
 });
 
 describe('the keyboard shortcuts sheet', () => {
-    // An earlier test leaves the document library open; a shortcut is ignored behind any dialog.
-    beforeEach(() => useChatStore.setState({ showDocLibrary: false, showFileBrowser: false }));
+    // Earlier tests leave dialogs open or the sidebar collapsed; start clean here.
+    beforeEach(() => useChatStore.setState({ showDocLibrary: false, showFileBrowser: false, sidebarCollapsed: false }));
 
     it('opens with Ctrl+/ and closes with it again', async () => {
         render(<App />);
@@ -790,5 +790,59 @@ describe('the keyboard shortcuts sheet', () => {
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument());
         fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
         expect(collapsed()).toBe(!before);
+    });
+
+    const realPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    const onPlatform = (platform: string) => Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+    afterEach(() => {
+        if (realPlatform) Object.defineProperty(navigator, 'platform', realPlatform);
+        else delete (navigator as { platform?: string }).platform;
+        delete window.gaiaAPI;
+    });
+
+    it('starts a new chat with ⌘N on a Mac and Ctrl+N elsewhere in the desktop app, and keeps Mod+Shift+O working', async () => {
+        const existing = session({ id: 'sess-existing-1', title: 'Existing chat' });
+        mocked.listSessions.mockResolvedValue({ sessions: [existing], total: 1 });
+        render(<App />);
+        await screen.findByText('Existing chat');
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+
+        for (const [platform, event] of [
+            ['MacIntel', { key: 'n', metaKey: true }],
+            ['Win32', { key: 'n', ctrlKey: true }],
+            ['Linux x86_64', { key: 'n', ctrlKey: true }],
+            ['MacIntel', { key: 'O', metaKey: true, shiftKey: true }],
+        ] as const) {
+            onPlatform(platform);
+            act(() => { useChatStore.getState().setCurrentSession(existing.id); });
+            expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+            fireEvent.keyDown(window, event);
+            await waitFor(() => expect(useChatStore.getState().currentSessionId).toBeNull());
+        }
+    });
+
+    it('ignores Mod+N in a browser, Ctrl+N on a Mac, with Shift or Alt held, or behind a dialog', async () => {
+        const existing = session({ id: 'sess-existing-2', title: 'Existing chat' });
+        mocked.listSessions.mockResolvedValue({ sessions: [existing], total: 1 });
+        render(<App />);
+        await screen.findByText('Existing chat');
+        act(() => { useChatStore.getState().setCurrentSession(existing.id); });
+
+        onPlatform('Win32');
+        fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        onPlatform('MacIntel');
+        fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+        fireEvent.keyDown(window, { key: 'N', metaKey: true, shiftKey: true });
+        fireEvent.keyDown(window, { key: 'n', metaKey: true, altKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+        fireEvent.keyDown(window, { key: '/', metaKey: true });
+        await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+        fireEvent.keyDown(window, { key: 'n', metaKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
     });
 });

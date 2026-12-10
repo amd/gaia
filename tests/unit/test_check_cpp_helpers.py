@@ -99,7 +99,7 @@ def _tree(tmp_path: Path) -> Path:
 def test_homes_allowlist_and_public_headers_are_exempt(tmp_path):
     root = _tree(tmp_path)
     copy = "static std::string trim(std::string s) {\n    return s;\n}\n"
-    (root / "cpp/src/lemonade_client.cpp").write_text(
+    (root / sorted(chk.ALLOWLIST)[0]).write_text(
         copy + 'getEnvVar("GAIA_MODEL_ID", "");\n', encoding="utf-8"
     )
     (root / "cpp/include/gaia_pub.h").write_text(

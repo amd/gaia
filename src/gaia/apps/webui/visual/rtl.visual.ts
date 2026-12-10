@@ -4122,6 +4122,39 @@ test.describe('English', () => {
     });
 });
 
+for (const locale of ['en', 'ar']) {
+    for (const width of [1280, 600]) {
+        test(`settings search lists results and says when nothing matches at ${width}px (${locale})`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 800 });
+            await open(page, '', locale);
+            // At narrow widths the sidebar, and its Settings button, is a closed drawer.
+            await page.keyboard.press('Control+,');
+            const dialog = page.getByRole('dialog');
+            const search = dialog.getByRole('searchbox');
+            await expect(search).toBeVisible();
+
+            await search.fill('vram');
+            await expect(dialog.locator('.settings-nav-hit').first()).toBeVisible();
+            await shot(page, `settings-search-results-${width}-${locale}`);
+            // At narrow widths the closed sidebar sits off screen by design, so check the hits fit.
+            for (const hit of await dialog.locator('.settings-nav-hit').all()) {
+                const box = (await hit.boundingBox())!;
+                expect(box.x >= 0 && box.x + box.width <= width, 'a search result runs off the window').toBe(true);
+            }
+            if (width >= 1280) expect(await audit(page)).toEqual([]);
+
+            await search.fill('zzzz');
+            await expect(dialog.locator('.settings-nav-empty')).toBeVisible();
+            await shot(page, `settings-search-none-${width}-${locale}`);
+            if (width >= 1280) expect(await audit(page)).toEqual([]);
+
+            await search.press('Escape');
+            await expect(search).toHaveValue('');
+            await expect(dialog.locator('[data-section="general"]')).toBeVisible();
+        });
+    }
+}
+
 const lastColor = (page: Page): Promise<string> =>
     page.evaluate(() => (window as unknown as { __colors: { color: string }[] }).__colors.at(-1)?.color ?? '');
 

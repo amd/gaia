@@ -305,7 +305,7 @@ function AutomationCard({ item }: { item: Automation }) {
 export function ScheduleManager() {
     const t = useT();
     const { setShowSchedules, openSettings } = useChatStore();
-    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
+    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
     const close = useCallback(() => setShowSchedules(false), [setShowSchedules]);
     useEscapeToClose(true, close);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -370,13 +370,14 @@ export function ScheduleManager() {
     // Load on mount + poll every 5s so we see updates when tasks fire
     useEffect(() => {
         log.ui.info('Schedule Manager opened');
-        loadSchedules();
-        const stop = setVisibleInterval(() => loadSchedules(), 5000);
+        const load = () => { void loadSchedules(); void loadAutomations(); };
+        load();
+        const stop = setVisibleInterval(load, 5000);
         return () => {
             stop();
             dismissActionError();
         };
-    }, [loadSchedules, dismissActionError]);
+    }, [loadSchedules, loadAutomations, dismissActionError]);
 
     // Allow creation if all 3 fields are filled. parsed?.valid is a bonus
     // (shows preview) but not a hard gate — the backend validates on create.
