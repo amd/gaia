@@ -31,6 +31,7 @@ import { AgentChoice, type AgentPick } from './setup/AgentChoice';
 import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
+import { ModelsFolderForm } from './setup/ModelsFolderForm';
 import { GoBackOffer } from './setup/GoBackOffer';
 import { SetupChecks } from './setup/SetupChecks';
 import { SetupRail, type RailStep } from './setup/SetupRail';
@@ -1550,6 +1551,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             )}
                             {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && (
                                 <OtherServerForm onChosen={() => { setUsersServer(true); setLemonadeChoice('external'); setLemonadeSettled(true); loadHardware(); void loadPlan(); }} />
+                            )}
+                            {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
+                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => void loadPlan()} />
                             )}
                         </>
                     )}

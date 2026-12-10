@@ -564,7 +564,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
         // A larger loaded window serves the request; reloading would evict another client's model.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx) {
+        // The user's own server keeps whatever window its owner loaded the model at.
+        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;

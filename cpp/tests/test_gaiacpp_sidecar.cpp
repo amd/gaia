@@ -2946,6 +2946,25 @@ TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
     EXPECT_EQ(modelRequests()[0]["model"], "chosen-model");
 }
 
+// On the user's own server (`gaia lemonade connect`) the Agent UI's chat leaves the model at its window.
+TEST_F(GaiacppSidecar, AChatOnTheUsersOwnServerNeverReloadsTheirModel) {
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "mock-model"},
+                                                           {"lemonade_mode", "external"},
+                                                           {"lemonade_base_url", mock().baseUrl()}}
+                                                          .dump();
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    // The mock serves a 16K window, under the 32K default, which GAIA's own server would reload.
+    for (const char* run : {"run-users-1", "run-users-2"}) {
+        Turn t(port_, queryBody(run, "hi", {{"session_id", "chat-users"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    EXPECT_EQ(mock().loadRequestCount(), 0) << "the user's model was reloaded at GAIA's window";
+}
+
 TEST_F(GaiacppSidecar, InitReportsGaiasOwnModelServer) {
     writeGaiaServer(mock().port(), "gaia-own-key");
     mock().setModelsList(R"({"data":[{"id":"chosen-model"}]})");
@@ -3133,6 +3152,55 @@ TEST_F(GaiacppSidecar, ANamedAddressOnThisPcStillGetsTheLocalLemonadeKey) {
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_EQ(mock().requestCount(), 1) << t.describe();
     EXPECT_EQ(mock().receivedAuthorization()[0], "Bearer local-lemonade-key");
+}
+
+// #10199: the flag was parsed and then ignored, so turns went to GAIA's own server.
+TEST_F(GaiacppSidecar, ABaseUrlFlagNamesTheModelServerAndBeatsGaiaBaseUrl) {
+    bench::MockLlmServer gaias, named;
+    writeGaiaServer(gaias.port(), "gaia-own-key");
+    mock().pushResponse(answerReply("From the flag's server."));
+    auto env = daemonEnv();
+    env["GAIA_BASE_URL"] = named.baseUrl() + "/api/v1";
+    ASSERT_NO_FATAL_FAILURE(startSidecar(env, "", {"--base-url", mock().baseUrl() + "/api/v1"}));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(json::parse(init->body)["lemonade"]["base_url"], mock().baseUrl() + "/api/v1") << init->body;
+    for (const char* run : {"run-flag-1", "run-flag-2"}) {  // a new chat's agent, then the same chat again
+        if (std::string(run) == "run-flag-2") mock().pushResponse(answerReply("From the flag's server."));
+        Turn t(port_, queryBody(run, "hello", {{"session_id", "chat-flag"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        EXPECT_EQ(t.events().back()["answer"], "From the flag's server.") << t.describe();
+    }
+    EXPECT_EQ(gaias.requestCount(), 0);
+    EXPECT_EQ(named.requestCount(), 0);
+    ASSERT_EQ(mock().requestCount(), 2);
+    EXPECT_EQ(mock().receivedAuthorization()[0], "") << "GAIA's own key went to another server";
+}
+
+TEST_F(GaiacppSidecar, AFlagTheSidecarCannotHonourStopsItWithAReason) {
+    const auto refused = [&](const std::vector<std::string>& flags, const std::string& named,
+                             const std::string& remedy) {
+        ASSERT_NO_THROW(spawn(baseEnv(mock().baseUrl()), flags));
+        ASSERT_TRUE(child_->waitExit(30000)) << named << ": the sidecar served anyway";
+        EXPECT_NE(child_->exitCode(), 0) << named;
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find(named), std::string::npos) << log;
+        EXPECT_NE(log.find(remedy), std::string::npos) << log;
+        EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+        child_.reset();
+    };
+    refused({"--provider", "fireworks"}, "--provider fireworks", "--base-url");
+    refused({"--api-key-env", "MY_KEY"}, "--api-key-env", "GAIA_API_KEY");
+    refused({"--api-key-header", "api-key"}, "--api-key-header", "GAIA_API_KEY");
+}
+
+TEST_F(GaiacppSidecar, ProviderLemonadeIsWhatTheSidecarRunsAndIsAccepted) {
+    mock().pushResponse(answerReply("Through Lemonade."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--provider", "lemonade"}));
+    Turn t(port_, queryBody("run-lemonade", "hello"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Through Lemonade.") << t.describe();
 }
 
 // GAIA's server is up and refuses the key: the turn says which key, not "start the daemon".

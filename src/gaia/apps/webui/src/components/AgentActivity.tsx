@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -45,6 +45,7 @@ import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useFollowScroll } from '../hooks/useFollowScroll';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
@@ -913,7 +914,17 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                                     <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
                                 </button>
                             )}
-                            {open && <div className="flow-steps-rows">{shown.map(renderRow)}</div>}
+                            {open && (live || shown.length >= STEPS_WINDOW_MIN_ROWS
+                                ? (
+                                    <>
+                                        <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
+                                            {shown.filter((r) => !isTurnError(r)).map(renderRow)}
+                                        </StepsWindow>
+                                        {/* A turn error never scrolls out of view. */}
+                                        {shown.filter(isTurnError).map(renderRow)}
+                                    </>
+                                )
+                                : <div className="flow-steps-rows">{shown.map(renderRow)}</div>)}
                             {/* A warning never hides behind the fold. */}
                             {!open && visible.filter(isWarning).map(renderRow)}
                             <AutoApprovedNote rows={item.rows} />
@@ -952,6 +963,34 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             )}
         </div>
         </MoodHostContext.Provider>
+    );
+}
+
+/** A finished run this long opens in a capped window; a live run always uses one, so it never remounts. */
+const STEPS_WINDOW_MIN_ROWS = 8;
+
+/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
+function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const followRef = useRef(follow);
+    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
+    const markFade = useCallback(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        el.classList.toggle('scrolled', el.scrollTop > 0);
+        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+    }, []);
+    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
+    useLayoutEffect(() => {
+        const el = scrollRef.current;
+        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
+        markFade();
+    }, [rows, follow, userScrolling, markFade]);
+    return (
+        // Focusable so the keyboard can scroll it.
+        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
+            {children}
+        </div>
     );
 }
 

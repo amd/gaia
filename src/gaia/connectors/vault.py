@@ -79,6 +79,10 @@ _STALE = "stale"
 
 _thread_lock = threading.Lock()
 
+# Raw master key per vault file, so this process asks the OS store only once.
+_master_key_cache: Dict[Path, str] = {}
+_master_key_cache_lock = threading.Lock()
+
 
 def vault_path() -> Path:
     """Path to the encrypted vault file.
@@ -325,6 +329,47 @@ def _raw_delete(username: str, *, keyring_mod=None) -> None:
     store._kr_raw_delete(username)
 
 
+def _read_master_key(
+    path: Path, *, for_delete: bool, fresh: bool = False, keyring_mod=None
+) -> Optional[str]:
+    """Return the raw master key for ``path``, reading the OS store once per process.
+
+    On an unsigned macOS build each Keychain read opens its own password dialog
+    until the user picks Always Allow, so later reads reuse the first answer.
+    ``fresh`` bypasses the cache when another process may have re-minted the key.
+    """
+    if keyring_mod is not None:
+        return _raw_get(
+            MASTER_KEY_USERNAME, for_delete=for_delete, keyring_mod=keyring_mod
+        )
+    if not fresh:
+        with _master_key_cache_lock:
+            cached = _master_key_cache.get(path)
+        if cached:
+            return cached
+    raw = _raw_get(MASTER_KEY_USERNAME, for_delete=for_delete)
+    try:
+        cacheable = bool(raw) and _parse_master_key(raw) is not None
+    except ConnectorsError:
+        cacheable = False  # Callers raise on it; a fixed entry is read next time.
+    with _master_key_cache_lock:
+        # A delete-path read skips the weak-backend refusal, so never remember it.
+        if cacheable and not for_delete:
+            _master_key_cache[path] = raw
+        elif not cacheable:
+            _master_key_cache.pop(path, None)
+    return raw
+
+
+def _forget_master_key(path: Optional[Path] = None) -> None:
+    """Drop the cached master key for ``path``, or for every vault when ``None``."""
+    with _master_key_cache_lock:
+        if path is None:
+            _master_key_cache.clear()
+        else:
+            _master_key_cache.pop(path, None)
+
+
 def _sweep_legacy_slot_no_read(username: str, *, keyring_mod=None) -> None:
     """Remove any legacy Keychain entry and chunk slots without calling get_password.
 
@@ -389,7 +434,12 @@ def _read_legacy_slot(
 
 
 def _load_or_mint_master_key(
-    *, allow_mint: bool, preloaded_key: Optional[bytes] = None, keyring_mod=None
+    path: Path,
+    *,
+    allow_mint: bool,
+    preloaded_key: Optional[bytes] = None,
+    fresh: bool = False,
+    keyring_mod=None,
 ) -> Optional[bytes]:
     """Return the master key from Keychain, minting and verifying it if allowed.
 
@@ -398,7 +448,7 @@ def _load_or_mint_master_key(
     """
     if preloaded_key is not None:
         return preloaded_key
-    raw = _raw_get(MASTER_KEY_USERNAME, for_delete=False, keyring_mod=keyring_mod)
+    raw = _read_master_key(path, for_delete=False, fresh=fresh, keyring_mod=keyring_mod)
     if raw:
         return _parse_master_key(raw)
     if not allow_mint:
@@ -406,7 +456,9 @@ def _load_or_mint_master_key(
     key = os.urandom(_KEY_BYTES)
     key_hex = key.hex()
     _raw_set(MASTER_KEY_USERNAME, key_hex, keyring_mod=keyring_mod)
-    readback = _raw_get(MASTER_KEY_USERNAME, for_delete=False, keyring_mod=keyring_mod)
+    readback = _read_master_key(
+        path, for_delete=False, fresh=True, keyring_mod=keyring_mod
+    )
     if readback is None:
         # Never create a vault file whose master key cannot be read back.
         raise _discarded_write_error()
@@ -451,22 +503,24 @@ def _open_locked(
         # Never reuse a preloaded key when the vault file is gone: another
         # process may have deleted both vault.enc and vault-master-key since
         # the pre-lock read.
-        key = _load_or_mint_master_key(allow_mint=True, keyring_mod=keyring_mod)
+        key = _load_or_mint_master_key(
+            path, allow_mint=True, fresh=True, keyring_mod=keyring_mod
+        )
         return key, {}, {}
     blob = path.read_bytes()
     key = _load_or_mint_master_key(
-        allow_mint=False, preloaded_key=preloaded_key, keyring_mod=keyring_mod
+        path, allow_mint=False, preloaded_key=preloaded_key, keyring_mod=keyring_mod
     )
     if key is None:
         raise _missing_master_key_error(path)
     try:
         entries, legacy_mirror = _decrypt_payload(key, blob)
     except ConnectorsError:
-        if preloaded_key is None:
-            raise
         # Another process may have deleted and re-minted the vault under a
-        # fresh master key after our pre-lock read; re-read Keychain once.
-        fresh_key = _load_or_mint_master_key(allow_mint=False, keyring_mod=keyring_mod)
+        # fresh master key after our earlier read; re-read Keychain once.
+        fresh_key = _load_or_mint_master_key(
+            path, allow_mint=False, fresh=True, keyring_mod=keyring_mod
+        )
         if fresh_key is None or fresh_key == key:
             raise
         key = fresh_key
@@ -545,9 +599,7 @@ def _read_vault_entries(
     """
     if not path.exists():
         return None
-    raw_key = _raw_get(
-        MASTER_KEY_USERNAME, for_delete=for_delete, keyring_mod=keyring_mod
-    )
+    raw_key = _read_master_key(path, for_delete=for_delete, keyring_mod=keyring_mod)
     with _vault_locked():
         if not path.exists():
             return None
@@ -559,8 +611,8 @@ def _read_vault_entries(
     try:
         return decrypt_envelope(_parse_master_key(raw_key), blob)
     except ConnectorsError:
-        fresh_raw = _raw_get(
-            MASTER_KEY_USERNAME, for_delete=for_delete, keyring_mod=keyring_mod
+        fresh_raw = _read_master_key(
+            path, for_delete=for_delete, fresh=True, keyring_mod=keyring_mod
         )
         if not fresh_raw or fresh_raw == raw_key:
             raise
@@ -606,9 +658,7 @@ def put(
     # an interactive OS Keychain dialog cannot stall concurrent processes.
     preloaded_key: Optional[bytes] = None
     if path.exists():
-        raw_key = _raw_get(
-            MASTER_KEY_USERNAME, for_delete=False, keyring_mod=keyring_mod
-        )
+        raw_key = _read_master_key(path, for_delete=False, keyring_mod=keyring_mod)
         if raw_key:
             preloaded_key = _parse_master_key(raw_key)
 
@@ -689,9 +739,7 @@ def get(
     if migrate:
         preloaded_key: Optional[bytes] = None
         if path.exists():
-            raw_key = _raw_get(
-                MASTER_KEY_USERNAME, for_delete=False, keyring_mod=keyring_mod
-            )
+            raw_key = _read_master_key(path, for_delete=False, keyring_mod=keyring_mod)
             if raw_key:
                 preloaded_key = _parse_master_key(raw_key)
         try:
@@ -745,19 +793,28 @@ def delete(username: str, *, keyring_mod=None) -> None:
     path = vault_path()
     raw_key: Optional[str] = None
     if path.exists():
-        raw_key = _raw_get(
-            MASTER_KEY_USERNAME, for_delete=True, keyring_mod=keyring_mod
-        )
+        raw_key = _read_master_key(path, for_delete=True, keyring_mod=keyring_mod)
 
     with _vault_locked():
         if path.exists():
             if not raw_key:
-                raw_key = _raw_get(
-                    MASTER_KEY_USERNAME, for_delete=True, keyring_mod=keyring_mod
+                raw_key = _read_master_key(
+                    path, for_delete=True, fresh=True, keyring_mod=keyring_mod
                 )
             if raw_key:
+                blob = path.read_bytes()
                 key = _parse_master_key(raw_key)
-                entries, legacy_mirror = _decrypt_payload(key, path.read_bytes())
+                try:
+                    entries, legacy_mirror = _decrypt_payload(key, blob)
+                except ConnectorsError:
+                    # The vault may have been re-minted by another process.
+                    fresh_raw = _read_master_key(
+                        path, for_delete=True, fresh=True, keyring_mod=keyring_mod
+                    )
+                    if not fresh_raw or fresh_raw == raw_key:
+                        raise
+                    key = _parse_master_key(fresh_raw)
+                    entries, legacy_mirror = _decrypt_payload(key, blob)
                 if username in entries or username in legacy_mirror:
                     entries.pop(username, None)
                     legacy_mirror.pop(username, None)
@@ -767,6 +824,7 @@ def delete(username: str, *, keyring_mod=None) -> None:
                         )
                     else:
                         path.unlink()
+                        _forget_master_key(path)
                         _raw_delete(MASTER_KEY_USERNAME, keyring_mod=keyring_mod)
 
     _sweep_legacy_slot_no_read(username, keyring_mod=keyring_mod)

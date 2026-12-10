@@ -415,6 +415,71 @@ TEST(LemonadeClientLoad, ALargerLoadedWindowIsNotReloaded) {
     EXPECT_EQ(mock.loadRequestCount(), 1) << "a window too small for the request is still reloaded";
 }
 
+namespace {
+// A Lemonade whose /health reports `health` and counts /load requests.
+struct HealthServer {
+    httplib::Server srv;
+    std::thread thread;
+    std::atomic<int> loads{0};
+    int port = 0;
+    explicit HealthServer(std::string health) {
+        srv.Get("/api/v1/health", [health](const httplib::Request&, httplib::Response& res) {
+            res.set_content(health, "application/json");
+        });
+        srv.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+            ++loads;
+            res.set_content("{}", "application/json");
+        });
+        port = srv.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { srv.listen_after_bind(); });
+        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ~HealthServer() {
+        srv.stop();
+        thread.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port) + "/api/v1"; }
+};
+
+std::string loadedAt(int ctx) {
+    json entry = {{"model_name", "users-model"}, {"type", "llm"}, {"recipe", "llamacpp"},
+                  {"recipe_options", json::object()}};
+    if (ctx > 0) entry["recipe_options"]["ctx_size"] = ctx;
+    return json{{"status", "ok"}, {"model_loaded", "users-model"}, {"all_models_loaded", json::array({entry})}}.dump();
+}
+}  // namespace
+
+TEST(LemonadeClientLoad, TheUsersModelIsNeverReloadedWhateverItsWindow) {
+    for (const int loaded : {8192, 262144, 0}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 65536});
+        c.setUsersServer(true);
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), 0) << "loaded at " << loaded << " on the user's own server";
+    }
+}
+
+TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
+    for (const int loaded : {8192, 0}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 65536});
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), 1) << "loaded at " << loaded << " on GAIA's server";
+    }
+    HealthServer large(loadedAt(262144));
+    LemonadeClient c(LemonadeClientConfig{large.url(), "users-model", 65536});
+    c.ensureModelLoaded();
+    EXPECT_EQ(large.loads.load(), 0);
+}
+
+TEST(LemonadeClientLoad, AModelMissingFromTheUsersServerIsStillLoaded) {
+    HealthServer server(loadedAt(8192));
+    LemonadeClient c(LemonadeClientConfig{server.url(), "another-model", 65536});
+    c.setUsersServer(true);
+    c.ensureModelLoaded();
+    EXPECT_EQ(server.loads.load(), 1);
+}
+
 // As Lemonade 2026.50.10 reports a loaded Loom model: no ctx_size, its window in max_context_window.
 static const char* kLoomHealth =
     R"({"status":"ok","model_loaded":"Qwen4-35B-A3B-Loom","all_models_loaded":[{"model_name":"Qwen4-35B-A3B-Loom",)"
