@@ -49,9 +49,13 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 async function openPlan() {
+    const watchesBefore = watch.mock.calls.length;
     render(<ArtifactPane />);
     act(() => useArtifactStore.getState().show(CHAT, PLAN));
     await screen.findByRole('heading', { name: 'Plan' });
+    // The watcher subscribes in an effect once the document is ready. A push
+    // before it does would reach the previous test's callback instead.
+    await waitFor(() => expect(watch.mock.calls.length).toBeGreaterThan(watchesBefore));
 }
 
 async function edit(text: string) {
