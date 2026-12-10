@@ -944,12 +944,79 @@ def effects_of_shell_command(
     """
     if depth > 3 or not isinstance(command, str):
         return set()
+    command, heredocs = _take_heredocs(command)
     effects = _effects_of_line(command, cwd, depth, keep)
+    for reader, body in heredocs:
+        found = _effects_of_heredoc(reader, body, cwd, depth)
+        effects |= keep(reader, found) if keep is not None else found
     if '`"' in command:
         # PowerShell's `" nests a quote, but in sh the backtick ends a
         # substitution, so read the line both ways.
         effects |= _effects_of_line(command.replace('`"', "'"), cwd, depth, keep)
     return effects
+
+
+_HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1")
+
+
+def _take_heredocs(command: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """*command* without its here-document bodies, and each (reader, body).
+
+    The body is the input of the command that opens it, not commands of its
+    own; *reader* is that command's segment, without the ``<<DELIM``.
+    """
+    if "<<" not in command:
+        return command, []
+    lines = command.split("\n")
+    kept: List[str] = []
+    docs: List[Tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        opened = [m for m in _HEREDOC_RE.finditer(line) if _unquoted_at(line, m)]
+        if not opened:
+            kept.append(line)
+            continue
+        for m in reversed(opened):
+            line = line[: m.start()] + " " + line[m.end() :]
+        kept.append(line)
+        for m in opened:
+            body: List[str] = []
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                body.append(lines[i])
+                i += 1
+            i += 1  # the closing line
+            reader = _split_segments(line[: m.start()])
+            docs.append((reader[-1] if reader else "", "\n".join(body)))
+    return "\n".join(kept), docs
+
+
+def _unquoted_at(line: str, match: "re.Match[str]") -> bool:
+    """True for a ``<<`` outside quotes and not part of ``<<<``."""
+    at = match.start()
+    if line[at - 1 : at] == "<" or line[at + 2 : at + 3] == "<":
+        return False
+    quote: Optional[str] = None
+    for ch in line[:at]:
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in ("'", '"'):
+            quote = ch
+    return quote is None
+
+
+def _effects_of_heredoc(reader: str, body: str, cwd: str, depth: int) -> Set[Effect]:
+    """What a here-document does: code for Python or a shell, else plain input."""
+    tokens = _tokens(reader)
+    while tokens and _ASSIGNMENT_RE.match(tokens[0]):
+        tokens.pop(0)
+    program = _program(tokens[0]) if tokens else ""
+    if _PYTHON_RE.match(program):
+        return effects_of_python_code(body, cwd, depth + 1)
+    if program in _SHELLS:
+        return effects_of_shell_command(body, cwd, depth + 1)
+    return set()
 
 
 def _effects_of_line(
