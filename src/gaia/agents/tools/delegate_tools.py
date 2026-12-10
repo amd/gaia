@@ -953,7 +953,9 @@ class DelegateToolsMixin:
                             _workspace_default(self),
                         )
                     except Exception as e:  # noqa: BLE001 - the answer stands
-                        logger.warning("Evidence check of helper %d: %s", number, e)
+                        logger.warning(
+                            "Evidence check of helper %d: %s", number, e, exc_info=True
+                        )
         except Exception as e:  # noqa: BLE001 - reported in the helper's record
             logger.warning("Helper %d failed: %s", number, e, exc_info=True)
             fail("error", f"{type(e).__name__}: {e}")

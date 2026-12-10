@@ -202,7 +202,8 @@ def test_sixty_four_helpers_are_built_one_at_a_time(work):
         _Model(lambda *_: _answer("done")),
         {"tasks": [{"task": "Sum up", "paths": [str(work)]}]},
     )
-    assert result["summary"] == "64 of 64 helpers finished."
+    # The scripted helpers answer without reading, which the evidence check reports.
+    assert result["summary"].startswith("64 of 64 helpers finished")
     assert building["peak"] == 1
 
 
