@@ -2046,6 +2046,7 @@ const messages: Messages = {
     'settings.title': 'الإعدادات',
     'settings.sections': 'أقسام الإعدادات',
     'settings.search': 'البحث في الإعدادات',
+    'settings.search.placeholder': 'بحث',
     'settings.search.none': 'لا توجد إعدادات تطابق «{query}».',
     'settings.search.words.setup': 'معالج الإعداد التشغيل الأول إعادة التثبيت البدء من جديد',
     'settings.search.words.mode': 'سحابي محلي هجين أين يعمل متصل غير متصل',

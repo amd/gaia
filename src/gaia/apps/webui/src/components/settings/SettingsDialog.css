@@ -942,6 +942,12 @@
         white-space: nowrap;
     }
 
+    /* A hit carries its tab's name under it, so it wraps on its own row. */
+    .settings-nav-hit {
+        flex-basis: 100%;
+        white-space: normal;
+    }
+
     .settings-close {
         top: 10px;
         inset-inline-end: 10px;

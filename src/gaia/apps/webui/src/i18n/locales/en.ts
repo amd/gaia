@@ -2047,6 +2047,7 @@ export const enMessages = {
     'settings.title': 'Settings',
     'settings.sections': 'Settings sections',
     'settings.search': 'Search settings',
+    'settings.search.placeholder': 'Search',
     'settings.search.none': 'No settings match “{query}”.',
     'settings.search.words.setup': 'onboarding wizard first run install again redo reset start over',
     'settings.search.words.mode': 'cloud local hybrid where it runs online offline',

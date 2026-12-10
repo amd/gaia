@@ -78,7 +78,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'gpu.settingsTitle', section: 'model', target: '#settings-gpu-title', provider: 'local', words: 'settings.search.words.gpu' },
     { label: 'settings.custom.title', section: 'model', target: pick('model-from-link'), provider: 'local', also: ['settings.custom.hint'], words: 'settings.search.words.huggingface' },
 
-    { label: 'features.customize', section: 'features', target: '#features-customize', words: 'settings.search.words.features' },
+    { label: 'features.customize', section: 'features', target: '[id="features-customize"]', words: 'settings.search.words.features' },
 
     { label: 'images.settings.model', section: 'images', target: '#image-model', words: 'settings.search.words.images' },
     { label: 'images.settings.size', section: 'images', target: '#image-size', words: 'settings.search.words.images' },

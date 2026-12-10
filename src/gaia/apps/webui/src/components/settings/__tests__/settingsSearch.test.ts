@@ -339,7 +339,9 @@ describe('every setting in the index', () => {
         const dir = join(__dirname, '..');
         const source = readdirSync(dir).filter((f) => f.endsWith('.tsx')).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
         const renders = (target: string): boolean => {
-            const id = /^#([\w-]+)$/.exec(target)?.[1];
+            // `[id="…"]` for an id the colour-literal check would read as hex (`#fea…`).
+            const idMatch = /^(?:#([\w-]+)|\[id="([\w-]+)"\])$/.exec(target);
+            const id = idMatch?.[1] ?? idMatch?.[2];
             if (id) {
                 return source.includes(`id="${id}"`) || source.includes(`titleId="${id}"`)
                     // The tray switches take their id from the setting's key.

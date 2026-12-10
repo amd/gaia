@@ -165,7 +165,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                         onChange={(e) => setQuery(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
                         {...CLAIMS_ESCAPE}
-                        placeholder={t('settings.search')}
+                        placeholder={t('settings.search.placeholder')}
                         aria-label={t('settings.search')}
                     />
                     {searching && hits.map((hit) => (

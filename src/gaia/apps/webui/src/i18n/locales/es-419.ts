@@ -2002,6 +2002,7 @@ const messages: Messages = {
     'settings.title': 'Configuración',
     'settings.sections': 'Secciones de configuración',
     'settings.search': 'Buscar en la configuración',
+    'settings.search.placeholder': 'Buscar',
     'settings.search.none': 'Ninguna opción coincide con “{query}”.',
     'settings.search.words.setup': 'asistente primera vez reinstalar empezar de nuevo configurar otra vez',
     'settings.search.words.mode': 'nube local híbrido dónde se ejecuta en línea sin conexión',

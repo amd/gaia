@@ -2002,6 +2002,7 @@ const messages: Messages = {
     'settings.title': 'Configurações',
     'settings.sections': 'Seções das configurações',
     'settings.search': 'Pesquisar nas configurações',
+    'settings.search.placeholder': 'Pesquisar',
     'settings.search.none': 'Nenhuma configuração corresponde a “{query}”.',
     'settings.search.words.setup': 'assistente primeira vez reinstalar começar de novo configurar outra vez',
     'settings.search.words.mode': 'nuvem local híbrido onde roda online offline',

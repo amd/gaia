@@ -788,7 +788,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting",
-        "Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app's order.",
+        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app\'s order. To find a setting by name, type in **Search settings** above the tabs and pick a result: it opens the tab on that setting. The search also knows other names for a setting ("dark mode" finds Appearance, "hotkeys" finds Keyboard shortcuts) and forgives a typo. `Esc` clears the search.',
     ),
     (
         "agent_ui",
