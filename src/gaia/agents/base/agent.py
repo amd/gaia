@@ -205,6 +205,7 @@ from gaia.agents.base.tool_outcome import (
     tool_result_error_fields,
     tool_result_failed,
 )
+from gaia.agents.base.tool_result_summary import summaries_from_env
 from gaia.agents.base.tools import (
     _TOOL_REGISTRY,
     bare_tool_name,
@@ -266,7 +267,7 @@ from gaia.llm.lemonade_client import (
     is_context_overflow_error,
     resolve_default_chat_model,
     runs_on_npu,
-    truncation_budget,
+    truncation_ctx_size,
 )
 from gaia.llm.pricing import price as _list_price
 from gaia.llm.providers.lemonade import (
@@ -4313,6 +4314,7 @@ Do NOT wrap conversational replies in JSON.
         context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
         context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
+        tool_result_summaries: bool = True,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
@@ -4399,6 +4401,14 @@ Do NOT wrap conversational replies in JSON.
                           enough (gaia.llm.cache_pricing). GAIA_CONTEXT_EVICTION,
                           GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
                           GAIA_EVICT_MIN_BATCH override the four settings.
+            tool_result_summaries: True (default): a tool result over a quarter
+                          of the context window reaches the model as a summary
+                          plus the ``read_tool_output`` handle of the whole
+                          text, and one over half of it is saved to a file in
+                          the scratch folder for ``search_file_content``.
+                          False keeps the condensed result.
+                          GAIA_TOOL_RESULT_SUMMARIES=on|off overrides it. See
+                          gaia.agents.base.tool_result_summary.
 
         Note: Uses local LLM server by default unless use_claude is True.
         """
@@ -4780,6 +4790,10 @@ Do NOT wrap conversational replies in JSON.
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
         self.apply_context_eviction(model_id, cloud=model_is_cloud)
+        from_env = summaries_from_env()
+        self.tool_result_summaries = (
+            bool(tool_result_summaries) if from_env is None else from_env
+        )
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
         # What the last overflow shrink put away.
@@ -11481,7 +11495,11 @@ Do NOT wrap conversational replies in JSON.
         return os.path.abspath(file_path)
 
     def _truncation_budget(self) -> tuple:
-        """(threshold, target) chars a tool result may occupy, for THIS model.
+        """(threshold, target) chars a tool result may occupy, for THIS model."""
+        return budget_for_ctx(self._context_window_tokens())
+
+    def _context_window_tokens(self) -> int:
+        """The context window, in tokens, that tool-result budgets are sized for.
 
         The local budget is derived from the device profile (NPU 32K / GPU 64K),
         which is right for Lemonade and wrong for anything else. Running on
@@ -11497,7 +11515,7 @@ Do NOT wrap conversational replies in JSON.
                 CLAUDE_CTX_SIZE,
             )
 
-            return budget_for_ctx(CLAUDE_CTX_SIZE)
+            return CLAUDE_CTX_SIZE
         device = self.device
         if str(getattr(self, "model_id", "")).lower().endswith("-flm"):
             device = "npu"
@@ -11517,7 +11535,7 @@ Do NOT wrap conversational replies in JSON.
             # a provider-specific window; do not guess one from the host profile.
             if not cloud:
                 device = GaiaConfig.load().default_device
-        return truncation_budget(device)
+        return truncation_ctx_size(device)
 
     #: Scalar annotations worth coercing, by name as well as by type: a module
     #: using postponed annotations hands us the string "int", not ``int``, and
@@ -11679,7 +11697,12 @@ Do NOT wrap conversational replies in JSON.
                 )
             )
             threshold, target = self._truncation_budget()
-            if len(result_str) > threshold:
+            fitted = self._fit_large_tool_result(
+                tool_name, tool_result, result_str, tool_args, target
+            )
+            if fitted is not None:
+                truncated_result = fitted
+            elif len(result_str) > threshold:
                 truncated_result = self._condense_tool_result(
                     tool_name, tool_result, tool_args, target
                 )
@@ -11716,6 +11739,141 @@ Do NOT wrap conversational replies in JSON.
             tool_entry["tool_args"] = tool_args
         conversation.append(tool_entry)
         return truncated_result
+
+    def _fit_large_tool_result(
+        self,
+        tool_name: str,
+        tool_result: Any,
+        text: str,
+        tool_args: Optional[Dict[str, Any]],
+        target: int,
+    ) -> Any:
+        """A summary or a saved-file notice for a large result, else ``None``.
+
+        ``None`` leaves the result to the condensing path: summaries are off,
+        the tool's result must stay verbatim, it is an error or refusal, or it
+        is under the summary threshold. See ``tool_result_summary``.
+        """
+        from gaia.agents.base import tool_result_summary as trs
+        from gaia.agents.base.artifacts import store_for
+
+        if (
+            not getattr(self, "tool_result_summaries", False)
+            or tool_name in trs.VERBATIM_TOOLS
+            or self._is_error_result(tool_result)
+            or (
+                isinstance(tool_result, dict)
+                and (
+                    tool_result.get("status") == "denied"
+                    or tool_result.get("executed") is False
+                    or "governance_decision" in tool_result
+                )
+            )
+        ):
+            return None
+        tier = trs.Thresholds.for_window(self._context_window_tokens()).tier(text)
+        if tier == "verbatim":
+            return None
+        if not hasattr(self, "_output_reader_entry"):
+            self._register_output_reader()
+        if tier == "spill":
+            scratch = getattr(self._read_validator(), "scratch_dir", None)
+            if scratch is None:
+                reason = "this agent has no scratch folder to save it in"
+            elif trs.SEARCH_TOOL not in self._tools_registry:
+                reason = f"this agent has no {trs.SEARCH_TOOL} tool to search it with"
+            else:
+                try:
+                    return trs.spill_to_file(
+                        tool_name,
+                        tool_result,
+                        text,
+                        Path(scratch),
+                        page_tool=trs.PAGE_TOOL in self._tools_registry,
+                    )
+                except OSError as e:
+                    reason = f"writing it to {scratch} failed: {e}"
+        else:
+            try:
+                summary = self._summarize_tool_text(tool_name, text, tool_args)
+            except LLMCallCancelled:
+                raise
+            # The side call crosses the LLM boundary; any failure gets the
+            # condensed result with the reason stated in it.
+            except Exception as e:  # pylint: disable=broad-exception-caught
+                reason = f"the summary call failed: {type(e).__name__}: {e}"
+            else:
+                try:
+                    return trs.summarized_result(
+                        tool_name, tool_result, text, summary, store_for(self)
+                    )
+                except ValueError as e:
+                    reason = f"it could not be archived: {e}"
+        logger.error(
+            "Large %s result (%d chars) not %s: %s; sending it condensed",
+            tool_name,
+            len(text),
+            "summarized" if tier == "summarize" else "saved to a file",
+            reason,
+        )
+        condensed = self._condense_tool_result(
+            tool_name, tool_result, tool_args, target
+        )
+        return trs.fallback_notice(condensed, tier, reason)
+
+    def _summarize_tool_text(
+        self, tool_name: str, text: str, tool_args: Optional[Dict[str, Any]]
+    ) -> str:
+        """One short summary of *text* from the agent's own model, thinking off.
+
+        Raises:
+            SummaryFailed: The reply was empty or cut off at its limit.
+        """
+        from gaia.agents.base import tool_result_summary as trs
+        from gaia.llm.lemonade_client import (
+            SIDE_SLOT,
+            LemonadeClient,
+            no_thinking_kwargs,
+            reasoning_headroom,
+        )
+
+        chat = self._make_extraction_chat()
+        model = getattr(chat, "effective_model", None) or getattr(
+            self, "model_id", None
+        )
+        system, messages = trs.summary_messages(
+            tool_name, trs.arguments_text(tool_args), text
+        )
+        kwargs: Dict[str, Any] = {
+            **no_thinking_kwargs(model),
+            "max_tokens": trs.SUMMARY_MAX_TOKENS + reasoning_headroom(model),
+        }
+        backend = getattr(getattr(chat, "llm_client", None), "_backend", None)
+        if (
+            isinstance(backend, LemonadeClient)
+            and not backend.cloud_model_provider(model)
+            and backend.slot_count(model) > SIDE_SLOT
+        ):
+            # Off the conversation's slot, so its prompt cache survives.
+            kwargs["id_slot"] = SIDE_SLOT
+        response = chat.send_messages(
+            messages=messages,
+            system_prompt=system,
+            tools=[],
+            cancel=getattr(self, "_cancel_event", None),
+            **kwargs,
+        )
+        usage = getattr(response, "usage", None)
+        if isinstance(usage, dict):
+            self._tool_reported_usage.append(usage)
+        summary = trs.clean_summary(response)
+        logger.info(
+            "Summarized a %d-char %s result into %d chars",
+            len(text),
+            tool_name,
+            len(summary),
+        )
+        return summary
 
     def _condense_tool_result(
         self,

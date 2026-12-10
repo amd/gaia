@@ -2115,9 +2115,16 @@ def truncation_budget(device: Optional[str]) -> Tuple[int, int]:
     must not be squeezed into local hardware's budget — see
     ``Agent._truncation_budget``.
     """
+    return budget_for_ctx(truncation_ctx_size(device))
+
+
+def truncation_ctx_size(device: Optional[str]) -> int:
+    """The context window, in tokens, that ``truncation_budget`` sizes for *device*.
+
+    NPU for an unset or unrecognized device, for the reason given there.
+    """
     normalized = (device or "").strip().lower()
-    ctx = NPU_CTX_SIZE if not normalized or normalized == "npu" else GPU_CTX_SIZE
-    return budget_for_ctx(ctx)
+    return NPU_CTX_SIZE if not normalized or normalized == "npu" else GPU_CTX_SIZE
 
 
 def split_backend_spec(spec: str) -> Tuple[str, str]:
