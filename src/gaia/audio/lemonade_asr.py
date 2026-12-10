@@ -258,24 +258,28 @@ class _Chunk:
     end: float
 
 
-def _chunk_plan(path: os.PathLike | str) -> List[_Chunk]:
+def _chunk_plan(
+    path: os.PathLike | str, max_seconds: Optional[float] = None
+) -> List[_Chunk]:
     """Decide how to split *path* for upload, so each request stays under
-    Lemonade's request-size wall.
+    the server's request-size wall.
 
-    A file at or under ``MAX_CHUNK_SECONDS`` is a single chunk spanning the
-    whole file — the unchanged, single-request path. A longer file is split
+    A file at or under *max_seconds* (default ``MAX_CHUNK_SECONDS``) is a
+    single chunk spanning the whole file — the unchanged, single-request path.
+    A longer file is split
     into overlapping spans (see ``CHUNK_OVERLAP_SECONDS``) so a word never
     lands split across two independently-decoded chunks.
     """
     with wave.open(str(path), "rb") as handle:
         duration = handle.getnframes() / handle.getframerate()
 
-    stride = MAX_CHUNK_SECONDS - CHUNK_OVERLAP_SECONDS
+    max_seconds = MAX_CHUNK_SECONDS if max_seconds is None else max_seconds
+    stride = max_seconds - CHUNK_OVERLAP_SECONDS
     chunks: List[_Chunk] = []
     start = 0.0
     index = 0
     while True:
-        end = min(start + MAX_CHUNK_SECONDS, duration)
+        end = min(start + max_seconds, duration)
         chunks.append(_Chunk(index=index, start=start, end=end))
         if end >= duration:
             break
@@ -506,6 +510,8 @@ class LemonadeASRClient(LemonadeAudioService):
     """Speech-to-text against a running Lemonade Server."""
 
     error_cls = LemonadeASRError
+    #: Longest span sent in one request; None is ``MAX_CHUNK_SECONDS``.
+    max_chunk_seconds: Optional[float] = None
 
     def __init__(
         self,
@@ -691,7 +697,7 @@ class LemonadeASRClient(LemonadeAudioService):
                 "gaia.audio.media.to_wav16k_mono()."
             )
 
-        chunks = _chunk_plan(path)
+        chunks = _chunk_plan(path, self.max_chunk_seconds)
         if len(chunks) > 1 and not require_timestamps:
             raise ValueError(
                 f"{path.name} is too large for one request and must be split "

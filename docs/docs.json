@@ -441,6 +441,7 @@
               "plans/app-help-in-chat",
               "plans/desktop-terminal",
               "plans/voice",
+              "plans/cloud-modalities",
               "plans/phone-calls",
               "plans/security-model",
               "plans/email-triage-skill",

@@ -154,6 +154,49 @@ def check_image_setting(key: str, value: Any) -> Any:
     return steps
 
 
+#: Settings that move image, speech or transcription work to a cloud provider.
+CLOUD_MEDIA_KEYS = (
+    "image_cloud_model",
+    "image_cloud_size",
+    "speech_cloud_model",
+    "speech_cloud_voice",
+    "transcription_cloud_model",
+)
+
+_CLOUD_VOICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def check_cloud_media_setting(key: str, value: Any) -> Optional[str]:
+    """*value* for a :data:`CLOUD_MEDIA_KEYS` setting, or None; raises on a bad shape.
+
+    Whether the provider is added and the model offered is checked where the
+    setting is used (:mod:`gaia.llm.cloud_media`), so a provider removed later
+    never stops config.json from loading.
+    """
+    from gaia.llm.cloud_media import parse_choice
+
+    word = str(value if value is not None else "").strip()
+    if not word:
+        return None
+    if key == "image_cloud_size":
+        try:
+            width, height = parse_image_size(word)
+        except ValueError as e:
+            raise GaiaConfigError(f"image_cloud_size: {e}") from e
+        return f"{width}x{height}"
+    if key == "speech_cloud_voice":
+        if not _CLOUD_VOICE_RE.fullmatch(word):
+            raise GaiaConfigError(
+                f"speech_cloud_voice must be a voice id such as eve, got {value!r}."
+            )
+        return word
+    try:
+        provider, model = parse_choice(word)
+    except ValueError as e:
+        raise GaiaConfigError(f"{key}: {e}") from e
+    return f"{provider}:{model}"
+
+
 def check_read_aloud_voice(value: Any) -> Optional[str]:
     """A Kokoro voice id, or None for the default voice; raises on any other value."""
     from gaia.audio.lemonade_tts import KOKORO_VOICES
@@ -360,6 +403,16 @@ class GaiaConfig:
         read_aloud_speed: How fast replies are read aloud, as a percentage of
             normal speed (50-200).
         read_aloud_auto: Read every finished reply aloud without being asked.
+        image_cloud_model: ``"<provider>:<model>"`` to make images on a cloud
+            provider the user added, or ``None`` to make them on this PC. Only
+            models in :data:`gaia.llm.cloud_media.PROVEN` are used.
+        image_cloud_size: ``WIDTHxHEIGHT`` for cloud images; ``None`` is
+            1024x1024.
+        speech_cloud_model: ``"<provider>:<model>"`` to read aloud and dictate
+            with a cloud voice, or ``None`` for this PC's Kokoro voice.
+        speech_cloud_voice: That cloud model's voice; ``None`` is its default.
+        transcription_cloud_model: ``"<provider>:<model>"`` to transcribe
+            recordings on a cloud provider, or ``None`` for this PC.
         dynamic_tools: Start a flagship session on its most-used tools, in short
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
@@ -439,6 +492,11 @@ class GaiaConfig:
     read_aloud_voice: Optional[str] = None
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
+    image_cloud_model: Optional[str] = None
+    image_cloud_size: Optional[str] = None
+    speech_cloud_model: Optional[str] = None
+    speech_cloud_voice: Optional[str] = None
+    transcription_cloud_model: Optional[str] = None
     dynamic_tools: bool = True
     history_compaction: bool = True
     developer_mode: bool = False
@@ -511,6 +569,8 @@ class GaiaConfig:
             return check_image_setting(key, value)
         if key == "read_aloud_voice":
             return check_read_aloud_voice(value)
+        if key in CLOUD_MEDIA_KEYS:
+            return check_cloud_media_setting(key, value)
         if key == "read_aloud_speed":
             return check_read_aloud_speed(cls._whole_number(key, value))
         if key == "max_context_tokens":

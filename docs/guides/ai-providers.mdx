@@ -332,6 +332,37 @@ reliably, and their prices show as unknown. Only chat models are listed.
 Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
 (never the key), and GAIA registers them again on a Lemonade that lost them.
 
+## Images, speech and transcription in the cloud
+
+Image creation, reading aloud (with dictation) and transcription run on this PC
+by default. Once you add a provider that offers a model GAIA has tested, each
+of them can run there instead: pick it under **Where images are made** in
+**Settings → Image creation**, or **Where the voice runs** and **Where recordings
+are transcribed** in **Settings → Read aloud**. **This PC** switches back.
+
+GAIA offers only models it measured against its local ones and found better.
+Today that is Venice (`https://api.venice.ai/api/v1`), with models Venice runs
+privately:
+
+| Feature | Model | Price | Measured against this PC |
+|---|---|---|---|
+| Images | Z-Image Turbo | $0.01 per image | Rated 4.5 of 5 by a blind judge, against 3.25 for SDXL-Turbo, in about 3 s |
+| Reading aloud | xAI voice | $0.019 per 1,000 characters | Fewer words misheard when transcribed back (3.8% against 5.0%), in half the time |
+| Reading aloud | Kokoro | $0.0035 per 1,000 characters | The same voices as this PC's, without loading a model here |
+| Transcription | Whisper Large v3 | $0.36 per audio hour | 5.4% word error rate against 5.6%, about 1.5 times as fast |
+
+What the feature works on goes to the provider: the picture you describe, the
+text read aloud, or the recording. The provider bills your account for it.
+Voice input and the [terminal app](/guides/tui)'s read-aloud still run on this
+PC. A cloud voice reads in the voice chosen for it, not this PC's Kokoro voice.
+
+Nothing falls back. If the provider refuses the key, runs out of credit, is
+unreachable or blurs an image with its safety filter, the request fails with
+what to do, and GAIA doesn't quietly use this PC instead. Under **Local only**
+the saved choice is kept but not used: these features fail until you choose
+**This PC** or allow cloud models again. The choices are saved in
+`~/.gaia/config.json` (see [Configuration](/reference/cli#configuration)).
+
 ## Keep every AI request off the cloud
 
 To guarantee that no AI request reaches a cloud model, turn on **Local only**. In the Agent UI,

@@ -9,6 +9,7 @@ import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { displayModelName, useModelNames } from '../../stores/modelStore';
 import { VisionSetting } from './VisionSetting';
+import { CloudMediaChoice } from './CloudMediaChoice';
 import { useT } from '../../i18n/useT';
 import { setVisibleInterval } from '../../utils/visibleInterval';
 
@@ -36,6 +37,7 @@ export function ImageSettings() {
     const [saveError, setSaveError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [downloadError, setDownloadError] = useState<string | null>(null);
+    const [onCloud, setOnCloud] = useState(false);
 
     const load = () => {
         setLoadError(null);
@@ -122,7 +124,7 @@ export function ImageSettings() {
     return (
         <div className="settings-pane">
             {title}
-            <p className="settings-pane-lede">{t('images.settings.lede')}</p>
+            <p className="settings-pane-lede">{onCloud ? t('images.settings.ledeCloud') : t('images.settings.lede')}</p>
             <VisionSetting />
 
             {!settings.chat_model_creates_images && (
@@ -133,10 +135,11 @@ export function ImageSettings() {
                     </button>
                 </div>
             )}
-            {!settings.model_available && (
+            <CloudMediaChoice feature="image" onCloudChange={setOnCloud} />
+            {!onCloud && !settings.model_available && (
                 <p className="settings-error" role="alert">{t('images.settings.modelGone', { model: settings.model })}</p>
             )}
-            {settings.models.length === 0 ? (
+            {onCloud ? null : settings.models.length === 0 ? (
                 <p className="settings-hint">{t('images.settings.noModels')}</p>
             ) : (
                 <>

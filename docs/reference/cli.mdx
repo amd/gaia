@@ -2119,6 +2119,11 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `read_aloud_voice` | _(unset = `af_bella`)_ | The Kokoro voice the Agent UI and the TUI read replies in, such as `bm_george`; any other value is refused — see [Read aloud](/guides/agent-ui/chat#read-aloud) |
 | `read_aloud_speed` | `100` | Read-aloud speed, as a percentage of normal (50–200) |
 | `read_aloud_auto` | `false` | Read each finished reply aloud without being asked |
+| `image_cloud_model` | _(unset = this PC)_ | `<provider>:<model>` to make images on a provider you added, such as `venice:z-image-turbo`. See [Images, speech and transcription in the cloud](/guides/ai-providers#images-speech-and-transcription-in-the-cloud) |
+| `image_cloud_size` | _(unset = 1024x1024)_ | `WIDTHxHEIGHT` for cloud images, one of the sizes that model makes |
+| `speech_cloud_model` | _(unset = this PC)_ | `<provider>:<model>` to read aloud and dictate with a cloud voice, such as `venice:tts-xai-v1` |
+| `speech_cloud_voice` | _(unset = the model's default)_ | That cloud model's voice, such as `eve` |
+| `transcription_cloud_model` | _(unset = this PC)_ | `<provider>:<model>` to transcribe recordings in the cloud, such as `venice:openai/whisper-large-v3` |
 | `network_policy` | `cloud_allowed` | `local_ai_only` makes GAIA refuse every cloud AI model — see [Local only](#local-only). Stored in `~/.gaia/policy.json`, not in `config.json` |
 
 ### Local only
