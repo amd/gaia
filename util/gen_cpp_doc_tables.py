@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Generate the C++ docs' environment-variable and public-header tables.
+
+The tables in cpp/README.md and docs/cpp/ are written between marker comments
+from what the code actually holds:
+
+* every ``"GAIA_*"``, ``"GAIACPP_*"``, ``"LEMONADE_*"`` or ``"FIREWORKS_*"``
+  string literal in the shipped C++ (not its tests), described by ``ENV_VARS``;
+* every header under cpp/include/gaia/, summarised by its opening comment.
+
+Usage:
+    python util/gen_cpp_doc_tables.py          # rewrite the tables
+    python util/gen_cpp_doc_tables.py --check  # exit 1 when a table is stale
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CPP = REPO_ROOT / "cpp"
+HEADER_DIR = CPP / "include" / "gaia"
+FIX_COMMAND = "python util/gen_cpp_doc_tables.py"
+
+# Shipped code only: tests and benchmarks set variables of their own.
+SCANNED = {
+    "cpp/src": "library",
+    "cpp/include": "library",
+    "cpp/agents/gaiacpp": "gaiacpp",
+    "cpp/examples": "examples",
+}
+SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
+
+# Found by name, not by call shape, so a read moved into a settings loader or a
+# table of names is still found.
+ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+)"')
+
+STABLE_HEADERS = ("agent.h", "types.h", "tool_registry.h", "console.h", "security.h")
+
+# Headers whose opening comment doesn't start with a short sentence.
+HEADER_SUMMARIES = {
+    "keyring.h": "Secrets GAIA's Python runtime saved with `keyring` or in its encrypted vault",
+    "local_only.h": "Local only: the user's network policy, which keeps chats off cloud models",
+    "media_tools.h": "`transcribe_audio` and `generate_image` over OpenAI-compatible endpoints",
+    "secrets.h": "Detects credential-shaped text, as the Python agent's memory does",
+    "skill_library.h": "SkillLibrary: finds `SKILL.md` skills, lists them in the prompt and loads them on demand",
+    "skill_signing.h": "Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does",
+    "tui_app.h": "Interactive fullscreen TUI for a GAIA agent, built on FTXUI",
+    "tui_markdown.h": "Markdown to FTXUI element renderer",
+    "visible_text.h": "`visible()`: shows characters that hide or reorder text, as approval cards do",
+}
+
+
+@dataclass(frozen=True)
+class EnvVar:
+    default: str
+    description: str
+    replaced_by: str = ""
+    note: str = ""
+
+
+_DAEMON_SECRET = (
+    "Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it "
+    "from the environment the shells it starts inherit"
+)
+
+# One entry per variable the code names. Defaults are the ones the code states;
+# "-" means unset, and what happens then is in the description.
+ENV_VARS: dict[str, EnvVar] = {
+    "FIREWORKS_API_KEY": EnvVar("-", "Key for `--provider fireworks`"),
+    "GAIACPP_CONFIG": EnvVar(
+        "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
+        "gaiacpp's settings file. The file tools refuse to write it",
+    ),
+    "GAIA_AGENT_MAX_STEPS": EnvVar(
+        "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
+    ),
+    "GAIA_ALLOWED_PATHS": EnvVar(
+        "-",
+        "Narrows every folder the tools may use to these absolute paths (`;`-separated "
+        "on Windows, `:` elsewhere). A path outside is refused without an approval card. "
+        "Set but empty, a relative or missing entry, or full access beside it "
+        '(`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a '
+        "sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, "
+        "which keeps the folders, is allowed",
+    ),
+    "GAIA_API_KEY": EnvVar(
+        "-", "Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one"
+    ),
+    "GAIA_AUTO_APPROVE_TOOLS": EnvVar(
+        "off",
+        "`1`, `true`, `yes` or `on` runs gated tools without asking, except installs, "
+        "learned-skill changes, folders outside the allowed ones and shell commands "
+        "that change anything",
+    ),
+    "GAIA_BASE_URL": EnvVar(
+        "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
+    ),
+    "GAIA_CONFIG_DIR": EnvVar(
+        "-",
+        "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
+        "`GAIA_HOME` where that is unset",
+    ),
+    "GAIA_CONFIG_FILE": EnvVar(
+        "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
+        "GAIA's `config.json`, read for the model picked in GAIA",
+    ),
+    "GAIA_CONFIRM_TIMEOUT_MS": EnvVar(
+        "`600000` (10 minutes)",
+        "Daemon sidecar: how long an approval card waits before its call is refused. "
+        "`--stdio` waits 15 minutes",
+    ),
+    "GAIA_CONTEXT_SIZE": EnvVar(
+        "gaiacpp `32768`, library `16384`", "Context window in tokens, as `--ctx-size`"
+    ),
+    "GAIA_CPP_BASE_URL": EnvVar(
+        "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
+    ),
+    "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_FEATURE_TIER": EnvVar(
+        "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
+    ),
+    "GAIA_GAIA_SIDECAR_TOKEN": EnvVar(
+        "-", "Set by the GAIA daemon: the token that starts the sidecar"
+    ),
+    "GAIA_GAIA_SIDECAR_TOKEN_FILE": EnvVar(
+        "-", "Set by the GAIA daemon: a file holding the sidecar token"
+    ),
+    "GAIA_HOME": EnvVar(
+        "`~/.gaia`", "GAIA's data folder: memory, sessions, skills, automations"
+    ),
+    "GAIA_HOST_CUSTODY_SECRET": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_HOST_KEYCHAIN_SECRET_FILE": EnvVar(
+        "-",
+        "Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the "
+        "file at start and removes the variable from its shells' environment",
+    ),
+    "GAIA_HUB_URL": EnvVar(
+        "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
+    ),
+    "GAIA_LEARNING": EnvVar(
+        "off", "`1`, `true`, `yes` or `on` turns on skill learning, as `--learning`"
+    ),
+    "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
+        "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
+    ),
+    "GAIA_LEMONADE_EMBEDDED": EnvVar(
+        "-",
+        "`1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so "
+        "gaiacpp follows GAIA's saved server instead",
+    ),
+    "GAIA_MAX_HELPERS": EnvVar(
+        "Sized to the model", "Helpers `delegate_task` may run, as `--max-helpers`"
+    ),
+    "GAIA_MAX_STEPS": EnvVar(
+        "gaiacpp `1000`, library `50`",
+        "Steps per request, as `--max-steps`; 0 = no limit",
+    ),
+    "GAIA_MAX_TOKENS": EnvVar(
+        "gaiacpp sized from the window, library `4096`",
+        "Reply limit in tokens, as `--max-tokens`",
+    ),
+    "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_MODEL_ID": EnvVar(
+        "gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF`", "Model, as `-m`"
+    ),
+    "GAIA_NO_LEARNED_SKILLS": EnvVar(
+        "-", "`1`, `true`, `yes` or `on` keeps learned skills out of the prompt"
+    ),
+    "GAIA_POLICY_FILE": EnvVar(
+        "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
+    ),
+    "GAIA_REASONING_EFFORT": EnvVar(
+        "-", "Sent as `reasoning_effort` with every request, as `--effort`"
+    ),
+    "GAIA_SHELL_STATE": EnvVar(
+        "-",
+        "Not a setting: a `ShellSession` never carries it from one command to the next",
+    ),
+    "GAIA_STEP_LOG": EnvVar(
+        "-",
+        "File that gets one JSON line per model call and tool call, as each finishes",
+    ),
+    "GAIA_STREAMING": EnvVar(
+        "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
+    "GAIA_VAULT_FILE": EnvVar(
+        "`~/.gaia/connectors/vault.enc`",
+        "GAIA's encrypted credential store, where a saved key is read from",
+    ),
+    "GAIA_WEB_ALLOWED_HOSTS": EnvVar(
+        "-",
+        "Comma-separated host names the web tools may reach on this machine, as the "
+        "Python agent reads it",
+    ),
+    "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
+        "-", "`1` lets the web tools reach the local network"
+    ),
+    "GAIA_WEB_SEARCH_URL": EnvVar(
+        "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"
+    ),
+    "LEMONADE_API_KEY": EnvVar(
+        "-",
+        "Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the "
+        "server `LEMONADE_BASE_URL` names",
+    ),
+    "LEMONADE_BASE_URL": EnvVar(
+        "`http://localhost:13305/api/v1`",
+        "Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1`",
+    ),
+    "LEMONADE_MODEL": EnvVar(
+        "-", "`LemonadeClient`'s model when its config names none"
+    ),
+}
+
+BLOCKS = {
+    "cpp-env-vars": (
+        "cpp/README.md",
+        "docs/cpp/gaiacpp-reference.mdx",
+    ),
+    "cpp-headers": (
+        "cpp/README.md",
+        "docs/cpp/integration.mdx",
+    ),
+}
+
+
+class TableError(RuntimeError):
+    """The code and the catalog in this script disagree."""
+
+
+def scan_env_vars(root: Path = REPO_ROOT) -> dict[str, list[str]]:
+    """Map each variable the shipped C++ names to the parts that name it."""
+    found: dict[str, set[str]] = {}
+    for rel, part in SCANNED.items():
+        for path in sorted((root / rel).rglob("*")):
+            if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            for name in ENV_LITERAL.findall(text):
+                found.setdefault(name, set()).add(part)
+    order = list(dict.fromkeys(SCANNED.values()))
+    return {
+        name: sorted(parts, key=order.index) for name, parts in sorted(found.items())
+    }
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def env_table(found: dict[str, list[str]]) -> str:
+    missing = sorted(set(found) - set(ENV_VARS))
+    stale = sorted(set(ENV_VARS) - set(found))
+    if missing or stale:
+        lines = []
+        if missing:
+            lines.append(
+                "New in the C++ code, not described: "
+                + ", ".join(missing)
+                + ". Add each to ENV_VARS in util/gen_cpp_doc_tables.py."
+            )
+        if stale:
+            lines.append(
+                "Described but no longer in the C++ code: "
+                + ", ".join(stale)
+                + ". Remove each from ENV_VARS in util/gen_cpp_doc_tables.py."
+            )
+        raise TableError("\n".join(lines))
+
+    rows = [
+        "| Variable | Read by | Default | What it does |",
+        "|---|---|---|---|",
+    ]
+    for name, parts in found.items():
+        var = ENV_VARS[name]
+        if var.replaced_by:
+            text = f"**Deprecated:** the old name of `{var.replaced_by}`, read when that is unset"
+            if var.note:
+                text += f". {var.note}"
+        else:
+            text = var.description
+        rows.append(
+            f"| `{name}` | {', '.join(parts)} | {_cell(var.default)} | {_cell(text)} |"
+        )
+    return "\n".join(rows)
+
+
+def _escape_outside_code(text: str) -> str:
+    """Escape what a Markdown or MDX table cell can't hold; `|` even inside code."""
+    parts = re.split(r"(`[^`]*`)", text.replace("|", "\\|"))
+    for i in range(0, len(parts), 2):
+        parts[i] = (
+            parts[i]
+            .replace("{", "\\{")
+            .replace("}", "\\}")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+    return "".join(parts)
+
+
+def header_summary(path: Path) -> str:
+    """First sentence of the header's opening comment, after the license lines."""
+    if path.name in HEADER_SUMMARIES:
+        return HEADER_SUMMARIES[path.name]
+    paragraph: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped and not paragraph:
+            continue
+        if not stripped.startswith("//"):
+            break
+        body = stripped.lstrip("/").strip()
+        if body.startswith(("Copyright", "SPDX-License-Identifier")):
+            continue
+        if not body:
+            if paragraph:
+                break
+            continue
+        paragraph.append(body)
+    text = " ".join(paragraph)
+    match = re.match(r"(.+?)(?:\.(?:\s|$)| — )", text)
+    summary = match.group(1) if match else text.rstrip(".")
+    if not summary:
+        raise TableError(
+            f"cpp/include/gaia/{path.name} has no opening comment to "
+            "summarise it. Start the header with a one-line // comment saying what "
+            "it holds, or add it to HEADER_SUMMARIES in util/gen_cpp_doc_tables.py."
+        )
+    return _escape_outside_code(summary)
+
+
+def header_table(header_dir: Path = HEADER_DIR) -> str:
+    headers = sorted(p for p in header_dir.glob("*.h") if p.is_file())
+    names = {p.name for p in headers}
+    for table, listed in (
+        ("STABLE_HEADERS", STABLE_HEADERS),
+        ("HEADER_SUMMARIES", HEADER_SUMMARIES),
+    ):
+        gone = [h for h in listed if h not in names]
+        if gone:
+            raise TableError(
+                f"{table} names {', '.join(gone)}, which cpp/include/gaia/ no longer "
+                f"has. Update {table} in util/gen_cpp_doc_tables.py."
+            )
+    rows = ["| Header | Stability | What it holds |", "|---|---|---|"]
+    for path in headers:
+        stability = "Stable" if path.name in STABLE_HEADERS else "Experimental"
+        rows.append(f"| `gaia/{path.name}` | {stability} | {header_summary(path)} |")
+    return "\n".join(rows)
+
+
+def _markers(name: str, doc: str) -> tuple[str, str]:
+    note = f"generated by {FIX_COMMAND}; do not edit by hand"
+    if doc.endswith(".mdx"):
+        return (f"{{/* BEGIN {name}: {note} */}}", f"{{/* END {name} */}}")
+    return (f"<!-- BEGIN {name}: {note} -->", f"<!-- END {name} -->")
+
+
+def render(doc_text: str, doc: str, tables: dict[str, str]) -> str:
+    """Return doc_text with every block this doc carries replaced."""
+    for name, docs in BLOCKS.items():
+        if doc not in docs:
+            continue
+        begin, end = _markers(name, doc)
+        pattern = re.compile(re.escape(begin) + r"\n.*?" + re.escape(end), re.DOTALL)
+        if len(pattern.findall(doc_text)) != 1:
+            raise TableError(
+                f"{doc} needs exactly one '{begin}' ... '{end}' block for the {name} table."
+            )
+        replacement = f"{begin}\n{tables[name]}\n{end}"
+        doc_text = pattern.sub(lambda _m, r=replacement: r, doc_text)
+    return doc_text
+
+
+def build_tables(root: Path = REPO_ROOT) -> dict[str, str]:
+    return {
+        "cpp-env-vars": env_table(scan_env_vars(root)),
+        "cpp-headers": header_table(root / "cpp" / "include" / "gaia"),
+    }
+
+
+def stale_docs(root: Path = REPO_ROOT) -> dict[str, str]:
+    """Map each doc whose tables are out of date to its regenerated text."""
+    tables = build_tables(root)
+    docs = sorted({d for docs in BLOCKS.values() for d in docs})
+    out = {}
+    for doc in docs:
+        path = root / doc
+        current = path.read_text(encoding="utf-8")
+        wanted = render(current, doc, tables)
+        if wanted != current:
+            out[doc] = wanted
+    return out
+
+
+def run_check() -> int:
+    try:
+        stale = stale_docs()
+    except TableError as exc:
+        print(f"[!] {exc}")
+        return 1
+    if stale:
+        print(
+            "[!] The C++ docs tables are out of date in: "
+            + ", ".join(stale)
+            + f".\n    Run `{FIX_COMMAND}` and commit the result."
+        )
+        return 1
+    print("[OK] C++ environment-variable and header tables match the code")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--check", action="store_true", help="fail when a table is out of date"
+    )
+    args = parser.parse_args(argv)
+    if args.check:
+        return run_check()
+    try:
+        stale = stale_docs()
+    except TableError as exc:
+        print(f"[!] {exc}", file=sys.stderr)
+        return 1
+    for doc, text in stale.items():
+        path = REPO_ROOT / doc
+        newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
+        path.write_text(text, encoding="utf-8", newline=newline)
+        print(f"Updated {doc}")
+    if not stale:
+        print("C++ docs tables already match the code")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

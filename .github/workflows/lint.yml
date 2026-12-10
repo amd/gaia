@@ -35,10 +35,14 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
       # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
       - 'cpp/src/**'
       - 'cpp/include/**'
       - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/**'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -66,10 +70,14 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
       # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
       - 'cpp/src/**'
       - 'cpp/include/**'
       - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/**'
   merge_group:
   workflow_dispatch:
 

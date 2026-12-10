@@ -876,6 +876,32 @@ def check_tool_descriptions() -> CheckResult:
     return CheckResult("Tool Descriptions", True, False, 0, "")
 
 
+def check_cpp_doc_tables() -> CheckResult:
+    """Check the C++ docs' env-var and header tables match the code."""
+    print("\nChecking the C++ docs tables match the code...")
+    print("-" * 40)
+
+    util_dir = str(Path(__file__).parent)
+    if util_dir not in sys.path:
+        sys.path.insert(0, util_dir)
+    try:
+        from gen_cpp_doc_tables import run_check
+    except ImportError as exc:
+        print(f"[!] Could not import gen_cpp_doc_tables.py: {exc}")
+        return CheckResult("C++ Doc Tables", False, False, 1, str(exc))
+
+    if run_check() != 0:
+        return CheckResult(
+            "C++ Doc Tables",
+            False,
+            False,
+            1,
+            "See output above; run `python util/gen_cpp_doc_tables.py` and commit.",
+        )
+
+    return CheckResult("C++ Doc Tables", True, False, 0, "")
+
+
 def check_doc_versions() -> CheckResult:
     """Check documentation version consistency."""
     print("\n[12/12] Checking documentation version consistency...")
@@ -1113,6 +1139,11 @@ def main():
         help="Check flagship tool descriptions against the per-call token budget",
     )
     parser.add_argument(
+        "--cpp-doc-tables",
+        action="store_true",
+        help="Check the C++ docs' env-var and header tables (util/gen_cpp_doc_tables.py)",
+    )
+    parser.add_argument(
         "--doc-versions",
         action="store_true",
         help="Check doc version consistency",
@@ -1147,6 +1178,7 @@ def main():
             args.ci_paths,
             args.cpp_helpers,
             args.tool_descriptions,
+            args.cpp_doc_tables,
             args.doc_versions,
             args.release_versions,
             args.all,
@@ -1221,6 +1253,9 @@ def main():
 
     if args.tool_descriptions or run_all:
         results.append(check_tool_descriptions())
+
+    if args.cpp_doc_tables or run_all:
+        results.append(check_cpp_doc_tables())
 
     if args.doc_versions or run_all:
         results.append(check_doc_versions())

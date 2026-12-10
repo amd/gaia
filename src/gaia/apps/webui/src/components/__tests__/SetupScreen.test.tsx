@@ -428,6 +428,18 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         fireEvent.click(screen.getByRole('button', { name: /Use GAIA.s own instead/ }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, true, { serverOnly: true }));
     });
+
+    // The setup journey caught this: the user's own server, not GAIA's, is the one that won't start.
+    it("keeps the error and Try again when the user's own server won't start", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue({ ...COLD_SERVER, lemonade: { mode: 'external', url: 'http://127.0.0.1:9/api/v1', reachable: false } });
+        mockedApi.startSetup.mockResolvedValueOnce({
+            state: 'failed', server_only: true, steps: [], error: "Your Lemonade Server at 127.0.0.1:9 isn't answering.",
+        }).mockResolvedValueOnce(SERVER_RUNNING);
+        renderSetup();
+        expect(await screen.findByRole('alert')).toHaveTextContent("Your Lemonade Server at 127.0.0.1:9 isn't answering.");
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, false, { serverOnly: true }));
+    });
 });
 
 describe('SetupScreen: the recommendation', () => {
