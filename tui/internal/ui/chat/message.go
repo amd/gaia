@@ -147,7 +147,8 @@ type ActivityItem struct {
 	// Progress is a running delegation's latest count ("2 of 4 helpers
 	// done"), shown on the step's own row until its result lands.
 	Progress string
-	// Helpers is a finished delegation's per-helper outcomes, in id order;
+	// Helpers is a delegation's helpers, in id order: each one's state while
+	// the step runs, its outcome once it ends;
 	// MoreHelpers counts any past the most one step lists.
 	Helpers     []helperOutcome
 	MoreHelpers int

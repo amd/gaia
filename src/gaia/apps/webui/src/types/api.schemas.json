@@ -6678,6 +6678,17 @@
         "title": "Task",
         "type": "string"
       },
+      "tokens": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tokens"
+      },
       "wall_s": {
         "anyOf": [
           {

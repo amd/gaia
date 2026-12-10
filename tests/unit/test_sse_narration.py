@@ -240,6 +240,18 @@ class TestDeriveNarration:
         [
             ({"tasks": [{"task": "a"}] * 4}, "Handing 4 tasks to helpers"),
             ({"tasks": [{"task": "a"}]}, "Handing 1 task to helpers"),
+            (
+                {"tasks": [{"task": "a", "paths": ["t1.md", "t2.md", "t3.md"]}]},
+                "Handing 3 files to helpers",
+            ),
+            (
+                {"tasks": [{"task": "a", "paths": ["notes", "t2.md"]}]},
+                "Handing 1 task to helpers",
+            ),
+            (
+                {"tasks": [{"task": "a", "paths": ["t1.md"]}]},
+                "Handing 1 task to helpers",
+            ),
             ({"tasks": []}, "Handing work to helpers"),
             # A small model may send the list as its JSON text.
             ({"tasks": '[{"task": "a"}]'}, "Handing work to helpers"),

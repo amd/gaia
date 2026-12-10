@@ -697,6 +697,7 @@ export interface HelperResponse {
   status: string;
   steps?: number | null;
   task?: string;
+  tokens?: number | null;
   wall_s?: number | null;
 }
 /**

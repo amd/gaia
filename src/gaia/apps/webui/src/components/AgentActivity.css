@@ -564,6 +564,7 @@
     font-weight: 600;
     color: var(--text-secondary);
 }
+.helpers-total,
 .helpers-width-note,
 .helpers-hidden {
     font-size: var(--fs-label);
@@ -642,6 +643,10 @@
 }
 .helper-outcome.partial { color: var(--accent-yellow); }
 .helper-outcome.failed { color: var(--danger); }
+/* Stopped by the user: not a failure, so no warning colour. */
+.helper-outcome.cancelled,
+.helper-icon-cancelled { color: var(--text-muted); }
+.helper-icon-waiting { color: var(--text-muted); opacity: 0.6; }
 .helper-more-toggle {
     margin-top: 2px;
     margin-inline-start: -4px;
