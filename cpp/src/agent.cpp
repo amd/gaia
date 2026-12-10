@@ -11,6 +11,8 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "text_util.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -225,9 +227,9 @@ Agent::Agent(const AgentConfig& config)
     lemonade_.setUsersServer(config.usersServer);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
-    std::string envUrl = getEnvVar("GAIA_BASE_URL");
+    std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
     if (envUrl.empty()) {
-        envUrl = getEnvVar("GAIA_CPP_BASE_URL");
+        envUrl = gaia::setting(gaia::Setting::CppBaseUrl);
         if (!envUrl.empty()) {
             std::cerr << "[GAIA] GAIA_CPP_BASE_URL is deprecated; use GAIA_BASE_URL instead\n";
         }
@@ -238,14 +240,14 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_MODEL_ID
-    std::string envModel = getEnvVar("GAIA_MODEL_ID");
+    std::string envModel = gaia::setting(gaia::Setting::ModelId);
     if (!envModel.empty()) {
         config_.modelId = envModel;
         lemonade_.setModel(config_.modelId);
     }
 
     // GAIA_MAX_STEPS
-    std::string envMaxSteps = getEnvVar("GAIA_MAX_STEPS");
+    std::string envMaxSteps = gaia::setting(gaia::Setting::MaxSteps);
     if (!envMaxSteps.empty()) {
         try {
             int val = std::stoi(envMaxSteps);
@@ -258,9 +260,9 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_CONTEXT_SIZE / GAIA_CPP_CTX_SIZE (deprecated fallback)
-    std::string envCtx = getEnvVar("GAIA_CONTEXT_SIZE");
+    std::string envCtx = gaia::setting(gaia::Setting::ContextSize);
     if (envCtx.empty()) {
-        envCtx = getEnvVar("GAIA_CPP_CTX_SIZE");
+        envCtx = gaia::setting(gaia::Setting::CppCtxSize);
         if (!envCtx.empty()) {
             std::cerr << "[GAIA] GAIA_CPP_CTX_SIZE is deprecated; use GAIA_CONTEXT_SIZE instead\n";
         }
@@ -280,7 +282,7 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_MAX_TOKENS
-    std::string envMaxTokens = getEnvVar("GAIA_MAX_TOKENS");
+    std::string envMaxTokens = gaia::setting(gaia::Setting::MaxTokens);
     if (!envMaxTokens.empty()) {
         try {
             int val = std::stoi(envMaxTokens);
@@ -295,7 +297,7 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_REASONING_EFFORT
-    std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    std::string envEffort = gaia::setting(gaia::Setting::ReasoningEffort);
     envEffort.erase(0, envEffort.find_first_not_of(" \t\r\n"));
     envEffort.erase(envEffort.find_last_not_of(" \t\r\n") + 1);
     if (!envEffort.empty()) {
@@ -853,7 +855,7 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     constexpr const char kSuffix[] = "-flm";
     if (modelId.size() < sizeof kSuffix - 1) return false;
     std::string tail = modelId.substr(modelId.size() - (sizeof kSuffix - 1));
-    for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    tail = detail::lowerAscii(std::move(tail));
     return tail == kSuffix;
 }
 
@@ -1112,7 +1114,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 }
             } catch (const std::runtime_error&) {
                 throw; // malformed tool_calls — surface it, don't fall through
-            } catch (...) {}
+            } catch (const json::exception&) {
+                // Not a JSON reply: read it as the SSE stream it should have been, below.
+            }
         }
 
         const StreamSummary summary = summarizeStream(rawResponse);
@@ -1673,8 +1677,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
         if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
         if (result.contains("status") && result["status"].is_string()) {
             std::string s = result["status"].get<std::string>();
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            s = detail::lowerAscii(std::move(s));
             if (s == "denied") return false;
         }
         return true;

@@ -19,6 +19,7 @@
 #include "gaia/types.h"
 #include "gaia/security.h"
 #include "path_utils.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -972,7 +973,7 @@ std::set<std::string> contentStems(const std::string& text) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     };
     std::string low = text;
-    for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    low = gaia::detail::lowerAscii(std::move(low));
     std::set<std::string> stems;
     const auto add = [&](const std::string& w) {
         const bool digit = w.find_first_of("0123456789") != std::string::npos;
@@ -1026,7 +1027,7 @@ std::string userStatements(const std::string& text) {
     for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
         std::string sentence = it->str();
         std::string low = sentence;
-        for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        low = gaia::detail::lowerAscii(std::move(low));
         std::vector<std::string> words;
         for (auto w = std::sregex_iterator(low.begin(), low.end(), wordRe); w != std::sregex_iterator(); ++w) {
             words.push_back(w->str());

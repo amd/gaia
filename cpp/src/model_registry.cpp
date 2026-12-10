@@ -3,6 +3,7 @@
 
 #include "gaia/model_registry.h"
 #include "gaia/json_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,8 +18,7 @@ std::string normalizedModelId(const std::string& modelId) {
     const auto first = modelId.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
     std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(id.begin(), id.end(), id.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    id = detail::lowerAscii(std::move(id));
     if (id.rfind("user.", 0) == 0) id.erase(0, 5);
     return id;
 }
@@ -194,8 +194,7 @@ std::optional<bool> knownThinking(const std::string& modelId, const std::string&
     const auto first = reasoningEffort.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return base;
     std::string effort = reasoningEffort.substr(first, reasoningEffort.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(effort.begin(), effort.end(), effort.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    effort = detail::lowerAscii(std::move(effort));
     return effort != "off";
 }
 
