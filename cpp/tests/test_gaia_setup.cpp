@@ -188,6 +188,31 @@ TEST_F(GaiaSetup, SavedExternalServer) {
     EXPECT_TRUE(s.savedKeyElsewhere);
 }
 
+TEST_F(GaiaSetup, OnlyTheSavedExternalServerIsTheUsers) {
+    writeConfig({{"lemonade_mode", "external"}, {"lemonade_base_url", "http://localhost:8000"}});
+    EXPECT_TRUE(isUsersServer("http://localhost:8000/api/v1"));
+    EXPECT_TRUE(isUsersServer("http://127.0.0.1:8000/api/v1/")) << "every loopback name is that machine";
+    EXPECT_TRUE(isUsersServer("HTTP://LOCALHOST:8000/api/v1"));
+    EXPECT_FALSE(isUsersServer("http://localhost:8001/api/v1")) << "another port is another server";
+    EXPECT_FALSE(isUsersServer("http://10.0.0.2:8000/api/v1")) << "another host";
+    EXPECT_FALSE(isUsersServer("https://localhost:8000/api/v1")) << "another scheme";
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/v1")) << "another path on that host";
+
+    // LEMONADE_BASE_URL picks the server over the saved choice, even when it names the same one.
+    env_.set("LEMONADE_BASE_URL", "http://localhost:8000/api/v1");
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/api/v1"));
+    env_.set("GAIA_LEMONADE_EMBEDDED", "1");
+    EXPECT_TRUE(isUsersServer("http://localhost:8000/api/v1")) << "GAIA's own export picks nothing";
+    env_.set("GAIA_LEMONADE_EMBEDDED", std::nullopt);
+    env_.set("LEMONADE_BASE_URL", std::nullopt);
+
+    // GAIA's own server, saved or not, is never the user's.
+    writeConfig({{"lemonade_mode", "gaia"}, {"lemonade_base_url", "http://localhost:8000"}});
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/api/v1"));
+    writeConfig(json::object());
+    EXPECT_FALSE(isUsersServer("http://localhost:13305/api/v1"));
+}
+
 TEST_F(GaiaSetup, ExternalWithoutUrlFailsLoudly) {
     writeConfig({{"lemonade_mode", "external"}});
     EXPECT_THROW(resolveGaiaServer(), std::runtime_error);

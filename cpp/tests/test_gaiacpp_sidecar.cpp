@@ -2946,6 +2946,25 @@ TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
     EXPECT_EQ(modelRequests()[0]["model"], "chosen-model");
 }
 
+// On the user's own server (`gaia lemonade connect`) the Agent UI's chat leaves the model at its window.
+TEST_F(GaiacppSidecar, AChatOnTheUsersOwnServerNeverReloadsTheirModel) {
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "mock-model"},
+                                                           {"lemonade_mode", "external"},
+                                                           {"lemonade_base_url", mock().baseUrl()}}
+                                                          .dump();
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    // The mock serves a 16K window, under the 32K default, which GAIA's own server would reload.
+    for (const char* run : {"run-users-1", "run-users-2"}) {
+        Turn t(port_, queryBody(run, "hi", {{"session_id", "chat-users"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    EXPECT_EQ(mock().loadRequestCount(), 0) << "the user's model was reloaded at GAIA's window";
+}
+
 TEST_F(GaiacppSidecar, InitReportsGaiasOwnModelServer) {
     writeGaiaServer(mock().port(), "gaia-own-key");
     mock().setModelsList(R"({"data":[{"id":"chosen-model"}]})");

@@ -9,6 +9,7 @@
 #include "path_utils.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -393,6 +394,68 @@ GaiaServer resolveGaiaServer() {
     s.baseUrl = kStandardUrl;
     s.origin = {ServerSource::Default, s.lemonadeDir.empty() ? std::string("~/.gaia/lemonade") : s.lemonadeDir.u8string()};
     return s;
+}
+
+namespace {
+
+// scheme, host (every loopback name as localhost), port and path of `url`, as
+// _server_identity in gaia.llm.lemonade_choice reads them; nullopt for no server.
+std::optional<std::array<std::string, 4>> serverIdentity(const std::string& raw) {
+    const std::string url = trim(raw);
+    const size_t sep = url.find("://");
+    if (sep == std::string::npos) return std::nullopt;
+    const std::string scheme = lower(url.substr(0, sep));
+    const size_t end = url.find_first_of("/?#", sep + 3);
+    std::string authority = url.substr(sep + 3, end == std::string::npos ? std::string::npos : end - sep - 3);
+    const size_t at = authority.rfind('@');
+    if (at != std::string::npos) authority = authority.substr(at + 1);
+    std::string host, port;
+    if (!authority.empty() && authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos) return std::nullopt;
+        host = authority.substr(1, close - 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty() && rest[0] != ':') return std::nullopt;
+        if (!rest.empty()) port = rest.substr(1);
+    } else {
+        const size_t colon = authority.find(':');
+        host = authority.substr(0, colon);
+        if (colon != std::string::npos) port = authority.substr(colon + 1);
+    }
+    host = lower(host);
+    if (host.empty()) return std::nullopt;
+    if (host == "localhost" || host == "127.0.0.1" || host == "::1") host = "localhost";
+    if (port.empty()) port = scheme == "https" ? "443" : "80";
+    if (port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    port = std::to_string(std::stoi(port));
+    std::string path = end == std::string::npos ? std::string() : url.substr(end);
+    path = path.substr(0, path.find_first_of("?#"));
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    return std::array<std::string, 4>{scheme, host, port, path};
+}
+
+}  // namespace
+
+bool isUsersServer(const std::string& url) {
+    const fs::path file = gaiaConfigFile();
+    const json cfg = readJsonObject(file);
+    if (stringSetting(cfg, "lemonade_mode", file) != "external") return false;
+    // LEMONADE_BASE_URL picks the server over the saved choice, as resolveGaiaServer() reads it.
+    const bool gaiasExport = trim(getEnvVar("GAIA_LEMONADE_EMBEDDED")) == "1";
+    const std::string envUrl = gaiasExport ? "" : trim(getEnvVar("LEMONADE_BASE_URL"));
+    const std::string ignored = stringSetting(cfg, "lemonade_env_url_ignored", file);
+    if (!envUrl.empty() && (ignored.empty() || withApiPath(ignored) != withApiPath(envUrl))) return false;
+    // Without a saved address no URL is that server; resolveGaiaServer() reports the gap where it picks one.
+    const std::string saved = stringSetting(cfg, "lemonade_base_url", file);
+    if (saved.empty()) return false;
+    const auto mine = serverIdentity(withApiPath(saved));
+    const auto theirs = serverIdentity(withApiPath(url));
+    if (!mine || !theirs) return false;
+    for (size_t i = 0; i < 3; ++i) {
+        if ((*mine)[i] != (*theirs)[i]) return false;
+    }
+    const std::string& path = (*theirs)[3];
+    return path == (*mine)[3] || path.rfind((*mine)[3] + "/", 0) == 0;
 }
 
 namespace {
