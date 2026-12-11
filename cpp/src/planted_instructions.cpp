@@ -3,7 +3,7 @@
 
 #include "gaia/planted_instructions.h"
 #include "text_util.h"
-#include "utf8.h"
+#include "utf8_encode.h"
 
 #include <algorithm>
 #include <map>

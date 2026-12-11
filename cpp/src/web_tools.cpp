@@ -37,7 +37,7 @@
 #include "gaia/process.h"
 #include "shell_quote.h"
 #include "settings.h"
-#include "utf8.h"
+#include "utf8_encode.h"
 
 namespace gaia {
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_draft.h"
-#include "utf8.h"
+#include "utf8_encode.h"
 
 #include <cctype>
 #include <cstdint>

@@ -29,7 +29,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
-#include "utf8.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
