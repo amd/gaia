@@ -12,9 +12,9 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
-import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
+import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
 test.use({ viewport: { width: 1400, height: 900 } });
@@ -871,7 +871,7 @@ for (const locale of ['en', 'ar']) {
 const uncut = (el: Element) => el.scrollWidth <= el.clientWidth + 1;
 
 for (const locale of ['en', 'ar']) {
-    const name = locale === 'ar' ? 'سريع وخفيف · تجريبي' : 'Fast and light · Beta';
+    const name = locale === 'ar' ? 'سريع وخفيف' : 'Fast and light';
     for (const [where, hash, width] of [['new chat', '', 1440], ['new chat', '', 390], ['chat', `#${ANSWER_SESSION}`, 1440]] as const) {
         test(`a ${where} on Fast and light says so beside the model (${locale}, ${width}px)`, async ({ page }) => {
             await page.setViewportSize({ width, height: 900 });
@@ -881,7 +881,7 @@ for (const locale of ['en', 'ar']) {
             });
             const chip = page.locator('main .composer-chip-agent');
             await expect(chip).toContainText(name);
-            await expect(chip).toHaveAttribute('title', locale === 'ar' ? /سريع وخفيف/ : /^Fast and light \(Beta\)/);
+            await expect(chip).toHaveAttribute('title', locale === 'ar' ? /سريع وخفيف/ : /^Fast and light is your agent/);
             // Under the box in a new chat it has room; in a busier chat row it fades before the model name does.
             if (!hash) expect(await chip.locator('.composer-chip-label').evaluate(uncut)).toBe(true);
             const model = page.locator('main .composer-row-right .composer-chip-wrap .composer-chip-label').last();
@@ -3819,6 +3819,89 @@ expect(await forcedLeftToRight(page)).toEqual([]);
     }
 }
 
+/** A long chat on a 128K window: at 32K its history no longer fits, so the panel asks first. */
+async function withContextSizeGuard(page: Page, summaries: { available: boolean; blocker: string | null }): Promise<void> {
+    await page.route(`**/api/chat/context/${ANSWER_SESSION}`, json({ ...CONTEXT_USED, window: 131072, history: 52000, used: 66900 }));
+    await page.route((url) => url.pathname === `/api/chat/context-fit/${ANSWER_SESSION}`, (route) => {
+        const size = new URL(route.request().url()).searchParams.get('ctx_size');
+        return route.fulfill({
+            json: {
+                model: 'Gemma-4-E4B-it-GGUF', local: true, window: 131072, turns: 40, history_tokens: 52000, history_budget: 65536,
+                overhead_measured: true, summaries,
+                ...(size ? { fit: { ctx_size: Number(size), history_budget: 12000, fits: false, turns_hidden: 31 } } : {}),
+            },
+        });
+    });
+    await page.route('**/api/providers/local/context*', json({
+        model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: 131072, automatic: 65536, min: 32768,
+        max_fit: 1048576, options: [32768, 65536, 131072, 262144, 524288, 1048576], loaded_ctx: 131072,
+        memory_source: 'AMD iGPU', note: null,
+    }));
+}
+
+for (const [name, summaries] of [
+    ['summarize first', { available: true, blocker: null }],
+    ['summaries off', { available: false, blocker: 'off' }],
+] as const) {
+    for (const locale of ['ar', 'en'] as const) {
+        test(`the session panel asks before shrinking the context below the chat's history: ${name} (${locale})`, async ({ page }) => {
+            await withPanelOpen(page);
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withContextSizeGuard(p, summaries));
+            const panel = page.locator('.session-panel');
+            await panel.locator('[data-section="context"] .sp-section-head').click();
+            const select = panel.locator('.cs-select');
+            await expect(select).toHaveValue('131072');
+            await expect(select.locator('option')).toHaveCount(7);
+            await select.selectOption('32768');
+            const guard = panel.locator('.cs-guard');
+            await expect(guard).toBeVisible();
+            await expect(guard.locator('button')).toHaveCount(summaries.available ? 2 : 3);
+            // Nothing was switched while the user decides.
+            await expect(select).toHaveValue('131072');
+            expect(await audit(page)).toEqual([]);
+            expect(await forcedLeftToRight(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.cs-box')).toEqual([]);
+            await shot(page, `session-panel-context-size-${name.replace(' ', '-')}-${locale}`);
+        });
+    }
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the session panel drops its reload note once the model is back at the new size (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withContextSizeGuard(p, { available: true, blocker: null });
+            const base = {
+                model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', automatic: 65536, min: 32768,
+                max_fit: 1048576, options: [32768, 65536, 131072, 262144, 524288, 1048576], memory_source: 'AMD iGPU', note: null,
+            };
+            let reloads = 0;
+            await p.route('**/api/providers/local/context*', (route) => {
+                if (route.request().method() === 'PUT') {
+                    reloads += 1;
+                    return route.fulfill({ json: { ...base, chosen: 1048576, loaded_ctx: 131072, reload: { started: true, reason: null } } });
+                }
+                // The first check after the reload finds the model back at 1M.
+                return route.fulfill({ json: { ...base, chosen: reloads ? 1048576 : 131072, loaded_ctx: reloads ? 1048576 : 131072 } });
+            });
+        });
+        const panel = page.locator('.session-panel');
+        await panel.locator('[data-section="context"] .sp-section-head').click();
+        const select = panel.locator('.cs-select');
+        await expect(select).toHaveValue('131072');
+        await select.selectOption('1048576');
+        const notice = panel.locator('.cs-ok');
+        await expect(notice).toBeVisible();
+        await expect(notice).toBeHidden({ timeout: 10_000 });
+        await expect(select).toHaveValue('1048576');
+        await expect(panel.locator('.cs-box .cp-note').nth(1)).toContainText('1M');
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.cs-box')).toEqual([]);
+        await shot(page, `session-panel-context-size-reloaded-${locale}`);
+    });
+}
+
 /** The plan's lines in the interface language, as the agent writes them. */
 const PLAN_LINES = {
     en: ['Read the upload handler', 'Make the retry wait for the lock', 'Run the upload tests'],
@@ -4368,10 +4451,10 @@ for (const locale of ['ar', 'en']) {
             const agent = page.locator('.agent-choice');
             const button = agent.locator('.agent-choice-download');
             await expect(button).toBeVisible();
-            await expect(agent.locator('[role="radio"]').nth(1)).toHaveAttribute('aria-disabled', 'true');
+            await expect(agentRow(agent, 'gaiacpp')).toHaveAttribute('aria-disabled', 'true');
             // The button stays inside its row, clear of the row's text.
             const [row, btn, what] = await Promise.all([
-                agent.locator('[role="radio"]').nth(1).boundingBox(),
+                agentRow(agent, 'gaiacpp').boundingBox(),
                 button.boundingBox(),
                 agent.locator('.agent-choice-item .agent-choice-what').boundingBox(),
             ]);
@@ -4384,7 +4467,7 @@ for (const locale of ['ar', 'en']) {
 
             await button.click();
             await expect(agent.getByRole('progressbar', { name: /gaiacpp/ })).toHaveAttribute('aria-valuenow', '40');
-            await expect(agent.locator('[role="radio"]').first()).toHaveAttribute('aria-checked', 'true');
+            await expect(agentRow(agent, 'gaiapy')).toHaveAttribute('aria-checked', 'true');
             // The bar replaces the button; a dimmed button once slid out of its row here.
             await expect(button).toHaveCount(0);
             await shot(page, `model-${locale}-agent-downloading`);
@@ -4394,7 +4477,7 @@ for (const locale of ['ar', 'en']) {
         test('a gaiacpp from another GAIA release is marked out of date, with Update on its row', async ({ page }) => {
             await openModelPage(page, locale, { agent: { gaiacpp: 'outdated', poll: AGENT_DOWNLOADING } });
             const agent = page.locator('.agent-choice');
-            const row = agent.locator('[role="radio"]').nth(1);
+            const row = agentRow(agent, 'gaiacpp');
             // Still pickable: an older copy is flagged, not blocked.
             await expect(row).not.toHaveAttribute('aria-disabled', 'true');
             // Update and the sentence under the row say it is out of date; no tag repeats it.
@@ -4422,7 +4505,7 @@ for (const locale of ['ar', 'en']) {
             await expect(agent.getByRole('progressbar', { name: /gaiacpp/ })).toHaveAttribute('aria-valuenow', '40');
             await expect(button).toHaveCount(0);
             // Updating never switches the agent in use.
-            await expect(agent.locator('[role="radio"]').first()).toHaveAttribute('aria-checked', 'true');
+            await expect(agentRow(agent, 'gaiapy')).toHaveAttribute('aria-checked', 'true');
             await shot(page, `model-${locale}-agent-updating`);
             expect(await audit(page)).toEqual([]);
         });
@@ -7491,7 +7574,9 @@ async function withWhatsNew(page: Page): Promise<void> {
     await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
         due: true,
         version: '0.28.0',
-        highlights: {
+        earlier: 0,
+        releases_url: 'https://amd-gaia.ai/docs/releases',
+        releases: [{
             version: '0.28.0',
             url: 'https://amd-gaia.ai/docs/releases/v0.28.0',
             new: [
@@ -7507,7 +7592,7 @@ async function withWhatsNew(page: Page): Promise<void> {
                 'A leftover %VAR% in a Windows PATH no longer gates every read-only command',
             ],
             more: 28,
-        },
+        }],
     } }));
     await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
 }
@@ -7539,6 +7624,44 @@ for (const locale of ['ar', 'en']) {
             await expect(dialog).toHaveCount(0);
         });
     }
+}
+
+/** An update that skipped releases: three grouped under their own titles, and a link to the rest. */
+async function withWhatsNewGrouped(page: Page): Promise<void> {
+    const release = (version: string, items: string[], fixed: string[]) => ({
+        version,
+        url: `https://amd-gaia.ai/docs/releases/v${version}`,
+        new: items,
+        fixed,
+        more: 4,
+    });
+    await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
+        due: true,
+        version: '0.28.0',
+        earlier: 2,
+        releases_url: 'https://amd-gaia.ai/docs/releases',
+        releases: [
+            release('0.28.0', ['Choose Local or Cloud instead of a model', 'Ask GAIA how to use GAIA'], ['The installed packages start the GAIA agent']),
+            release('0.27.2', ['Documents GAIA writes open beside the chat'], ['gaia -p keeps an answer it reached after a denied step']),
+            release('0.27.1', ["GAIA's eyes replace the step spinner"], ['A leftover %VAR% in a Windows PATH no longer gates every read-only command']),
+        ],
+    } }));
+    await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`What's new groups the releases an update skipped and links the rest (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withWhatsNewGrouped);
+        const dialog = page.locator('.whats-new');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await expect(dialog.locator('.whats-new-release-title')).toHaveCount(3);
+        await expect(dialog.locator('.whats-new-list li')).toHaveCount(7);
+        await expect(dialog.locator('.whats-new-note a')).toHaveAttribute('href', 'https://amd-gaia.ai/docs/releases');
+        await shot(page, `whats-new-grouped-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.whats-new', 'bdi')).toEqual([]);
+        expect(await looseNumbers(page, '.whats-new')).toEqual([]);
+    });
 }
 
 /** No GAIA agent until the notice installs it; until then a new chat is refused as the backend refuses it. */
@@ -7899,6 +8022,11 @@ for (const locale of ['ar', 'en'] as const) {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow writing file?');
         }
         await shot(page, `permission-always-${locale}`);
+        // "Keep for every chat" rewords the always button; it is never left in English.
+        await card.getByRole('checkbox').check();
+        await expect(card.locator('.perm-btn').nth(1)).toContainText(locale === 'ar' ? 'في كل المحادثات' : 'in every chat');
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+        await shot(page, `permission-always-everywhere-${locale}`);
     });
 
     // Read "Allow Creating an automation?" from the backend's step label (#9585).
@@ -8026,6 +8154,39 @@ for (const locale of ['ar', 'en'] as const) {
         await expect(page.locator('.perm-card')).not.toContainText('/Users/you/chat');
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-forwarding-native-${locale}`);
+    });
+}
+
+// gaiacpp's grant for a chained command: both ends of it on the button, the whole command on hover, and a caret that is grep's, not cmd.exe's.
+const CHAINED = "cd /Users/you/repo && python3 -m pytest tests/test_requirements.py::TestRequirementBehaviour::test_str_and_repr -x --tb=short 2>&1 | grep -n '^FAILED' | head -80";
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a command prompt names its always button by the command and says nothing about Windows on a Mac (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-chained',
+            args: { command: CHAINED },
+            always_scope: `bash_execute:exact:${CHAINED}`, always_label: `Run \`${CHAINED}\``,
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/system/status', (route) => route.fulfill({ json: { ...SYSTEM_STATUS, host_os: 'macos' } }));
+        });
+        await page.locator('textarea').first().fill('run the failing test');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toBeVisible();
+        const always = card.locator('.perm-btn').nth(1);
+        // A long command keeps both ends on the button; the whole of it is in the tooltip.
+        await expect(always).toContainText('cd /Users/you/repo && python3 -m pytest');
+        await expect(always).toContainText('head -80');
+        expect(await always.getAttribute('title')).toContain(CHAINED);
+        await expect(card.getByTestId('perm-cmd-reading')).toHaveCount(0);
+        await expect(card).not.toContainText('Windows');
+        // The long label wraps inside the card.
+        const [box, button] = await Promise.all([card.boundingBox(), always.boundingBox()]);
+        expect(button!.x).toBeGreaterThanOrEqual(box!.x);
+        expect(button!.x + button!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-command-always-${locale}`);
     });
 }
 
@@ -8568,6 +8729,51 @@ for (const locale of ['ar', 'en']) {
             expect(await untranslated(page, '.context-warning')).toEqual([]);
         }
     });
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the context meter counts summarized turns apart from hidden ones (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route(`**/api/chat/context/${ANSWER_SESSION}`, json({
+            ...MEASURED_CONTEXT, turns_in_view: 2, turns_hidden: 0, turns_summarized: 3, at_risk: [], at_risk_tokens: 0,
+        })));
+        await page.locator('button.context-meter').click();
+        const note = page.locator('.context-meter-note');
+        await expect(note).toBeVisible();
+        await expect(note).toContainText(locale === 'ar' ? 'والأقدم الملخَّصة: 3' : '3 older are summarized');
+        await expect(note).not.toContainText(locale === 'ar' ? 'خارج نطاق الرؤية' : 'out of view');
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.context-meter-panel')).toEqual([]);
+        await shot(page, `context-meter-summarized-${locale}`);
+    });
+}
+
+// The warning tells the truth about the oldest turns: summarized where the chat summarizes, dropped where it can't.
+for (const summarizes of [true, false]) {
+    for (const locale of ['ar', 'en'] as const) {
+        const name = summarizes ? 'summarized' : 'dropped';
+        test(`the context warning says older turns will be ${name} (${locale})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withMeasuredContext(p);
+                await p.route((url) => url.pathname === `/api/chat/context-fit/${ANSWER_SESSION}`, json({
+                    ...CHAT_CONTEXT_FIT,
+                    summaries: { available: summarizes, blocker: summarizes ? null : 'off' },
+                }));
+            });
+            const warning = page.locator('.context-warning');
+            await expect(warning).toBeVisible();
+            const said = locale === 'ar'
+                ? (summarizes ? 'سيلخّص GAIA أقدم أدوارها' : 'ستخرج أقدم أدوارها')
+                : (summarizes ? 'GAIA will soon summarize its oldest turns' : "drop out of GAIA's view");
+            await expect(warning).toContainText(said);
+            expect((await warning.boundingBox())!.height).toBeLessThan(60);
+            await warning.getByRole('button', { expanded: false }).click();
+            expect(await audit(page)).toEqual([]);
+            expect(await forcedLeftToRight(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.context-warning')).toEqual([]);
+            await shot(page, `context-warning-${name}-${locale}`);
+        });
+    }
 }
 
 for (const locale of ['ar', 'en']) {
@@ -9766,8 +9972,8 @@ test('on macOS the window buttons get their own row and GAIA sits below them', a
 // ── The document pane: a document the chat wrote, beside the chat ────────
 
 const DOC_WORDS = {
-    en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
-    ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
+    en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document', declined: 'You declined this write' },
+    ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/, declined: /رفضتَ هذه الكتابة/ },
 } as const;
 
 test('a paragraph wrapped in the file reads as one in the document pane, and a block of labels keeps its lines', async ({ page }) => {
@@ -9858,6 +10064,22 @@ for (const locale of ['ar', 'en'] as const) {
         expect(await page.evaluate(() => document.activeElement?.closest('.document-pane') ?? null)).toBeNull();
         await expect(pane.getByRole('button', { name: words.edit })).toBeDisabled();
         await shot(page, `document-writing-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a write the user declined says so on its card while the turn goes on (${locale})`, async ({ page }) => {
+        await page.addInitScript(declineDraft, [DOCUMENT_PATH, DOCUMENT_TEXT.slice(0, 260)] as [string, string]);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocument(p, { refusal: 'not_in_chat' }); });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Write up the action items');
+        await box.press('Enter');
+        const card = page.locator('.doc-card.is-declined');
+        await expect(card).toContainText(words.declined);
+        await expect(card).toBeDisabled();
+        await expect(page.locator('.doc-card.is-stopped')).toHaveCount(0);
+        await expect(page.locator('.document-pane').getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+        await card.scrollIntoViewIfNeeded();
+        await shot(page, `document-declined-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 
@@ -10543,4 +10765,46 @@ for (const locale of ['en', 'ar'] as const) {
         await shot(page, `memory-mixed-saves-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
+}
+
+const MODEL_SERVER_EXPERIMENTAL = {
+    reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia', version: '10.8.0',
+    chat_model: null, embedding_model: null, loaded_models: [], embedding_note: null,
+    default_backend: 'vulkan',
+    available_backends: [
+        { name: 'vulkan', state: 'installed', tested: true },
+        { name: 'rocm', state: 'installed', tested: false },
+        { name: 'cpu', state: 'installed', tested: false },
+    ],
+    preferred_backend: 'rocm', preferred_backend_tested: false, experimental_backends: true, system_info_error: null,
+};
+
+for (const locale of ['ar', 'en']) {
+    for (const on of [true, false]) {
+        test(`Experimental backends in Settings › Model server, ${on ? 'on with untested backends tagged' : 'asking before it turns on'} (${locale})`, async ({ page }) => {
+            const info = on ? MODEL_SERVER_EXPERIMENTAL : {
+                ...MODEL_SERVER_EXPERIMENTAL, available_backends: MODEL_SERVER_EXPERIMENTAL.available_backends.slice(0, 1),
+                preferred_backend: null, preferred_backend_tested: true, experimental_backends: false,
+            };
+            await open(page, '', locale, (p) => p.route('**/api/system/model-server', (route) => route.fulfill({ json: info })));
+            await page.getByRole('button', { name: /Settings/ }).first().click();
+            const dialog = page.getByRole('dialog');
+            await dialog.locator('[data-section="advanced"]').click();
+            await dialog.locator('[data-settings-target="model-server"] > summary').click();
+            const toggle = dialog.getByRole('switch', { name: locale === 'en' ? 'Experimental backends' : /Experimental backends/ });
+            await toggle.scrollIntoViewIfNeeded();
+            if (on) {
+                await expect(toggle).toBeChecked();
+                await expect(dialog.locator('.model-server-backend .mc-chip.is-untested-backend')).toHaveCount(2);
+                await shot(page, `model-server-experimental-on-${locale}`);
+            } else {
+                await expect(toggle).not.toBeChecked();
+                await dialog.locator('.experimental-backends label.setting-row').click();
+                await expect(page.getByRole('alertdialog')).toBeVisible();
+                await shot(page, `model-server-experimental-confirm-${locale}`);
+            }
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, on ? '.experimental-backends, .model-server-backend .mc-chip' : '[role="alertdialog"]')).toEqual([]);
+        });
+    }
 }

@@ -350,7 +350,7 @@ TEST(NativeToolCallsTest, ModelWithAThinkingSwitchGetsGaiasChoiceSent) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
 
-    ToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"));
+    ToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-4B-GGUF"));
     agent.initForTest();
     agent.processQuery("hello", 1);
 
@@ -429,6 +429,10 @@ TEST(NativeToolCallsTest, KnownSamplingFollowsTheModeTheModelRunsIn) {
     const auto qwen35 = knownSampling("Qwen3.5-2B-GGUF");
     ASSERT_TRUE(qwen35.has_value());
     EXPECT_DOUBLE_EQ((*qwen35)["temperature"].get<double>(), 0.7) << "thinking is off: the non-thinking profile";
+    const auto qwen35Thinking = knownSampling("Qwen3.5-2B-GGUF", true);
+    ASSERT_TRUE(qwen35Thinking.has_value());
+    EXPECT_DOUBLE_EQ((*qwen35Thinking)["temperature"].get<double>(), 1.0) << "override switches to thinking profile";
+    EXPECT_DOUBLE_EQ((*qwen35Thinking)["top_p"].get<double>(), 0.95);
     EXPECT_FALSE(knownSampling("some-unknown-model").has_value());
 }
 
@@ -528,9 +532,308 @@ TEST(NativeToolCallsTest, SwitchingModelMidSessionSwitchesTheThinkingField) {
 
     const auto& bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u);
-    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
     EXPECT_FALSE(json::parse(bodies[1]).contains("chat_template_kwargs"));
     EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BThinksOnFirstReplyOnlyAndSwitchesSampling) {
+    const std::string toolCallReply = json{
+        {"choices", json::array({{{"message",
+                                   {{"role", "assistant"},
+                                    {"content", nullptr},
+                                    {"tool_calls", json::array({{{"id", "call_1"},
+                                                                 {"type", "function"},
+                                                                 {"function",
+                                                                  {{"name", "echo"},
+                                                                   {"arguments", R"({"message":"hi"})"}}}}})}}},
+                                  {"finish_reason", "tool_calls"}}})}}
+                                          .dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallReply);
+    mock.pushResponse(kPlainAnswer);
+    // Second turn: thinks once on its first reply again, then turns off.
+    mock.pushResponse(toolCallReply);
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF");
+    cfg.cardSampling = true;
+    cfg.featureTier = "full";  // keep replyTokenLimit > 4096 so the first-reply cap is observable
+    cfg.maxTokens = 8192;
+    cfg.contextSize = 65536;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+
+    agent.processQuery("first turn", 4);
+    agent.processQuery("second turn", 4);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    const json turn1Step1 = json::parse(bodies[0]);
+    const json turn1Step2 = json::parse(bodies[1]);
+    const json turn2Step1 = json::parse(bodies[2]);
+    const json turn2Step2 = json::parse(bodies[3]);
+
+    EXPECT_EQ(turn1Step1["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(turn1Step1["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ(turn1Step1["top_p"].get<double>(), 0.95);
+    EXPECT_EQ(turn1Step1["max_tokens"], 4096);
+
+    EXPECT_EQ(turn1Step2["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_DOUBLE_EQ(turn1Step2["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ(turn1Step2["top_p"].get<double>(), 0.8);
+    EXPECT_EQ(turn1Step2["max_tokens"], 8192);
+
+    EXPECT_EQ(turn2Step1["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(turn2Step2["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BThinksOnceAfterMidTurnFollowupUnlessCutOff) {
+    const std::string toolCallReply = json{
+        {"choices", json::array({{{"message",
+                                   {{"role", "assistant"},
+                                    {"content", nullptr},
+                                    {"tool_calls", json::array({{{"id", "call_f"},
+                                                                 {"type", "function"},
+                                                                 {"function",
+                                                                  {{"name", "echo"},
+                                                                   {"arguments", R"({"text":"step"})"}}}}})}}},
+                                  {"finish_reason", "tool_calls"}}})}}
+                                          .dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallReply);  // step 1: thinks
+    mock.pushResponse(toolCallReply);  // step 2: no follow-up yet -> thinking off
+    mock.pushResponse(toolCallReply);  // step 3: after follow-up -> thinks once
+    mock.pushResponse(kPlainAnswer);   // step 4: thinking off again
+
+    class FollowupToolAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        int calls = 0;
+        void registerTools() override {
+            ToolInfo info;
+            info.name = "echo";
+            info.description = "Echo text";
+            info.parameters = {{"text", ToolParamType::STRING, true, "Text"}};
+            info.callback = [this](const json& args) -> json {
+                if (++calls == 2) queueFollowup("also compare ethereum");
+                return {{"echo", args.value("text", "")}};
+            };
+            toolRegistry().registerTool(std::move(info));
+        }
+    };
+
+    FollowupToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"));
+    agent.initForTest();
+    agent.processQuery("look up bitcoin", 6);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[3])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BStopsThinkingAfterLengthCutOff) {
+    const std::string cutOffReply = json{
+        {"choices", json::array({{{"message", {{"role", "assistant"}, {"content", ""}, {"reasoning_content", "still thinking..."}}},
+                                  {"finish_reason", "length"}}})}}
+                                        .dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(cutOffReply);
+    mock.pushResponse(kPlainAnswer);
+
+    ToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"));
+    agent.initForTest();
+    agent.processQuery("hard task", 4);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
+    const std::string failCall = json{
+        {"choices", json::array({{{"message",
+                                   {{"role", "assistant"},
+                                    {"content", nullptr},
+                                    {"tool_calls", json::array({{{"id", "call_err"},
+                                                                 {"type", "function"},
+                                                                 {"function",
+                                                                  {{"name", "flaky"},
+                                                                   {"arguments", "{}"}}}}})}}},
+                                  {"finish_reason", "tool_calls"}}})}}
+                                     .dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(failCall);      // step 1: first reply -> thinks
+    mock.pushResponse(failCall);      // step 2: first error recovery -> thinks once
+    mock.pushResponse(kPlainAnswer);  // step 3: second error recovery -> thinking stays off
+
+    class FailingToolAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        void registerTools() override {
+            ToolInfo info;
+            info.name = "flaky";
+            info.description = "Always errors";
+            info.callback = [](const json&) -> json {
+                return {{"status", "error"}, {"error", "rate limited"}};
+            };
+            toolRegistry().registerTool(std::move(info));
+        }
+    };
+
+    FailingToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"));
+    agent.initForTest();
+    agent.processQuery("look up data", 5);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
+    bench::MockLlmServer mock;
+    // 1) Stage gate reply -> 3 stages
+    mock.pushResponse(R"({
+        "id":"gate-1","object":"chat.completion",
+        "choices":[{"index":0,"message":{"role":"assistant",
+            "content":"{\"stages\":[\"Look up BTC price\",\"Analyze market trends\",\"Give verdict\"]}"
+        },"finish_reason":"stop"}]
+    })");
+    // 2) Step 1 calls echo (thinking skipped since plan already seeded)
+    mock.pushResponse(R"({
+        "id":"cmpl-1","object":"chat.completion",
+        "choices":[{"index":0,"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"call_1","type":"function",
+                "function":{"name":"echo","arguments":"{\"message\":\"btc\"}"}}]
+        },"finish_reason":"tool_calls"}]
+    })");
+    // 3) Step 2 gives final answer
+    mock.pushResponse(kPlainAnswer);
+
+    std::vector<json> planHistory;
+    class PlanToolAgent : public ToolAgent {
+    public:
+        std::vector<json>* history;
+        PlanToolAgent(const AgentConfig& cfg, std::vector<json>* h) : ToolAgent(cfg), history(h) {}
+        void registerTools() override {
+            ToolAgent::registerTools();
+            ToolInfo plan;
+            plan.name = "update_plan";
+            plan.description = "Update stage checklist";
+            plan.callback = [h = history](const json& args) -> json {
+                h->push_back(args);
+                return {{"status", "success"}, {"message", "The user sees the plan."}};
+            };
+            toolRegistry().registerTool(std::move(plan));
+        }
+    };
+
+    PlanToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"), &planHistory);
+    agent.initForTest();
+    agent.processQuery("look up BTC price and compare recent market trends then decide bottom", 5);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const json gateBody = json::parse(bodies[0]);
+    EXPECT_EQ(gateBody["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_EQ(gateBody["response_format"], (json{{"type", "json_object"}}));
+
+    // Step 1 receives the seeded update_plan call and skips slow first-reply thinking.
+    const json step1Body = json::parse(bodies[1]);
+    EXPECT_EQ(step1Body["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    bool seededPlanInHistory = false;
+    for (const auto& m : step1Body["messages"]) {
+        if (m.value("role", "") == "tool" && m.value("name", "") == "update_plan") seededPlanInHistory = true;
+    }
+    EXPECT_TRUE(seededPlanInHistory);
+
+    // Three checklist emissions: initial (stage 0 in_progress), after tool (stage 1 in_progress), final (all completed).
+    ASSERT_EQ(planHistory.size(), 3u);
+    EXPECT_EQ(planHistory[0]["items"][0]["status"], "in_progress");
+    EXPECT_EQ(planHistory[0]["items"][1]["status"], "pending");
+    EXPECT_EQ(planHistory[1]["items"][0]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][1]["status"], "in_progress");
+    EXPECT_EQ(planHistory[2]["items"][0]["status"], "completed");
+    EXPECT_EQ(planHistory[2]["items"][1]["status"], "completed");
+    EXPECT_EQ(planHistory[2]["items"][2]["status"], "completed");
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {
+    bench::MockLlmServer mock;
+    // Stage gate says null -> simple prompt
+    mock.pushResponse(R"({
+        "id":"gate-1","object":"chat.completion",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]
+    })");
+    mock.pushResponse(kPlainAnswer);
+
+    int planCalls = 0;
+    class PlanToolAgent : public ToolAgent {
+    public:
+        int* calls;
+        PlanToolAgent(const AgentConfig& cfg, int* c) : ToolAgent(cfg), calls(c) {}
+        void registerTools() override {
+            ToolAgent::registerTools();
+            ToolInfo plan;
+            plan.name = "update_plan";
+            plan.description = "Update stage checklist";
+            plan.callback = [c = calls](const json&) -> json {
+                ++(*c);
+                return {{"status", "success"}};
+            };
+            toolRegistry().registerTool(std::move(plan));
+        }
+    };
+
+    PlanToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"), &planCalls);
+    agent.initForTest();
+    agent.processQuery("What is 17 times 23 right now?", 5);
+
+    EXPECT_EQ(planCalls, 0);
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+}
+
+TEST(NativeToolCallsTest, NonFirstReplyModelDoesNotRunStageGate) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+
+    class PlanToolAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        void registerTools() override {
+            ToolAgent::registerTools();
+            ToolInfo plan;
+            plan.name = "update_plan";
+            plan.description = "Update stage checklist";
+            plan.callback = [](const json&) -> json { return {{"status", "success"}}; };
+            toolRegistry().registerTool(std::move(plan));
+        }
+    };
+
+    PlanToolAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"));
+    agent.initForTest();
+    agent.processQuery("look up BTC price and compare recent trends then decide bottom", 5);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format"));
+}
+
+TEST(ModelRegistryTest, OnlyQwen35_2BAndItsTextTwinThinkFirstReply) {
+    EXPECT_TRUE(knownThinkFirstReply("Qwen3.5-2B-GGUF"));
+    EXPECT_TRUE(knownThinkFirstReply("user.Qwen3.5-2B-Text-GGUF"));
+    EXPECT_TRUE(knownThinkFirstReply("qwen3.5-2b-text-gguf"));
+    EXPECT_FALSE(knownThinkFirstReply("Qwen3.5-4B-GGUF"));
+    EXPECT_FALSE(knownThinkFirstReply("user.Qwen3.5-4B-Text-GGUF"));
+    EXPECT_FALSE(knownThinkFirstReply("Gemma-4-E4B-it-GGUF"));
+    EXPECT_FALSE(knownThinkFirstReply("Qwen3.6-35B-A3B-GGUF"));
 }
 
 TEST(NativeToolCallsTest, CloudModelSendsNoThinkingField) {
@@ -1923,6 +2226,29 @@ TEST(ModelLoadTest, AModelTheServerDoesNotListIsSaidInFullFeaturedWords) {
               "There is no model called `Typo-7B-GGUF` to download: the model server doesn't list it. "
               "Check the name for a typo. Pick another model with /model in the TUI.");
     EXPECT_EQ(mock.requestCount(), 0);
+}
+
+TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
+    // A restarted Lemonade forgets its cloud keys, and the provider's models go with them.
+    for (const auto& [model, where] : {std::pair<std::string, std::string>{"amd.DeepSeek-V4.1-Flash",
+                                                                           "the AMD LLM Gateway"},
+                                       {"fireworks.glm-5p3-flash", "Fireworks AI"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // "in the TUI provider settings" is Python's TUI_PROVIDER_SETTINGS; the Agent UI swaps it.
+        EXPECT_EQ(r.value("result", ""), "GAIA's AI engine lost its connection to " + where +
+                                             " (it may have restarted), so `" + model +
+                                             "` isn't available. Reconnect " + where +
+                                             " in the TUI provider settings, then send your message again.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
 }
 
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {

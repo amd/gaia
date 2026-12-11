@@ -66,6 +66,7 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
+from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
 from gaia.llm.model_server_info import (
     EMBEDDER_ON_CPU_WITH_ROCM,
     embedder_avoids_rocm,
@@ -976,16 +977,14 @@ def loaded_ctx_size(
     return None
 
 
-# Minimum context window (in tokens) that GAIA agents assume is loaded. The
-# bundled ChatAgent system prompt alone runs >7000 tokens before any user
-# message; running below this silently truncates prompts and yields empty
-# responses from llama.cpp. Consumed by:
+# Minimum context window (in tokens) that GAIA agents assume is loaded: the
+# same floor ``resolve_ctx_size`` shrinks a window to (model_fit says why).
+# Below it llama.cpp silently truncates the prompt and answers empty.
+# Consumed by:
 #   - ``gaia.llm.lemonade_manager`` — re-exported as ``DEFAULT_CONTEXT_SIZE``.
 #   - ``gaia.ui.routers.system`` — drives the "context window too small"
 #     banner and the pre-flight load ctx requirement.
-# This is the *single* source of truth; the other module-level names are
-# thin re-exports so there's nothing to keep in sync.
-DEFAULT_CONTEXT_SIZE = 32768
+DEFAULT_CONTEXT_SIZE = MIN_CONTEXT_TOKENS
 
 # Context window per device profile, for callers that size a window without
 # naming a model. With a model, ``resolve_ctx_size`` reads its MODELS entry.
@@ -1681,7 +1680,6 @@ def fit_ctx_to_free_memory(
     again and grows a loaded window rather than keeping it.
     """
     from gaia.llm.model_fit import (
-        MIN_CONTEXT_TOKENS,
         ModelFitError,
         context_for_free_memory,
         required_memory_gb,
@@ -3469,8 +3467,6 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     Raises ``ModelFitError`` or ``LemonadeClientError`` when the free memory
     cannot be read, so the caller decides what to show.
     """
-    from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
-
     url = getattr(client, "base_url", None)
     if not _is_local_url(url):
         return None
@@ -4533,10 +4529,47 @@ def _chosen_backend_hint(backend: Optional[str]) -> str:
             "Model, or update your graphics driver."
         )
     return (
-        f" GAIA asked for llama.cpp's {backend} backend, as set in Settings → "
-        "Advanced → Model server (llamacpp_backend in ~/.gaia/config.json). "
-        "Choose Vulkan there, the GPU backend GAIA has tested."
+        f" GAIA asked for llama.cpp's {backend} backend, which GAIA hasn't "
+        "tested, as set in Settings → Advanced → Model server (llamacpp_backend "
+        "in ~/.gaia/config.json). Choose Vulkan there, the GPU backend GAIA has "
+        "tested."
     )
+
+
+def _untested_engine_hint(recipe: Optional[str]) -> str:
+    """Names an engine GAIA hasn't tested, appended to a failed load on it."""
+    from gaia.llm.backend_support import TESTED_CHAT_RECIPES
+
+    if not recipe or recipe.lower() in TESTED_CHAT_RECIPES or recipe == CLOUD_RECIPE:
+        return ""
+    return (
+        f" This model runs on Lemonade's {recipe} backend, which GAIA hasn't "
+        "tested (it is offered under Settings → Advanced → Model server → "
+        "Experimental backends). Choose a model on llama.cpp or FastFlowLM, "
+        "the backends GAIA has tested."
+    )
+
+
+def _untested_tool_call_hint(
+    recipe: Optional[str], llamacpp_backend: Optional[str] = None
+) -> str:
+    """Names an untested engine or llama.cpp backend when a tool-call request fails."""
+    from gaia.llm.backend_support import (
+        TESTED_CHAT_RECIPES,
+        llamacpp_backend_untested,
+    )
+
+    if recipe and recipe.lower() not in TESTED_CHAT_RECIPES and recipe != CLOUD_RECIPE:
+        return (
+            f" (running on Lemonade's {recipe} backend, which GAIA hasn't tested "
+            "for tool calling)"
+        )
+    if llamacpp_backend and llamacpp_backend_untested(llamacpp_backend):
+        return (
+            f" (running on llama.cpp's {llamacpp_backend} backend, which GAIA hasn't "
+            "tested for tool calling)"
+        )
+    return ""
 
 
 class LemonadeClientError(Exception):
@@ -6529,11 +6562,18 @@ class LemonadeClient:
     def __exit__(self, *exc_info) -> None:
         self.close()
 
-    def _model_recipe(self, model_name: str) -> Optional[str]:
-        """The catalog's recipe for *model_name* (``llamacpp``, ``flm``, ``cloud``…)."""
+    def _known_recipe(self, model_name: str) -> Optional[str]:
+        """The recipe this client already read for *model_name*, without asking."""
         for model_id, entry in self._model_metadata.items():
             if entry.get("recipe") and _model_ids_match(model_id, model_name):
                 return entry["recipe"]
+        return None
+
+    def _model_recipe(self, model_name: str) -> Optional[str]:
+        """The catalog's recipe for *model_name* (``llamacpp``, ``flm``, ``cloud``…)."""
+        known = self._known_recipe(model_name)
+        if known:
+            return known
         for model in self.list_models(show_all=True).get("data", []):
             if _model_ids_match(model.get("id"), model_name):
                 return model.get("recipe")
@@ -7777,9 +7817,16 @@ class LemonadeClient:
                     )
                 # The body stays last: the overflow classifier parses JSON from
                 # its first brace to the end of the text.
+                tool_hint = (
+                    _untested_tool_call_hint(
+                        self._known_recipe(model), preferred_llamacpp_backend()
+                    )
+                    if tools
+                    else ""
+                )
                 error_msg = (
                     f"Error in chat completions "
-                    f"(status {response.status_code}){self._from_server()}: "
+                    f"(status {response.status_code}){self._from_server()}{tool_hint}: "
                     f"{body}"
                 )
                 self.log.error(error_msg)
@@ -8308,7 +8355,14 @@ class LemonadeClient:
                     state,
                 ) from None
             error_type = e.__class__.__name__
-            error_msg = f"OpenAI {error_type}{self._from_server()}: {e}"
+            tool_hint = (
+                _untested_tool_call_hint(
+                    self._known_recipe(model), preferred_llamacpp_backend()
+                )
+                if tools
+                else ""
+            )
+            error_msg = f"OpenAI {error_type}{self._from_server()}{tool_hint}: {e}"
             self.log.error(error_msg)
             raise attach_retry_state(LemonadeClientError(error_msg), state)
         except Exception as e:
@@ -11103,6 +11157,7 @@ class LemonadeClient:
 
         managed_embedder = manages_embedder_backend(model_name)
         users_args: Optional[str] = None
+        recipe: Optional[str] = None
         gaia_chat_args = False
         # An embedder load saves its options; never save the chat flags.
         if (
@@ -11360,11 +11415,15 @@ class LemonadeClient:
                     ) from e
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
+                    engine_hint = _untested_engine_hint(
+                        recipe or self._known_recipe(model_name)
+                    )
                     message = (
                         f"Failed to load {model_name}: {original_error}. "
                         f"{backend_crash_remedy(model_name)}"
                         f"{_load_args_hint(llamacpp_args, users_args)}"
                         f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{engine_hint}"
                     )
                     # Re-keyed: an embedder's CPU fallback changes the backend.
                     _remember_crashed_load(
@@ -11376,6 +11435,18 @@ class LemonadeClient:
                     raise LemonadeClientError(
                         f"Failed to load {model_name}: {original_error}."
                         f"{_chosen_backend_hint(chosen_backend)}"
+                    ) from e
+                engine_hint = (
+                    ""
+                    if isinstance(e, LemonadeAuthError)
+                    else _untested_engine_hint(recipe or self._known_recipe(model_name))
+                )
+                if engine_hint and (
+                    e.__class__ is LemonadeClientError
+                    or not isinstance(e, LemonadeClientError)
+                ):
+                    raise LemonadeClientError(
+                        f"Failed to load {model_name}: {original_error}.{engine_hint}"
                     ) from e
                 if isinstance(e, LemonadeClientError):
                     raise

@@ -406,7 +406,7 @@ def _native_agent_failure(model_id: str, why: str) -> str:
     from gaia.ui.routers.providers import display_name
 
     return (
-        "The test chat runs on gaiacpp, the beta agent, and it didn't answer: "
+        "The test chat runs on gaiacpp, and it didn't answer: "
         f"{why.rstrip('.')}. {display_name(model_id)} passed its own test, so "
         "the model isn't the problem. Finish setup on the Python agent, or "
         "test again. The setup report has the details."

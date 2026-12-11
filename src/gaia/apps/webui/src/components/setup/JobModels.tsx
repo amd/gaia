@@ -5,6 +5,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
+import { UntestedBackendTag } from '../UntestedBackendTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
@@ -42,6 +43,7 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                         <span className="mc-chips">
                             {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
                             <Support entry={e} />
+                            <UntestedBackendTag show={!!e.backend_untested} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
@@ -66,7 +68,7 @@ interface CheckRowProps {
     onChange: (on: boolean) => void;
 }
 
-function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
+export function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
     return (
         <li className={`mc-row${checked ? ' is-ticked' : ''}${disabled ? ' is-off' : ''}`}>
             <label className="mc-row-main">
@@ -79,7 +81,7 @@ function CheckRow({ label, note, size, checked, disabled, warning, chips, onChan
                         <span className="mc-name"><bdi>{label}</bdi></span>
                         <span className="mc-chips">{chips}</span>
                     </span>
-                    <span className="mc-status"><bdi dir="ltr">{size}</bdi></span>
+                    <span className="mc-status"><bdi>{size}</bdi></span>
                     <span className="mc-note">{note}</span>
                     {warning && <span className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {warning}</span>}
                 </span>
@@ -145,7 +147,11 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const embedder = catalog.find(isEmbedding);
     const extra = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never));
     const remote = !!plan.lemonade?.remote;
-    const sizeOf = (e: SetupCatalogEntry) => (e.downloaded ? t(onDiskKey(remote)) : e.size_gb != null ? formatSize(e.size_gb) : t('setup.contents.sizeOnDownload'));
+    const sizeOf = (e: SetupCatalogEntry) => {
+        if (e.downloaded) return t(onDiskKey(remote));
+        if (e.size_gb === 0) return t('setup.models.status.found');
+        return e.size_gb != null ? formatSize(e.size_gb) : t('setup.contents.sizeOnDownload');
+    };
     const set = (id: string, on: boolean) => onSelection(toggle(selection, catalog, id, on));
     const chooseChat = (id: string) => onSelection(pickChat(selection, catalog, id));
     const chooseVision = (id: string | null) => onSelection(pickVision(selection, catalog, id));

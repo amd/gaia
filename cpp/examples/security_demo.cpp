@@ -17,6 +17,7 @@
 //   Then select a mode from the menu (1–4) or Q to quit.
 
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -39,12 +40,9 @@ static const std::string kLine(kLineWidth, '=');
 
 static std::string storePath() {
 #ifdef _WIN32
-    const char* profile = std::getenv("USERPROFILE");
-    std::string home = profile ? profile : "C:\\Users\\Default";
-    return home + "\\.gaia\\security\\allowed_tools.json";
+    return gaia::getEnvVar("USERPROFILE", "C:\\Users\\Default") + "\\.gaia\\security\\allowed_tools.json";
 #else
-    const char* home = std::getenv("HOME");
-    return std::string(home ? home : "/tmp") + "/.gaia/security/allowed_tools.json";
+    return gaia::getEnvVar("HOME", "/tmp") + "/.gaia/security/allowed_tools.json";
 #endif
 }
 
@@ -143,7 +141,7 @@ static void printToolResult(const gaia::json& result, bool denied = false) {
 
 static void printStoreContents() {
     std::string path = storePath();
-    std::ifstream f(path);
+    std::ifstream f(std::filesystem::u8path(path));
     if (!f.is_open()) {
         std::cout << "    " << color::GRAY << "(file not found — no tools permanently allowed)"
                   << color::RESET << std::endl;

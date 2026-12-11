@@ -10,6 +10,7 @@ import errno
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -69,7 +70,7 @@ from gaiapy.python_runner import (
     python_command,
 )
 from gaiapy.session import SessionManager
-from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
+from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
 from gaiapy.tool_requests import requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
@@ -81,11 +82,7 @@ from gaia.agents.base.code_path_screen import (
     python_file_refusal,
 )
 from gaia.agents.base.console import AgentConsole
-from gaia.agents.base.context_eviction import (
-    DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
-)
+from gaia.agents.base.context_eviction import DEFAULT_EVICT_KEEP_STEPS
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import (
     SnapshotError,
@@ -110,10 +107,12 @@ from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 from gaia.agents.base.script_preview import changed_script_refusal
 from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F401
 from gaia.agents.base.tool_loader import (
+    RETRIEVE_TOP_K,
     ToolLoader,
     format_tool_docs,
     is_mcp_tool,
     thin_tool_schema,
+    tool_list_mode,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import (
@@ -738,16 +737,17 @@ class ChatAgentConfig:
     # None = per-model default (larger for Lemonade cloud models).
     max_output_tokens: Optional[int] = None
 
-    # Evict tool results older than ``keep_steps`` from the context sent to
-    # the model (never from the log) once the measured prompt is over the
-    # threshold and the batch is worth a cache break; each stays readable via
-    # read_tool_output. "auto" is on only for a cloud model whose cached-input
-    # price ratio (gaia.llm.cache_pricing) makes it pay. GAIA_CONTEXT_EVICTION,
+    # Evict old tool results from the context sent to the model (never from
+    # the log) once the measured prompt passes half the loaded window and the
+    # batch is worth a cache break; each stays readable via read_tool_output.
+    # "auto" is on for local models, and for a cloud model only when its
+    # cached-input price ratio (gaia.llm.cache_pricing) makes it pay. None
+    # thresholds are shares of the window. GAIA_CONTEXT_EVICTION,
     # GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and GAIA_EVICT_MIN_BATCH win.
-    context_eviction: str = "off"
-    context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS
+    context_eviction: str = "auto"
+    context_eviction_threshold_tokens: Optional[int] = None
     context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS
-    context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS
+    context_eviction_min_batch_tokens: Optional[int] = None
 
     # Send earlier requests' reasoning back with their messages (see Agent).
     resend_reasoning_across_requests: bool = False
@@ -841,7 +841,8 @@ class ChatAgentConfig:
     prompt_profile: str = "full"
 
     # Dynamic tool loading: a session starts on the core tools in thin form and
-    # moves to every tool at most once; search_tools finds what is missing.
+    # adds what each turn needs (GAIA_TOOL_LIST=jump: moves to every tool at most
+    # once); search_tools finds what is missing.
     # Default off here; the flagship turns it on. GAIA_DYNAMIC_TOOLS overrides it.
     dynamic_tools: bool = False
 
@@ -1709,6 +1710,8 @@ class ChatAgent(
             optional_tools=profile_config.optional,
             embed_fn=self._embed_text,
             embed_batch_fn=self._embed_texts_batch,
+            mode=tool_list_mode(),
+            triggers=profile_config.triggers,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -1842,7 +1845,11 @@ class ChatAgent(
         self._validate_tool_config()
         # A rebuilt agent can't know what this chat's list was, and its slot is
         # most likely gone: one re-read now beats a second one at the next tool.
-        if self.tool_loader.turns == 0 and getattr(self, "conversation_history", None):
+        if (
+            self.tool_loader.mode == "jump"
+            and self.tool_loader.turns == 0
+            and getattr(self, "conversation_history", None)
+        ):
             self.tool_loader.jump("resumed")
         from gaia.ui.session_environment import without_folder_note
 
@@ -1858,8 +1865,28 @@ class ChatAgent(
             requested_tools=[
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
+                *self._session_document_tools(),
             ],
         )
+
+    def _session_document_tools(self) -> List[str]:
+        """The indexing tools, on retrieval's list while the chat has documents.
+
+        The prompt tells the model to index a library document before searching
+        it, and a question about one ("what does my lease say?") need not score
+        the indexing tool or name it. Jump mode leaves them to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        rag = getattr(self, "rag", None)
+        if not (
+            getattr(self, "library_documents", None)
+            or getattr(self, "rag_documents", None)
+            or getattr(self, "attached_documents", None)
+            or (rag is not None and rag.indexed_files)
+        ):
+            return []
+        return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -1883,7 +1910,8 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._local_loader():
+        # Only the jump loader primes a second prefix there is to release.
+        if not self._local_loader() or self.tool_loader.mode != "jump":
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:
@@ -1922,9 +1950,19 @@ class ChatAgent(
         ):
             return super()._history_tool_schemas()
         schemas = self._build_openai_tool_schemas()
-        if not self._thin_tool_schemas():
+        if self._thin_tool_schemas():
+            schemas = [thin_tool_schema(schema) for schema in schemas]
+        if self.tool_loader.mode == "jump":
             return schemas
-        return [thin_tool_schema(schema) for schema in schemas]
+        # Retrieval adds at most a few a turn: budget for the largest of them.
+        offered = set(self.tool_loader.offered(self._tools_registry))
+        listed = [s for s in schemas if s["function"]["name"] in offered]
+        rest = sorted(
+            (s for s in schemas if s["function"]["name"] not in offered),
+            key=lambda s: len(json.dumps(s)),
+            reverse=True,
+        )
+        return listed + rest[:RETRIEVE_TOP_K]
 
     def _admit_skill_tools(self, names: List[str]) -> bool:
         """Put a just-loaded skill's tools on the list."""
@@ -1960,7 +1998,11 @@ class ChatAgent(
         Needs the third slot: anywhere else it would overwrite the prefix just
         primed, or a side job would overwrite it.
         """
-        if not self._dynamic_tools_active() or self.tool_loader.jumped:
+        if (
+            not self._dynamic_tools_active()
+            or self.tool_loader.jumped
+            or self.tool_loader.mode != "jump"
+        ):
             return
         backend = getattr(self.chat.llm_client, "_backend", None)
         slots = backend.slot_count(self.model_id) if backend is not None else 1
@@ -2094,7 +2136,10 @@ class ChatAgent(
             }
         current = self._active_tool_filter
         if current is not None and any(name not in current for name in tools):
-            loader.jump("search")
+            if loader.mode == "retrieval":
+                loader.admit_tools([n for n in tools if n not in current], registry)
+            else:
+                loader.jump("search")
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
             return {
@@ -3759,21 +3804,119 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            # platform.processor() is often empty on Linux and is a family/stepping
+            # identifier rather than a model name on Windows.
+            processor = platform.processor()
+            system = platform.system()
+            if system == "Windows":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    ) as cpu_key:
+                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
+                            0
+                        ]
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from Windows registry: %s", exc
+                    )
+                    processor = ""
+            elif system == "Darwin":
+                import subprocess
+
+                try:
+                    processor = subprocess.check_output(
+                        ["sysctl", "-n", "machdep.cpu.brand_string"],
+                        text=True,
+                        timeout=2,
+                    ).strip()
+                except (
+                    OSError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    logger.warning("Could not read CPU model from sysctl: %s", exc)
+                    processor = ""
+            elif system == "Linux":
+                try:
+                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+                        processor = next(
+                            (
+                                line.split(":", 1)[1].strip()
+                                for line in cpuinfo
+                                if line.startswith("model name") and ":" in line
+                            ),
+                            processor,
+                        )
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from /proc/cpuinfo: %s", exc
+                    )
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 

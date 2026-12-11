@@ -272,6 +272,10 @@ class GaiaConfig:
             project-local ``.env`` or a checked-in config must never be able to
             switch off another person's confirmation prompts. The TUI still
             shows its banner on every frame while it is on.
+        auto_mode: Start every new Agent UI chat in Auto, where GAIA decides
+            which gated calls need asking (``gaia.ui.auto_mode``). Off by
+            default; ``full_access`` wins when both are set. The terminal UI
+            has no Auto yet and starts in ask.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -305,15 +309,21 @@ class GaiaConfig:
             as long as an app is open.
         llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
             loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
-            (``vulkan``) can be set; a value saved before a backend was
+            (``vulkan``) can be set, or any backend while
+            ``experimental_backends`` is on; a value saved before a backend was
             withdrawn still loads. ``None`` (set it to ``auto``) leaves the
             choice to Lemonade. Takes effect on the next load; the embedding
             model keeps its own.
+        experimental_backends: Offer Lemonade backends GAIA hasn't tested
+            (engines such as gufo and Loom, llama.cpp on ROCm, CPU or Metal)
+            and their models, tagged "Untested backend". Off shows only the
+            tested ones; a backend or model already chosen keeps loading.
         flagship_agent: which program is the GAIA agent in the Agent UI and
-            the terminal UI: ``gaiapy`` (the Python agent) or ``gaiacpp`` (the
-            native C++ agent, beta). ``None`` means the user has not chosen,
-            and both the Agent UI and the terminal UI run the Python agent;
-            an installed ``gaiacpp`` runs only once it is chosen.
+            the terminal UI: ``gaiacpp`` (the native C++ agent) or ``gaiapy``
+            (the full-featured Python agent). ``None`` means the user has not
+            chosen, and both run the default: ``gaiacpp`` on a PC a release
+            builds it for, else ``gaiapy`` (``gaia.harnesses.default_harness``).
+            ``gaia init`` downloads ``gaiacpp`` when it is the agent.
         cloud_reasoning_effort: ``off`` (the default) sends cloud models no
             ``reasoning_effort``, leaving each at its provider's default.
             ``low``, ``medium`` or ``high`` turns on a one-time probe per cloud
@@ -361,9 +371,9 @@ class GaiaConfig:
             normal speed (50-200).
         read_aloud_auto: Read every finished reply aloud without being asked.
         dynamic_tools: Start a flagship session on its most-used tools, in short
-            form, and move to every tool at most once, so the first reply reads
-            less and the prompt cache survives. Applies to new sessions.
-            ``GAIA_DYNAMIC_TOOLS`` overrides it.
+            form, and add the few each request needs, so the first reply reads
+            less. ``GAIA_TOOL_LIST=jump`` instead moves to every tool at most
+            once. Applies to new sessions. ``GAIA_DYNAMIC_TOOLS`` overrides it.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
@@ -414,6 +424,7 @@ class GaiaConfig:
     default_model: Optional[str] = None
     vision_model: Optional[str] = None
     full_access: bool = False
+    auto_mode: bool = False
     last_provider: Optional[str] = None
     last_model: Optional[str] = None
     lemonade_mode: Optional[str] = None
@@ -424,6 +435,7 @@ class GaiaConfig:
     lemonade_idle_timeout_minutes: int = 15
     hidden_idle_unload_minutes: int = 15
     llamacpp_backend: Optional[str] = None
+    experimental_backends: bool = False
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
     max_context_tokens: int = 0
@@ -598,24 +610,34 @@ class GaiaConfig:
             )
         return number
 
-    #: Values ``llamacpp_backend`` accepts; ``auto`` (or empty) is stored as None.
+    #: Built-in llama.cpp backend names; ``auto`` (or empty) is stored as None.
     LLAMACPP_BACKEND_CHOICES = ("auto", "vulkan", "rocm", "metal", "cpu")
-    #: The ones GAIA's evals cover, and so the only ones a user may newly choose.
-    #: A file saved with another still loads, so no install stops starting.
+    #: Any safe backend name Lemonade reports when ``experimental_backends`` is on.
+    _LLAMACPP_BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+    #: The ones GAIA's evals cover, and so the only ones a user may newly choose
+    #: unless ``experimental_backends`` is on. A file saved with another still
+    #: loads, so no install stops starting.
     TESTED_LLAMACPP_BACKENDS = ("vulkan",)
     #: ``sys.platform`` values where the Kokoro voice is proven to speak whole
     #: replies; elsewhere read-aloud, dictation and its setup offer are withheld.
     TESTED_SPEECH_OUTPUT_PLATFORMS = ("win32", "linux")
 
     @classmethod
-    def _check_llamacpp_backend(cls, value: Any, where: str) -> Optional[str]:
+    def _check_llamacpp_backend(
+        cls, value: Any, where: str, *, allow_any_name: bool = False
+    ) -> Optional[str]:
         """Normalise a ``llamacpp_backend`` value, raising on anything else."""
         if value is None:
             return None
         word = str(value).strip().lower()
         if word in ("", "auto"):
             return None
-        if word not in cls.LLAMACPP_BACKEND_CHOICES:
+        valid = (
+            bool(cls._LLAMACPP_BACKEND_NAME_RE.fullmatch(word))
+            if allow_any_name
+            else word in cls.LLAMACPP_BACKEND_CHOICES
+        )
+        if not valid:
             raise GaiaConfigError(
                 f"{where}: 'llamacpp_backend' must be one of "
                 f"{', '.join((*cls.TESTED_LLAMACPP_BACKENDS, 'auto'))}, "
@@ -936,7 +958,9 @@ class GaiaConfig:
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
-                kwargs["llamacpp_backend"], f"GAIA config at {config_file}"
+                kwargs["llamacpp_backend"],
+                f"GAIA config at {config_file}",
+                allow_any_name=True,
             )
         if "cloud_reasoning_effort" in kwargs:
             kwargs["cloud_reasoning_effort"] = cls._check_cloud_reasoning_effort(
@@ -1150,12 +1174,19 @@ class GaiaConfig:
                 f"Valid keys: {', '.join(self.field_names())}."
             )
         if key == "llamacpp_backend":
-            backend = self._check_llamacpp_backend(value, "gaia config")
-            if backend is not None and backend not in self.TESTED_LLAMACPP_BACKENDS:
+            backend = self._check_llamacpp_backend(
+                value, "gaia config", allow_any_name=self.experimental_backends
+            )
+            if (
+                backend is not None
+                and backend not in self.TESTED_LLAMACPP_BACKENDS
+                and not self.experimental_backends
+            ):
                 raise GaiaConfigError(
                     f"gaia config: llama.cpp's '{backend}' backend isn't one GAIA has "
                     f"tested. Choose {', '.join(self.TESTED_LLAMACPP_BACKENDS)}, or "
-                    "auto to let Lemonade pick."
+                    "auto to let Lemonade pick. To try it anyway, run `gaia config "
+                    "set experimental_backends true` first."
                 )
             setattr(self, key, backend)
             return

@@ -101,10 +101,19 @@ without leaving the terminal.
 If `gaia-agent` itself is missing, the gate stops there and points you at the
 installer — there is no in-TUI download for the agent binary.
 
-The TUI runs `gaia-agent` unless you choose the native agent, `gaiacpp`, with
-`/agent gaiacpp`; then the header shows `(gaiacpp · Beta)`. `GAIA_TUI_AGENT=gaiacpp`
+The TUI runs the native agent, `gaiacpp`, where a GAIA release builds it
+(Windows x64, Linux x64, Apple silicon), else `gaia-agent`; `/agent gaiapy` or
+`/agent gaiacpp` switches, and the header shows `(Fast and light)` while gaiacpp
+answers. `GAIA_TUI_AGENT=gaiacpp`
 (or `gaia-agent`, or a path) picks one for a launch; see the
 [developer manual](https://amd-gaia.ai/docs/reference/tui-dev#which-agent-program-runs).
+
+The first start after an update to a final release opens the chat with a short
+"Updated to vX.Y.Z" note: a few lines from the release notes (one group per release
+the update skipped) and a link to the full notes. It shows once, shared with the
+desktop app's What's new list, and never after a release candidate, a dev build or a
+fresh install. See the
+[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui#3-chat).
 
 Colours adapt to your terminal automatically. Some terminals never answer that
 query (SSH, tmux, a CI log) — if the screen comes out hard to read, force it:

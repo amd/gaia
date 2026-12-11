@@ -1,6 +1,6 @@
 id: gaia
 name: GAIA
-version: 0.3.12
+version: 0.3.13
 description: "The flagship GAIA agent — conversation, document Q&A, data analysis, and web research, with persistent memory and add-on skills"
 author: AMD
 license: MIT
@@ -85,6 +85,7 @@ requirements:
 # so the concern that kept `default_skill_set` commented out, loading several
 # large skill bodies into every prompt, does not apply. Keep it that size: it is
 # paid on every LLM call of every turn. default_skill_set stays off.
+# gaiacpp compiles the same SKILL.md into its prompt (cpp/agents/gaiacpp/gaia_voice.cpp).
 skills:
   - gaia-voice
 

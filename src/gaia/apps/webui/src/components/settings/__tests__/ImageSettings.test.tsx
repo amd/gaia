@@ -4,7 +4,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageSettings } from '../ImageSettings';
-import { ApiError, downloadModel } from '../../../services/api';
+import { ApiError, downloadModel, getSetupPlan } from '../../../services/api';
+import { QWEN_READS, plan } from '../../setup/__tests__/fixtures';
 import * as api from '../../../services/imageApi';
 import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -121,6 +122,14 @@ describe('ImageSettings', () => {
         expect(screen.getByText(raw)).toBeTruthy();
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByLabelText('Model')).toBeTruthy();
+    });
+
+    it('keeps the image reader on Fast and light, which reads images with it too', async () => {
+        vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        render(<ImageSettings />);
+        expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
+        expect(screen.getByRole('status').textContent).toMatch(/image creation settings/);
     });
 
     it('tells Fast and light users image creation only applies to Full-featured and links to Agent & model', () => {

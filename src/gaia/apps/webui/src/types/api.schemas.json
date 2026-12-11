@@ -926,6 +926,11 @@
       "state": {
         "title": "State",
         "type": "string"
+      },
+      "tested": {
+        "default": true,
+        "title": "Tested",
+        "type": "boolean"
       }
     },
     "required": [
@@ -1280,6 +1285,19 @@
       "message"
     ],
     "title": "CommitRequest",
+    "type": "object"
+  },
+  "CompactRequest": {
+    "properties": {
+      "ctx_size": {
+        "title": "Ctx Size",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "ctx_size"
+    ],
+    "title": "CompactRequest",
     "type": "object"
   },
   "Component": {
@@ -2076,6 +2094,20 @@
       "attached"
     ],
     "title": "EvalMailboxRequest",
+    "type": "object"
+  },
+  "ExperimentalBackendsRequest": {
+    "description": "Turn the Experimental backends switch on or off.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "ExperimentalBackendsRequest",
     "type": "object"
   },
   "FeaturesUpdate": {
@@ -4107,6 +4139,11 @@
         ],
         "title": "Error"
       },
+      "experimental_backends": {
+        "default": false,
+        "title": "Experimental Backends",
+        "type": "boolean"
+      },
       "loaded_models": {
         "items": {
           "$ref": "#/components/schemas/LoadedModelInfo"
@@ -4139,6 +4176,11 @@
           }
         ],
         "title": "Preferred Backend"
+      },
+      "preferred_backend_tested": {
+        "default": true,
+        "title": "Preferred Backend Tested",
+        "type": "boolean"
       },
       "reachable": {
         "default": false,
@@ -4567,7 +4609,7 @@
     "type": "object"
   },
   "PermissionModeRequest": {
-    "description": "``ask`` prompts for every gated tool; ``full_access`` runs them unasked.",
+    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``full_access`` runs them all unasked.",
     "properties": {
       "mode": {
         "title": "Mode",
@@ -5951,7 +5993,7 @@
         "type": "boolean"
       },
       "flagship_agent": {
-        "default": "gaiapy",
+        "default": "gaiacpp",
         "title": "Flagship Agent",
         "type": "string"
       },
@@ -6117,7 +6159,7 @@
             "type": "null"
           }
         ],
-        "description": "Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "description": "Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
         "title": "Flagship Agent"
       },
       "history_compaction": {
@@ -6636,6 +6678,15 @@
         ],
         "title": "Gpu Vram Gb"
       },
+      "host_os": {
+        "enum": [
+          "windows",
+          "macos",
+          "linux"
+        ],
+        "title": "Host Os",
+        "type": "string"
+      },
       "init_state": {
         "default": "ready",
         "title": "Init State",
@@ -7076,7 +7127,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -7097,6 +7148,11 @@
           }
         ],
         "title": "Confirm Id"
+      },
+      "everywhere": {
+        "default": false,
+        "title": "Everywhere",
+        "type": "boolean"
       },
       "session_id": {
         "title": "Session Id",

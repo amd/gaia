@@ -9,7 +9,8 @@ fold, so every turn in between only appends and the prompt cache holds.
 
 Only the process that holds a chat's whole transcript folds
 (:func:`compact_turns`): the TUI's ``SessionHistory``, the Agent UI's
-in-process path, and the sidecar when the UI says it sent every turn. Any
+in-process path, the sidecar when the UI says it sent every turn, and the
+Agent UI when the user shrinks the window (:func:`compact_now`). Any
 later re-fit of that view (the agent's own, once the turn's memory and tools
 are known) keeps the summary in place and never folds (:func:`pin_turns`).
 
@@ -69,6 +70,8 @@ SUMMARY_MAX_TOKENS = 2048
 REQUESTS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
+#: A request quoted when the list runs short of room; a fact the user states fits.
+CLIPPED_REQUEST_CHARS = 100
 #: Characters of one message a summary call reads, head and tail.
 MESSAGE_EXCERPT_CHARS = 2000
 MIN_EXCERPT_CHARS = 300
@@ -447,22 +450,49 @@ def _request_line(text: str) -> str:
     return text
 
 
-def compose_summary(requests: List[str], notes: str, cap: int) -> str:
-    """The summary text: quoted requests (newest kept first), then the notes."""
-    budget = int(cap * REQUESTS_SHARE)
-    shown: List[str] = []
-    used = 0
-    for request in reversed(requests):
-        line = f'- "{request}"'
-        cost = count_tokens(line)
-        if shown and used + cost > budget:
+def _clip_request(text: str, chars: int) -> str:
+    return text if len(text) <= chars else text[: chars - 1].rstrip() + "…"
+
+
+def _fit_requests(requests: List[str], budget: int) -> List[Optional[str]]:
+    """*requests* within *budget* tokens; None marks one left out.
+
+    The longest go short first and then go first, oldest of equals first, so a
+    long paste gives way before a short fact the user stated.
+    """
+    kept: List[Optional[str]] = list(requests)
+    costs = [count_tokens(f'- "{r}"') for r in requests]
+    total = sum(costs)
+    while total > budget:
+        index = max(
+            (i for i, r in enumerate(kept) if r is not None),
+            key=lambda i: len(kept[i] or ""),
+            default=None,
+        )
+        if index is None or sum(r is not None for r in kept) == 1:
             break
-        shown.append(line)
-        used += cost
-    shown.reverse()
+        text = kept[index] or ""
+        if len(text) > CLIPPED_REQUEST_CHARS:
+            kept[index] = _clip_request(text, CLIPPED_REQUEST_CHARS)
+            cost = count_tokens(f'- "{kept[index]}"')
+        else:
+            kept[index] = None
+            cost = 0
+        total += cost - costs[index]
+        costs[index] = cost
+    return kept
+
+
+def compose_summary(requests: List[str], notes: str, cap: int) -> str:
+    """The summary text: quoted requests (shortest kept), then the notes."""
+    kept = _fit_requests(requests, int(cap * REQUESTS_SHARE))
+    shown = [f'- "{r}"' for r in kept if r is not None]
     lines = ["What the user asked, in their own words (oldest first):"]
     if len(requests) > len(shown):
-        lines.append(f"- ({len(requests) - len(shown)} earlier request(s) not shown)")
+        lines.append(
+            f"- ({len(requests) - len(shown)} longer request(s) not shown; "
+            "see the notes)"
+        )
     lines.extend(shown)
     lines += ["", "What happened:", notes.strip() or "- (nothing recorded)"]
     return _clean("\n".join(lines))
@@ -520,10 +550,12 @@ def _summary_prompt(previous_notes: str, transcript: str, words: int) -> str:
         f"Write the updated notes, at most {words} words, as short bullet lines. "
         "Keep facts and figures found, decisions made, names of files, folders, "
         "documents, URLs and commands with their outcomes, what GAIA created or "
-        "changed, and what is still open or was promised. Keep exact numbers, "
-        "names and paths. Drop greetings and anything later corrected or "
-        "superseded. Never add anything the text does not say. The user's "
-        "requests are recorded separately, so don't restate them."
+        "changed, and what is still open or was promised. Keep every fact the "
+        "user told GAIA (codes, names, dates, amounts, places) with its exact "
+        "value, and only the latest value of one they corrected: their "
+        "requests are quoted separately, but that list gets shortened. Keep "
+        "exact numbers, names and paths. Drop greetings and anything later "
+        "corrected or superseded. Never add anything the text does not say."
     )
 
 
@@ -937,6 +969,106 @@ def compact_turns(
         return kept
     _note_state(agent, record)
     return composed
+
+
+def _view_cost(
+    turns: List[List[Dict[str, Any]]], record: Optional[SummaryRecord]
+) -> int:
+    if record is None:
+        return _cost(turns)
+    # Costed as replayed: the block inside the question that carries it.
+    return _cost(with_summary(turns[record.boundary :], record.text))
+
+
+def stored_summary(
+    agent: Any, turns: List[List[Dict[str, Any]]], budget: int
+) -> Optional[SummaryRecord]:
+    """The stored summary *agent*'s next turn replays for *turns*; never folds.
+
+    None wherever :func:`compact_turns` would not use one: summaries off, no
+    chat id, a budget under :data:`MIN_BUDGET`, or none matching *turns*.
+    """
+    scope = history_scope(agent)
+    if not turns or scope is None or budget < MIN_BUDGET:
+        return None
+    if not compaction_enabled():
+        return None
+    return matching(SummaryStore(scope).records(), chain_keys(turns))
+
+
+def summary_cost(record: SummaryRecord) -> int:
+    """Tokens the summary block takes in the question that carries it."""
+    return _block_cost(record)
+
+
+def replayed_cost(scope: str, turns: List[List[Dict[str, Any]]]) -> int:
+    """Tokens of history the next turn replays; a stored summary counts for what it covers.
+
+    *turns* is the chat's whole transcript. With summaries off, every turn counts.
+    """
+    turns = [strip_summary(t) for t in turns]
+    if not compaction_enabled():
+        return _cost(turns)
+    record = matching(SummaryStore(scope).records(), chain_keys(turns))
+    return _view_cost(turns, record)
+
+
+@dataclass(frozen=True)
+class Compacted:
+    """What :func:`compact_now` did to a chat's replayed history."""
+
+    #: Turns newly folded into the summary; 0 when the history already fit.
+    turns: int
+    tokens_before: int
+    tokens_after: int
+    summary_tokens: int
+
+
+def compact_now(
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    budget: int,
+    cancel: Optional[threading.Event] = None,
+) -> Compacted:
+    """Fold *agent*'s chat now so its history fits *budget*, as its next turn would.
+
+    *turns* must be the chat's whole transcript, first turn first, as the
+    agent that answers it builds them. The summary is stored where
+    :func:`compact_turns` finds it, so the next turn replays it byte for byte.
+    Unlike a turn, this never drops turns instead: summaries off, a budget
+    under :data:`MIN_BUDGET`, no chat id or a failed summary call raise
+    :class:`CompactionError`.
+    """
+    if not compaction_enabled():
+        raise CompactionError("chat summaries are off")
+    if budget < MIN_BUDGET:
+        raise CompactionError(
+            f"a history budget of {budget} tokens is under the {MIN_BUDGET} a "
+            "summary needs"
+        )
+    scope = history_scope(agent)
+    if scope is None:
+        raise CompactionError("this chat has no id to keep its summary under")
+    turns = [strip_summary(t) for t in turns]
+    with _holding(scope, cancel):
+        store = SummaryStore(scope)
+        chain = chain_keys(turns)
+        record = matching(store.records(), chain)
+        if record is not None and _block_cost(record) > budget // 4:
+            record = _refit(record, budget, store)
+        before = _view_cost(turns, record)
+        folded = 0
+        if before > budget * FOLD_FRACTION:
+            new = _fold(agent, turns, chain, record, budget, store, cancel)
+            if new is not None:
+                folded = new.boundary - (record.boundary if record else 0)
+                record = new
+    return Compacted(
+        turns=folded,
+        tokens_before=before,
+        tokens_after=_view_cost(turns, record),
+        summary_tokens=_block_cost(record),
+    )
 
 
 def pin_turns(

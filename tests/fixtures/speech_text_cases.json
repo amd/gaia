@@ -1,0 +1,294 @@
+{
+ "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
+ "cases": [
+  {
+   "id": "mixed reply",
+   "markdown": "## Results\n\nSee **the report** at [our docs](https://amd-gaia.ai/docs) or https://example.com/x.\n\n```python\nprint(\"hello\")\n```\n\n- first `item`\n1. second item\n> quoted\n![chart](chart.png)",
+   "speech": "Results\nSee the report at our docs or\nfirst item\nsecond item\nquoted"
+  },
+  {
+   "id": "plain text is unchanged",
+   "markdown": "Nothing to strip here.",
+   "speech": "Nothing to strip here."
+  },
+  {
+   "id": "whitespace only is empty",
+   "markdown": "  \n\t\n",
+   "speech": ""
+  },
+  {
+   "id": "only a code block is empty",
+   "markdown": "```\nls -la\n```",
+   "speech": ""
+  },
+  {
+   "id": "unterminated fence is skipped to the end",
+   "markdown": "Run this:\n```\nrm -rf build",
+   "speech": "Run this:"
+  },
+  {
+   "id": "text around a fence stays on separate lines",
+   "markdown": "Before\n```sh\nmake\n```\nAfter",
+   "speech": "Before\nAfter"
+  },
+  {
+   "id": "link reads as its label",
+   "markdown": "Read [the docs](https://x.test/a) first.",
+   "speech": "Read the docs first."
+  },
+  {
+   "id": "link label with brackets",
+   "markdown": "[report[1].pdf](u)",
+   "speech": "report[1].pdf"
+  },
+  {
+   "id": "link label with nested brackets",
+   "markdown": "See [a [b [c]] d](u) now",
+   "speech": "See a [b [c]] d now"
+  },
+  {
+   "id": "unbalanced bracket before a link",
+   "markdown": "[a [b](u)",
+   "speech": "[a b"
+  },
+  {
+   "id": "bracketed text that is not a link",
+   "markdown": "See [1] and [note] (later).",
+   "speech": "See [1] and [note] (later)."
+  },
+  {
+   "id": "two links in a row",
+   "markdown": "[!](u)[x](v)",
+   "speech": "!x"
+  },
+  {
+   "id": "link then image",
+   "markdown": "[!](u)![x](v)",
+   "speech": "!"
+  },
+  {
+   "id": "empty link label stays literal",
+   "markdown": "[](u) end",
+   "speech": "[](u) end"
+  },
+  {
+   "id": "link with no closing paren stays literal",
+   "markdown": "[a](u and more",
+   "speech": "[a](u and more"
+  },
+  {
+   "id": "link with an empty target",
+   "markdown": "[label]() end",
+   "speech": "label end"
+  },
+  {
+   "id": "link label keeps its emphasis stripped",
+   "markdown": "[**bold docs**](u)",
+   "speech": "bold docs"
+  },
+  {
+   "id": "link label spanning lines",
+   "markdown": "[first\nsecond](u)",
+   "speech": "first\nsecond"
+  },
+  {
+   "id": "image is dropped",
+   "markdown": "Read [docs](https://x.test/a) and ![chart](p.png)",
+   "speech": "Read docs and"
+  },
+  {
+   "id": "image with empty alt is dropped",
+   "markdown": "a ![](p.png) b",
+   "speech": "a  b"
+  },
+  {
+   "id": "image with brackets in its alt",
+   "markdown": "![fig [2]](p.png) caption",
+   "speech": "caption"
+  },
+  {
+   "id": "exclamation before a plain bracket",
+   "markdown": "Wow![1] ok",
+   "speech": "Wow![1] ok"
+  },
+  {
+   "id": "bare url is dropped",
+   "markdown": "Visit https://example.com/x now, or http://a.test.",
+   "speech": "Visit  now, or"
+  },
+  {
+   "id": "url in parentheses",
+   "markdown": "(see https://example.com/x)",
+   "speech": "(see"
+  },
+  {
+   "id": "html tags are dropped",
+   "markdown": "<b>bold</b> line<br/>next <span class=\"x\">in</span>",
+   "speech": "bold linenext in"
+  },
+  {
+   "id": "comparison is not a tag",
+   "markdown": "if 1 < 2 and 3 > 2",
+   "speech": "if 1 < 2 and 3 > 2"
+  },
+  {
+   "id": "code span reads as its text",
+   "markdown": "Run `gaia init` then `gaia chat`.",
+   "speech": "Run gaia init then gaia chat."
+  },
+  {
+   "id": "snake_case in a code span",
+   "markdown": "Set `max_ctx_size` here",
+   "speech": "Set max_ctx_size here"
+  },
+  {
+   "id": "headings",
+   "markdown": "# One\n## Two\n###### Six\n#hashtag\n####### seven",
+   "speech": "One\nTwo\nSix\n#hashtag\n####### seven"
+  },
+  {
+   "id": "blockquotes",
+   "markdown": "> quoted\n>tight\n> > nested",
+   "speech": "quoted\ntight\n> nested"
+  },
+  {
+   "id": "list marks",
+   "markdown": "- a\n* b\n+ c\n1. d\n2) e\n  - indented\n-not a list",
+   "speech": "a\nb\nc\nd\ne\nindented\n-not a list"
+  },
+  {
+   "id": "horizontal rules",
+   "markdown": "above\n---\n***\n_ _ _\n- - -\nbelow",
+   "speech": "above\nbelow"
+  },
+  {
+   "id": "table",
+   "markdown": "| Model | Size |\n|---|---|\n| Gemma | 6 GB |",
+   "speech": "Model, Size\nGemma, 6 GB"
+  },
+  {
+   "id": "table with alignment and no outer pipes",
+   "markdown": "| A | B |\n|:--|--:|\n| 1 | |\n\nA | B\n--- | ---",
+   "speech": "A, B\n1\nA | B"
+  },
+  {
+   "id": "emphasis marks",
+   "markdown": "**bold** *italic* ~~gone~~ __strong__ _em_",
+   "speech": "bold italic gone strong em"
+  },
+  {
+   "id": "emphasis inside a word",
+   "markdown": "a*b*c and snake_case_name and file__init__py",
+   "speech": "abc and snake_case_name and file__init__py"
+  },
+  {
+   "id": "emphasis across lines",
+   "markdown": "**two\nlines**",
+   "speech": "two\nlines"
+  },
+  {
+   "id": "unclosed and spaced marks stay",
+   "markdown": "**unclosed and 2 * 3 * 4 and _ alone",
+   "speech": "**unclosed and 2 * 3 * 4 and _ alone"
+  },
+  {
+   "id": "bold italic",
+   "markdown": "***both***",
+   "speech": "*both*"
+  },
+  {
+   "id": "underscore emphasis beside non-ASCII letters",
+   "markdown": "é_xy_é _مرحبا_",
+   "speech": "éxyé مرحبا"
+  },
+  {
+   "id": "Arabic bold and link",
+   "markdown": "**مرحبا** [الوثائق](u)؟",
+   "speech": "مرحبا الوثائق؟"
+  },
+  {
+   "id": "emoji passes through",
+   "markdown": "Done 🎉 **yes**",
+   "speech": "Done 🎉 yes"
+  },
+  {
+   "id": "windows line endings",
+   "markdown": "## Title\r\n\r\n- item\r\n---\r\n| a | b |\r\n|---|---|\r\ntext\r\n",
+   "speech": "Title\nitem\na, b\ntext"
+  },
+  {
+   "id": "nbsp after emphasis mark",
+   "markdown": "* x*",
+   "speech": "* x*"
+  },
+  {
+   "id": "single-character emphasis",
+   "markdown": "Option **A** or **B**, then *x* and _y_.",
+   "speech": "Option A or B, then x and y."
+  }
+ ],
+ "pieces": [
+  {
+   "id": "Arabic question mark ends a sentence",
+   "markdown": "ما هذا؟ هذا اختبار.",
+   "max": 12,
+   "pieces": [
+    "ما هذا؟",
+    "هذا اختبار."
+   ]
+  },
+  {
+   "id": "only code has no pieces",
+   "markdown": "```\nls -la\n```",
+   "max": 1000,
+   "pieces": []
+  },
+  {
+   "id": "short first piece then longer ones",
+   "markdown": "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply. This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply.",
+   "max": 1000,
+   "pieces": [
+    "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply.",
+    "This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply."
+   ]
+  },
+  {
+   "id": "long opening sentence is cut to the first piece size",
+   "markdown": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word. This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply. This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply.",
+   "max": 1000,
+   "pieces": [
+    "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+    "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word. This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply. This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply.",
+    "This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply."
+   ]
+  },
+  {
+   "id": "long sentence is cut at a space under the server limit",
+   "markdown": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+   "max": 100,
+   "pieces": [
+    "word word word word word word word word word word word word word word word word word word word word",
+    "word word word word word word word word word word word word word word word word word word word word",
+    "word word word word word word word word word word word word word word word word word word word word"
+   ]
+  },
+  {
+   "id": "cut prefers a comma or semicolon",
+   "markdown": "alpha beta, gamma delta; epsilon zeta eta theta iota kappa lambda",
+   "max": 30,
+   "pieces": [
+    "alpha beta, gamma delta;",
+    "epsilon zeta eta theta iota",
+    "kappa lambda"
+   ]
+  },
+  {
+   "id": "line breaks end a sentence",
+   "markdown": "First line\nSecond line. Third",
+   "max": 1000,
+   "pieces": [
+    "First line Second line. Third"
+   ]
+  }
+ ]
+}
