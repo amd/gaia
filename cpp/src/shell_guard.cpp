@@ -574,6 +574,16 @@ const Names& changingPrograms() {
     return names;
 }
 
+// Programs that only ever read the files they name, whatever their flags: the only ones a
+// read-only folder (a loaded skill's) is opened to. find qualifies without its actions.
+const Names& pureReaders() {
+    static const Names names = {"cat", "head", "tail", "wc", "ls", "dir", "grep", "egrep", "fgrep", "stat",
+                                "du", "df", "realpath", "readlink", "basename", "dirname", "md5sum", "sha1sum",
+                                "sha256sum", "sha512sum", "cksum", "nl", "diff", "cmp", "find", "cd", "pushd",
+                                "chdir", "pwd", "echo", "printf", "test", "[", "[[", "true", "false", ":"};
+    return names;
+}
+
 // Run by the shell itself, never looked up as a file.
 const Names& shellBuiltins() {
     static const Names names = {":", "true", "false", "echo", "printf", "pwd", "exit", "return", "break", "continue",
@@ -1181,7 +1191,8 @@ private:
 
     void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write) {
         const Workspace::Place where = ws_->locate(path, base);
-        if (!where.allowed) {
+        // A folder that may only be read (a loaded skill's) is outside to any program but a pure reader.
+        if (!where.allowed || ((write || changing_ || !reader_) && !where.system && ws_->readOnlyAt(where.real))) {
             outside(word, onePlace ? where.real : "");
             return;
         }
@@ -1484,6 +1495,28 @@ private:
         }
         name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+
+        // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
+        struct KeepReader {
+            bool& reader;
+            const bool was;
+            ~KeepReader() { reader = was; }
+        } keepReader{reader_, reader_};
+        reader_ = pureReaders().count(name) > 0;
+        if (name == "find") {
+            for (size_t i = from + 1; i < fields.size() && reader_; ++i) {
+                static const Names actions = {"-delete", "-exec", "-execdir", "-ok", "-okdir",
+                                              "-fprint", "-fprint0", "-fprintf", "-fls"};
+                if (fields[i].unknown || actions.count(fields[i].text())) reader_ = false;
+            }
+        }
+        // Standing in a read-only folder, a program that may write there writes with no name to judge.
+        if (ws_ && !reader_) {
+            for (const auto& folder : st.folders) {
+                if (ws_->readOnlyAt(folder)) outside(folder, folder, "It may only be read, and this command runs " +
+                                                                         named(name) + " there.");
+            }
+        }
 
         for (const auto& variable : call.prefixEnv) {
             // Set for one command only, cd reads these too, and their values are not followed here.
@@ -2602,6 +2635,7 @@ private:
     bool multi_ = false;
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
+    bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;

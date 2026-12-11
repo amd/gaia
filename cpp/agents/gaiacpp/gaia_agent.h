@@ -421,7 +421,8 @@ private:
     std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
 
     /// The command judged as this chat's shell will run it: its folder, its exported variables.
-    ShellJudgement judgeShell(const std::string& command) const;
+    /// `in` is the workspace to judge it against; null means the chat's own.
+    ShellJudgement judgeShell(const std::string& command, const Workspace* in = nullptr) const;
 
     /// Moves a shell standing outside the folders back to where it started. Returns the
     /// folder it had drifted to, "" when it was inside.

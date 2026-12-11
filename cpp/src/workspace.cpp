@@ -528,15 +528,36 @@ std::shared_ptr<const Workspace> Workspace::forReading() const {
         provider = readOnly_;
         remedy = remedy_;
     }
-    if (provider) {
-        for (const auto& extra : provider()) {
-            if (!extra.empty()) roots.push_back(extra);
-        }
-    }
     // The constructor holds every root to GAIA_ALLOWED_PATHS again.
     auto view = std::make_shared<Workspace>(std::move(roots));
     view->setRemedy(std::move(remedy));
+    if (!provider) return view;
+    for (const auto& extra : provider()) {
+        if (extra.empty()) continue;
+        for (auto& kept : view->withinCeiling(normalized(fs::u8path(expandHome(extra))))) {
+            std::lock_guard<std::mutex> lock(view->mu_);
+            if (std::find(view->roots_.begin(), view->roots_.end(), kept) != view->roots_.end()) continue;
+            view->roots_.push_back(kept);
+            view->readOnlyRoots_.push_back(std::move(kept));
+        }
+    }
     return view;
+}
+
+bool Workspace::readOnlyAt(const std::string& real) const {
+    if (real.empty()) return false;
+    const std::string abs = spelled(fs::u8path(real));
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto readOnly = [&](const std::string& r) {
+        return std::find(readOnlyRoots_.begin(), readOnlyRoots_.end(), r) != readOnlyRoots_.end();
+    };
+    bool inReadOnly = false;
+    for (const auto& r : roots_) {
+        if (!under(abs, r)) continue;
+        if (!readOnly(r)) return false;
+        inReadOnly = true;
+    }
+    return inReadOnly;
 }
 
 bool Workspace::contains(const std::string& path) const {
@@ -1523,13 +1544,14 @@ ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> 
 ToolInfo Workspace::confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                                  std::string commandArg, bool posixShell,
                                  std::function<bool(const json&)> provenInside,
-                                 std::function<std::string()> shellCwd) {
+                                 std::function<std::string()> shellCwd,
+                                 std::function<std::shared_ptr<const Workspace>(const std::string&)> scopeFor) {
     ToolCallback inner = std::move(tool.callback);
-    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd](const json& args) -> json {
+    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd, scopeFor](const json& args) -> json {
         if (args.contains(commandArg) && args[commandArg].is_string() && !(provenInside && provenInside(args))) {
-            const std::string why = ws->judgeCommand(args[commandArg].get<std::string>(), posixShell,
-                                                     shellCwd ? shellCwd() : "")
-                                        .refusal;
+            const std::string command = args[commandArg].get<std::string>();
+            const std::shared_ptr<const Workspace> scope = scopeFor ? scopeFor(command) : ws;
+            const std::string why = scope->judgeCommand(command, posixShell, shellCwd ? shellCwd() : "").refusal;
             if (!why.empty()) return json{{"status", "error"}, {"error", why}};
         }
         return inner(args);
