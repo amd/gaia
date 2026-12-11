@@ -122,6 +122,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_CONTEXT_EVICTION": EnvVar(
+        "`auto`",
+        "Evict old tool results from a request past half the loaded window: `off`, `on`, "
+        "or `auto` (on for a local model). Read at each turn's start",
+    ),
     "GAIA_CONTEXT_SIZE": EnvVar(
         "gaiacpp `32768`, library `16384`", "Context window in tokens, as `--ctx-size`"
     ),
@@ -130,6 +135,18 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
+    "GAIA_EVICT_KEEP": EnvVar(
+        "`3`",
+        "Steps back whose tool results stay whole while they fit a quarter of the window",
+    ),
+    "GAIA_EVICT_MIN_BATCH": EnvVar(
+        "15% of the window",
+        "Tokens the evictable results must add up to before they go, in one batch",
+    ),
+    "GAIA_EVICT_THRESHOLD": EnvVar(
+        "Half the window",
+        "Prompt tokens past which old tool results are evicted",
+    ),
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),

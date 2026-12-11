@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent.h"
+#include "gaia/context_eviction.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
@@ -1567,6 +1568,7 @@ std::string stripReasoning(const std::string& text) {
 }
 
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
+                                         std::map<std::string, std::string>& originals,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
@@ -1636,7 +1638,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 bool freed = false;
                 while (!freed && shrinkStage < 4) {
                     const int stage = shrinkStage++;
-                    freed = (stage < 3 ? elideOldToolOutputs(messages, static_cast<size_t>(2 - stage))
+                    freed = (stage < 3 ? elideOldToolOutputs(messages, static_cast<size_t>(2 - stage), originals)
                                        : trimLongReplies(messages)) > 0;
                 }
                 if (freed) {
@@ -1940,8 +1942,15 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
 // ---- Tool output store ----
 
 namespace {
-constexpr size_t kMaxStoredToolOutputs = 64;
+// Eviction parks results here too, so a long turn can still read its early ones back.
+constexpr size_t kMaxStoredToolOutputs = 256;
 constexpr int kReadToolOutputDefaultChars = 12000;
+
+// Bytes `c` takes in a dumped JSON string (ensure_ascii off).
+size_t jsonEscapedSize(unsigned char c) {
+    if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') return 2;
+    return c < 0x20 ? 6 : 1;
+}
 } // namespace
 
 std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
@@ -1950,13 +1959,7 @@ std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
     if (toolResult.is_string()) full = json::parse(full).get<std::string>();
     if (static_cast<int>(full.size()) <= maxChars) return full;
 
-    int id;
-    {
-        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-        id = nextToolOutputId_++;
-        toolOutputs_[id] = full;
-        while (toolOutputs_.size() > kMaxStoredToolOutputs) toolOutputs_.erase(toolOutputs_.begin());
-    }
+    const int id = storeToolOutput(full);
     const size_t headEnd = utf8Boundary(full, static_cast<size_t>(maxChars) * 6 / 10);
     const size_t tailStart =
         utf8Boundary(full, full.size() - (static_cast<size_t>(maxChars) - headEnd));
@@ -1981,14 +1984,71 @@ int Agent::storeToolOutput(const std::string& text) {
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
     const int id = nextToolOutputId_++;
     toolOutputs_[id] = text;
-    while (toolOutputs_.size() > kMaxStoredToolOutputs) toolOutputs_.erase(toolOutputs_.begin());
+    trimToolOutputs();
     return id;
 }
 
-size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent) {
+void Agent::trimToolOutputs() {
+    // The running turn's outputs stay: its stubs and clip markers name them.
+    while (toolOutputs_.size() > kMaxStoredToolOutputs && toolOutputs_.begin()->first < turnFirstOutputId_) {
+        toolOutputSources_.erase(toolOutputs_.begin()->first);
+        toolOutputs_.erase(toolOutputs_.begin());
+    }
+}
+
+namespace {
+// The file a tool call named, if its arguments name one.
+std::string pathArgument(const json& args) {
+    if (!args.is_object()) return "";
+    for (const char* key : {"path", "file_path"}) {
+        const auto it = args.find(key);
+        if (it != args.end() && it->is_string()) return it->get<std::string>();
+    }
+    return "";
+}
+}  // namespace
+
+void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
+    if (callId.empty()) return;
+    const std::string path = pathArgument(toolArgs);
+    if (path.empty()) return;
+    std::error_code ec;
+    const auto p = std::filesystem::u8path(path);
+    if (!std::filesystem::is_regular_file(p, ec) || ec) return;
+    FileStamp stamp{path, std::filesystem::last_write_time(p, ec), 0};
+    if (ec) return;
+    stamp.size = std::filesystem::file_size(p, ec);
+    if (ec) return;
+    std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+    callStamps_[callId] = stamp;
+}
+
+void Agent::rememberOutputSource(int id, const std::string& callId) {
+    std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+    // The file as the call that produced this output left it, not as a later call did.
+    const auto it = callStamps_.find(callId);
+    if (it != callStamps_.end()) toolOutputSources_[id] = it->second;
+}
+
+std::string Agent::staleOutputReason(int id) const {
+    const auto it = toolOutputSources_.find(id);
+    if (it == toolOutputSources_.end()) return "";
+    std::error_code ec;
+    const auto p = std::filesystem::u8path(it->second.path);
+    if (!std::filesystem::is_regular_file(p, ec) || ec) return "gone";
+    const auto when = std::filesystem::last_write_time(p, ec);
+    if (ec) return "";
+    const auto size = std::filesystem::file_size(p, ec);
+    if (ec) return "";
+    return when != it->second.modified || size != it->second.size ? "changed" : "";
+}
+
+size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
+                                  std::map<std::string, std::string>& originals) {
     std::vector<size_t> toolIdx;
     for (size_t i = 0; i < messages.size(); ++i) {
-        if (messages[i].role == MessageRole::TOOL && messages[i].content.size() > 400) {
+        if (messages[i].role == MessageRole::TOOL && messages[i].content.size() > 400 &&
+            !isEvictedStub(messages[i].content)) {
             toolIdx.push_back(i);
         }
     }
@@ -1996,21 +2056,66 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
     size_t freed = 0;
     for (size_t k = 0; k + keepRecent < toolIdx.size(); ++k) {
         Message& m = messages[toolIdx[k]];
-        int id;
-        {
-            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-            id = nextToolOutputId_++;
-            toolOutputs_[id] = m.content;
-            while (toolOutputs_.size() > kMaxStoredToolOutputs) toolOutputs_.erase(toolOutputs_.begin());
-        }
+        const int id = storeToolOutput(m.content);
         const std::string stub = "[earlier output of " + m.name.value_or("tool") + " (" +
                                  std::to_string(m.content.size()) +
                                  " chars) removed to fit the context window; read_tool_output "
                                  "output_id=" + std::to_string(id) + " returns it]";
         freed += m.content.size() - std::min(m.content.size(), stub.size());
+        originals[stub] = std::move(m.content);
         m.content = stub;
     }
     return freed;
+}
+
+long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
+                             std::map<std::string, std::string>& originals) {
+    std::map<std::string, std::string> argsById;
+    for (const auto& m : messages) {
+        for (const auto& call : m.toolCalls) argsById[call.id] = call.arguments;
+    }
+    long freed = 0;
+    for (const size_t i : indices) {
+        Message& m = messages.at(i);
+        const size_t at = resultBodyOffset(m);
+        const std::string body = m.content.substr(at);
+        const int id = storeToolOutput(body);
+        std::string what = m.name.value_or("");
+        if (what.empty() && at > 0) what = m.content.substr(13, at - 16);  // "[Result from X]: "
+        if (what.empty()) what = "tool";
+        if (m.toolCallId) {
+            const auto it = argsById.find(*m.toolCallId);
+            rememberOutputSource(id, *m.toolCallId);
+            if (it != argsById.end() && !it->second.empty()) {
+                std::string args = it->second;
+                for (char& c : args) {
+                    if (c == '\n' || c == '\r') c = ' ';
+                }
+                what += " " + (args.size() > 100 ? utf8Clip(args, 99) + "..." : args);
+            }
+        }
+        // Say outright the text is absent: a small model otherwise answers from the stub.
+        const std::string digest = resultDigest(body);
+        const std::string stub = "[evicted: " + what + "; " + std::to_string(body.size()) +
+                                 " chars, not shown to save context" +
+                                 (digest.empty() ? "" : ". Key lines:\n" + digest + "\nFull text") +
+                                 "; read_tool_output(output_id=" + std::to_string(id) + ") returns it]";
+        freed += estimateTokens(body) - estimateTokens(stub);
+        std::string stubbed = m.content.substr(0, at) + stub;
+        originals[stubbed] = std::move(m.content);
+        m.content = std::move(stubbed);
+    }
+    return freed;
+}
+
+bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
+    return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
+           lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
+}
+
+int Agent::turnWindow(const AgentConfig& cfg, bool hosted) const {
+    // A hosted model has its provider's window, not a local one.
+    return hosted ? std::max(cfg.servedWindow(), 131072) : cfg.servedWindow();
 }
 
 void Agent::registerBuiltinTools() {
@@ -2019,7 +2124,9 @@ void Agent::registerBuiltinTools() {
     info.name = "read_tool_output";
     info.description =
         "Read part of an earlier tool output that was clipped or removed from the "
-        "conversation. Use the output_id named in the clipped output.";
+        "conversation. Use the output_id named in the clipped output. A result shown as "
+        "[evicted: ...] is saved, not lost: read it here when its key lines do not answer the "
+        "question, before running the tool again.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"output_id", ToolParamType::INTEGER, true, "The id named in the clipped output."},
@@ -2037,21 +2144,43 @@ void Agent::registerBuiltinTools() {
         if (it == toolOutputs_.end()) {
             return json{{"status", "error"},
                         {"error", "No stored output with id " + std::to_string(id) +
-                                      "; only the last " +
+                                      ": every output of the current request is kept, but of earlier "
+                                      "requests only the newest " +
                                       std::to_string(kMaxStoredToolOutputs) +
-                                      " clipped outputs are kept. Re-run the tool instead."}};
+                                      ", and none from before a restart. Re-run the tool instead."}};
+        }
+        const std::string stale = staleOutputReason(id);
+        if (stale == "changed") {
+            return json{{"status", "error"},
+                        {"error", "Stored output " + std::to_string(id) + " is out of date: " +
+                                      toolOutputSources_.at(id).path +
+                                      " changed after it was read. Run the tool again to read the file as it is now."}};
         }
         const std::string& full = it->second;
         const size_t start = utf8Boundary(full, static_cast<size_t>(offset));
-        const size_t end = utf8Boundary(full, start + static_cast<size_t>(length));
+        const size_t budget = static_cast<size_t>(readPageChars_.load());
+        // Whole characters, at least one, and no more than the budget once JSON-escaped.
+        size_t end = start, escaped = 0;
+        while (end < full.size()) {
+            size_t len = utf8SequenceLength(full, end);
+            const size_t cost = len > 1 ? len : len == 0 ? 3 : jsonEscapedSize(static_cast<unsigned char>(full[end]));
+            if (len == 0) len = 1;  // an invalid byte goes out as U+FFFD
+            if (end > start && (end + len - start > static_cast<size_t>(length) || escaped + cost > budget)) break;
+            end += len;
+            escaped += cost;
+        }
         const size_t n = end - start;
-        return json{{"status", "success"},
+        json page = json{{"status", "success"},
                     {"output_id", id},
                     {"offset", start},
                     {"returned", n},
                     {"total", full.size()},
                     {"remaining", full.size() - start - n},
                     {"text", full.substr(start, n)}};
+        if (stale == "gone") {
+            page["note"] = toolOutputSources_.at(id).path + " no longer exists; this is the text it held when read.";
+        }
+        return page;
     };
     tools_.registerTool(std::move(info));
 }
@@ -2072,7 +2201,7 @@ std::string clippedArgs(const json& args) {
 }
 } // namespace
 
-json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
+json Agent::executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(toolArgs);
     const auto started = std::chrono::steady_clock::now();
@@ -2098,6 +2227,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
     onToolResult(resolved.empty() ? toolName : resolved, toolArgs, result);
+    stampFileSource(toolArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
@@ -2829,6 +2959,24 @@ void Agent::setHistory(std::vector<Message> history) {
         throw std::runtime_error("Cannot set history while processQuery() is running");
     }
     repairToolCallPairing(history);
+    // Ids a saved history names were another process's; a new output must not answer to one.
+    long long named = 0;
+    for (const auto& m : history) {
+        for (const std::string key : {"output_id=", "[output "}) {
+            for (size_t at = m.content.find(key); at != std::string::npos; at = m.content.find(key, at + 1)) {
+                size_t end = at + key.size();
+                while (end < m.content.size() && end - at - key.size() < 9 &&
+                       std::isdigit(static_cast<unsigned char>(m.content[end]))) {
+                    ++end;
+                }
+                if (end > at + key.size()) named = (std::max)(named, std::stoll(m.content.substr(at + key.size())));
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+        if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
+    }
     conversationHistory_ = std::move(history);
 }
 
@@ -3145,6 +3293,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
     }
 
+    applyContextEvictionEnv(cfg);
+    {
+        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+        turnFirstOutputId_ = nextToolOutputId_;
+        trimToolOutputs();
+    }
+    // A page and its envelope must fit the result limit, or the page itself is clipped.
+    readPageChars_ = (std::max)(256, resultCharLimit("read_tool_output", cfg) - 256);
+    const bool hostedAtStart = runsOnHostedProvider(cfg);
+    const int evictWindow = turnWindow(cfg, hostedAtStart);
+    std::optional<ContextEvictor> evictor;
+    // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
+    std::map<std::string, std::string> evictedOriginals;
+    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
+        evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
+        evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
+    }
+
     int stepsLimit = (maxSteps > 0) ? maxSteps : cfg.maxSteps;
 
     // Accept mid-turn follow-ups only while this turn can still run another step.
@@ -3217,19 +3383,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                std::to_string(window / 2) + ". Raise --ctx-size to allow more.");
     }
     // A hosted model has its provider's window, not a local one.
-    const auto hostedModel = [this, &cfg] {
-        return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
-               lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
-    };
+    const auto hostedModel = [this, &cfg] { return runsOnHostedProvider(cfg); };
     size_t removedFront = 0;  // history messages folded or dropped from the front this turn
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
     if (cfg.historyCompaction) {
         promptOverheadBytes = composeSystemPromptFor(cfg).size() +
                               (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
-        foldsHistory = foldOlderTurns(messages, turnStart, cfg, hostedModel() ? std::max(window, 131072) : window,
-                                      promptOverheadBytes, removedFront);
+        foldsHistory = foldOlderTurns(messages, turnStart, cfg, turnWindow(cfg, hostedModel()), promptOverheadBytes,
+                                      removedFront);
     }
+    // Earlier turns' results predate this turn's first step, so they may leave at its head.
+    if (evictor) (void)evictor->select({messages.begin(), messages.begin() + turnStart}, 0, 0, evictWindow);
 
     int stepsTaken = 0;
     std::string finalAnswer;
@@ -3635,6 +3800,27 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // decide whether to send `tools`.
         const std::string turnSystemPrompt = composeSystemPromptFor(cfg);
 
+        if (evictor) {
+            long live = 0;
+            if (!llmCallLog.empty()) {
+                const json& last = llmCallLog.back();
+                live = last.value("input_tokens", 0L) + last.value("output_tokens", 0L);
+            }
+            // A server that reports no usage is measured from the text, leaning high.
+            if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
+            const std::vector<size_t> stale = evictor->select(messages, stepsTaken, live, evictWindow);
+            if (!stale.empty()) {
+                const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+                if (stepLogger_) {
+                    stepLogger_({{"kind", "context_evict"},
+                                 {"step", stepsTaken},
+                                 {"evicted_results", stale.size()},
+                                 {"evicted_tokens_est", freed},
+                                 {"window", evictWindow}});
+                }
+            }
+        }
+
         const int stepsLeft = stepsLimit - stepsTaken + 1;
         if (cfg.stepBudgetNotices && stepsTaken > 1 && stepsLimit >= kMinStepsForBudgetNotices) {
             // Most urgent level first, so crossing two at once sends the one true now.
@@ -3676,7 +3862,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
             llmResult = callLlmResilient(
-                messages, turnSystemPrompt, stepCfg, true,
+                messages, evictedOriginals, turnSystemPrompt, stepCfg, true,
                 thinkFirst ? std::optional<bool>(true) : std::nullopt);
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
@@ -3880,7 +4066,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->prettyPrintJson(toolArgs, "Tool Args");
                 console_->startProgress("Executing " + tc.name);
 
-                json toolResult = executeTool(tc.name, toolArgs);
+                json toolResult = executeTool(tc.name, toolArgs, tc.id);
 
                 console_->stopProgress();
                 console_->printToolComplete();
@@ -4275,7 +4461,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
                     closingCfg.reasoningBudget = 0;
                 }
-                LlmResult closingResult = callLlmResilient(messages, composeSystemPromptFor(cfg), closingCfg, false);
+                LlmResult closingResult =
+                    callLlmResilient(messages, evictedOriginals, composeSystemPromptFor(cfg), closingCfg, false);
                 totalUsage += closingResult.usage;
                 logLlmCall(stepsTaken, closingStarted, closingResult,
                            turnLlmRetries_ - closingRetriesBefore,
@@ -4376,6 +4563,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                   }),
                    messages.end());
 
+    long restoredTokens = 0;
+    if (!evictedOriginals.empty()) {
+        for (auto& m : messages) {
+            const auto it = evictedOriginals.find(m.content);
+            if (it == evictedOriginals.end()) continue;
+            restoredTokens += estimateTokens(it->second) - estimateTokens(m.content);
+            m.content = std::move(it->second);
+            // Once: a later result whose text is the same stub is its own output.
+            evictedOriginals.erase(it);
+        }
+    }
+
     // Store conversation history for session persistence.
     // Prompt-JSON tool results are converted to USER messages so the LLM server
     // can replay them without tool_call_id / tool_calls pairing. Native tool
@@ -4409,13 +4608,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmCallLog.empty()) {
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            if (counted > 0) tokens = counted;
+            if (counted > 0) tokens = counted + restoredTokens;
             if (counted > 0 && foldsHistory) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
-                tokensPerByte_ = std::clamp(
-                    static_cast<double>(counted) / static_cast<double>(bytes + promptOverheadBytes), 0.05, 1.0);
+                tokensPerByte_ = std::clamp(static_cast<double>(counted + restoredTokens) /
+                                                static_cast<double>(bytes + promptOverheadBytes),
+                                            0.05, 1.0);
             }
         }
+        // Asked again: the first model call can reveal a hosted provider.
         int window = cfg.budgetWindow();
         if (hostedModel()) window = std::max(window, 131072);
         // A chat that summarizes folds its older turns at the next turn's start instead.
@@ -4424,9 +4625,29 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const LemonadeHealth h = lemonade_.healthCheck();
             if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
             const long room = historyRoom(window, cfg.maxTokens);
+            if (tokens > room && evictor) {
+                // Earlier turns keep their key lines; the whole text stays readable by id.
+                size_t lastTurn = 0;
+                for (size_t i = 0; i < messages.size(); ++i) {
+                    if (messages[i].role == MessageRole::USER && !isToolResultMessage(messages[i])) lastTurn = i;
+                }
+                std::vector<size_t> earlier;
+                for (size_t i = 0; i < lastTurn; ++i) {
+                    const Message& m = messages[i];
+                    if (!isToolResultMessage(m) || m.name.value_or("") == "delegate_task") continue;
+                    const std::string body = m.content.substr(resultBodyOffset(m));
+                    if (body.size() > 400 && !isEvictedStub(body)) earlier.push_back(i);
+                }
+                if (!earlier.empty()) {
+                    std::map<std::string, std::string> kept;
+                    evictToolOutputs(messages, earlier, kept);
+                    tokens = static_cast<long>(static_cast<double>(tokens) * historyBytes(messages) / bytes);
+                }
+            }
             if (tokens > room) {
                 // Down to three quarters, so the next turn doesn't drop one again.
-                const size_t keep = static_cast<size_t>(static_cast<double>(bytes) * (room * 3 / 4) / tokens);
+                const size_t now = historyBytes(messages);
+                const size_t keep = static_cast<size_t>(static_cast<double>(now) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
             }
         }
