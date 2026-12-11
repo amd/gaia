@@ -31,12 +31,6 @@ describe('ChatSummarySetting', () => {
         await waitFor(() => expect(toggle).not.toBeChecked());
     });
 
-    it('says it does not apply in Light mode', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ history_compaction_light: true }));
-        render(<ChatSummarySetting />);
-        expect(await screen.findByText(/Not used in Light mode/)).toBeInTheDocument();
-    });
-
     it('locks the switch while the environment variable decides', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ history_compaction_locked: true }));
         render(<ChatSummarySetting />);

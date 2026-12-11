@@ -562,6 +562,45 @@ def test_a_cloud_run_tests_a_chat_on_the_cloud_model(monkeypatch):
     assert [t["job"] for t in view["tests"] if t["state"] == "passed"][-1] == "agent"
 
 
+def test_a_cloud_run_init_only_warned_about_ends_failed_on_the_backend_row(
+    monkeypatch,
+):
+    """init exits 0 after warning; the load check then finds the embedder missing."""
+    output = b"Step 1/5: Starting Lemonade Server...\n"
+    _popen(monkeypatch, _FakeProc(io.BytesIO(output), returncode=0))
+    runner = sr.SetupRunner()
+    embedder = "user.embeddinggemma-300m-GGUF"
+
+    def check(skip_chat_model, load, **_k):
+        # init reported these while it ran; the fake process has no event channel.
+        runner._on_event(
+            {
+                "event": "component",
+                "component": "backend",
+                "state": "failed",
+                "kind": "transient",
+            }
+        )
+        return {
+            "ready": False,
+            "reasons": [f"Model '{embedder}' is not downloaded"],
+            "models": [],
+        }
+
+    monkeypatch.setattr(sr, "check", check)
+    runner.start(
+        skip_chat_model=True, chat_model_for=lambda run: "fireworks.deepseek-v4p1-flash"
+    )
+    view = _wait_done(runner)
+    # What the setup screen offers "Finish without it" on.
+    assert view["state"] == "failed"
+    assert view["skip_chat_model"] is True
+    assert view["components"]["backend"] == "failed"
+    assert view["component_kinds"] == {"backend": "transient"}
+    assert not view.get("problem")
+    assert embedder in view["error"]
+
+
 def test_a_cloud_run_with_no_saved_cloud_model_fails_its_chat_test(monkeypatch):
     _popen(monkeypatch, _FakeProc(io.BytesIO(_OUTPUT)))
     monkeypatch.setattr(sr, "check", lambda *a, **k: {"ready": True})
@@ -2901,3 +2940,10 @@ def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
     assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
     assert client.unloaded == ["Qwen3-0.6B-GGUF"]
     assert speak_calls == [VOICE, VOICE, VOICE]
+
+
+def test_a_refused_key_asks_for_the_admin_key_and_retries_without_downloading():
+    """#10220: a 403 admin_required isn't a damaged file, so Retry tests again."""
+    kind, said = sr._test_failure("m", "refused", "HTTP 403, admin_required")
+    assert kind == "refused" and kind in sr.TEST_KINDS
+    assert "admin key" in said and "nothing is downloaded again" in said

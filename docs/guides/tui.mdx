@@ -156,14 +156,14 @@ missing.
 
 ## The boot sequence
 
-Every launch — `gaia-cli` with no arguments, or `gaia-cli run email` — goes
+Every launch — `gaia-cli` with no arguments, or `gaia-cli run gaia` — goes
 through the same screens: a splash, a readiness gate, then chat. The flagship
 agent adds a short "Getting GAIA ready" stage before chat opens — see
 [Getting ready](#getting-ready).
 
 ```bash
 gaia-cli                 # the flagship agent
-gaia-cli run email       # any other agent, by id
+gaia-cli run gaia        # the same agent, by id
 ```
 
 ### 1. Splash
@@ -613,6 +613,26 @@ your next message runs on it. It is remembered once that message completes; if t
 agent refuses the model, the previous one comes back. Neither command is ever sent
 to the agent as a question. An agent too old to switch models mid-chat says so and
 names the update command.
+
+The first start after an update to a final release opens with a short note in the
+chat:
+
+```
+Updated to v0.28.0 — here's what's new
+• Choose Local or Cloud instead of a model
+• Ask GAIA how to use GAIA
+Full notes: https://amd-gaia.ai/docs/releases/v0.28.0
+```
+
+It shows once. An update that skipped releases lists each of them under its version,
+newest first, up to three, and links the rest. A release candidate, a development
+build, a fresh install and going back to an older version show nothing. The note is a
+line in the conversation, not a prompt: it never takes the keyboard, and `/clear`
+removes it. The terminal app and the [desktop app](/guides/agent-ui/desktop) share one
+record in `~/.gaia/whats_new.json`, so whichever starts first after an update shows the
+list and the other doesn't repeat it. If the list built into the binary can't be read,
+the note still names the version and links its notes, and the reason goes to the TUI's
+log.
 
 | Key | What it does |
 |---|---|
@@ -1225,7 +1245,7 @@ its checksum check is offered as a fresh download the same way.
 
 `/agent gaiacpp` is refused in a session started with `--use-claude` and in one
 reopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider
-and keeps no sessions yet.
+and keeps no sessions the terminal UI can reopen.
 
 ### When the saved gaiacpp can't start
 
@@ -1289,8 +1309,7 @@ gaia-cli run gaia --query "summarize my inbox"  # one-shot: answer on stdout
 gaia-cli chat --agent gaia                     # same thing, via `chat`
 ```
 
-Installing or removing an agent is the Python CLI's job (`gaia init` for the
-flagship, `gaia hub` for scripted installs).
+To install the agent, or bring it up to this release, run `gaia init`.
 
 ## Colours (light vs dark terminals)
 
@@ -1347,7 +1366,9 @@ does not report it. GAIA offers only the backends it has tested: Vulkan for
 the GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →
 Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
-loads.
+loads. With `gaia config set experimental_backends true`, the model pickers also
+list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom, tagged
+**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).
 
 ## Asking GAIA about the terminal app
 

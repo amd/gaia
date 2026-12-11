@@ -1238,8 +1238,8 @@ TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
 TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
     testsupport::EnvGuard home("GAIA_HOME");
     testsupport::EnvGuard config("GAIA_CONFIG_DIR");
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     home.set(" \t ");
     config.set("\n");
 

@@ -400,6 +400,9 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
         "create_automation", json{{"name", "Call Sam"}, {"at", "10m"}, {"say", "Call Sam"}});
     ASSERT_EQ(created.value("status", ""), "success") << created.dump();
     EXPECT_EQ(confirmCalls, 1);
+    // The reply names where the user will find it in the app.
+    EXPECT_NE(created.value("message", "").find("under Scheduled in the GAIA app's sidebar"), std::string::npos)
+        << created.dump();
 
     // Second call must ask again even after ALWAYS_ALLOW was returned above.
     json second = agent.toolRegistry().executeTool(

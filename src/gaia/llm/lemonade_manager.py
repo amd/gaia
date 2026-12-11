@@ -21,6 +21,7 @@ from gaia.llm.lemonade_client import (
     PROBE_TIMEOUT,
     ContextReloadUnverifiedError,
     InsufficientMemoryError,
+    LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
     LemonadeStatus,
@@ -1643,8 +1644,8 @@ class LemonadeManager:
                 prompt=False,
                 auto_download=True,
             )
-        except InsufficientMemoryError:
-            # Already says how much memory is needed; a restart would not help.
+        except (InsufficientMemoryError, LemonadeAuthError):
+            # Each names its own remedy (memory, the server's key); a restart would not help.
             raise
         except Exception as e:
             raise LemonadeClientError(

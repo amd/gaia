@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -45,7 +45,9 @@ import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useFollowScroll } from '../hooks/useFollowScroll';
 import { StepResult } from './LongContent';
+import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -463,7 +465,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             while (j >= 0 && (result[j].type === 'thinking' || result[j].type === 'status')) j--;
             const prevTool = j >= 0 ? result[j] : undefined;
             if (prevTool && prevTool.type === 'tool' && !prevTool.active && sameCall(prevTool, step)
-                && (step.active || prevTool.success === step.success)) {
+                && (step.active || (prevTool.success === step.success && sameOutcome(prevTool, step)))) {
                 result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1 };
                 return;
             }
@@ -560,12 +562,25 @@ function skillName(row: ActivityRow): string | undefined {
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
 
+/** Whether two settled calls ended the same way: a refused save never folds into a kept one as "×2". */
+function sameOutcome(a: AgentStep, b: AgentStep): boolean {
+    const flags = (s: AgentStep) => [s.skipped, s.declined, s.refused, s.autoDeclined, s.timedOut].map(Boolean).join();
+    return flags(a) === flags(b);
+}
+
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number }[] = [];
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
+    // A refused save beside one that went through is counted on it: the two labels contradict.
+    const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
+    const notSaved = new Map<string, number>();
     for (const row of rows) {
         let label: MessageRef;
         let failedLabel: MessageRef | undefined;
+        if (row.type === 'tool' && row.skipped && row.tool && saved.has(row.tool)) {
+            notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
+            continue;
+        }
         if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
@@ -590,7 +605,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             seen.allFailed &&= failed;
             seen.failures += failed ? n : 0;
         }
-        else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n });
+        else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n, tool: failedLabel ? row.tool : undefined });
     }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => {
@@ -603,7 +618,9 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             const counted = k.count > 1 ? `${text} ×${k.count}` : text;
             // "Ran command ×3" over one that failed would hide the failure.
             const some = k.failedLabel && !k.allFailed && k.failures > 0;
-            return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
+            const withFailures = some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
+            const refused = k.tool ? notSaved.get(k.tool) : undefined;
+            return refused ? sayIn('activity.someNotSaved', { text: withFailures, n: refused }) : withFailures;
         });
         const list = parts.join(sayIn('activity.summarySep'));
         const rest = kinds.length - parts.length;
@@ -655,7 +672,35 @@ function isTurnError(row: ActivityRow): boolean {
 
 /** A warning the agent raised mid-turn ("Execution paused"); it carries no phase for the live line, and stays with the turn. */
 function isWarning(row: ActivityRow): boolean {
-    return row.type === 'status' && row.success === false;
+    return row.type === 'status' && row.success === false && !autoApprovalMode(row);
+}
+
+const AUTO_APPROVAL = /^(Full access|Accept edits) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+
+/** Which permission mode ran this call without asking, for the status the server sends before each one. */
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | null {
+    if (row.type !== 'status') return null;
+    const m = AUTO_APPROVAL.exec(row.label);
+    return m ? (m[1] === 'Full access' ? 'full' : 'edits') : null;
+}
+
+/** One chip for a group's calls Full access ran without asking, instead of a line before each. */
+function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
+    const t = useT();
+    const auto = rows.filter((r) => autoApprovalMode(r) === 'full');
+    if (auto.length === 0) return null;
+    return (
+        <QuietNote
+            className="flow-auto-approved"
+            icon={<ShieldAlert size={12} aria-hidden="true" />}
+            label={t.plural('activity.autoApproved', auto.length)}
+            text={t('live.fullAccessAuto', { action: '' }).trim()}
+        >
+            <ul>
+                {auto.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
+            </ul>
+        </QuietNote>
+    );
 }
 
 /** A finished step the user waited on (a download); it stays with the turn, unlike a passing status. */
@@ -796,7 +841,10 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             // While the turn runs, the live checklist below stands in for it.
             return step === livePlan ? null : <PlanChecklist key={step.id} step={step} />;
         }
-        if (step.type === 'status') return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        if (step.type === 'status') {
+            if (autoApprovalMode(step)) return null;
+            return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        }
         if (step.type === 'error') return <FlowError key={step.id} step={step} />;
         if (step.type === 'policy_alert') return <FlowPolicyAlert key={step.id} step={step} />;
         return null;
@@ -835,7 +883,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     // A lone row is already one line; folding it would only add a click.
                     if (visible.length === 1 && !live) {
                         return keep(visible[0])
-                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}</div>
+                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}<AutoApprovedNote rows={item.rows} /></div>
                             : null;
                     }
                     const open = openGroups.get(item.id) ?? (live || failed);
@@ -866,9 +914,20 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                                     <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
                                 </button>
                             )}
-                            {open && <div className="flow-steps-rows">{shown.map(renderRow)}</div>}
+                            {open && (live || shown.length >= STEPS_WINDOW_MIN_ROWS
+                                ? (
+                                    <>
+                                        <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
+                                            {shown.filter((r) => !isTurnError(r)).map(renderRow)}
+                                        </StepsWindow>
+                                        {/* A turn error never scrolls out of view. */}
+                                        {shown.filter(isTurnError).map(renderRow)}
+                                    </>
+                                )
+                                : <div className="flow-steps-rows">{shown.map(renderRow)}</div>)}
                             {/* A warning never hides behind the fold. */}
                             {!open && visible.filter(isWarning).map(renderRow)}
+                            <AutoApprovedNote rows={item.rows} />
                             {/* Nor does the download an image step asked for. */}
                             {!open && !live && visible.some(needsVision) && <VisionOffer />}
                         </div>
@@ -904,6 +963,34 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             )}
         </div>
         </MoodHostContext.Provider>
+    );
+}
+
+/** A finished run this long opens in a capped window; a live run always uses one, so it never remounts. */
+const STEPS_WINDOW_MIN_ROWS = 8;
+
+/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
+function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const followRef = useRef(follow);
+    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
+    const markFade = useCallback(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        el.classList.toggle('scrolled', el.scrollTop > 0);
+        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+    }, []);
+    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
+    useLayoutEffect(() => {
+        const el = scrollRef.current;
+        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
+        markFade();
+    }, [rows, follow, userScrolling, markFade]);
+    return (
+        // Focusable so the keyboard can scroll it.
+        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
+            {children}
+        </div>
     );
 }
 

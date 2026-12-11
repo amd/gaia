@@ -285,6 +285,18 @@ def _gpu_entries(devices: Dict[str, Any]) -> List[Tuple[str, bool, Dict[str, Any
     return out
 
 
+def _load_entries(
+    entries: List[Tuple[str, bool, Dict[str, Any]]],
+) -> List[Tuple[str, bool, Dict[str, Any]]]:
+    """The GPUs llama.cpp loads a model on: the discrete ones, else the integrated.
+
+    llama.cpp's default device selection adds integrated GPUs only when it
+    finds no discrete one (``llama_model_load_from_file`` in ``src/llama.cpp``).
+    """
+    discrete = [e for e in entries if not e[1]]
+    return discrete or entries
+
+
 def _device_name(gpu: Dict[str, Any]) -> Optional[str]:
     name = gpu.get("name")
     return (name.strip() or None) if isinstance(name, str) else None
@@ -412,11 +424,12 @@ def _gpu_pool(
     """The memory llama.cpp loads into, as ``(GB, source, carve-out GB, GPU
     name)``, or ``None`` when no GPU is reported.
 
-    Raises :class:`ModelFitError` when a GPU is reported without its memory:
-    judging such a PC on system RAM would call an 82 GB model a fit for a
-    24 GB graphics card.
+    On a PC with an integrated and a discrete GPU this is the discrete one's,
+    where llama.cpp loads. Raises :class:`ModelFitError` when that GPU is
+    reported without its memory: judging such a PC on system RAM would call
+    an 82 GB model a fit for a 24 GB graphics card.
     """
-    entries = _gpu_entries(devices)
+    entries = _load_entries(_gpu_entries(devices))
     for vendor, integrated, gpu in entries:
         if vendor != "AMD" or not integrated:
             continue
@@ -733,7 +746,7 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb
     swap = os_memory.swap_free_gb
-    entries = _gpu_entries(info.get("devices") or {})
+    entries = _load_entries(_gpu_entries(info.get("devices") or {}))
     if not entries:
         if _physical_memory_gb(info) <= 0:
             raise ModelFitError(

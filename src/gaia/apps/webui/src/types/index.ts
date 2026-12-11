@@ -627,8 +627,6 @@ export interface Settings {
     history_compaction: boolean;
     /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
     history_compaction_locked: boolean;
-    /** True in Light mode, which always drops older turns whatever the switch says. */
-    history_compaction_light: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */
@@ -1144,6 +1142,8 @@ export interface ProviderModel {
     tokens_per_second?: number | null;
     /** Setup's tag: covered by GAIA's evals, or not; null for a model with no such tag. Local models only. */
     support?: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
+    backend_untested?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */

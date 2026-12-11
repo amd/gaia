@@ -1357,8 +1357,8 @@ jobs:
 
       - name: Redeploy the website to publish the new catalog entry
         shell: bash
-        # The website builds its Agent Hub pages at deploy time from the live hub
-        # index.json (website/src/data/catalog.ts, HUB_CATALOG_URL), so a freshly
+        # The website builds its /hub page at deploy time from the live hub
+        # index.json (website/src/data/hub.ts, HUB_INDEX_URL), so a freshly
         # published agent only appears after the site rebuilds. deploy_website.yml
         # auto-triggers only on website/** changes — a hub publish touches no such
         # file — so trigger it explicitly. Least-privilege: this job's

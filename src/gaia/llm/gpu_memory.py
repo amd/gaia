@@ -755,6 +755,12 @@ def _machine(info: Dict[str, Any], os_name: str):
             f"This PC's GPU ({capacity.memory_source}) has its own memory, so "
             "there is nothing to split."
         )
+    if capacity.memory_source != "AMD iGPU":
+        gpu = f" ({capacity.gpu_name})" if capacity.gpu_name else ""
+        return None, (
+            f"Models run on this PC's discrete GPU{gpu}, which has its own "
+            "memory, so the integrated GPU's share doesn't change what fits."
+        )
     if os_name not in ("linux", "windows"):
         return None, "GAIA can only show this on Windows and Linux."
     carve_out = split.carve_out_gb * GB_PER_GIB

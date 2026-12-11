@@ -101,7 +101,7 @@ Then start the report:
 ```bash
 python $SK/test_report.py init $RUN --build "v0.25.4-rc3 Windows installer" \
     --machine "Strix Halo 128 GB, Windows 11" --scope $RUN/scope.json
-python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P1 \
+python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P2 \
     --expect "no English left, sizes read 9.7 MB, names truncate at their end"
 ```
 
@@ -178,7 +178,7 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English and Arabic, light and dark
+- English first, light and dark; then an Arabic pass, at lower priority
 - a restart: quit from the tray, relaunch on the same `--home`
 
 Arabic layout rules are in the `reviewing-agent-ui` skill.
