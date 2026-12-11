@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 
@@ -4466,6 +4467,66 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     }
 }
 
+// The model opens a skill with load_skill; its references are then read without a card, never written.
+TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const fs::path skill = home.path / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string reference = (skill / "references" / "layout.md").u8string();
+
+    json r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_EQ(asked.size(), 1u) << "not loaded yet, so the folder is asked for: " << r.dump();
+
+    asked.clear();
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "deck-notes"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "cat \"" + (skill / "references" / "layout.md").generic_u8string() + "\""}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+
+    r = agent.toolRegistry().executeTool("file_write",
+                                         json{{"path", (skill / "references" / "new.md").u8string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());
@@ -4563,6 +4624,78 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
     missingSkillOpts.skills = true;
     GaiaAgent missingSkillAgent(cfgFor(mock), missingSkillOpts);
     EXPECT_THROW(missingSkillAgent.processQuery("/research RISC-V"), std::runtime_error);
+}
+
+TEST(GaiaAgentTest, SlashSkillCommandActivatesClaudePluginSkillAndRespectsWithheldTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    gaiaHome.set((home.path / ".gaia").u8string());
+    homeEnv.set(home.path.u8string());
+    profileEnv.set(home.path.u8string());
+
+    const fs::path pluginDir = home.path / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(home.path / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nPSTACK_RECALL_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(home.path / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(home.path / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Recalled context."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    bool listedInCommands = false;
+    for (const auto& [name, desc] : agent.availableSkillCommands()) {
+        if (name == "pstack:recall") {
+            listedInCommands = true;
+            EXPECT_EQ(desc, "Rebuild recent working context.");
+        }
+    }
+    EXPECT_TRUE(listedInCommands);
+
+    agent.processQuery("please run /pstack:recall on recent work");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
+    EXPECT_NE(bodies[0].find("please run /pstack:recall on recent work"), std::string::npos);
+
+    // When load_skill is withheld, typing /<plugin>:<skill> must not load its instructions.
+    bench::MockLlmServer restrictedMock;
+    restrictedMock.pushResponse(answer("Cannot load skill."));
+    AgentConfig restrictedCfg = cfgFor(restrictedMock);
+    restrictedCfg.disallowedTools = {"load_skill"};
+    GaiaAgent restrictedAgent(restrictedCfg, o);
+    restrictedAgent.applyLaunchConfig();
+    restrictedAgent.processQuery("/pstack:recall recent work");
+    const auto restrictedBodies = restrictedMock.receivedBodies();
+    ASSERT_EQ(restrictedBodies.size(), 1u);
+    EXPECT_EQ(restrictedBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("could not be turned on"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("Do not attempt their request without the skill."), std::string::npos);
+
+    // Withholding an unrelated tool must not block /<plugin>:<skill>.
+    bench::MockLlmServer otherMock;
+    otherMock.pushResponse(answer("Recalled with bash withheld."));
+    AgentConfig otherCfg = cfgFor(otherMock);
+    otherCfg.disallowedTools = {"bash_execute"};
+    GaiaAgent otherAgent(otherCfg, o);
+    otherAgent.applyLaunchConfig();
+    otherAgent.processQuery("/pstack:recall recent work");
+    const auto otherBodies = otherMock.receivedBodies();
+    ASSERT_EQ(otherBodies.size(), 1u);
+    EXPECT_NE(otherBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
