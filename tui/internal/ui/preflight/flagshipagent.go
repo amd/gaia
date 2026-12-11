@@ -39,9 +39,21 @@ func (f FlagshipAgent) Effective() string {
 	return f.Choice
 }
 
-// Program is the program name the effective choice runs.
+// Program is the program name the effective choice runs, or "" when nothing
+// was chosen and the default is gaiapy: the catalog's own entry then runs, so a
+// missing gaia-agent reaches the readiness screen instead of failing the launch.
 func (f FlagshipAgent) Program() string {
-	return FlagshipAgentProgram(f.Effective())
+	return f.programWith(catalog.DefaultFlagshipChoice())
+}
+
+func (f FlagshipAgent) programWith(defaultChoice string) string {
+	if f.Choice == "" && defaultChoice != FlagshipAgentNative {
+		return ""
+	}
+	if f.Choice == "" {
+		return FlagshipAgentProgram(defaultChoice)
+	}
+	return FlagshipAgentProgram(f.Choice)
 }
 
 // FlagshipAgentProgram maps a saved choice to the program catalog selects by.

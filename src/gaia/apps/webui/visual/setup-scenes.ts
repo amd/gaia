@@ -416,6 +416,11 @@ async function toKey(page: Page): Promise<void> {
     await expect(page.locator('.setup-form')).toBeVisible();
 }
 
+/** The Agent choice row for one agent program, found by its name: the rows' order is not part of the contract. */
+export function agentRow(scope: Locator, id: 'gaiacpp' | 'gaiapy'): Locator {
+    return scope.locator('[role="radio"]').filter({ has: scope.page().locator('.agent-choice-name', { hasText: new RegExp(`^${id}$`) }) });
+}
+
 // A tag hugs its words; a choice card stretches its spans unless told not to.
 export async function expectSnugTags(scope: Locator): Promise<void> {
     const slack = await scope.locator('.setup-choice-tag').evaluateAll((tags) => tags.map((tag) => {
@@ -726,8 +731,8 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toModels(page);
             const agent = page.locator('.agent-choice');
-            await agent.locator('[role="radio"]').nth(1).click();
-            await expect(agent.locator('[role="radio"]').nth(1)).toHaveAttribute('aria-checked', 'true');
+            await agentRow(agent, 'gaiacpp').click();
+            await expect(agentRow(agent, 'gaiacpp')).toHaveAttribute('aria-checked', 'true');
             await expect(agent.locator('.agent-choice-off.is-quiet')).toBeVisible();
             await agent.locator('.agent-choice-more').click();
             await expectSnugTags(agent);
@@ -742,7 +747,7 @@ export const SETUP_SCENES: SetupScene[] = [
             await toModels(page);
             const total = page.locator('.mc-summary .mc-stat-value').first();
             await expect(total).toHaveText('0.0 GB');
-            await page.locator('.agent-choice [role="radio"]').nth(1).click();
+            await agentRow(page.locator('.agent-choice'), 'gaiacpp').click();
             await expect(total).toHaveText(/^[0-9]+ MB$/);
             const found = page.locator('.mc-status').filter({ hasText: /checked during setup|يُفحص أثناء الإعداد/ });
             await expect(found.first()).toBeVisible();
@@ -772,7 +777,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const agent = page.locator('.agent-choice');
             await expect(agent.locator('.agent-choice-why')).toBeVisible();
             await expect(agent.locator('.agent-choice-download')).toBeVisible();
-            await expect(agent.locator('[role="radio"]').nth(1)).not.toHaveAttribute('aria-disabled', 'true');
+            await expect(agentRow(agent, 'gaiacpp')).not.toHaveAttribute('aria-disabled', 'true');
             await agent.scrollIntoViewIfNeeded();
         },
     },
