@@ -9962,9 +9962,10 @@ class ShellToolsMixin:
                 outcome["hint"] = (
                     "This ran in the workspace sandbox, which has no network, and "
                     "it looks like it needed it. GAIA asks before a command it "
-                    "can tell needs the network (pip install, git fetch, curl); "
-                    "this one it couldn't. Tell the user, who can run it in Ask "
-                    "mode, where GAIA asks first and then runs it with the network."
+                    "can tell needs the network (package installs, git fetches, "
+                    "downloads); this one it couldn't. Tell the user, who can run "
+                    "it in Ask mode, where GAIA asks first and then runs it with "
+                    "the network."
                 )
         if waited:
             outcome["waited_seconds"] = round(waited, 1)

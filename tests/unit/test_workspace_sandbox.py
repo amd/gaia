@@ -338,7 +338,7 @@ def test_a_git_folder_stays_writable_but_what_git_runs_does_not(fence_ok, repo):
     assert os.path.join(real, ".git") not in protected
     assert os.path.join(real, ".git", "modules", "lib") not in protected
     for path in ("modules/lib/hooks", "modules/lib/config", "modules/stray"):
-        assert os.path.join(real, ".git", path) in protected, path
+        assert os.path.join(real, ".git", *path.split("/")) in protected, path
 
 
 def test_a_cache_tag_the_command_writes_hides_nothing(repo, set_aside_home):
