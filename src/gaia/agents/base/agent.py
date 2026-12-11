@@ -4043,6 +4043,8 @@ class Agent(metaclass=_AgentMeta):
     _thinking_cut_offs: int = 0
     # Whether this turn's first model call has been made; outside a turn, it has.
     _first_reply_done: bool = True
+    # Whether this turn already spent its one error-recovery thinking reply.
+    _error_recovery_thought: bool = False
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -14912,6 +14914,8 @@ Do NOT wrap conversational replies in JSON.
             # is indistinguishable from the message being dropped.
             self.console.print_info(f"Picked up your follow-up: {text}")
             logger.info("Folded a mid-turn follow-up into the running turn")
+        if taken:
+            self._first_reply_done = False
         return taken
 
     def _with_long_message_file(
@@ -15081,6 +15085,7 @@ Do NOT wrap conversational replies in JSON.
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
         self._first_reply_done = False
+        self._error_recovery_thought = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input
@@ -15751,6 +15756,9 @@ Do NOT wrap conversational replies in JSON.
                     self.console.print_state_info(
                         "ERROR RECOVERY: Handling previous error"
                     )
+                    if not self._error_recovery_thought:
+                        self._error_recovery_thought = True
+                        self._first_reply_done = False
 
                     # Truncate previous outputs if too large to avoid overwhelming the LLM.
                     # Prose call site: spliced into the recovery prompt below,

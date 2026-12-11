@@ -4609,7 +4609,7 @@
     "type": "object"
   },
   "PermissionModeRequest": {
-    "description": "``ask`` prompts for every gated tool; ``full_access`` runs them unasked.",
+    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``full_access`` runs them all unasked.",
     "properties": {
       "mode": {
         "title": "Mode",

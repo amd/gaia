@@ -2084,13 +2084,14 @@ Used to reach the UI from a phone.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
-    Every chat in this backend run that has full access on or at least one
-    "always allow" grant, for the Settings → Permissions pane.
+    Every chat in this backend run that is in `auto` or `full_access`, or has
+    at least one "always allow" grant, for the Settings → Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
-    set in `~/.gaia/config.json`, otherwise `ask`. `saved` lists the grants kept
-    for every chat, oldest first (`at` in seconds since the epoch). A damaged
+    set in `~/.gaia/config.json`, else `auto` when `auto_mode` is, otherwise `ask`.
+    `saved` lists the grants kept for every chat, oldest first (`at` in seconds
+    since the epoch). A damaged
     `always_allow.json` is moved aside and reported as a **500** once; until
     it is readable, nothing is pre-approved.
   </Accordion>
@@ -2103,11 +2104,12 @@ Used to reach the UI from a phone.
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions">
-    Set the mode new chats start in. Writes `full_access` (true or false) to
-    `~/.gaia/config.json`, the key the TUI's `/full-access always` writes, and
-    keeps every other key. Chats already open keep their mode.
+    Set the mode new chats start in. Writes `full_access` and `auto_mode` (true
+    or false) to `~/.gaia/config.json` and keeps every other key. `full_access`
+    is the key the TUI's `/full-access always` writes; the TUI has no Auto and
+    starts in `ask`. Chats already open keep their mode.
 
-    **Request:** `{"mode": "full_access"}` or `{"mode": "ask"}` — any other
+    **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
     value is a **422**. **Response:** `{"default_mode"}`. A config file that
     can't be written is a **500** naming the cause. A request that didn't
     come from this PC (a non-loopback peer, or any `X-Forwarded-*` header, as
@@ -2115,20 +2117,23 @@ Used to reach the UI from a phone.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions/{session_id}">
-    One chat's permission mode (`ask` or `full_access`) and its grants. A chat
-    created in this backend run starts in `ask` unless `full_access` is set in
-    `~/.gaia/config.json`; a chat from an earlier run reopens in `ask`.
+    One chat's permission mode (`ask`, `auto` or `full_access`) and its grants.
+    A chat created in this backend run starts in the default above; a chat from
+    an earlier run reopens in `ask`.
     Permission state lives in memory: it ends when the chat is deleted or the
     backend restarts. **404** when no such chat exists (also for `PUT` and
     `DELETE` below).
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions/{session_id}">
-    Switch the chat between `ask` (every gated tool prompts) and `full_access`
+    Switch the chat between `ask` (every gated tool prompts), `auto` (the chat's
+    model decides which gated calls need the person; a flagged call's
+    `permission_request` carries `auto_reason`, and a call it ran sends a
+    status "Auto mode is on, so GAIA didn't ask first.") and `full_access`
     (gated tools run unasked and the shell runs any command, as the TUI's
     `/full-access`). Takes effect on the next gated tool, including mid-turn.
 
-    **Request:** `{"mode": "full_access"}` — any value other than `ask` or
+    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto` or
     `full_access` is a **422**.
   </Accordion>
 

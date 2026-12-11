@@ -70,7 +70,8 @@ class ReasoningStreamFilter:
     still streams. A reply cut off inside its block is reasoning to the end.
     Text before a lone ``</think>`` (the template opened the block in the
     prompt) has already been shown by then; only the tag itself is dropped.
-    ``saw_reasoning`` records whether a leading tag was dropped.
+    ``saw_reasoning`` records whether a leading tag was dropped. A reply with
+    no reasoning comes out byte for byte, leading whitespace included.
     """
 
     def __init__(self) -> None:
@@ -109,11 +110,35 @@ class ReasoningStreamFilter:
                 ):
                     return ""  # nothing yet, or a tag still arriving
                 self._answered = True
-                self._held, shown = "", lead
+                shown = lead if self.saw_reasoning else self._held
+                self._held = ""
                 return shown
         return ""
 
     def flush(self) -> str:
         """Whatever was held back, once the reply has ended."""
-        held, self._held = ("" if self._inside else self._held.lstrip()), ""
-        return held
+        held, self._held = self._held, ""
+        if self._inside:
+            return ""
+        return held.lstrip() if self.saw_reasoning else held
+
+
+class ReasoningOnlyReplyError(RuntimeError):
+    """The model reasoned and returned no answer, so there is nothing to show."""
+
+    def __init__(
+        self, max_tokens: object, remedy: str, finish_reason: Optional[str] = None
+    ):
+        self.max_tokens = max_tokens
+        self.finish_reason = finish_reason
+        if finish_reason in (None, "length"):
+            what = (
+                f"The model spent its whole {max_tokens}-token budget reasoning "
+                "and returned no answer."
+            )
+        else:
+            what = (
+                "The model returned only its reasoning and no answer "
+                f"(finish_reason={finish_reason})."
+            )
+        super().__init__(f"{what} {remedy}")

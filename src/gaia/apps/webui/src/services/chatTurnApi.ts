@@ -112,7 +112,7 @@ export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGra
     return apiFetch('DELETE', `/chat/permissions/saved${q}`);
 }
 
-/** Set the mode new chats start in (`full_access` in the config the TUI shares). */
+/** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
 export async function setDefaultPermissionMode(mode: PermissionMode): Promise<{ default_mode: PermissionMode }> {
     return apiFetch('PUT', '/chat/permissions', { mode });
 }
