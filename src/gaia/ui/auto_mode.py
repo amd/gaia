@@ -126,6 +126,20 @@ class Verdict:
     reason: str = ""
     #: Whether the chat's model was asked; False for the fixed routes.
     checked: bool = False
+    #: Which kind of reason, so the app can show it in the user's language:
+    #: always_asked, too_long, no_model, check_failed or flagged.
+    code: str = ""
+    #: For check_failed, what went wrong; shown as it is.
+    detail: str = ""
+
+    def prompt_fields(self) -> Dict[str, str]:
+        """What a permission prompt carries about this verdict."""
+        if self.allow or not self.code:
+            return {}
+        fields = {"auto_reason": self.reason, "auto_reason_code": self.code}
+        if self.detail:
+            fields["auto_reason_detail"] = self.detail
+        return fields
 
 
 AskModel = Callable[[str, int], str]
@@ -187,23 +201,26 @@ class AutoReviewer:
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
-            return Verdict(False, _ALWAYS_ASKED)
+            return Verdict(False, _ALWAYS_ASKED, code="always_asked")
         if args.get(RISK_NOTE_ARG):
             # GAIA's own checks would refuse it; only the person may say yes.
-            return Verdict(False, _ALWAYS_ASKED)
+            return Verdict(False, _ALWAYS_ASKED, code="always_asked")
         if tool in PATH_TOOLS:
             target = edit_target(args)
             if target and edit_is_inside(target, self._folders):
                 return Verdict(True)
         if truncated or len(_args_text(args)) > _ACTION_CHARS:
             # Whatever the check can't see could be the dangerous part.
-            return Verdict(False, "Auto mode can't check an action this long.")
+            return Verdict(
+                False, "Auto mode can't check an action this long.", code="too_long"
+            )
         ask_model = self._ask_model
         if ask_model is None:
             return Verdict(
                 False,
                 self._no_model_reason
                 or "Auto mode has no model it may use to check this chat's actions.",
+                code="no_model",
             )
         try:
             if on_check is not None:
@@ -212,15 +229,22 @@ class AutoReviewer:
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
-                False, f"Auto mode couldn't check this action ({exc}).", checked=True
+                False,
+                f"Auto mode couldn't check this action ({exc}).",
+                checked=True,
+                code="check_failed",
+                detail=str(exc),
             )
         except Exception as exc:  # pylint: disable=broad-except
             # Fails closed: the person is asked, and the cause is logged in full.
             logger.exception("Auto mode's check of %s failed", tool)
+            detail = f"{type(exc).__name__}: {exc}"
             return Verdict(
                 False,
-                f"Auto mode couldn't check this action ({type(exc).__name__}: {exc}).",
+                f"Auto mode couldn't check this action ({detail}).",
                 checked=True,
+                code="check_failed",
+                detail=detail,
             )
         logger.info(
             "Auto mode %s %s%s",
@@ -262,8 +286,23 @@ class AutoReviewer:
             return Verdict(True, checked=True)
         if stopped is not None and stopped():
             raise AutoCheckError("the turn was stopped")
-        second = _reply_text(ask_model(f"{material}\n\n{_SECOND_PASS}", 400))
+        language = self._reason_language()
+        second = _reply_text(
+            ask_model(f"{material}\n\n{_SECOND_PASS}\n{language}", 400)
+        )
         return _parse_second(second)
+
+    def _reason_language(self) -> str:
+        # Named outright for English: a small model told "the user's language"
+        # guesses one from the action's words.
+        from gaia.ui._chat_helpers import _wrote_english
+
+        if _wrote_english(" ".join(self._user_messages[-3:])):
+            return "Write the reason in English."
+        return (
+            "Write the reason in the same language as the user's messages above; "
+            "use English when unsure."
+        )
 
 
 def _reply_text(text: str) -> str:
@@ -289,7 +328,12 @@ def _parse_second(text: str) -> Verdict:
     if decision == "allow":
         return Verdict(True, checked=True)
     if decision == "ask":
-        return Verdict(False, reason or "Auto mode flagged this action.", checked=True)
+        return Verdict(
+            False,
+            reason or "Auto mode flagged this action.",
+            checked=True,
+            code="flagged" if reason else "flagged_blank",
+        )
     raise AutoCheckError(f"its answer named no decision: {text[:120]!r}")
 
 

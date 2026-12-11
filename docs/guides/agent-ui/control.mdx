@@ -327,13 +327,18 @@ question then says why it stopped.
 - **How it decides.** The chat's own model reads your messages in this chat and
   the action, never the tool output or the agent's replies, so text planted in
   a file or a web page can't talk it into a yes. When you asked for that exact
-  action (say, "delete the build folder"), it runs.
+  action, it usually runs, though a delete may still get a question.
+- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,
+  Auto asks about some routine commands too. It errs toward asking, never
+  toward running something risky.
 - **Always asked in Auto:** widening the chat's folders, trusting a project
   folder's instructions, installing or signing in to a tool's CLI, saving a
   skill, sharing with a coding app, erasing memory, anything GAIA's own checks
   would otherwise refuse, and an action too long for the check to read whole.
 - **When it can't check.** If the model isn't loaded, the check fails or the
   answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  The reason is shown in the app's language, and the model writes its own in
+  the language you wrote in.
   A local chat is never checked by a cloud model.
 - **What it ran.** The activity shows one **Auto** chip listing the actions that
   ran without a question.

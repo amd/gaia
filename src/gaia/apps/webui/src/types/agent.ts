@@ -50,6 +50,10 @@ export interface GaiaNotification {
   rerunQuestion?: string;
   /** Why Auto mode asked about this call instead of running it. */
   autoReason?: string;
+  /** Which kind of reason, so a fixed one is shown in the user's language. */
+  autoReasonCode?: string;
+  /** For a check that couldn't run, what went wrong. */
+  autoReasonDetail?: string;
   /** For policy_alert type. */
   decision?: string;
   reason?: string;

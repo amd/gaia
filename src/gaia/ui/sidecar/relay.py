@@ -474,8 +474,8 @@ def _dispatch_one(
                         shown_tool,
                         confirm_id,
                     )
-                elif verdict is not None and verdict.reason:
-                    request["auto_reason"] = verdict.reason
+                elif verdict is not None:
+                    request.update(verdict.prompt_fields())
             timeout = getattr(handler, "confirm_timeout_seconds", None)
             if isinstance(timeout, (int, float)) and timeout > 0:
                 request["timeout_seconds"] = timeout

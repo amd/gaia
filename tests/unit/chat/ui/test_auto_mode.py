@@ -77,7 +77,9 @@ class TestFixedRoutes:
     def test_always_asked_tools_never_reach_the_model(self, tmp_path, tool):
         model = ScriptedModel("ALLOW")
         verdict = reviewer(tmp_path, model).review(tool, {"path": str(tmp_path)})
-        assert verdict == Verdict(False, "Auto mode always asks before this.")
+        assert verdict == Verdict(
+            False, "Auto mode always asks before this.", code="always_asked"
+        )
         assert model.prompts == []
 
     def test_every_tool_the_relay_treats_as_fresh_consent_is_always_asked(self):
@@ -94,7 +96,9 @@ class TestFixedRoutes:
         verdict = reviewer(tmp_path, model).review(
             "run_shell_command", {"command": padded}
         )
-        assert verdict == Verdict(False, "Auto mode can't check an action this long.")
+        assert verdict == Verdict(
+            False, "Auto mode can't check an action this long.", code="too_long"
+        )
         assert model.prompts == []
 
     def test_a_call_cut_before_it_arrived_is_asked_unchecked(self, tmp_path):
@@ -142,7 +146,7 @@ class TestFixedRoutes:
         verdict = reviewer(tmp_path, None, no_model_reason="No model here.").review(
             "run_shell_command", {"command": "pytest"}
         )
-        assert verdict == Verdict(False, "No model here.")
+        assert verdict == Verdict(False, "No model here.", code="no_model")
 
 
 class TestCheck:
@@ -169,6 +173,7 @@ class TestCheck:
             False,
             "This deletes your Documents folder and cannot be undone.",
             checked=True,
+            code="flagged",
         )
         assert '"decision"' in model.prompts[1][0]
 
@@ -211,6 +216,8 @@ class TestCheck:
             False,
             "Auto mode couldn't check this action (Gemma isn't loaded).",
             checked=True,
+            code="check_failed",
+            detail="Gemma isn't loaded",
         )
 
     def test_says_it_is_checking_only_when_it_asks_the_model(self, tmp_path):
@@ -235,6 +242,36 @@ class TestCheck:
         assert verdict.allow is False
         assert "the turn was stopped" in verdict.reason
         assert len(model.prompts) == 1
+
+    def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
+        model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}
+        )
+        assert verdict.code == "flagged_blank"
+
+    def test_the_reason_is_asked_for_in_the_users_language(self, tmp_path):
+        model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Borra todo."}')
+        reviewer(tmp_path, model, said=["borra la carpeta build"]).review(
+            "run_shell_command", {"command": "rm -rf ~"}
+        )
+        assert "same language as the user's messages" in model.prompts[1][0]
+
+    def test_an_english_chat_gets_its_reason_in_english(self, tmp_path):
+        model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "r"}')
+        reviewer(tmp_path, model, said=["clean up the build folder"]).review(
+            "run_shell_command", {"command": "rm -rf ~"}
+        )
+        assert model.prompts[1][0].endswith("Write the reason in English.")
+
+    def test_a_prompt_carries_the_code_and_any_detail(self):
+        failed = Verdict(False, "x", code="check_failed", detail="timed out")
+        assert failed.prompt_fields() == {
+            "auto_reason": "x",
+            "auto_reason_code": "check_failed",
+            "auto_reason_detail": "timed out",
+        }
+        assert Verdict(True, checked=True).prompt_fields() == {}
 
     def test_an_unexpected_error_asks_and_names_it(self, tmp_path):
         model = ScriptedModel(RuntimeError("slot table missing"))
@@ -366,7 +403,9 @@ class TestInProcessGate:
         assert handler.auto_reviewer.stopped() is True
 
     def test_a_flagged_call_asks_with_the_reason(self):
-        handler = auto_handler(Verdict(False, "Deletes your Documents.", checked=True))
+        handler = auto_handler(
+            Verdict(False, "Deletes your Documents.", checked=True, code="flagged")
+        )
         assert (
             handler.confirm_tool_execution(
                 "run_shell_command", {"command": "rm -rf ~/Documents"}, timeout=0.2
@@ -375,6 +414,7 @@ class TestInProcessGate:
         )
         asked = [e for e in _events(handler) if e["type"] == "permission_request"]
         assert asked[0]["auto_reason"] == "Deletes your Documents."
+        assert asked[0]["auto_reason_code"] == "flagged"
 
     def test_a_call_only_a_person_may_approve_is_not_checked(self):
         handler = auto_handler(Verdict(True))
@@ -419,6 +459,7 @@ class TestInProcessGate:
         )
         asked = [e for e in _events(handler) if e["type"] == "permission_request"]
         assert asked[0]["auto_reason"] == "Auto mode can't check actions in this run."
+        assert asked[0]["auto_reason_code"] == "no_model"
 
 
 class _DecisionProxy:
@@ -459,11 +500,14 @@ class TestRelayedGate:
         )
 
     def test_a_flagged_prompt_is_shown_with_the_reason(self):
-        handler = auto_handler(Verdict(False, "Pushes over main.", checked=True))
+        handler = auto_handler(
+            Verdict(False, "Pushes over main.", checked=True, code="flagged")
+        )
         decisions, events = self._dispatch(handler)
         assert decisions == []
         asked = [e for e in events if e["type"] == "permission_request"]
         assert asked[0]["auto_reason"] == "Pushes over main."
+        assert asked[0]["auto_reason_code"] == "flagged"
 
     def test_a_prompt_the_sidecar_cut_short_says_so_to_the_check(self):
         handler = auto_handler(Verdict(False, "Too long.", checked=True))

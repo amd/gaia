@@ -41,6 +41,21 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.getByRole('button', { name: /Deny/ })).toBeInTheDocument();
     });
 
+    it('shows a fixed reason from its code, in the chosen language', () => {
+        show({ autoReason: 'Auto mode always asks before this.', autoReasonCode: 'always_asked' });
+        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent('Auto mode always asks before this.');
+    });
+
+    it('keeps what went wrong when a check could not run', () => {
+        show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: 'timed out' });
+        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent("Auto mode couldn't check this action (timed out).");
+    });
+
+    it('shows the reason the model wrote, as it wrote it', () => {
+        show({ autoReason: 'Borra la carpeta Documentos.', autoReasonCode: 'flagged' });
+        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent('Borra la carpeta Documentos.');
+    });
+
     it('says nothing about Auto on an ordinary prompt', () => {
         show({});
         expect(screen.queryByTestId('perm-auto-reason')).toBeNull();
@@ -58,6 +73,14 @@ describe('a prompt Auto mode raised', () => {
         }, 'chat-1');
         const n = useNotificationStore.getState().notifications.find((x) => x.id === 'c-9');
         expect(n?.autoReason).toBe(REASON);
+        showPermissionRequest({
+            type: 'permission_request', tool: 'run_shell_command', confirm_id: 'c-10',
+            args: { command: 'pytest' }, auto_reason: 'x', auto_reason_code: 'check_failed',
+            auto_reason_detail: ' timed out ',
+        }, 'chat-1');
+        const failed = useNotificationStore.getState().notifications.find((x) => x.id === 'c-10');
+        expect(failed?.autoReasonCode).toBe('check_failed');
+        expect(failed?.autoReasonDetail).toBe('timed out');
     });
 
     it('leaves a blank reason out', () => {

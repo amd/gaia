@@ -2442,7 +2442,7 @@ class SSEOutputHandler(OutputHandler):
             return True
 
         # Auto: run what the check clears, and say why on the prompt otherwise.
-        auto_reason: Optional[str] = None
+        auto_fields: Dict[str, str] = {}
         if not needs_person and rerun_question is None:
             verdict = self.auto_verdict(
                 tool_name, tool_args, call_risk(tool_name, tool_args)
@@ -2451,7 +2451,7 @@ class SSEOutputHandler(OutputHandler):
                 self.note_auto_ran(tool_name, tool_args)
                 return True
             if verdict is not None:
-                auto_reason = verdict.reason
+                auto_fields = verdict.prompt_fields()
 
         # gaia -p: deny and let the agent go on, as the in-process console does.
         if self.nobody_answers and self.approval_surface == "cli":
@@ -2532,8 +2532,7 @@ class SSEOutputHandler(OutputHandler):
         risk = call_risk(tool_name, tool_args)
         if risk is not None:
             request["risk"] = risk
-        if auto_reason:
-            request["auto_reason"] = auto_reason
+        request.update(auto_fields)
         # Advertised only when it is real. A front-end told "60 s" that then
         # never expires runs a countdown to nothing; one told nothing correctly
         # renders a prompt that waits.
@@ -2624,7 +2623,9 @@ class SSEOutputHandler(OutputHandler):
         if reviewer is None:
             from gaia.ui.auto_mode import Verdict
 
-            return Verdict(False, "Auto mode can't check actions in this run.")
+            return Verdict(
+                False, "Auto mode can't check actions in this run.", code="no_model"
+            )
         return reviewer.review(
             tool_name,
             tool_args if isinstance(tool_args, dict) else {},

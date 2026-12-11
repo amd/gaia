@@ -62,6 +62,8 @@ export function showPermissionRequest(event: StreamEvent, sessionId: string): vo
         risk: typeof event.risk === 'string' ? event.risk : undefined,
         rerunQuestion,
         autoReason: typeof event.auto_reason === 'string' && event.auto_reason.trim() ? event.auto_reason.trim() : undefined,
+        autoReasonCode: typeof event.auto_reason_code === 'string' && event.auto_reason_code ? event.auto_reason_code : undefined,
+        autoReasonDetail: typeof event.auto_reason_detail === 'string' && event.auto_reason_detail.trim() ? event.auto_reason_detail.trim() : undefined,
         // A relayed agent sends a summary of the call instead of its args.
         summary: typeof event.summary === 'string' && event.summary ? event.summary : undefined,
         pathFollowUp: followUp || undefined,

@@ -154,6 +154,10 @@ export interface StreamEvent {
     risk?: string;
     /** Why Auto mode asked about this call instead of running it (for permission_request events). */
     auto_reason?: string;
+    /** Which kind of reason: always_asked, too_long, no_model, check_failed, flagged or flagged_blank. */
+    auto_reason_code?: string;
+    /** For check_failed, what went wrong. */
+    auto_reason_detail?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */
     action?: string;
     /** Question id to echo back on POST /chat/user-input (for needs_input events). */
