@@ -32,6 +32,7 @@ from gaia.llm.lemonade_client import (
     runs_on_npu,
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
+from gaia.llm.model_server_info import entry_ctx_size
 
 from .. import security, warmup
 from ..agent_loop import resolve_agent_mode
@@ -782,7 +783,10 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                     status.model_device = chat_entry.get("device")
                     # recipe_options.ctx_size is a config echo, not a
                     # measurement: clamp it to the model's real window (#2992).
-                    ctx = (chat_entry.get("recipe_options") or {}).get("ctx_size")
+                    # A reported 0 stays 0: "not measured yet" (#2400).
+                    ctx = entry_ctx_size(chat_entry) or (
+                        chat_entry.get("recipe_options") or {}
+                    ).get("ctx_size")
                     # A cloud entry's ctx_size is a 4096 placeholder, not
                     # the provider's window: leave it unknown, never "too small".
                     if chat_entry.get("recipe") == "cloud":
@@ -1534,12 +1538,10 @@ def _history_compaction_fields() -> Dict[str, bool]:
     """The summarize-older-turns switch as the Settings pane shows it.
 
     ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
-    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    otherwise the saved setting.
     """
-    from gaia import harness_modes
     from gaia.agents.base.history_compaction import (
         CONFIG_KEY,
-        UNSUMMARIZED_MODE,
         compaction_env_override,
     )
     from gaia.config import GaiaConfig
@@ -1555,7 +1557,6 @@ def _history_compaction_fields() -> Dict[str, bool]:
             else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
         ),
         "history_compaction_locked": override is not None,
-        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
     }
 
 

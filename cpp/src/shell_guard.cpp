@@ -12,6 +12,7 @@
 
 #include "gaia/types.h"
 #include "gaia/workspace.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -659,7 +660,7 @@ bool isLocalHost(std::string host) {
     } else if (std::count(host.begin(), host.end(), ':') == 1) {
         host.erase(host.find(':'));
     }
-    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    host = gaia::detail::lowerAscii(std::move(host));
     return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.rfind("127.", 0) == 0;
 }
 
@@ -785,11 +786,6 @@ bool awkProgramIsPlain(const std::string& program) {
         if (c != ' ' && c != '\t') previous = c;
     }
     return true;
-}
-
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 // A program's name for a message a person reads: a plain name as written, anything else (a path
@@ -1486,7 +1482,7 @@ private:
                 return;
             }
         }
-        name = lowered(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
+        name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
 
         for (const auto& variable : call.prefixEnv) {
@@ -1904,7 +1900,7 @@ private:
     // do shell script "..." hands a line to /bin/sh, and a web address is opened by whatever handles it.
     void shellInAppleScript(const std::string& code, const State& st) {
         static const std::string marker = "do shell script";
-        const std::string lower = lowered(code);
+        const std::string lower = gaia::detail::lowerAscii(code);
         for (size_t at = code.find("://"); at != std::string::npos; at = code.find("://", at + 1)) {
             size_t begin = at, end = at;
             while (begin > 0 && isNameChar(code[begin - 1])) --begin;

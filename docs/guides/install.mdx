@@ -154,6 +154,18 @@ The app then opens on its setup screen, which asks where chat should run:
 If a step fails, the screen shows the error `gaia init` reported, with a **Try
 again** button and the command to run in a terminal instead.
 
+### Use models already on this PC
+
+If another Lemonade on this PC already downloaded models, open **Use models
+already on this PC** on the setup screen and choose the folder it keeps them in
+(usually `.cache\huggingface\hub` in your home folder; choosing the
+`huggingface` folder above it works too). GAIA's own Lemonade switches to that
+folder at once, so models already there count as downloaded and setup skips
+them, and new downloads go there too. GAIA keeps the choice across restarts;
+**Go back to the usual folder** undoes it. A folder with no Lemonade models in
+it is refused, with the reason. This applies to GAIA's own Lemonade only: a
+Lemonade you run keeps its own `models_dir`.
+
 ### What if the app can't start its backend?
 
 If the app's `gaia` is missing, the window says so; reinstall GAIA. See the [installation troubleshooting guide](/reference/install-troubleshooting) for common failure modes.
@@ -189,8 +201,10 @@ gaia lemonade status
 ```
 </CodeGroup>
 
-In the Agent UI, use **Settings → Advanced → Model server**. `gaia lemonade connect`
-with no address uses the one `gaia lemonade detect` finds on this PC.
+In the Agent UI, use **Settings → Advanced → Model server**, or **Use a model server on
+another PC** on first-run setup's checks page, for a server on another computer or on
+a port other than 13305. `gaia lemonade connect` with no address uses the one
+`gaia lemonade detect` finds on this PC.
 
 - **Version:** your Lemonade must be v2026.44.1 or newer. An older one is refused,
   and the message names both versions, as is one that reports no version GAIA can
@@ -199,6 +213,13 @@ with no address uses the one `gaia lemonade detect` finds on this PC.
 - **API key:** if your server was started with `LEMONADE_API_KEY`, GAIA asks for it
   (`--api-key-stdin` reads it from a pipe). It's kept in the OS credential store,
   never in GAIA's config file.
+- **Admin key:** if your server also has `LEMONADE_ADMIN_API_KEY`, only that key may
+  send the llama.cpp options GAIA loads its chat model with, and the server refuses
+  any other. Setup's test then stops and asks for the admin key, and nothing is
+  downloaded again. Enter it there or in **Settings → Advanced → Model server**.
+- **Context window:** GAIA doesn't reload a model on your server to change its window,
+  so once a model is loaded there, **Automatic** in **Settings → Agent & model** shows
+  the window it is loaded with.
 - **Down:** if your server isn't answering, GAIA says so, names its address, and
   asks you to start it the way you usually do. A Lemonade Server installed on this
   PC starts at its own address, which may not be yours, so GAIA doesn't point you
@@ -244,7 +265,11 @@ up that computer before you connect:
 Then, on the GAIA computer, open **Settings → Advanced → Model server**, enter the
 server's address (for example `http://192.168.1.100:13305`) and its key, and choose
 **Use this server**. GAIA checks that the server answers before it saves the address.
-If it doesn't answer, check the three steps above.
+If it doesn't answer, check the three steps above. During first-run setup, use
+**Use a model server on another PC** on the checks page instead: it is there even
+when this PC has no Lemonade, and connecting stops GAIA from setting up its own.
+NPU models are judged by the server computer's NPU, as that server reports it, not
+by this computer's drivers.
 
 ## Updating GAIA
 
@@ -408,7 +433,7 @@ gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
 | The copy of its `gaia` an AppImage runs, which outlives the AppImage's mount | `~/.gaia/app-core/` |
 | Agent run traces | `~/.gaia/traces/` |
 | Daemon state (token, custody database, logs) | `~/.gaia/host/` (`$GAIA_HOME/host/` when `GAIA_HOME` is set) |
-| Models (managed by Lemonade) | `~/.cache/lemonade/models/` |
+| Models (managed by Lemonade) | The Hugging Face cache (`~/.cache/huggingface/hub/`, or under `HF_HOME`), or the folder chosen under **Use models already on this PC** |
 
 Setting `GAIA_HOME` moves Document Library uploads and chat file attachments to `$GAIA_HOME/chat/documents/` and `$GAIA_HOME/chat/uploads/`, the MCP server list to `$GAIA_HOME/mcp_servers.json`, and installed agents to `$GAIA_HOME/agents/`. It must not be your home directory or one of its parents.
 

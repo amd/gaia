@@ -5,7 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -37,8 +37,7 @@ namespace {
 std::string spelled(const fs::path& abs) {
     std::string s = abs.generic_u8string();
 #ifdef _WIN32
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
 #endif
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return s;
@@ -91,8 +90,7 @@ bool outsideNetworkPath(const std::string& path, const std::vector<std::string>&
     const auto slash = [](char c) { return c == '\\' || c == '/'; };
     if (path.size() < 2 || !slash(path[0]) || !slash(path[1])) return false;
     std::string s = fs::u8path(path).lexically_normal().generic_u8string();
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return std::none_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(s, r); });
 #else
@@ -396,8 +394,7 @@ bool isVenvScriptsFolder(const std::string& name) {
     if (name == "bin") return true;
 #ifdef _WIN32
     std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    lower = gaia::detail::lowerAscii(std::move(lower));
     return lower == "scripts";
 #else
     return false;

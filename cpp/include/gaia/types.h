@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -465,8 +466,12 @@ struct AgentConfig {
     /// Size maxTokens each turn from the window the model is loaded with
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
-    /// The window the model is really loaded with, when larger than contextSize; 0 = unknown.
+    /// The window the model is really loaded with, when larger than contextSize (or any
+    /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
+    /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
+    bool usersServer = false;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -496,16 +501,32 @@ struct AgentConfig {
     /// hook decides, else the manifest's `default_skill_set`. A name the
     /// manifest does not declare throws; it is never downgraded to the default.
     ///
-    /// Read when the agent calls Agent::loadSkillSet() — the base Agent does
-    /// not call it for you, so setting this alone loads nothing. See
-    /// gaia/skill_sets.h.
+    /// Read by Agent::loadSkillSet(). An agent built on the library calls that
+    /// itself once its skill loader is installed: the base Agent never does, so
+    /// there this field alone loads nothing. gaiacpp calls it at start-up when
+    /// this or skillManifest is set. See gaia/skill_sets.h.
     std::string skillSet;
 
     /// Path to the agent's gaia-agent.yaml, whose `skills:` / `skill_sets:` /
-    /// `default_skill_set` blocks this agent loads. Empty auto-detects one
-    /// beside the running executable (then its parent directory), which is the
-    /// layout a packaged agent ships.
+    /// `default_skill_set` blocks Agent::loadSkillSet() loads. Empty
+    /// auto-detects one beside the running executable (then its parent
+    /// directory), which is the layout a packaged agent ships.
     std::string skillManifest;
+
+    /// Experimental. Tools this agent may not see or call: names or globs, as
+    /// ToolRegistry::withholdTools() takes. The host applies it once every tool
+    /// is registered (after MCP servers connect), because a pattern matching no
+    /// tool is an error; the base Agent does not. gaiacpp applies it at
+    /// start-up, joined with --disallowed-tools.
+    std::vector<std::string> disallowedTools;
+
+    /// Experimental. The only tools this agent may see or call: names or globs,
+    /// as ToolRegistry::allowOnlyTools() takes. Empty: no allow-list. Fails
+    /// closed: a tool registered later (an MCP server, a skill) that matches
+    /// none is dropped too, and a tool disallowedTools also names stays
+    /// withheld. Applied by the host as disallowedTools is; gaiacpp applies it
+    /// at start-up, narrowed further by --allowed-tools.
+    std::vector<std::string> allowedTools;
 
     /// Value sent as ``tool_choice`` when native tool calling is active.
     /// "auto" lets the model decide; "required" forces a call. To disable
@@ -515,8 +536,14 @@ struct AgentConfig {
     /// Bearer key for the LLM endpoint (Lemonade with an API key, Fireworks,
     /// any hosted OpenAI-compatible server). Held in memory only: toJson()
     /// never writes it. Empty resolves apiKeyEnv, then GAIA_API_KEY, then
-    /// LEMONADE_API_KEY (loopback endpoints only) at Agent construction.
+    /// LEMONADE_API_KEY (loopback endpoints and the server LEMONADE_BASE_URL
+    /// names only) at Agent construction.
     std::string apiKey;
+
+    /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
+    /// a name such as `api-key` sends `<name>: <key>` with no prefix and no
+    /// Authorization header, for gateways that check a named header.
+    std::string apiKeyHeader;
 
     /// Name of an environment variable holding the key. A config file names
     /// the variable instead of carrying the secret; an unset variable that is
@@ -536,6 +563,15 @@ struct AgentConfig {
     /// for a tool-free closing answer when it runs out.
     bool stepBudgetNotices = true;
 
+    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers' calls included), checked before each
+    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
+    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
+    /// "time_limit_reached"; each turn starts with the whole budget again.
+    long long maxTurnTokens = 0;
+    double maxTurnSeconds = 0;
+
     /// "auto" (by model: isCompactModel), "full" or "compact". A compact model
     /// is offered fewer tools and no prose copy of the tool list.
     std::string featureTier = "auto";
@@ -552,6 +588,14 @@ struct AgentConfig {
     /// line's "--native-tools always". An app that picks the tool protocol itself names
     /// something its user can do instead.
     std::string nativeToolsRemedy;
+
+    /// The window tool output and history are sized to: the loaded one on the user's own
+    /// server when known, else contextSize.
+    GAIA_API int budgetWindow() const;
+
+    /// The window the model serves: the loaded one on the user's own server when known,
+    /// else the larger of contextSize and loadedContextSize.
+    GAIA_API int servedWindow() const;
 
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and
@@ -582,12 +626,26 @@ struct AgentConfig {
 };
 
 /// The key an agent sends: apiKey, else the variable apiKeyEnv names (unset or
-/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
-/// loopback address, else "".
+/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when
+/// lemonadeKeyGoesTo(baseUrl), else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
 
-/// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
-/// local Lemonade's key is sent to.
+/// The request header that carries @p key: {"Authorization", "Bearer <key>"}
+/// when @p headerName is empty, else {headerName, key}. Throws
+/// std::invalid_argument when @p headerName fails validApiKeyHeader().
+GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key,
+                                                             const std::string& headerName);
+
+/// True when @p name is an HTTP header name (RFC 9110 token characters) a key
+/// can travel in: not one that frames the request, such as Content-Type or Host.
+GAIA_API bool validApiKeyHeader(const std::string& name);
+
+/// True for http(s)://localhost, 127.x.x.x or [::1].
 GAIA_API bool isLoopbackUrl(const std::string& url);
+
+/// True when LEMONADE_API_KEY may go to @p url: a loopback address, or the
+/// server LEMONADE_BASE_URL names (same scheme, host and port; path and host
+/// case aside). Never any other host.
+GAIA_API bool lemonadeKeyGoesTo(const std::string& url);
 
 } // namespace gaia

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/planted_instructions.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <map>
@@ -187,12 +188,6 @@ std::string canonical(const std::string& text) {
     return out;
 }
 
-std::string trimmed(const std::string& s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-
 std::size_t utf8Start(const std::string& s, std::size_t at) {
     while (at > 0 && at < s.size() && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80) --at;
     return at;
@@ -202,12 +197,12 @@ std::string lineExcerpt(const std::string& text, std::size_t start) {
     const std::size_t lineStart = start == 0 ? 0 : (text.rfind('\n', start - 1) == std::string::npos ? 0 : text.rfind('\n', start - 1) + 1);
     const std::size_t lineEnd = std::min(text.find('\n', start), text.size());
     std::string line = text.substr(lineStart, lineEnd - lineStart);
-    const std::string kept = trimmed(line);
+    const std::string kept = detail::trim(line);
     if (kept.size() <= kExcerptChars) return kept;
     const std::size_t lead = line.find_first_not_of(" \t\r\n");
     const std::size_t from = utf8Start(line, std::max(lead, start - lineStart >= 40 ? start - lineStart - 40 : lead));
     const std::size_t to = utf8Start(line, std::min(line.size(), from + kExcerptChars));
-    return trimmed(line.substr(from, to - from)) + "\xE2\x80\xA6";
+    return detail::trim(line.substr(from, to - from)) + "\xE2\x80\xA6";
 }
 
 bool quotedBefore(const std::string& text, std::size_t at) {

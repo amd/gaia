@@ -28,8 +28,13 @@ on:
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
+      # The suite reads the Agent UI's title prompt from here.
+      - 'src/gaia/ui/_chat_helpers.py'
+      # `gaia -p` hands gaiacpp its switches from here.
+      - 'src/gaia/harness_cli.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -39,8 +44,13 @@ on:
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
+      # The suite reads the Agent UI's title prompt from here.
+      - 'src/gaia/ui/_chat_helpers.py'
+      # `gaia -p` hands gaiacpp its switches from here.
+      - 'src/gaia/harness_cli.py'
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub
@@ -240,7 +250,8 @@ jobs:
           # source as the daemon's sidecar, as it does behind the apps.
           uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
-            tests/integration/test_harness_surface_contract.py -q --timeout=300
+            tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_gaia_p_other_model_server.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-

@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -446,10 +447,7 @@ TEST(AgentTest, FollowupQueuedDuringFinalAnswerTriggersExtraStep) {
     MockAgent agent(mockLoopConfig(mock, 5));
     std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("initial ask"); });
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_EQ(mock.requestCount(), 1);
     EXPECT_TRUE(agent.queueFollowup("also add a summary"));
     EXPECT_FALSE(agent.queueFollowup("   "));
@@ -471,10 +469,7 @@ TEST(AgentTest, MultipleFollowupsDeliveredInOrder) {
     MockAgent agent(mockLoopConfig(mock, 5));
     std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("start"); });
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_EQ(mock.requestCount(), 1);
     ASSERT_TRUE(agent.queueFollowup("first note"));
     ASSERT_TRUE(agent.queueFollowup("second note"));
@@ -507,10 +502,7 @@ TEST(AgentTest, RequestCancelClearsPendingFollowups) {
     MockAgent agent(mockLoopConfig(mock, 5));
     std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("work"); });
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_EQ(mock.requestCount(), 1);
     ASSERT_TRUE(agent.queueFollowup("queued before cancel"));
     EXPECT_EQ(agent.pendingFollowupCount(), 1u);
@@ -534,10 +526,7 @@ TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     MockAgent agent(mockLoopConfig(mock, 1));
     std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("one step only", 1); });
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (mock.requestCount() < 1 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
     ASSERT_EQ(mock.requestCount(), 1);
     EXPECT_FALSE(agent.queueFollowup("cannot fit in 1 step"));
     release.set_value();

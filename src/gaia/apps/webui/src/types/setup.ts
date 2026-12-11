@@ -17,8 +17,8 @@ export interface SetupModelProgress {
     eta_s: number | null;
     error: string | null;
     /** `verify`: the file didn't load, so Retry deletes and downloads it again. A test kind
-     *  (`memory`, `memory_in_use`, `stuck`, `answer`, `window`) leaves the file alone: Retry tests it again. */
-    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | null;
+     *  (`memory`, `memory_in_use`, `stuck`, `answer`, `window`, `refused`) leaves the file alone: Retry tests it again. */
+    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | 'refused' | null;
     in_use_models?: string[];
     in_use_chats?: string[];
     can_retry: boolean;
@@ -72,7 +72,7 @@ export interface SetupTest {
     state: 'running' | 'passed' | 'failed' | 'skipped';
     error: string | null;
     /** Why it failed. Only `broken`, a model file that didn't load, offers a fresh download. */
-    kind: 'memory' | 'memory_in_use' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | null;
+    kind: 'memory' | 'memory_in_use' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | 'refused' | null;
     /** Set on a failed chat test that ran on gaiacpp: that agent, not the model, failed it. */
     agent?: 'gaiacpp' | null;
     /** What that agent said went wrong. */
@@ -316,7 +316,8 @@ export interface SetupNpuStatus {
 export interface SetupPlan {
     /** `url` is null while GAIA's own server isn't running: it has no address yet. */
     /** `remote`: the server is on another PC, so nothing about it is "this PC". */
-    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean };
+    /** models_folder: the folder GAIA's own server keeps models in, when one was chosen. */
+    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean; models_folder?: string | null };
     chat_model: { id: string; user_set: boolean; size_gb: number | null; downloaded: boolean | null };
     recommended_model: string | null;
     /** GAIA's own server isn't running yet, so the final pick comes once it is. */

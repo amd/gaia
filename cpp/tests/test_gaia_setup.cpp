@@ -31,6 +31,7 @@
 #include "gaia/keyring.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -188,6 +189,31 @@ TEST_F(GaiaSetup, SavedExternalServer) {
     EXPECT_TRUE(s.savedKeyElsewhere);
 }
 
+TEST_F(GaiaSetup, OnlyTheSavedExternalServerIsTheUsers) {
+    writeConfig({{"lemonade_mode", "external"}, {"lemonade_base_url", "http://localhost:8000"}});
+    EXPECT_TRUE(isUsersServer("http://localhost:8000/api/v1"));
+    EXPECT_TRUE(isUsersServer("http://127.0.0.1:8000/api/v1/")) << "every loopback name is that machine";
+    EXPECT_TRUE(isUsersServer("HTTP://LOCALHOST:8000/api/v1"));
+    EXPECT_FALSE(isUsersServer("http://localhost:8001/api/v1")) << "another port is another server";
+    EXPECT_FALSE(isUsersServer("http://10.0.0.2:8000/api/v1")) << "another host";
+    EXPECT_FALSE(isUsersServer("https://localhost:8000/api/v1")) << "another scheme";
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/v1")) << "another path on that host";
+
+    // LEMONADE_BASE_URL picks the server over the saved choice, even when it names the same one.
+    env_.set("LEMONADE_BASE_URL", "http://localhost:8000/api/v1");
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/api/v1"));
+    env_.set("GAIA_LEMONADE_EMBEDDED", "1");
+    EXPECT_TRUE(isUsersServer("http://localhost:8000/api/v1")) << "GAIA's own export picks nothing";
+    env_.set("GAIA_LEMONADE_EMBEDDED", std::nullopt);
+    env_.set("LEMONADE_BASE_URL", std::nullopt);
+
+    // GAIA's own server, saved or not, is never the user's.
+    writeConfig({{"lemonade_mode", "gaia"}, {"lemonade_base_url", "http://localhost:8000"}});
+    EXPECT_FALSE(isUsersServer("http://localhost:8000/api/v1"));
+    writeConfig(json::object());
+    EXPECT_FALSE(isUsersServer("http://localhost:13305/api/v1"));
+}
+
 TEST_F(GaiaSetup, ExternalWithoutUrlFailsLoudly) {
     writeConfig({{"lemonade_mode", "external"}});
     EXPECT_THROW(resolveGaiaServer(), std::runtime_error);
@@ -215,8 +241,8 @@ TEST_F(GaiaSetup, EnvValuesExpandVariablesLikePython) {
 }
 
 TEST_F(GaiaSetup, EnvValuesExpandTildeLikePython) {
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     env_.set("GAIA_HOME", "  ~/gaia-9763-setup-home  ");
     EXPECT_EQ(gaiaLemonadeDir(), fs::path(userHome) / "gaia-9763-setup-home" / "lemonade");
 }
@@ -484,7 +510,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         });
         const int port = srv.bind_to_any_port("127.0.0.1");
         std::thread t([&srv] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
 
         LemonadeClient client("http://127.0.0.1:" + std::to_string(port) + "/api/v1");
         std::istringstream in(viaFlag ? "" : "y\n");
@@ -530,7 +556,7 @@ std::string checkAgainstReply(int status, const std::string& body, const ServerO
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     std::string msg;
     {
         LemonadeClient client("http://127.0.0.1:" + std::to_string(port) + "/api/v1");
@@ -644,6 +670,40 @@ TEST_F(GaiaSetup, ANamedServersKey) {
     EXPECT_EQ(keyForNamedServer(own, local, "local-key", o), "for-that-server") << "the key the user named wins";
 }
 
+// LEMONADE_API_KEY is the key for the server LEMONADE_BASE_URL names, even on another machine (#10215).
+TEST_F(GaiaSetup, TheLemonadeKeyGoesToTheServerLemonadeBaseUrlNames) {
+    const GaiaServer own = runningGaiaServer();
+    env_.set("LEMONADE_BASE_URL", "http://192.168.1.50:8000/api/v1");
+    ServerOrigin o;
+    for (const char* same : {"http://192.168.1.50:8000/api/v1", "http://192.168.1.50:8000/api/v1/",
+                             "http://192.168.1.50:8000/api/v0", "HTTP://192.168.1.50:8000",
+                             "http://192.168.1.50:08000/x"}) {
+        EXPECT_EQ(keyForNamedServer(own, same, "remote-key", o), "remote-key") << same;
+        EXPECT_EQ(o.keyVar, "LEMONADE_API_KEY") << same;
+    }
+    for (const char* other : {"http://192.168.1.51:8000/api/v1", "http://192.168.1.50:8001/api/v1",
+                              "https://192.168.1.50:8000/api/v1", "http://models.example.com/api/v1",
+                              "http://user@192.168.1.50:8000/api/v1", "http://192.168.1.50.evil.example:8000/api/v1"}) {
+        EXPECT_EQ(keyForNamedServer(own, other, "remote-key", o), "") << other << " got LEMONADE_BASE_URL's key";
+        EXPECT_EQ(o.keyVar, "") << other;
+    }
+    EXPECT_EQ(keyForNamedServer(own, "http://127.0.0.1:9000/api/v1", "remote-key", o), "remote-key")
+        << "a loopback server still gets the key";
+
+    env_.set("LEMONADE_BASE_URL", "http://Lemon.LAN/api/v1");
+    EXPECT_EQ(keyForNamedServer(own, "http://lemon.lan:80/api/v0/", "remote-key", o), "remote-key");
+    EXPECT_EQ(keyForNamedServer(own, "http://lemon.lan:8080/api/v1", "remote-key", o), "");
+
+    AgentConfig cfg;
+    cfg.baseUrl = "http://lemon.lan/api/v1";
+    env_.set("LEMONADE_API_KEY", "remote-key");
+    EXPECT_EQ(resolveApiKey(cfg), "remote-key");
+    noteKeySource(o, cfg, false);
+    EXPECT_EQ(o.keyVar, "LEMONADE_API_KEY");
+    cfg.baseUrl = "http://elsewhere.example/api/v1";
+    EXPECT_EQ(resolveApiKey(cfg), "") << "a --base-url elsewhere got LEMONADE_BASE_URL's key";
+}
+
 TEST_F(GaiaSetup, TheKeySourceIsNamedTheWayTheKeyIsChosen) {
     AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:9/api/v1";
@@ -718,5 +778,118 @@ TEST(GaiaSetupDisplay, AModelCheckNamesTheServerWithoutItsSignInPart) {
         const std::string what = e.what();
         EXPECT_NE(what.find("127.0.0.1"), std::string::npos) << "names the server";
         EXPECT_EQ(what.find("pw-example"), std::string::npos) << "the error shows the sign-in part";
+    }
+}
+
+TEST(GaiaSetupInit, LemonadeVersionParsingMatchesCalVerAndSemVer) {
+    EXPECT_EQ(parseLemonadeVersion("2026.50.3"), (std::vector<int>{2026, 50, 3}));
+    EXPECT_EQ(parseLemonadeVersion("2026.44.1~12.abc1234"), (std::vector<int>{2026, 44, 1}));
+    EXPECT_EQ(parseLemonadeVersion("v2026.48.0+ppa1"), (std::vector<int>{2026, 48, 0}));
+    EXPECT_EQ(parseLemonadeVersion("11.9.0"), (std::vector<int>{11, 9, 0}));
+    EXPECT_EQ(parseLemonadeVersion(""), std::nullopt);
+    EXPECT_EQ(parseLemonadeVersion("not-a-version"), std::nullopt);
+
+    const std::string floor = minLemonadeVersion();
+    EXPECT_EQ(lemonadeVersionMeetsMin("2026.50.3", floor), std::optional<bool>(true));
+    EXPECT_EQ(lemonadeVersionMeetsMin(floor + "~12.abc1234", floor), std::optional<bool>(true));
+    EXPECT_EQ(lemonadeVersionMeetsMin("11.9.0", floor), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("9.1.4", floor), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("2026.40.0", "2026.44.1"), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("", floor), std::nullopt);
+    EXPECT_EQ(lemonadeVersionMeetsMin("not-a-version", floor), std::nullopt);
+}
+
+TEST(GaiaSetupInit, ModelIdsMatchToleratesUserPrefixAndCase) {
+    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
+    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
+    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
+    EXPECT_FALSE(modelIdsMatch("", ""));
+    EXPECT_FALSE(modelIdsMatch("user.", "user."));
+    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
+}
+
+TEST(GaiaSetupInit, ProbeInitReadinessChecksModelPresenceCloudModelsAndVersion) {
+    bench::MockLlmServer mock;
+    LemonadeClient client(LemonadeClientConfig{mock.baseUrl()});
+    const ServerOrigin origin{ServerSource::LemonadeEnv, "LEMONADE_BASE_URL"};
+
+    // 1. Empty catalog -> not ready, model.present=false, compatible=true.
+    mock.setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock.setModelsList(R"({"data":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.version, std::optional<std::string>("2026.50.3"));
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+        EXPECT_FALSE(r.modelPresent);
+        EXPECT_EQ(r.modelLoadable, std::nullopt);
+        ASSERT_TRUE(r.hint.has_value());
+        EXPECT_NE(r.hint->find("Qwen4-35B-A3B-GGUF"), std::string::npos) << *r.hint;
+    }
+
+    // 2. Local model present (matched across user. prefix + case) with context_length.
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true,"context_length":65536}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "user.qwen4-35b-a3b-gguf", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+        EXPECT_TRUE(r.modelPresent);
+        EXPECT_EQ(r.modelLoadable, std::optional<bool>(true));
+        EXPECT_EQ(r.ctxSize, std::optional<int>(65536));
+        EXPECT_EQ(r.hint, std::nullopt);
+    }
+
+    // 3. Local model explicitly marked downloaded:false is treated as absent.
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":false,"recipe":"llamacpp"}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_FALSE(r.modelPresent);
+    }
+
+    // 4. Cloud model present in /models (even with downloaded:false) -> ready; absent -> not ready.
+    mock.setModelsList(R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud","downloaded":false}]})");
+    {
+        const InitProbeResult present =
+            probeInitReadiness(client, origin, "fireworks.deepseek-v4p1-flash", "2026.44.1");
+        EXPECT_TRUE(present.ready);
+        EXPECT_TRUE(present.modelPresent);
+        const InitProbeResult absent = probeInitReadiness(client, origin, "fireworks.other-model", "2026.44.1");
+        EXPECT_FALSE(absent.ready);
+        EXPECT_FALSE(absent.modelPresent);
+    }
+
+    // 5. Outdated Lemonade version takes precedence over missing model.
+    mock.setHealth(R"({"status":"ok","version":"2026.40.0","all_models_loaded":[]})");
+    mock.setModelsList(R"({"data":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.version, std::optional<std::string>("2026.40.0"));
+        EXPECT_EQ(r.compatible, std::optional<bool>(false));
+        EXPECT_FALSE(r.modelPresent);
+        ASSERT_TRUE(r.hint.has_value());
+        EXPECT_NE(r.hint->find("2026.40.0"), std::string::npos) << *r.hint;
+        EXPECT_NE(r.hint->find("2026.44.1"), std::string::npos) << *r.hint;
+    }
+
+    // 6. CalVer dev build clearing the floor is compatible; absent version is indeterminate (nullopt) and ready.
+    mock.setModelsList(R"({"data":[{"id":"mock-model"}]})");
+    mock.setHealth(R"({"status":"ok","version":"2026.44.1~12.abc1234","all_models_loaded":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "mock-model", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+    }
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":{"ctx_size":16384}}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "mock-model", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_EQ(r.version, std::nullopt);
+        EXPECT_EQ(r.compatible, std::nullopt);
+        EXPECT_EQ(r.ctxSize, std::optional<int>(16384));
     }
 }

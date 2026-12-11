@@ -39,10 +39,14 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 
 /// An agent that can only read: file_read, file_search and read_tool_output, inside the
 /// folders `workspace` allows (null = anywhere the user can read). It has no
-/// delegate_task, so a helper cannot start another.
+/// delegate_task, so a helper cannot start another. `withheld` are the parent's
+/// withheld globs (ToolRegistry::withheldPatterns) and `allowed` its allow-lists
+/// (ToolRegistry::allowedPatternSets), so a helper never has a tool the parent may not use.
 class HelperAgent : public Agent {
 public:
     HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                const std::vector<std::string>& withheld = {},
+                const std::vector<std::vector<std::string>>& allowed = {},
                 std::string workingFolder = "");
 
     /// The tools a helper is built with, in registration order.

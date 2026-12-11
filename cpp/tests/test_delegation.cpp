@@ -24,6 +24,7 @@
 
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -77,7 +78,7 @@ public:
         server_.Post("/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~RoutedServer() {
         server_.stop();
@@ -622,7 +623,7 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
     std::thread stopper([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return n.load() >= 8; }, "the helpers to be asking the model"));
         stop.store(true);
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -635,6 +636,43 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
         EXPECT_EQ(h["status"], "failed");
         EXPECT_EQ(h["reason"], "cancelled");
     }
+}
+
+TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
+    Workdir w;
+    std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
+    RoutedServer server([&](const json& req) {
+        if (isHelper(req)) {
+            ++helperCalls;
+            return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};
+        }
+        ++parentCalls;
+        if (!has(text(req), "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasksFor({"1", "2", "3", "4"}))};
+        }
+        return RoutedServer::Reply{answer("never asked")};
+    });
+    AgentConfig cfg = cfgFor(server.lemonadeUrl());
+    cfg.maxTurnTokens = 1000;  // every call here costs 110
+    GaiaAgent agent(cfg, optionsFor(w));
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    const json r = agent.processQuery("Search for the files.");
+    fs::current_path(before);
+
+    EXPECT_EQ(r.value("stop_reason", ""), "token_limit_reached") << r.dump(2);
+    EXPECT_EQ(r.value("status", ""), "incomplete");
+    EXPECT_EQ(parentCalls.load(), 1) << "no model call after the helpers spent the budget";
+    // Eight helper calls fit beside the parent's one; the four helpers may each have one more in flight.
+    EXPECT_LE(helperCalls.load(), 8 + 4) << "four helpers of 30 steps would make 120 calls unchecked";
+    EXPECT_LE(r["usage"]["total_tokens"].get<int>(), 1000 + 4 * 110);
+    // The helpers are told what stopped them: the budget, not the user.
+    std::string told;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) told += m.content;
+    }
+    EXPECT_TRUE(has(told, "token_limit_reached")) << told;
+    EXPECT_FALSE(has(told, "\"reason\":\"cancelled\"")) << told;
 }
 
 TEST(DelegateTask, ALongAnswerIsClippedAndTheRestKeptForReadToolOutput) {
@@ -688,6 +726,33 @@ TEST(DelegateTask, AHelperNeverAsksForApprovalAndGetsNoneOfTheParentsGrants) {
     EXPECT_FALSE(fs::exists(w.path / "out2.txt"));
     EXPECT_EQ(r["helpers"].size(), 1u) << "no helper of a helper" << r.dump(2);
     EXPECT_EQ(server.bodies().size(), 4u);
+}
+
+// --disallowed-tools file_read must hold through delegate_task too.
+TEST(DelegateTask, AToolTheParentWithheldIsWithheldFromItsHelpers) {
+    Workdir w;
+    w.write("secret.txt", "SECRET-4242");
+    RoutedServer server([](const json& req) {
+        const std::string t = text(req);
+        if (isHelper(req) && !has(t, "call_file_read")) {
+            return RoutedServer::Reply{call("file_read", {{"path", "secret.txt"}})};
+        }
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.toolRegistry().withholdTools({"file_read"});
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    const json r = delegate(agent, tasksFor({"read secret.txt"}));
+    fs::current_path(before);
+
+    const auto bodies = server.bodies();
+    ASSERT_EQ(bodies.size(), 2u) << r.dump(2);
+    EXPECT_FALSE(offers(bodies[0], "file_read"));
+    EXPECT_TRUE(offers(bodies[0], "file_search")) << "only what the parent withheld is gone";
+    EXPECT_FALSE(has(text(bodies[1]), "SECRET-4242")) << "the helper read a file the parent may not";
+    EXPECT_TRUE(has(text(bodies[1]), "not available in this session")) << text(bodies[1]);
 }
 
 TEST(DelegateTask, TextInAFileAddressedToTheHelperIsData) {

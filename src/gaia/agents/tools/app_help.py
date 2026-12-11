@@ -214,7 +214,7 @@ PLACES: Dict[str, Place] = {
         "docs.title",
     ),
     "page.schedules": Place(
-        "Scheduled tasks",
+        "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
     ),
