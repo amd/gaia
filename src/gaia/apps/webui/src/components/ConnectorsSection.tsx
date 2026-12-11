@@ -1194,6 +1194,11 @@ function MCPServerConfigureBody({
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
     const [err, setErr] = useState<string | null>(null);
+    // The minted key, shown once and dropped when the panel closes.
+    const [revealedKey, setRevealedKey] = useState<string | null>(null);
+    const [copied, setCopied] = useState(false);
+    // A key GAIA generated has no other copy, so removing it asks first.
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
     useEffect(() => {
@@ -1204,6 +1209,27 @@ function MCPServerConfigureBody({
     const keyless = connector.mcp_env_keys.length === 0;
     const mcpGuided = !connector.configured && !keyless && hasConnectorGuide(connector.id);
     const nothingTyped = Object.values(values).every((v) => v.trim() === '');
+    // GAIA can create the key itself; only offered before one is stored, since
+    // minting again would switch to a new owner.
+    const canGenerate = Boolean(connector.can_generate) && !connector.configured;
+
+    const persist = async (filled: Record<string, string>) => {
+        setBusy(true);
+        setErr(null);
+        setSaved(false);
+        try {
+            await api.configureConnector(connector.id, filled);
+            setSaved(true);
+            onChanged();
+            setTimeout(() => setSaved(false), 2200);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+            return;
+        } finally {
+            setBusy(false);
+        }
+        onRunCheck();
+    };
 
     const handleSave = async () => {
         const filled = Object.fromEntries(
@@ -1226,21 +1252,33 @@ function MCPServerConfigureBody({
             );
             return;
         }
+        await persist(filled);
+    };
+
+    const handleGenerate = async () => {
         setBusy(true);
         setErr(null);
-        setSaved(false);
         try {
-            await api.configureConnector(connector.id, filled);
-            setSaved(true);
+            const { key } = await api.generateConnectorCredential(connector.id);
+            setRevealedKey(key);
             onChanged();
-            setTimeout(() => setSaved(false), 2200);
+            onRunCheck();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
-            return;
         } finally {
             setBusy(false);
         }
-        onRunCheck();
+    };
+
+    const handleCopyKey = async () => {
+        if (!revealedKey) return;
+        try {
+            await navigator.clipboard.writeText(revealedKey);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+        }
     };
 
     const handleDisconnect = async () => {
@@ -1250,6 +1288,8 @@ function MCPServerConfigureBody({
             await api.disconnectConnector(connector.id);
             onClearCheck();
             setValues(Object.fromEntries(connector.mcp_env_keys.map((k) => [k, ''])));
+            setRevealedKey(null);
+            setCopied(false);
             onChanged();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -1377,7 +1417,46 @@ function MCPServerConfigureBody({
                     </div>
                 );
             })}
+            {revealedKey && (
+                <div className="connector-revealed">
+                    <p className="connector-revealed-title">
+                        {t('settings.connectors.revealTitle', { name: connector.display_name })}
+                    </p>
+                    <code className="connector-revealed-key" dir="ltr">{revealedKey}</code>
+                    <p className="connector-revealed-body">{t('settings.connectors.revealBody')}</p>
+                    <button className="btn-secondary" onClick={() => void handleCopyKey()}>
+                        {copied
+                            ? t('settings.connectors.revealCopied')
+                            : t('settings.connectors.revealCopy')}
+                    </button>
+                </div>
+            )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                    busy={busy}
+                >
+                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                </ConfirmSheet>
+            )}
             <div className="configure-actions">
+                {canGenerate && (
+                    <button
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleGenerate()}
+                    >
+                        {t('settings.connectors.generateKey')}
+                    </button>
+                )}
                 {!(keyless && connector.configured) && !connector.custom && (
                     <button
                         className="btn-primary"
@@ -1408,7 +1487,11 @@ function MCPServerConfigureBody({
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => void handleDisconnect()}
+                        onClick={() => {
+                            // A generated key has no other copy: ask before deleting it.
+                            if (connector.can_generate) setDisconnectAsk(true);
+                            else void handleDisconnect();
+                        }}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>

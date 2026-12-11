@@ -879,3 +879,41 @@ p.connector-check { flex-direction: row; align-items: center; gap: 6px; }
 }
 .connector-add-account:hover:not(:disabled) { text-decoration: underline; }
 .connector-add-account:disabled { color: var(--text-muted); cursor: default; }
+
+/* The one-time reveal of a key GAIA minted: shown once, in place. */
+.connector-revealed {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+}
+.connector-revealed-title {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+}
+.connector-revealed-body {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+}
+.connector-revealed .btn-secondary { align-self: flex-start; }
+/* Monospace, selectable, and wrapped before it can push the row wider. */
+.connector-revealed-key {
+    display: block;
+    padding: 6px 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
