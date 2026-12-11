@@ -28,8 +28,9 @@ print(skill.directory)                   # the skill's folder on disk
 ```
 
 With no arguments, `SkillManager` searches `~/.gaia/skills` (moved by
-`GAIA_HOME` or `GAIA_CONFIG_DIR`) and the read-only `./.claude/skills` and
-`~/.claude/skills`. Pass `project_dir=` to read that project's `.claude/skills`
+`GAIA_HOME` or `GAIA_CONFIG_DIR`) and the read-only `./.claude/skills`,
+`~/.claude/skills`, and the skills of the Claude Code plugins you have enabled,
+named `<plugin>:<skill>`. Pass `project_dir=` to read that project's `.claude/skills`
 instead of the working directory's, labelled `claude-project`.
 Pass `user_skills_root=` to search another folder instead of `~/.gaia/skills`,
 `agent_skill_dirs=` to add higher-precedence folders, and
@@ -94,7 +95,9 @@ even when the session's allowed folders don't include it — a skill installed i
 `~/.gaia/skills` is not in an Agent UI session's scope otherwise. It is
 read-only: the agent still cannot write there, a path that uses `..` to leave
 the folder is refused, files that look like secrets (`.env`, keys) stay blocked,
-and `unload_skill` takes the access back.
+and `unload_skill` takes the access back. A trusted skill's `scripts/` folder
+may also be run with `execute_python_file`; a captured skill not yet promoted
+with `gaia skill promote` can't run its scripts.
 
 ### Read a reference file from Python
 

@@ -98,7 +98,7 @@ beforeEach(() => {
     useChatStore.setState({
         sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
         draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, settingsSection: null,
-        draftDocumentIds: [], draftPrivate: false, research: {}, locale: 'en',
+        draftDocumentIds: [], draftPrivate: false, draftInternet: true, research: {}, locale: 'en',
     });
 });
 
@@ -274,6 +274,42 @@ describe('a new chat', () => {
         // The unsent message waits in the new chat's own box, not back in New Chat.
         expect(await screen.findByLabelText('Message')).toHaveValue('go');
         expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+    });
+
+    it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
+        render(<App />);
+        const chip = await screen.findByRole('button', { name: 'Internet for this chat' });
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(chip);
+        expect(chip).toHaveAttribute('aria-pressed', 'false');
+        expect(chip).toHaveTextContent('Internet: Off');
+        await sendFirstMessage('compare these datasheets');
+
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
+        expect(mocked.setInternet).toHaveBeenCalledWith('sess-new-0001', false);
+        // Off before the first turn was sent, not after.
+        expect(mocked.setInternet.mock.invocationCallOrder[0])
+            .toBeLessThan(mocked.sendMessageStream.mock.invocationCallOrder[0]);
+        // The next new chat starts with the internet on again.
+        expect(useChatStore.getState().draftInternet).toBe(true);
+    });
+
+    it('leaves the internet alone when the switch stayed on', async () => {
+        render(<App />);
+        await sendFirstMessage('go');
+
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
+        expect(mocked.setInternet).not.toHaveBeenCalled();
+    });
+
+    it('does not send the message when the internet could not be turned off', async () => {
+        mocked.setInternet.mockRejectedValue(new Error('agent keeps its own network rules'));
+        useChatStore.setState({ draftInternet: false });
+        render(<App />);
+        await sendFirstMessage('go');
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(/internet setting could not be set.*own network rules/);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
     });
 
     it('forgets the first message once sent, so New Chat does not offer it again', async () => {
@@ -659,16 +695,16 @@ describe('sidebar destinations', () => {
     it('opens Scheduled tasks over the chat, and Documents in its place', async () => {
         vi.mocked(scheduleApi).listSchedules.mockResolvedValue({ schedules: [], total: 0 });
         render(<App />);
-        await userEvent.click(await screen.findByRole('button', { name: 'Scheduled tasks' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Scheduled' }));
 
-        expect(await screen.findByRole('dialog', { name: 'Scheduled tasks' })).toBeInTheDocument();
+        expect(await screen.findByRole('dialog', { name: 'Scheduled' })).toBeInTheDocument();
         expect(screen.getByLabelText('Message')).toBeInTheDocument();
 
         // The backdrop covers the sidebar for a pointer, not for a screen reader or voice control.
         fireEvent.click(screen.getByRole('button', { name: 'Documents' }));
 
         expect(await screen.findByRole('dialog', { name: 'Document library' })).toBeInTheDocument();
-        expect(screen.queryByRole('dialog', { name: 'Scheduled tasks' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: 'Scheduled' })).not.toBeInTheDocument();
     });
 });
 
@@ -707,11 +743,26 @@ describe('New chat right after sending a first message', () => {
         expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: 'elsewhere', text: 'NOT-MINE' });
         expect(await screen.findByLabelText('Message')).toHaveValue('');
     });
+
+    it('clears attached files when clicking New chat while already on New chat', async () => {
+        mocked.uploadFile.mockResolvedValue({ url: '/api/files/sample.csv' } as never);
+        const { container } = render(<App />);
+        await screen.findByLabelText('Message');
+
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+        expect(input).not.toBeNull();
+        const file = new File(['item,count\napples,3\n'], 'sample.csv', { type: 'text/csv' });
+        await userEvent.upload(input, file);
+        expect(await screen.findByText('sample.csv')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'New chat' }));
+        await waitFor(() => expect(screen.queryByText('sample.csv')).not.toBeInTheDocument());
+    });
 });
 
 describe('the keyboard shortcuts sheet', () => {
-    // An earlier test leaves the document library open; a shortcut is ignored behind any dialog.
-    beforeEach(() => useChatStore.setState({ showDocLibrary: false, showFileBrowser: false }));
+    // Earlier tests leave dialogs open or the sidebar collapsed; start clean here.
+    beforeEach(() => useChatStore.setState({ showDocLibrary: false, showFileBrowser: false, sidebarCollapsed: false }));
 
     it('opens with Ctrl+/ and closes with it again', async () => {
         render(<App />);
@@ -739,5 +790,59 @@ describe('the keyboard shortcuts sheet', () => {
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument());
         fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
         expect(collapsed()).toBe(!before);
+    });
+
+    const realPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    const onPlatform = (platform: string) => Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+    afterEach(() => {
+        if (realPlatform) Object.defineProperty(navigator, 'platform', realPlatform);
+        else delete (navigator as { platform?: string }).platform;
+        delete window.gaiaAPI;
+    });
+
+    it('starts a new chat with ⌘N on a Mac and Ctrl+N elsewhere in the desktop app, and keeps Mod+Shift+O working', async () => {
+        const existing = session({ id: 'sess-existing-1', title: 'Existing chat' });
+        mocked.listSessions.mockResolvedValue({ sessions: [existing], total: 1 });
+        render(<App />);
+        await screen.findByText('Existing chat');
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+
+        for (const [platform, event] of [
+            ['MacIntel', { key: 'n', metaKey: true }],
+            ['Win32', { key: 'n', ctrlKey: true }],
+            ['Linux x86_64', { key: 'n', ctrlKey: true }],
+            ['MacIntel', { key: 'O', metaKey: true, shiftKey: true }],
+        ] as const) {
+            onPlatform(platform);
+            act(() => { useChatStore.getState().setCurrentSession(existing.id); });
+            expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+            fireEvent.keyDown(window, event);
+            await waitFor(() => expect(useChatStore.getState().currentSessionId).toBeNull());
+        }
+    });
+
+    it('ignores Mod+N in a browser, Ctrl+N on a Mac, with Shift or Alt held, or behind a dialog', async () => {
+        const existing = session({ id: 'sess-existing-2', title: 'Existing chat' });
+        mocked.listSessions.mockResolvedValue({ sessions: [existing], total: 1 });
+        render(<App />);
+        await screen.findByText('Existing chat');
+        act(() => { useChatStore.getState().setCurrentSession(existing.id); });
+
+        onPlatform('Win32');
+        fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+        window.gaiaAPI = {} as typeof window.gaiaAPI;
+        onPlatform('MacIntel');
+        fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+        fireEvent.keyDown(window, { key: 'N', metaKey: true, shiftKey: true });
+        fireEvent.keyDown(window, { key: 'n', metaKey: true, altKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
+
+        fireEvent.keyDown(window, { key: '/', metaKey: true });
+        await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+        fireEvent.keyDown(window, { key: 'n', metaKey: true });
+        expect(useChatStore.getState().currentSessionId).toBe(existing.id);
     });
 });

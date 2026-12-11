@@ -19,7 +19,6 @@ import pytest
 from PIL import Image
 
 pytest.importorskip("reportlab")
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
 
 from reportlab.lib.utils import ImageReader  # noqa: E402
 from reportlab.pdfgen import canvas  # noqa: E402

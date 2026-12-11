@@ -142,10 +142,9 @@ def _build_clock(
 
     *executors* ships EMPTY in production — ``run()`` below calls this with no
     ``executors`` argument at all. This lands the clock machinery only; no job
-    kind has a registered executor yet. Wiring a real one (email briefing/send
-    and beyond) is a deliberate follow-up (see the PR description), not an
-    oversight — reconciling jobs before an executor exists would permanently
-    fail-mark every one of them on first fire.
+    kind has a registered executor yet. Wiring a real one is a deliberate
+    follow-up, not an oversight — reconciling jobs before an executor exists
+    would permanently fail-mark every one of them on first fire.
     """
     from gaia.automations.daemon_tick import AutomationsTick
 
@@ -296,20 +295,35 @@ def run(host: str = HOST) -> None:
     from gaia.daemon.custody.auth import CustodyAuth
     from gaia.daemon.custody.store import CustodyStore
     from gaia.daemon.lifetime import (
+        APPS_CLOSED_GRACE_SECONDS,
         DaemonIdle,
         LifetimeWatch,
         app_path_from_env,
         exit_with_pid_from_env,
         idle_exit_seconds_from_env,
+        serving_daemon,
     )
     from gaia.daemon.migrate import run_migrations
-    from gaia.daemon.paths import custody_db_path, scheduler_db_path
+    from gaia.daemon.paths import custody_db_path, host_dir, scheduler_db_path
     from gaia.daemon.retired_agents import clean_up_retired_agents
     from gaia.daemon.sidecars.spec import builtin_specs
 
     exit_with_pid = exit_with_pid_from_env()
     app_path = app_path_from_env()
     idle_limit = idle_exit_seconds_from_env()
+
+    pid = os.getpid()
+    # One daemon per home: a second would run the same agents and jobs, and
+    # once it overwrote instance.json nothing could reach or stop the first.
+    other = serving_daemon(pid)
+    if other is not None:
+        logger.warning(
+            "daemon: another daemon (pid %s, port %s) already serves %s; exiting",
+            other.pid,
+            other.port,
+            host_dir(),
+        )
+        return
 
     # One-time versioned state migration (§0.10 step 0). Runs before the port is
     # bound so a corrupt/unknown-newer custody schema refuses loudly (MigrationError
@@ -322,7 +336,6 @@ def run(host: str = HOST) -> None:
 
     port = _find_free_port(host)
     token = secrets.token_urlsafe(32)
-    pid = os.getpid()
     started_at = time.time()
 
     from gaia.daemon.forward import ConnectionForwarder
@@ -373,9 +386,11 @@ def run(host: str = HOST) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
 
-    lemonade_owner = EmbeddedLemonadeOwner(owner_pid=pid)
+    lemonade_owner = EmbeddedLemonadeOwner(
+        owner_pid=pid, restore_keys=restore_cloud_keys
+    )
 
     # The front ends using it: unload its models when the last app closes, and
     # stop it after the configured idle time with nobody connected.
@@ -418,16 +433,44 @@ def run(host: str = HOST) -> None:
         limit=idle_limit,
     )
 
+    def _work_without_apps() -> bool:
+        """Work this daemon does with no app open: jobs, automations, Discord."""
+        if clock.job_counts()["pending"]:
+            return True
+        from gaia.automations import store as automations
+        from gaia.messaging.discord import state as discord
+
+        # The daemon's clock runs automations, and the Discord bridge relays
+        # chats to its agents, while no app is open.
+        return discord.is_running() or any(
+            not item.paused for item in automations.snapshot()
+        )
+
+    idle_after_apps = DaemonIdle(
+        clients_idle=lambda: lemonade_clients.snapshot()["idle_seconds"],
+        slots_idle=_slots_idle,
+        jobs_pending=_work_without_apps,
+        limit=APPS_CLOSED_GRACE_SECONDS,
+    )
+
+    def _apps_closed() -> Optional[float]:
+        if not lemonade_clients.snapshot()["app_seen"]:
+            return None
+        return idle_after_apps()
+
     # Exit once nothing can find this daemon (its home or instance.json is
-    # gone), the GAIA_DAEMON_EXIT_WITH_PID process has exited, the app that
-    # started it was deleted, or, outside the default home, nothing has used it
-    # for the idle limit.
+    # gone, or records another daemon), the GAIA_DAEMON_EXIT_WITH_PID process
+    # has exited, the app that started it was deleted, the last GAIA app it
+    # served closed and nothing else uses it, or, outside the default home,
+    # nothing has used it for the idle limit.
     lifetime = LifetimeWatch(
         _exit_on_own,
         exit_with_pid=exit_with_pid,
         idle=idle,
         idle_limit=idle_limit,
         app_path=app_path,
+        own_pid=pid,
+        apps_closed=_apps_closed,
     )
 
     _register = _build_register(

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/clean_console.h"
+#include "gaia/json_utils.h"
+#include "gaia/visible_text.h"
 
+#include <limits>
 #include <iostream>
 #include <sstream>
 
@@ -97,8 +100,9 @@ void CleanConsole::printToolUsage(const std::string& toolName) {
     lastToolName_ = toolName;
     std::cout << std::endl;
     std::cout << color::YELLOW << color::BOLD
-              << "  [" << stepNum_ << "/" << stepLimit_ << "] "
-              << toolName << color::RESET << std::endl;
+              << "  [" << stepNum_;
+    if (stepLimit_ != (std::numeric_limits<int>::max)()) std::cout << "/" << stepLimit_;  // no limit: no total
+    std::cout << "] " << sanitizeTerminalText(toolName) << color::RESET << std::endl;
 }
 
 void CleanConsole::printToolComplete() {
@@ -198,7 +202,7 @@ void CleanConsole::printError(const std::string& message) {
 
 void CleanConsole::printWarning(const std::string& message) {
     std::cout << color::YELLOW << "  WARNING: " << color::RESET
-              << message << std::endl;
+              << sanitizeTerminalText(message) << std::endl;
 }
 
 void CleanConsole::printInfo(const std::string& /*message*/) {}
@@ -233,7 +237,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
         if (jsonEnd != std::string::npos) {
             std::string candidate = answer.substr(jsonStart, jsonEnd - jsonStart + 1);
             try {
-                auto j = json::parse(candidate);
+                auto j = parseBoundedJson(candidate);
                 if (j.is_object()) {
                     // Best case: explicit "answer" field
                     if (j.contains("answer") && j["answer"].is_string()) {
@@ -246,7 +250,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
                         fallbackThought = j["thought"].get<std::string>();
                     }
                 }
-            } catch (...) {
+            } catch (const json::exception&) {
                 // Not valid JSON — keep searching
             }
         }
@@ -322,9 +326,9 @@ void CleanConsole::printDecisionMenu(const std::vector<Decision>& decisions) {
     for (size_t i = 0; i < decisions.size(); ++i) {
         std::cout << color::YELLOW << "  [" << (i + 1) << "] "
                   << color::RESET << color::WHITE << color::BOLD
-                  << decisions[i].label << color::RESET;
+                  << sanitizeTerminalText(decisions[i].label) << color::RESET;
         if (!decisions[i].description.empty())
-            std::cout << color::GRAY << "  \xe2\x80\x94 " << decisions[i].description
+            std::cout << color::GRAY << "  \xe2\x80\x94 " << sanitizeTerminalText(decisions[i].description)
                       << color::RESET;
         std::cout << std::endl;
     }
@@ -417,7 +421,11 @@ void CleanConsole::printOutputPreview(const std::string& rawOutput) {
         // Trim trailing \r
         if (!line.empty() && line.back() == '\r') line.pop_back();
         // Truncate long lines
-        if (line.size() > 82) line = line.substr(0, 79) + "...";
+        if (line.size() > 82) {
+            line.resize(79);
+            line.resize(line.size() - unfinishedUtf8Tail(line));
+            line += "...";
+        }
         std::cout << color::GRAY << "      | " << line << color::RESET
                   << std::endl;
         ++lineCount;
@@ -432,11 +440,11 @@ void CleanConsole::printOutputPreview(const std::string& rawOutput) {
 }
 
 void CleanConsole::printStreamToken(const std::string& token) {
-    std::cout << sanitizeTerminalText(token) << std::flush;
+    std::cout << stream_.push(token) << std::flush;
 }
 
 void CleanConsole::printStreamEnd() {
-    std::cout << "\n";
+    std::cout << stream_.finish() << "\n";
 }
 
 } // namespace gaia

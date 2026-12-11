@@ -19,6 +19,15 @@
 # RUNNER_TEMP, and the last step stops anything started from there. Models
 # come from the pool's shared HF_HOME, except the fresh-install scenario,
 # which uses an empty cache and deletes it.
+#
+# The same job then runs both agent programs, the Python agent and gaiacpp, on
+# the Gemma this lane already has on disk (tests/hardware/
+# test_halo_harness_surfaces.py): setup with gaiacpp chosen, a chat with each
+# through the Agent UI backend, gaiacpp as the terminal UI's child, and gaiacpp
+# behind the app under load (tests/hardware/test_halo_gaiacpp_stress.py). Two
+# more steps on a machine that is already set up, not a lane of its own. A last
+# step installs Lemonade's TheNoise image engine and has GAIA create an image
+# with a TheNoise model, which only Linux can run.
 name: Linux Strix Halo (Hardware)
 
 on:
@@ -44,12 +53,14 @@ concurrency:
 
 permissions:
   contents: read
+  # The agent-program step runs the gaiacpp main's last green build_agents.yml run kept.
+  actions: read
 
 jobs:
   user-issues:
     name: User-reported Linux issues (Strix Halo)
     runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       GAIA_HW_REQUIRE: '1'
     steps:
@@ -130,6 +141,82 @@ jobs:
           "$VENV/bin/python" -m pytest tests/hardware/test_linux_halo_user_issues.py \
             -v -s -rA --timeout=3600 -p no:cacheprovider
 
+      # This job has no C++ toolchain step. A tag tests the gaiacpp build_agents.yml
+      # built from that tag, waiting for it; a dispatch takes main's newest.
+      - name: Fetch the gaiacpp under test
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
+        run: |
+          set -euo pipefail
+          from=()
+          if [ -n "$TAG_SHA" ]; then from=(--sha "$TAG_SHA" --wait-minutes 120); fi
+          binary="$("$VENV/bin/python" util/fetch_ci_gaiacpp.py --out "$RUNNER_TEMP/linux-halo-gaiacpp" "${from[@]}")"
+          "$binary" --version
+          echo "GAIA_TEST_GAIACPP=$binary" >> "$GITHUB_ENV"
+
+      # Fails the job on any failed check; a model-dependent check gets two tries
+      # and the evidence says which one passed.
+      - name: Run both agent programs on the real model
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          mkdir -p "$GAIA_HW_ARTIFACTS"
+          "$VENV/bin/python" -m pytest tests/hardware/test_halo_harness_surfaces.py \
+            -v -s -rA --timeout=600 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/harness-surfaces-junit.xml"
+
+      # The terminal UI itself on the real model: everything else drives it
+      # against a fake server. Built here from the checkout under test.
+      - uses: actions/setup-go@v7
+        if: ${{ !cancelled() }}
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+
+      - name: The terminal UI on the real model
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$GAIA_HW_ARTIFACTS" "$RUNNER_TEMP/linux-halo-tui"
+          (cd tui && go build -o "$RUNNER_TEMP/linux-halo-tui/gaia" ./cmd/gaia)
+          GAIA_TEST_TUI="$RUNNER_TEMP/linux-halo-tui/gaia" \
+            "$VENV/bin/python" -m pytest tests/hardware/test_halo_tui.py \
+            -v -s -rA --timeout=1500 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/tui-junit.xml"
+
+      # A TheNoise image model on the server, offered by setup, saved and used by
+      # GAIA's image tool. Its own limit: a first run downloads the model.
+      - name: A TheNoise image model, end to end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 150
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          mkdir -p "$GAIA_HW_ARTIFACTS"
+          "$VENV/bin/python" -m pytest tests/hardware/test_halo_thenoise.py \
+            -v -s -rA --timeout=8400 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/thenoise-junit.xml"
+
+      # Longer than the step above, so it has its own time limit: chats at once, a
+      # long chat, Stop, the model freed from memory and the model program killed.
+      - name: gaiacpp behind the app under load
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          mkdir -p "$GAIA_HW_ARTIFACTS"
+          "$VENV/bin/python" -m pytest tests/hardware/test_halo_gaiacpp_stress.py \
+            -v -s -rA --timeout=900 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/gaiacpp-stress-junit.xml"
+
       - name: Evidence to the job summary
         if: always()
         run: |
@@ -152,7 +239,8 @@ jobs:
             sleep 5
             kill -9 $(pgrep -f "$GAIA_HW_WORKDIR") 2>/dev/null || true
           fi
-          rm -rf "$GAIA_HW_WORKDIR" "$VENV" "$RUNNER_TEMP/uv-bin" "$RUNNER_TEMP/uv.tar.gz"
+          rm -rf "$GAIA_HW_WORKDIR" "$VENV" "$RUNNER_TEMP/uv-bin" "$RUNNER_TEMP/uv.tar.gz" \
+            "$RUNNER_TEMP/linux-halo-gaiacpp" "$RUNNER_TEMP/linux-halo-tui"
           for c in /sys/class/drm/card*/device; do
             if [ -f "$c/mem_info_vram_used" ]; then
               echo "$c vram_used=$(cat $c/mem_info_vram_used) gtt_used=$(cat $c/mem_info_gtt_used)"

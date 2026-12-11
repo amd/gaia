@@ -119,6 +119,41 @@ def _patch_tavily(monkeypatch):
     yield
 
 
+@pytest.fixture
+def local_only_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    from gaia.llm import local_only
+
+    local_only.set_policy("local_ai_only")
+
+
+@pytest.fixture
+def cloud_allowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    from gaia.llm import local_only
+
+    local_only.set_policy("cloud_allowed")
+
+
+@pytest.mark.parametrize("action", ["search", "extract"])
+def test_local_only_still_runs_knowledge(local_only_on, capsys, action):
+    # Local only restricts which models answer, not web research.
+    knowledge_cli.handle(_knowledge_args(action))
+
+    out = capsys.readouterr().out
+    assert "Local only" not in out
+    assert "Credits used: 0 total" in out
+
+
+@pytest.mark.parametrize("action", ["search", "extract"])
+def test_cloud_allowed_knowledge_still_runs(cloud_allowed, capsys, action):
+    knowledge_cli.handle(_knowledge_args(action))
+
+    out = capsys.readouterr().out
+    assert "Local only" not in out
+    assert "Credits used: 0 total" in out
+
+
 # ---------------------------------------------------------------------------
 # BudgetConfig(block=not args.no_block) wiring
 # ---------------------------------------------------------------------------

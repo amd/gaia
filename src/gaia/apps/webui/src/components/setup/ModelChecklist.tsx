@@ -38,9 +38,12 @@ function purposeLine(e: SetupCatalogEntry, t: Say): string {
     return t('setup.models.line.chat');
 }
 
+/** Where a downloaded model lives: this PC, or a model server on another PC. */
+export const onDiskKey = (remote?: boolean) => (remote ? 'setup.models.status.onServer' as const : 'setup.models.status.onPc' as const);
+
 /** "On this PC", "Download 5.1 GB", "Partly downloaded, 1.2 GB left". */
-export function statusText(e: SetupCatalogEntry, t: Translate): string {
-    if (e.downloaded) return t('setup.models.status.onPc');
+export function statusText(e: SetupCatalogEntry, t: Translate, remote = false): string {
+    if (e.downloaded) return t(onDiskKey(remote));
     if (e.size_gb == null) return t('setup.models.status.sizeUnknown');
     if (e.partial) return t('setup.models.status.partial', { size: formatSize(e.size_gb) });
     return t('setup.models.status.download', { size: formatSize(e.size_gb) });
@@ -128,7 +131,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                             )}
                         </span>
                         <span className="mc-note" id={`${id}-note`}>
-                            {t.compose((say) => [purposeLine(e, say), fitLine(e, say), e.fits === null ? say('setup.models.fit.unknown') : null].filter(Boolean).join(' '))}
+                            {t.compose((say) => [purposeLine(e, say), fitLine(e, say), e.fits === null ? say(e.capacity_gb != null && e.need_gb == null ? 'setup.models.fit.unknownNeed' : 'setup.models.fit.unknown') : null].filter(Boolean).join(' '))}
                         </span>
                     </span>
                 </label>

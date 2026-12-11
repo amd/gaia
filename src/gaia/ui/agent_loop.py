@@ -25,6 +25,7 @@ Design notes:
 """
 
 import asyncio
+import functools
 import logging
 import os
 import sqlite3
@@ -38,7 +39,8 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.ui import spending
 from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
 from gaia.ui.run_manager import run_manager
-from gaia.ui.session_environment import apply_environment
+from gaia.ui.session_environment import apply_environment, held_internet_off
+from gaia.ui.session_environment import load as load_environment
 from gaia.ui.turn_queue import turn_queue
 
 logger = logging.getLogger(__name__)
@@ -559,13 +561,20 @@ class AgentLoop:
                 agent_type = session.get("agent_type") or "chat"
                 registry = _helpers._agent_registry
                 flagship = registry.get("gaia") if registry is not None else None
-                if flagship is not None and flagship.is_sidecar:
-                    # The agent runs as its own binary, as the apps ship it: the
-                    # tick goes to it through the daemon, as scheduled prompts do.
+                if (
+                    flagship is not None and flagship.is_sidecar
+                ) or _helpers._native_flagship_chosen():
+                    # The agent runs as its own binary (packaged Python flagship or gaiacpp):
+                    # the tick goes to it through the daemon, as scheduled prompts do.
                     # Its set_loop_state call reaches sse_handler through the relay.
                     model_id = db.get_setting("custom_model") or session.get("model")
                     if not _may_spend(model_id):
                         return
+                    # The goal's chat sets what the agent may reach, as in process.
+                    rag_paths, lib_paths = _helpers._resolve_rag_paths(
+                        db, session.get("document_ids", [])
+                    )
+                    env = load_environment(db, session_id)
                     try:
                         answer = _helpers.relay_one_prompt(
                             sse_handler,
@@ -575,6 +584,16 @@ class AgentLoop:
                             memory=_helpers._memory_mode(session, db),
                             max_steps=None,
                             stats=result_holder["stats"],
+                            allowed_paths=_helpers._with_attachments(
+                                _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                                _helpers._chat_upload_paths(db, session_id, []),
+                            ),
+                            folders=env["folders"],
+                            withheld=env["withheld"],
+                            internet_off=env["internet_off"],
+                            hold_internet_off=functools.partial(
+                                held_internet_off, db, session_id
+                            ),
                         )
                     finally:
                         result_holder["route"] = getattr(

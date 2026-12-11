@@ -122,12 +122,12 @@ def test_a_call_opens_by_reading_the_request_and_a_load_interrupts_it():
     agent, backend = _agent_with_backend()
 
     agent._announce_model_call(after_tools=False)
-    backend.model_load_listener("Qwen3.6-35B-A3B-GGUF", "loading")
-    backend.model_load_listener("Qwen3.6-35B-A3B-GGUF", "loaded")
+    backend.model_load_listener("Qwen4-35B-A3B-GGUF", "loading")
+    backend.model_load_listener("Qwen4-35B-A3B-GGUF", "loaded")
 
     assert [c.args for c in agent.console.report_phase.call_args_list] == [
         ("reading", "Reading your request"),
-        ("loading_model", "Loading Qwen3.6-35B-A3B-GGUF into memory"),
+        ("loading_model", "Loading Qwen4-35B-A3B-GGUF into memory"),
         ("reading", "Reading your request"),
     ]
 
@@ -150,3 +150,24 @@ def test_reasoning_progress_is_a_phase_with_a_count():
     agent.console.report_phase.assert_called_once_with(
         "reasoning", "Reasoning — 1,234 words so far", words=1234
     )
+
+
+def test_a_one_word_thought_is_counted_in_the_singular():
+    agent, _ = _agent_with_backend()
+
+    agent._report_reasoning_progress(1)
+
+    agent.console.report_phase.assert_called_once_with(
+        "reasoning", "Reasoning — 1 word so far", words=1
+    )
+
+
+def test_a_held_back_one_word_envelope_is_counted_in_the_singular():
+    handler = SSEOutputHandler()
+
+    handler._report_call_progress(chars=3, held="Hmm", tool=None)
+
+    event = handler.event_queue.get_nowait()
+    assert event["phase"] == "reasoning"
+    assert event["words"] == 1
+    assert event["message"] == "Reasoning — 1 word so far"

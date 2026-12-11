@@ -153,6 +153,28 @@
     background: var(--bg-hover);
 }
 
+.sb-nav-label {
+    flex: 1;
+    min-width: 0;
+}
+
+.sb-nav-kbd {
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: var(--fs-caption);
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.sb-nav-item:hover .sb-nav-kbd {
+    border-color: var(--border);
+    color: var(--text-secondary);
+}
+
 .sb-search {
     display: flex;
     align-items: center;
@@ -177,6 +199,13 @@
     outline: none;
     background: transparent;
     font-size: 13px;
+    /* Typed text takes its own direction; the box and its clear button keep the page's. */
+    unicode-bidi: plaintext;
+}
+
+/* Right-to-left text in a left-to-right box ends at the clear button; keep them apart. */
+.sb-search input::-webkit-search-cancel-button {
+    margin-inline-start: 6px;
 }
 
 .sb-search input:focus-visible {
@@ -214,6 +243,7 @@
 
 .sb-row:hover,
 .sb-row:focus-within,
+.sb-row.is-menu-open,
 .sb-row.is-active {
     --sb-row-bg: var(--bg-hover);
     background: var(--sb-row-bg);
@@ -294,12 +324,14 @@
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
 }
-/* dir="auto" gives each title its own text order, so the fade lands at the
- * end of its own text. The row, not the title, decides the side it sits on. */
-.sb-row-main:dir(rtl) .sb-row-title {
+/* dir="auto" gives each title and snippet its own text order, so the fade lands at the
+ * end of its own text. The row, not the text, decides the side it sits on. */
+.sb-row-main:dir(rtl) .sb-row-title,
+.sb-row-main:dir(rtl) .sb-row-snippet {
     text-align: right;
 }
-.sb-row-main:dir(ltr) .sb-row-title {
+.sb-row-main:dir(ltr) .sb-row-title,
+.sb-row-main:dir(ltr) .sb-row-snippet {
     text-align: left;
 }
 
@@ -502,8 +534,86 @@
     gap: 10px;
 }
 
-.sb-row-menu .sb-row-menu-delete {
+.sb-row-menu .popover-item svg {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+}
+
+.sb-row-menu .sb-row-menu-copy-id {
+    align-items: flex-start;
+}
+
+.sb-row-menu .sb-row-menu-copy-icon {
+    margin-block-start: 2px;
+}
+
+.sb-row-menu-copy-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 1px;
+}
+
+.sb-row-menu-id {
+    display: block;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    direction: ltr;
+    text-align: left;
+    --fade-to: right;
+}
+
+html[dir='rtl'] .sb-row-menu-id {
+    text-align: right;
+    --fade-to: right;
+}
+
+.sb-row-menu .sb-row-menu-delete,
+.sb-row-menu .sb-row-menu-delete svg {
     color: var(--danger);
+}
+
+.sb-context-menu {
+    position: fixed;
+    z-index: 100;
+    min-width: 210px;
+    max-width: min(270px, calc(100vw - 16px));
+    border: 1px solid var(--border-light);
+    user-select: none;
+}
+
+.sb-row-menu.is-context .popover-item {
+    min-height: 30px;
+    padding: 6px 8px;
+    gap: 8px;
+}
+
+.sb-row-menu.is-context .sb-row-menu-copy-id {
+    padding-block: 6px;
+}
+
+.sb-copy-toast {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 8px 0;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    font-size: 12px;
+}
+
+.sb-copy-toast svg {
+    flex-shrink: 0;
+    color: var(--accent-green);
 }
 
 .sb-row-menu-note {

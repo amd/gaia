@@ -222,7 +222,10 @@ _NOT_REQUEST = re.compile(
     re.I,
 )
 # Quoting allows spaces; bare paths are scanned as tokens, never suffix matches.
-_TARGET = re.compile(r"`([^`\n]+)`|\"([^\"\n]+)\"|'([^'\n]+)'|([^\s`\"'<>]+)")
+# A single quote opens or closes a path only at a word edge: "turn's" is no quote.
+_TARGET = re.compile(
+    r"`([^`\n]+)`|\"([^\"\n]+)\"|(?<![\w'])'([^'\n]+)'(?!\w)|([^\s`\"'<>]+)"
+)
 # Write-tool errors from the path allowlist, the write blocklist or the
 # overwrite prompt (security.py, browser_tools.py).
 _PERMISSION_REFUSALS = (
@@ -406,7 +409,12 @@ def _payload(value: Any) -> dict:
 
 #: Marks of a code identifier rather than a file or folder name: a leading
 #: underscore, a call, a scope or an assignment.
-_CODE_NAME = re.compile(r"^_|[()=<>]|::")
+# A command-line flag (`--trace`, `-v`) is code too.
+_CODE_NAME = re.compile(r"^[_-]|[()=<>]|::")
+
+#: A date or a fraction written with slashes (10/15, 1/2, 10/15/2026), which
+#: reads as a path only because of the slash.
+_DATE_OR_FRACTION = re.compile(r"\d{1,4}(?:/\d{1,4}){1,2}")
 
 
 def _path_token(match: re.Match) -> str | None:
@@ -418,6 +426,8 @@ def _path_token(match: re.Match) -> str | None:
     if "<" in value or ">" in value:
         return None  # a placeholder such as `<folder>/<name>`, not a real path
     quoted = any(match.group(i) is not None for i in (1, 2, 3))
+    if not quoted and _DATE_OR_FRACTION.fullmatch(value):
+        return None
     suffix = value.rsplit(".", 1)[-1].lower()
     # Dotted initials (U.S, e.g) are abbreviations, not file names.
     abbreviation = all(len(part) == 1 for part in value.split("."))
@@ -484,16 +494,32 @@ def mentioned_paths(text: str) -> list[str]:
     )
 
 
+_CLAUSE_BREAK = re.compile(
+    r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
+    r"use|return|tell|report)\b)|\s[—–-]\s|;",
+    re.I,
+)
+_ASIDE = re.compile(r",\s*which\b", re.I)
+
+
+def claimed_clause(sentence: str, claims: Callable[[str], bool]) -> str:
+    """*sentence* from the first clause that makes the save claim on its own."""
+    start = 0
+    for brk in [*_CLAUSE_BREAK.finditer(sentence), None]:
+        end = brk.start() if brk else len(sentence)
+        if claims(sentence[start:end]):
+            # Keep the original breaks so destination_paths still stops at them.
+            # ", which needs `x.py`" describes another thing, not the save.
+            return _ASIDE.split(sentence[start:], maxsplit=1)[0]
+        if brk:
+            start = brk.end()
+    return sentence
+
+
 def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> list[str]:
     """Read a destination noun phrase, stopping at the next action."""
     # A later 'email it to me' must not replace the save's destination.
-    clause = re.split(
-        r"\s+(?:and|then)\s+(?=(?:compare|read|email|send|check|show|summarize|"
-        r"use|return|tell|report)\b)|\s[—–-]\s|;",
-        text,
-        maxsplit=1,
-        flags=re.I,
-    )[0]
+    clause = _CLAUSE_BREAK.split(text, maxsplit=1)[0]
     destinations = [
         match
         for match in prepositions.finditer(clause)
@@ -549,6 +575,44 @@ def _source_paths(text: str) -> set[str]:
         for path in _scan_paths(text[match.end() :], immediate=True)
         if named.count(path) == 1
     }
+
+
+# "covering the errors in app.log", "found in app.log": a path the answer
+# cites as where content sits, not where it saved anything.
+_CITED_NOUN = re.compile(
+    r"\b(?P<intro>with|covering|about|regarding|describing|summari[sz]ing|"
+    r"explaining|following)\s+"
+    r"(?P<noun>(?:(?!(?:and|or|but|then|to|into|as|in|at)\b)[\w'-]+\s+){1,6}?)"
+    r"(?:in|inside|within)\s+",
+    re.I,
+)
+_CITED_PLACE = re.compile(
+    r"\b(?:found|seen|listed|logged|reported|recorded|mentioned|described|"
+    r"shown|noted|flagged|raised|contained|present|appearing|occurring)\s+"
+    r"(?:in|inside|within)\s+",
+    re.I,
+)
+# "with the fix in config.py" may claim the edit itself: never a citation.
+_EDIT_NOUN = re.compile(
+    r"\b(?:fix|fixe[sd]|change[sd]?|edit(?:s|ed)?|patch(?:es|ed)?|update[sd]?|"
+    r"correct(?:ed|ions?)|modifi(?:ed|cations?)|rewrit(?:e|ten)|new|added)\b",
+    re.I,
+)
+
+
+def _cited_paths(sentence: str) -> set[str]:
+    """Paths *sentence* names once, and only as where its content sits."""
+    named = [
+        path for match in _TARGET.finditer(sentence) if (path := _path_token(match))
+    ]
+    cited = []
+    for match in _CITED_NOUN.finditer(sentence):
+        if match["intro"].lower() == "with" and _EDIT_NOUN.search(match["noun"]):
+            continue
+        cited += _scan_paths(sentence[match.end() :], immediate=True)
+    for match in _CITED_PLACE.finditer(sentence):
+        cited += _scan_paths(sentence[match.end() :], immediate=True)
+    return {path for path in cited if named.count(path) == 1}
 
 
 def _instructions(query: str):
@@ -790,6 +854,8 @@ class CompletionEvidence:
         self.bulk_read = False
         # (started ns, ended ns, succeeded, ledger sequence) per executor run.
         self.exec_windows: list[tuple[int, int, bool, int]] = []
+        # Folders a script or shell command ran in: where its bare outputs land.
+        self.exec_folders: list[str] = []
         # (ledger sequence, what the run named) for runs that printed something.
         self.summaries: list[tuple[int, str]] = []
         self._exec_started = 0
@@ -985,6 +1051,11 @@ class CompletionEvidence:
             target, url_name = _download_target(args)
             if target and "\x00" not in target:
                 self.failed_downloads[self.key(target)] = url_name
+        ran_in = _payload(result).get("cwd") if tool in _EXEC_TOOLS else None
+        if isinstance(ran_in, str) and ran_in and "\x00" not in ran_in:
+            folder = self.key(ran_in)
+            if folder not in self.exec_folders:
+                self.exec_folders.append(folder)
         if tool in _EXEC_TOOLS:
             self.exec_windows.append(
                 (self._exec_started, time.time_ns(), successful, self.sequence)
@@ -1042,6 +1113,8 @@ class CompletionEvidence:
                 for k in ("file_path", "output_path")
                 if isinstance(data.get(k), str)
             )
+        # The copy a tool made where the user asked (save_to) is that save, not a side effect.
+        user_copy = data.get("saved_to") if tool in SIDE_EFFECT_PATHS else None
         for path in paths:
             if "\x00" in path:
                 continue
@@ -1052,7 +1125,7 @@ class CompletionEvidence:
             self.files[key] = FileEvidence(
                 key,
                 self.sequence if successful else 0,
-                tool in WRITE_TOOLS or tool in _EXEC_TOOLS,
+                tool in WRITE_TOOLS or tool in _EXEC_TOOLS or path == user_copy,
                 edited=tool in WRITE_TOOLS,
                 by_script=tool in _EXEC_TOOLS,
                 known=(
@@ -1182,6 +1255,9 @@ class CompletionEvidence:
         # A script or shell command that produced the file counts as its write.
         for path in paths:
             self._find_executor_writes(self.request_key(path))
+        self._find_bare_outputs(
+            {path for path in paths if path and ntpath.basename(path) == path}
+        )
         written = {key for key, item in self.files.items() if item.written}
         written_names = {os.path.normcase(ntpath.basename(key)) for key in written}
         pending = []
@@ -1334,6 +1410,26 @@ class CompletionEvidence:
                 ):
                     self._written_by_executor(path)
 
+    def _wrote(self, path: str) -> bool:
+        """Whether this turn wrote *path* (a bare name: any file so named)."""
+        key = self.request_key(path)
+        name = os.path.normcase(path) if ntpath.basename(path) == path else None
+
+        def hit() -> bool:
+            return any(
+                item.written
+                and not (self.scratch and _inside(found, self.scratch))
+                and (
+                    found == key
+                    or (name and os.path.normcase(os.path.basename(found)) == name)
+                )
+                for found, item in self.files.items()
+            )
+
+        if not hit():
+            self._find_executor_writes(key)
+        return hit()
+
     def _find_bare_outputs(self, bare: set[str]) -> None:
         """Look for a script-written bare output in the folders the turn named.
 
@@ -1353,6 +1449,7 @@ class CompletionEvidence:
                     if item.written
                 ]
                 + self.named_folders
+                + self.exec_folders
             )
         )
         for path in bare:
@@ -1467,11 +1564,22 @@ class CompletionEvidence:
             )
             if not claims_file_write(sentence):
                 continue
-            named = destination_paths(sentence)
+            named = destination_paths(claimed_clause(sentence, claims_file_write))
             # A write tool's own backup is its by-product, not a claimed output.
             paths = [path for path in named if not self._is_backup(path)]
             if named and not paths:
                 continue
+            # "Saved report.json with the errors in app.log": the log it read,
+            # but only beside a save this run really made.
+            cited = _cited_paths(sentence) & set(paths)
+            if cited:
+                saved = [
+                    path
+                    for path in mentioned_paths(sentence)
+                    if path not in cited and self._wrote(path)
+                ]
+                if saved:
+                    paths = [p for p in paths if p not in cited] or saved
             if not checkable and not _FIRST_PERSON.search(sentence):
                 if soft is not None:
                     soft.extend(

@@ -1734,6 +1734,7 @@ textarea.mem-input { resize: vertical; }
 .mem-priority-medium { background: color-mix(in srgb, var(--accent-yellow) 15%, transparent); }
 .mem-priority-low    { background: color-mix(in srgb, var(--accent-blue) 15%, transparent); }
 .mem-goal-cancelled-label { background: var(--bg-hover); border: 1px solid var(--border); }
+.mem-goal-failed-label { background: color-mix(in srgb, var(--danger) 15%, transparent); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); }
 
 .mem-goal-source-badge {
     display: flex; align-items: center; gap: 3px;
@@ -2000,4 +2001,11 @@ textarea.mem-input { resize: vertical; }
     /* Four tabs don't fit a phone; let the bar scroll instead of clipping. */
     .mem-tab-bar { overflow-x: auto; padding: 0 12px; }
     .mem-tab-btn { flex-shrink: 0; white-space: nowrap; padding: 10px 12px; }
+}
+
+.mem-store-only {
+    margin-block: 0 20px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text-secondary);
 }

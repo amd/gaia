@@ -41,6 +41,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
+from gaia.sd.settings import image_defaults
 
 logger = get_logger(__name__)
 
@@ -281,7 +282,7 @@ class SDToolsMixin:
                 entry = {
                     "name": name,
                     "recipe": model.get("recipe"),
-                    "image_defaults": model.get("image_defaults", {}),
+                    "image_defaults": image_defaults(model) or {},
                 }
                 if name in self.SD_MODELS:
                     defaults = LemonadeClient.SD_MODEL_DEFAULTS[name]
@@ -1111,45 +1112,3 @@ class SDToolsMixin:
                 return base + model_specific
 
         return base  # Fallback: just base guidelines
-
-    def sd_health_check(self) -> Dict[str, Any]:
-        """
-        Check if Lemonade Server SD endpoint is available.
-
-        Returns:
-            Dict with status, endpoint, and available models
-        """
-        try:
-            # Use LemonadeClient to list SD models
-            sd_models = self.sd_client.list_sd_models()
-            if sd_models:
-                return {
-                    "status": "healthy",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    "models": [m["id"] for m in sd_models],
-                    "output_dir": str(self.sd_output_dir),
-                }
-            else:
-                return {
-                    "status": "unavailable",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    # Name the model THIS instance will request, not a literal:
-                    # pulling a different one succeeds and still leaves the
-                    # user unable to generate.
-                    "error": (
-                        "No SD models available. "
-                        f"{describe_client_hint('pull', self.sd_default_model).instruction}"
-                    ),
-                }
-        except LemonadeClientError as e:
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": str(e),
-            }
-        except Exception as e:  # pylint: disable=broad-except
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": f"Cannot connect to Lemonade Server: {e}",
-            }

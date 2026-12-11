@@ -32,9 +32,11 @@ from ..lemonade_client import (
     FULL_TOOLS_SLOT,
     KV_CACHE_SHARED_PHRASES,
     OUTPUT_CORRUPTED_MESSAGE,
+    CloudContentFilteredError,
     CloudContextOverflowError,
     CloudModelUnavailableError,
     CloudProviderDisconnectedError,
+    CloudProviderUnreachableError,
     GaiaLemonadeStartError,
     LemonadeAuthError,
     LemonadeClient,
@@ -140,6 +142,17 @@ TOOL_CALL_PROGRESS_MIN_CHARS = 1500
 TOOL_CALL_DRAFT_INTERVAL_S = 0.25
 #: Seconds between word counts while the model reasons.
 REASONING_PROGRESS_INTERVAL_S = 1.0
+#: Seconds between writing-speed reports while the model writes.
+WRITING_SPEED_INTERVAL_S = 0.5
+
+
+def counts_one_token_per_delta(model: Optional[str]) -> bool:
+    """Whether each streamed delta from *model* is exactly one token.
+
+    True for llama.cpp's GGUF builds, measured against the server's own count;
+    a cloud provider can batch tokens into one delta, and FastFlowLM is unmeasured.
+    """
+    return bool(model) and str(model).strip().upper().endswith("-GGUF")
 
 
 def _accumulate_tool_calls(acc: dict, deltas: Optional[List[dict]]) -> None:
@@ -566,6 +579,15 @@ class LemonadeCloudAccountError(LemonadeError):
         "out of credit, or over its spending limit. Retrying won't help — check "
         "billing in the provider's console, then send the message again."
     )
+
+
+class LemonadeCloudContentFilteredError(LemonadeError):
+    """A cloud provider's content filter refused the prompt (often HTTP 403).
+
+    A verdict on the text, not the account: resending it is refused again.
+    """
+
+    retryable = False
 
 
 class LemonadeCloudModelUnavailableError(LemonadeError):
@@ -1029,10 +1051,14 @@ def classify_lemonade_exception(exc: BaseException) -> Optional[LemonadeError]:
             return LemonadeAuthRejectedError(user_message=str(cur))
         if isinstance(cur, ModelOutputCorruptedError):
             return LemonadeOutputCorruptedError()
-        if isinstance(cur, CloudProviderDisconnectedError):
+        if isinstance(
+            cur, (CloudProviderDisconnectedError, CloudProviderUnreachableError)
+        ):
             return LemonadeCloudDisconnectedError(user_message=str(cur))
         if isinstance(cur, CloudModelUnavailableError):
             return LemonadeCloudModelUnavailableError(cur.model_id, cur.provider)
+        if isinstance(cur, CloudContentFilteredError):
+            return LemonadeCloudContentFilteredError(user_message=str(cur))
         if isinstance(cur, CloudContextOverflowError):
             # A hosted model has no wrong-size load to fix: never reloadable.
             return LemonadeContextOverflowError()
@@ -1055,6 +1081,14 @@ def classify_lemonade_exception(exc: BaseException) -> Optional[LemonadeError]:
     )
     if refused:
         return LemonadeCloudAccountError(user_message=refused.group(0).strip())
+    # ``CloudContentFilteredError`` flattened to text; its advice is kept whole.
+    filtered = re.search(
+        r"[^\n:]*content filter blocked this request[^\n]*?another model\.",
+        "\n".join(chain_text),
+        re.IGNORECASE,
+    )
+    if filtered:
+        return LemonadeCloudContentFilteredError(user_message=filtered.group(0).strip())
     # ``CloudModelUnavailableError`` flattened to text by a wrapper.
     if "selected cloud model is unavailable (http 404)" in " ".join(chain_text).lower():
         return LemonadeCloudModelUnavailableError()
@@ -1172,6 +1206,10 @@ class LemonadeProvider(LLMClient):
     #: reasons. Its text is held back a line at a time, so a one-paragraph
     #: thought otherwise shows nothing until it is finished.
     reasoning_progress: Optional[Callable[[int], None]] = None
+
+    #: Called as (tokens, seconds) while a model that streams one token per
+    #: delta writes: tokens after the first, and seconds since the first.
+    writing_speed: Optional[Callable[[int, float], None]] = None
 
     def __init__(
         self,
@@ -1596,6 +1634,13 @@ class LemonadeProvider(LLMClient):
         text_seen: list[str] = []
         reasoning_seen: list[str] = []
         ran_past_call = False
+        # Writing speed: deltas counted as tokens, only where that is exact.
+        speed_report = (
+            self.writing_speed if counts_one_token_per_delta(self._last_model) else None
+        )
+        written = 0
+        first_written: Optional[float] = None
+        next_speed = 0.0
 
         def close_thinking():
             nonlocal in_thinking, thought
@@ -1621,6 +1666,20 @@ class LemonadeProvider(LLMClient):
                     or choice.get("text")
                 ):
                     self._last_ttft_seconds = time.perf_counter() - request_started
+                if delta.get("tool_calls"):
+                    # A tool call's argument deltas aren't one token each.
+                    speed_report = None
+                elif speed_report is not None and (
+                    delta.get("content") or delta.get("reasoning_content")
+                ):
+                    now = time.perf_counter()
+                    if first_written is None:
+                        first_written, next_speed = now, now + WRITING_SPEED_INTERVAL_S
+                    else:
+                        written += 1
+                        if now >= next_speed:
+                            speed_report(written, now - first_written)
+                            next_speed = now + WRITING_SPEED_INTERVAL_S
                 _accumulate_tool_calls(tool_calls, delta.get("tool_calls"))
                 # tool_calls stays empty when a frame holds only non-dict fragments.
                 if (

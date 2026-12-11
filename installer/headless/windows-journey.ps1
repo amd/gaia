@@ -235,7 +235,8 @@ function Setup-Journey {
     $env:PLAYWRIGHT_BROWSERS_PATH = "$work\playwright-browsers"
     Push-Location "$repo\src\gaia\apps\webui"
     try {
-        & npm ci --ignore-scripts
+        # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+        & npx -y npm@11 ci --ignore-scripts
         if ($LASTEXITCODE -ne 0) { Fail 'npm ci failed in the web UI' }
         & npx playwright install chromium
         if ($LASTEXITCODE -ne 0) { Fail 'Playwright could not install Chromium' }
@@ -283,7 +284,7 @@ function Start-Fake([switch]$Catalog, [string]$PidFile = 'fake.pid') {
     # (INIT_PROFILES in src/gaia/installer/init_command.py) and the larger
     # default a big machine picks, as downloaded.
     if ($Catalog) { $fakeArgs += '--catalog' }
-    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen3.6-35B-A3B-GGUF') }
+    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen4-35B-A3B-GGUF') }
     $p = Start-Process -FilePath $python -ArgumentList $fakeArgs `
         -PassThru -RedirectStandardOutput "$logs\fake-server.out" -RedirectStandardError "$logs\fake-server.err"
     Set-Content -Path "$work\$PidFile" -Value $p.Id

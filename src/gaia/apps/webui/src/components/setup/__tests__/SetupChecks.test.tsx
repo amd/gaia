@@ -107,10 +107,49 @@ describe('Checking this PC', () => {
         expect(row('Memory for models')).toHaveTextContent('63.6 GB');
     });
 
-    it('marks the memory row failed when the server run failed', () => {
+    // Product bug #9584: a dead server read as a PC short of memory.
+    it('leaves memory unchecked, not failed, when only the server failed', () => {
         show({ hardware: HARDWARE, plan: DOWN, serverRun: { state: 'failed', server_only: true, steps: [] } });
-        expect(row('Memory for models')).toHaveClass('is-failed');
-        expect(row('Memory for models')).not.toHaveTextContent('GB');
+        const memory = row('Memory for models');
+        expect(memory).toHaveClass('is-unchecked');
+        expect(memory).not.toHaveClass('is-failed');
+        expect(memory).toHaveTextContent('Checked once the model server answers');
+        expect(memory).not.toHaveTextContent('GB');
+        expect(row('Model server')).toHaveClass('is-failed');
+        expect(screen.getByText('Checks done: 2 of 5')).toBeInTheDocument();
+    });
+
+    it('does not pass the GPU and NPU check before a server could report them', () => {
+        const unread = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false } as PreflightReport;
+        show({ hardware: unread, plan: DOWN });
+        expect(row('Processor, GPU and NPU')).toHaveClass('is-active');
+        expect(row('Disk space')).toHaveClass('is-done');
+        expect(screen.getByText('Checks done: 1 of 5')).toBeInTheDocument();
+    });
+
+    it('leaves the GPU and NPU unchecked, not failed, when the server failed', () => {
+        const unread = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false } as PreflightReport;
+        show({ hardware: unread, plan: DOWN, serverRun: { state: 'failed', server_only: true, steps: [] } });
+        const device = row('Processor, GPU and NPU');
+        expect(device).toHaveClass('is-unchecked');
+        expect(device).toHaveTextContent('Checked once the model server answers');
+        expect(row('Memory for models')).toHaveClass('is-unchecked');
+        expect(screen.getByText('Checks done: 1 of 5')).toBeInTheDocument();
+    });
+
+    it('says the server did not report the GPU and NPU when it answered without them', () => {
+        const unread = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false, lemonade_error: 'Lemonade system-info query failed' } as PreflightReport;
+        show({ hardware: unread, plan: COLD_BIG() });
+        const device = row('Processor, GPU and NPU');
+        expect(device).toHaveClass('is-unchecked');
+        expect(device).toHaveTextContent("The model server didn't report them");
+        expect(screen.queryByText(/checks passed/)).toBeNull();
+    });
+
+    it('keeps the GPU and NPU waiting while the user chooses a server', () => {
+        const unread = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false } as PreflightReport;
+        show({ hardware: unread, plan: DOWN, awaitingChoice: true });
+        expect(row('Processor, GPU and NPU')).toHaveClass('is-waiting');
     });
 
     it('marks the hardware rows failed when they could not be read, inventing no value', () => {
@@ -123,5 +162,10 @@ describe('Checking this PC', () => {
         show({ hardware: HARDWARE, plan: DOWN, serverRun: { state: 'failed', server_only: true, steps: [] } });
         expect(row('Model server')).toHaveClass('is-failed');
         expect(row('Models for this PC')).toHaveClass('is-waiting');
+    });
+
+    it('names every GPU the model server found', () => {
+        show({ hardware: { ...HARDWARE, gpu_name: 'AMD Radeon RX 7900 XTX', gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 780M'] } });
+        expect(row('Processor, GPU and NPU')).toHaveTextContent('AMD Radeon RX 7900 XTX · AMD Radeon 780M · Ryzen AI NPU');
     });
 });

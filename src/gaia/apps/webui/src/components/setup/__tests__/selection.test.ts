@@ -138,6 +138,32 @@ describe('turning the selection into choices', () => {
         expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: false }]);
     });
 
+    it('Skip for now skips a vision model already on disk, so setup does not test it (#10110)', () => {
+        const onDisk = { ...GEMMA, downloaded: true, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        // Still ticked: it stays on disk, nothing deletes it.
+        expect(sel.ticked.has(GEMMA.id)).toBe(true);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Picking it again takes it back off the skip list.
+        const back = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(back, pickVision(sel, back.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
+    it("Skip for now also skips Gemma on disk once the user's own chat model drops it from the plan", () => {
+        const onDisk = { ...GEMMA, downloaded: true, planned: false, selected: false, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Skipped already, with Skip for now still chosen: nothing to change.
+        const skipped = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, VISION_NONE))).toEqual([]);
+        // Picking it takes it back off.
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
     it('takes a removed model off the skip list when it is ticked again, so it downloads', () => {
         // Removed in Settings: on the skip list, and not one setup plans.
         const removed = { ...GPT_OSS, skipped: true, downloaded: false };
@@ -323,5 +349,40 @@ describe('what is saved as vision_model', () => {
         const p = P();
         const sel = pickVision(pickChat(initialSelection(p), p.catalog!, GPT_OSS.id), p.catalog!, VISION_NONE);
         expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+});
+
+describe('reading images while chat runs on the NPU', () => {
+    const NPU_GEMMA = entry({ id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B NPU', recipe: 'flm', roles: ['chat'], reads_images: true, gaia_model: true, size_gb: 9.1 });
+    const OTHER_VISION = entry({ id: 'Qwen3-VL-4B-Instruct-GGUF', roles: ['vision'], chat_choice: false, gaia_model: false, size_gb: 3 });
+    const onNpu = (chat: typeof NPU_GEMMA, extra: Partial<SetupPlan> = {}) =>
+        plan([chat, GEMMA_CHAT, EMBED, OTHER_VISION], { chat_model: { id: chat.id, user_set: true, size_gb: 9.1, downloaded: false }, ...extra });
+
+    it('lets an NPU model that reads images read them, with no second model', () => {
+        const p = onNpu(NPU_GEMMA);
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('never loads a saved vision model beside the NPU model', () => {
+        const p = onNpu(NPU_GEMMA, { vision_model: OTHER_VISION.id });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(OTHER_VISION.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('keeps Skip for now on the NPU', () => {
+        const p = onNpu(NPU_GEMMA);
+        expect(resolveVision(p.catalog!, pickVision(initialSelection(p), p.catalog!, VISION_NONE))).toBeNull();
+    });
+
+    it('turns reading images off for an NPU model that reads none', () => {
+        const p = onNpu({ ...FLM, reads_images: false });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBeNull();
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
     });
 });

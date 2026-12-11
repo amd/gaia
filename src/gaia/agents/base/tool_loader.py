@@ -20,6 +20,10 @@ own, and moves to that list at most once:
 Nothing is evicted. :func:`thin_tool_schema` keeps each entry short, and
 :func:`format_tool_docs` hands out what it leaves out, on request.
 
+A profile with no CORE or bundles of its own can still gate MCP tools: in
+**MCP-only** mode every tool that is not from an MCP server is core, so the
+agent's own tools are never held back and only connector tools wait for a jump.
+
 The registry stays the source of truth for all registered tools and for
 execution; the loader only picks what the prompt renderers surface. It never
 imports ``MemoryMixin``: the embedding function(s) are injected by the host
@@ -52,6 +56,11 @@ JUMP_MARGIN = 0.03
 # ``search_tools`` returns nothing below this: an answer of "no match" must stay
 # possible, or the model keeps calling whatever came back first.
 SEARCH_FLOOR = 0.20
+
+
+def is_mcp_tool(entry: dict) -> bool:
+    """True for a registry entry an MCP server provides."""
+    return entry.get("_mcp_server") is not None
 
 
 def dynamic_tools_env_override() -> Optional[bool]:
@@ -173,6 +182,7 @@ class ToolLoader:
         embed_batch_fn: Optional[Callable[[Sequence[str]], "np.ndarray"]] = None,
         threshold: float = DEFAULT_THRESHOLD,
         optional_tools: Sequence[str] = (),
+        mcp_only: bool = False,
     ) -> None:
         """Build a tool loader.
 
@@ -190,7 +200,20 @@ class ToolLoader:
                 subclass contributes that the base profile does not. Exempt from
                 :meth:`validate_registry` only; every other name there still
                 fails loudly, and the list simply omits an absent tool.
+            mcp_only: Treat every registry tool that is not from an MCP server
+                as core, read from the live registry on each call, so only MCP
+                tools wait for a jump. For profiles with no CORE or bundles;
+                *core_tools* and *bundles* must then be empty.
+
+        Raises:
+            ValueError: *mcp_only* with *core_tools* or *bundles* given.
         """
+        if mcp_only and (core_tools or bundles):
+            raise ValueError(
+                "An MCP-only ToolLoader takes its core from the registry; pass no "
+                "core_tools or bundles, or build a profile loader instead."
+            )
+        self._mcp_only = mcp_only
         self._core: FrozenSet[str] = frozenset(core_tools)
         self._bundles: List[ToolBundle] = list(bundles)
         self._optional: FrozenSet[str] = frozenset(optional_tools)
@@ -224,6 +247,11 @@ class ToolLoader:
     def jumped(self) -> bool:
         """True once this session has moved to the full list."""
         return self._jump_reason is not None
+
+    @property
+    def mcp_only(self) -> bool:
+        """True when only MCP tools are gated and every other tool is core."""
+        return self._mcp_only
 
     def validate_registry(
         self, registry: Dict[str, dict], withheld: Iterable[str] = ()
@@ -273,9 +301,11 @@ class ToolLoader:
         """
         if self.jumped:
             return list(registry)
-        listed = [name for name in registry if name in self._core]
+        listed = [name for name in registry if self._is_core(name, registry)]
         return listed + [
-            name for name in self._added if name in registry and name not in self._core
+            name
+            for name in self._added
+            if name in registry and not self._is_core(name, registry)
         ]
 
     def select(
@@ -427,6 +457,11 @@ class ToolLoader:
 
     # ── internals ────────────────────────────────────────────────────────
 
+    def _is_core(self, name: str, registry: Dict[str, dict]) -> bool:
+        if self._mcp_only:
+            return not is_mcp_tool(registry[name])
+        return name in self._core
+
     def _ensure_tool_embeddings(
         self, registry: Dict[str, dict]
     ) -> Dict[str, "np.ndarray"]:
@@ -434,37 +469,8 @@ class ToolLoader:
         return self._embed_docs(self.tool_docs(registry))
 
     def _embed_docs(self, docs: Dict[str, str]) -> Dict[str, "np.ndarray"]:
-        """Return ``name -> vector`` for *docs*, embedding what is not cached.
-
-        Uses the content-keyed cache so unchanged docs are embedded once per
-        process. Missing docs are batched into a single embed call when an
-        ``embed_batch_fn`` was provided, else embedded per-doc.
-        """
-        keys: Dict[str, Tuple[str, str]] = {
-            name: (name, _sha256(text)) for name, text in docs.items()
-        }
-
-        missing = [name for name, key in keys.items() if key not in self._embed_cache]
-        if missing:
-            if self._embed_batch_fn is not None:
-                vecs = self._embed_batch_fn([docs[n] for n in missing])
-                if len(vecs) != len(missing):
-                    # A warming-up embedder can answer 200 with fewer vectors
-                    # than texts; a bare zip would silently drop entries and
-                    # surface later as a misleading KeyError.
-                    raise RuntimeError(
-                        f"embedding batch returned {len(vecs)} vectors for "
-                        f"{len(missing)} texts — embedder still loading?"
-                    )
-                for name, vec in zip(missing, vecs):
-                    self._embed_cache[keys[name]] = np.asarray(vec, dtype=np.float32)
-            else:
-                for name in missing:
-                    self._embed_cache[keys[name]] = np.asarray(
-                        self._embed_fn(docs[name]), dtype=np.float32
-                    )
-
-        return {name: self._embed_cache[keys[name]] for name in docs}
+        """Return ``name -> vector`` for *docs* — see :func:`embed_docs`."""
+        return embed_docs(docs, self._embed_cache, self._embed_fn, self._embed_batch_fn)
 
     @staticmethod
     def _doc_text(name: str, info: dict) -> str:
@@ -493,6 +499,43 @@ class ToolLoader:
                 }
             ),
         )
+
+
+def embed_docs(
+    docs: Dict[str, str],
+    cache: Dict[Tuple[str, str], "np.ndarray"],
+    embed_fn: Callable[[str], "np.ndarray"],
+    embed_batch_fn: Optional[Callable[[Sequence[str]], "np.ndarray"]],
+) -> Dict[str, "np.ndarray"]:
+    """Return ``name -> vector`` for *docs*, embedding what *cache* lacks.
+
+    *cache* is keyed by ``(name, sha256(text))`` so unchanged docs are embedded
+    once per process. Missing docs go to *embed_batch_fn* in one call when it is
+    given, else to *embed_fn* one at a time. Shared by ToolLoader and SkillLoader.
+    """
+    keys: Dict[str, Tuple[str, str]] = {
+        name: (name, _sha256(text)) for name, text in docs.items()
+    }
+
+    missing = [name for name, key in keys.items() if key not in cache]
+    if missing:
+        if embed_batch_fn is not None:
+            vecs = embed_batch_fn([docs[n] for n in missing])
+            if len(vecs) != len(missing):
+                # A warming-up embedder can answer 200 with fewer vectors
+                # than texts; a bare zip would silently drop entries and
+                # surface later as a misleading KeyError.
+                raise RuntimeError(
+                    f"embedding batch returned {len(vecs)} vectors for "
+                    f"{len(missing)} texts — embedder still loading?"
+                )
+            for name, vec in zip(missing, vecs):
+                cache[keys[name]] = np.asarray(vec, dtype=np.float32)
+        else:
+            for name in missing:
+                cache[keys[name]] = np.asarray(embed_fn(docs[name]), dtype=np.float32)
+
+    return {name: cache[keys[name]] for name in docs}
 
 
 def _sha256(text: str) -> str:

@@ -15,6 +15,7 @@ func (m ChatModel) applySetupChatModel(model string) (ChatModel, tea.Cmd) {
 	// branch: a client that cannot edit its pending launch falls back to /model,
 	// and releaseAfterSetupGate must not restore the old model afterward.
 	m.startup = startupModel{}
+	model = m.followFeatures(model)
 	if model == m.modelID {
 		return m, nil
 	}
