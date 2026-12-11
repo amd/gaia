@@ -6,6 +6,7 @@
 
 #include "gaia/ignore.h"
 #include "tool_limits.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -751,12 +752,6 @@ bool namesTarget(const json& args, const std::vector<std::string>& targets) {
     return false;
 }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 // Whether *phrase* stands as whole words in *text*: "again" is not in "against".
 bool hasPhrase(const std::string& text, const std::string& phrase) {
     const auto wordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
@@ -795,7 +790,7 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
     declinedCommands_.clear();
     lastDeclined_.clear();
     if (declinedCalls_.empty()) return;
-    const std::string text = lowered(collapseSpaces(userMessage));
+    const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
     // "Don't run it again" is not a request to run it.
     for (const char* no : {"don't", "do not", "dont", "never"}) {
         if (hasPhrase(text, no)) return;
@@ -806,7 +801,7 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
     }
     // A wrong guess only puts the call to the user again; it never runs anything.
     for (auto it = declinedCalls_.begin(); it != declinedCalls_.end();) {
-        if (retry || (!it->second.empty() && text.find(lowered(it->second)) != std::string::npos)) {
+        if (retry || (!it->second.empty() && text.find(detail::lowerAscii(it->second)) != std::string::npos)) {
             it = declinedCalls_.erase(it);
         } else {
             ++it;
@@ -882,12 +877,7 @@ void ToolRegistry::setAllowedToolsStore(std::shared_ptr<AllowedToolsStore> store
     allowedStore_ = std::move(store);
 }
 
-std::string ToolRegistry::toLower(const std::string& s) {
-    std::string result = s;
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return result;
-}
+std::string ToolRegistry::toLower(const std::string& s) { return detail::lowerAscii(s); }
 
 json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
                                       const json& args) {

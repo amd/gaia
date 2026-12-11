@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -327,7 +328,7 @@ TEST(LemonadeClientPull, BuiltInPullSendsNameOnly) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
     c.pullModel("Gemma-4-E4B-it-GGUF");
     const json built = json::parse(seen);
@@ -432,7 +433,7 @@ struct HealthServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         thread = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~HealthServer() {
         srv.stop();
@@ -512,7 +513,7 @@ TEST(LemonadeClientLoad, ALoadedLoomModelIsNotReloaded) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1",
                                           "Qwen4-35B-A3B-Loom"});
     c.ensureModelLoaded("Qwen4-35B-A3B-Loom", 65536);
@@ -532,7 +533,7 @@ TEST(LemonadeClientLoad, AServerThatFailsItsHealthCheckIsNotAskedToLoad) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "m"});
     try {
         c.ensureModelLoaded("m", 8192);
@@ -553,7 +554,7 @@ TEST(LemonadeClientEmbeddings, ItemsWithoutAnIndexKeepTheirOrderAndClashesFail) 
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
 
     reply = R"({"data":[{"embedding":[1.0]},{"embedding":[2.0]}]})";

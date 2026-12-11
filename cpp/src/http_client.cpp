@@ -3,6 +3,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/types.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -25,12 +26,6 @@ namespace gaia {
 namespace {
 
 constexpr std::size_t kMaxErrorBodyChars = 512;
-
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 /// Cut at a UTF-8 codepoint boundary — error text ends up in JSON payloads,
 /// and nlohmann::json::dump() throws on invalid UTF-8.
@@ -154,9 +149,9 @@ void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
 
 /// Case-insensitive key lookup in an HttpHeaders map.
 HttpHeaders::iterator findHeader(HttpHeaders& headers, const std::string& name) {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (auto it = headers.begin(); it != headers.end(); ++it) {
-        if (toLower(it->first) == wanted) return it;
+        if (detail::lowerAscii(it->first) == wanted) return it;
     }
     return headers.end();
 }
@@ -182,9 +177,9 @@ HttpHeaders convertHeaders(const httplib::Headers& in) {
 // ---------------------------------------------------------------------------
 
 std::string HttpResponse::header(const std::string& name, const std::string& fallback) const {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (const auto& kv : headers) {
-        if (toLower(kv.first) == wanted) return kv.second;
+        if (detail::lowerAscii(kv.first) == wanted) return kv.second;
     }
     return fallback;
 }

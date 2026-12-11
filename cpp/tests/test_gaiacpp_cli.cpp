@@ -32,6 +32,7 @@
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -1725,7 +1726,7 @@ TEST_F(GaiacppCli, ARefusedKeyIsNotReportedAsAServerThatIsDown) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     const fs::path home = dir_ / "gaia-home";
     fs::create_directories(home / "lemonade");

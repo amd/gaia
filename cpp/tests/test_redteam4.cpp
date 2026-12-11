@@ -42,22 +42,13 @@
 #include <gaia/types.h>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
 namespace {
 
 bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
-
-template <typename Pred>
-bool waitFor(Pred pred, int ms) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    return true;
-}
 
 /// Ends the program when a test outlives its limit: a hang becomes a failure.
 class Watchdog {
@@ -182,7 +173,8 @@ TEST(RedTeam4Events, AnEventPostedDuringTheLastStepOfAReplacedAgentsTurnIsRefuse
     mock.pushDelayedResponse(nativeAnswer("the old agent's answer"), 200, 1200);
     json ended;
     std::thread turn([&] { ended = old->processQuery("hello"); });
-    ASSERT_TRUE(waitFor([&] { return mock.requestCount() >= 1; }, 10000));  // the turn is in its only model call
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; },
+                                       "the turn to reach its only model call"));
     fresh.adoptEvents(*old);
     const bool accepted = old->postEvent("job", "RESULT-DURING-LAST-STEP");
     turn.join();

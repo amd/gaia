@@ -103,7 +103,7 @@ export function policyAlertNotification(
 }
 
 /** How a gated call ended without running: the user said no, its prompt timed out, GAIA's own rule stopped it, or GAIA turned it down unasked. */
-function denial(event: StreamEvent): 'declined' | 'timedOut' | 'refused' | 'autoDeclined' | null {
+export function denial(event: StreamEvent): 'declined' | 'timedOut' | 'refused' | 'autoDeclined' | null {
     const data = (event.data && typeof event.data === 'object' ? event.data : {}) as {
         status?: unknown;
         timed_out?: unknown;

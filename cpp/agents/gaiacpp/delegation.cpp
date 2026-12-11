@@ -16,6 +16,7 @@
 #include <gaia/utf8.h>
 
 #include "gaia_agent.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -25,18 +26,6 @@ namespace {
 constexpr size_t kConclusionChars = 2000;
 constexpr size_t kTaskEchoChars = 200;
 constexpr std::uintmax_t kWorthSpreadingBytes = 40000;  // about 10,000 tokens of reading
-
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string trimmed(const std::string& text) {
-    const size_t first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
 
 json refusal(const std::string& why) {
     return json{{"status", "error"}, {"error", why}, {"executed", false}};
@@ -49,12 +38,12 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }
-    return lowered(baseUrl).find("api.fireworks.ai") != std::string::npos;
+    return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
 }
 
 HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
                         const ModelCapacity& capacity, int fixed) {
-    const std::string id = lowered(modelId);
+    const std::string id = detail::lowerAscii(modelId);
     const bool npu = capacity.recipe == "flm" || (id.size() >= 4 && id.substr(id.size() - 4) == "-flm");
     // The NPU runs one agent's turn at a time, so more helpers would only wait on each other's clock.
     if (npu) return {1, "npu", ""};
@@ -238,7 +227,7 @@ json GaiaAgent::delegateTasks(const json& args) {
         } else {
             return refusal(where + " must be {\"task\": \"...\"} with the brief as text.");
         }
-        if (trimmed(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
+        if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
         tasks.push_back(std::move(t));
     }
 
@@ -364,7 +353,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
         json rec = {{"id", i + 1},
-                    {"task", utf8Clip(trimmed(tasks[i].label()), kTaskEchoChars)},
+                    {"task", utf8Clip(detail::trim(tasks[i].label()), kTaskEchoChars)},
                     {"llm_retries", 0},
                     {"rate_limited", 0}};
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
@@ -411,7 +400,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 const std::string status = r.value("status", "error");
                 // Why the helper's turn stopped short: step_limit, loop, empty or error.
                 const std::string stopped = r.value("stop_reason", "error");
-                const std::string answer = trimmed(stripReasoning(r.value("result", "")));
+                const std::string answer = detail::trim(stripReasoning(r.value("result", "")));
                 rec["steps"] = r.value("steps_taken", 0);
                 rec["tool_calls"] = r.value("tool_calls", 0);
                 rec["llm_retries"] = r.value("llm_retries", 0);
@@ -465,7 +454,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                      {"output_tokens", usages[i].completionTokens},
                      {"llm_retries", records[i].value("llm_retries", 0)},
                      {"rate_limited", records[i].value("rate_limited", 0)},
-                     {"task", utf8Clip(trimmed(tasks[i].label()), 120)},
+                     {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
                      {"conclusion", utf8Clip(answers[i], 300)}});
             ++finished;
             if (status == "failed") ++failedSoFar;
@@ -577,7 +566,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                                    {120, 40},                          {80, 40}};
     for (const Sizes& size : kSteps) {
         for (size_t i = 0; i < records.size(); ++i) {
-            records[i]["task"] = utf8Clip(trimmed(tasks[i].label()), size.task);
+            records[i]["task"] = utf8Clip(detail::trim(tasks[i].label()), size.task);
             if (answers[i].empty()) continue;
             records[i]["conclusion"] = utf8Clip(answers[i], size.conclusion);
             if (answers[i].size() > size.conclusion) {
