@@ -558,6 +558,18 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
 
 // ---- turns ----
 
+TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
+    mock_.pushResponse(answer("Hello."));
+    start();
+    ask("why is the sky blue?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
+
 TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     mock_.pushResponse(answer("Hello."));
     start();
