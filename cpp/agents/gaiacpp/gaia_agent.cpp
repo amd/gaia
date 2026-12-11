@@ -1923,8 +1923,7 @@ std::string GaiaAgent::pythonLine(const std::string& command, bool mayInstall) {
 
 bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
                              bool windowsDriveMounted) {
-    std::string lower = procVersion;
-    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string lower = detail::lowerAscii(procVersion);
     if (lower.find("microsoft") == std::string::npos) return false;
     // WSL's own sign wins over a container marker: a distro imported from a Docker image keeps
     // /.dockerenv. Without it, a container is never WSL, Windows drive or not.
