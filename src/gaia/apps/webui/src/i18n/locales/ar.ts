@@ -2882,6 +2882,7 @@ const messages: Messages = {
     'setup.models.fit.unknownNeed': 'لا تعرف GAIA مقدار الذاكرة الذي يحتاجه هذا النموذج، لذا لا يمكنها معرفة ما إذا كان مناسبًا.',
     'setup.models.status.onPc': 'على هذا الجهاز',
     'setup.models.status.onServer': 'على خادم النماذج لديك',
+    'setup.models.status.found': 'على هذا الجهاز، ويُفحص أثناء الإعداد',
     'setup.models.status.download': 'تنزيل {size}',
     'setup.models.status.partial': 'نُزّل جزئيًا، يتبقى {size}',
     'setup.models.status.sizeUnknown': 'الحجم غير معروف',

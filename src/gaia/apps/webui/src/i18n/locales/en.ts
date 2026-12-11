@@ -2883,6 +2883,7 @@ export const enMessages = {
     'setup.models.fit.unknownNeed': 'GAIA doesn’t know how much memory this model needs, so it can’t tell if it fits.',
     'setup.models.status.onPc': 'On this PC',
     'setup.models.status.onServer': 'On your model server',
+    'setup.models.status.found': 'On this PC, checked during setup',
     'setup.models.status.download': 'Download {size}',
     'setup.models.status.partial': 'Partly downloaded, {size} left',
     'setup.models.status.sizeUnknown': 'Size unknown',

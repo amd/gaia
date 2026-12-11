@@ -2752,6 +2752,7 @@ const messages: Messages = {
     'setup.models.fit.unknownNeed': 'GAIA weiß nicht, wie viel Speicher dieses Modell braucht, und kann daher nicht sagen, ob es passt.',
     'setup.models.status.onPc': 'Auf diesem PC',
     'setup.models.status.onServer': 'Auf deinem Modellserver',
+    'setup.models.status.found': 'Auf diesem PC, wird bei der Einrichtung geprüft',
     'setup.models.status.download': '{size} herunterladen',
     'setup.models.status.partial': 'Teilweise heruntergeladen, noch {size}',
     'setup.models.status.sizeUnknown': 'Größe unbekannt',
