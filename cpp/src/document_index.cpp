@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <regex>
 #include <set>
@@ -17,6 +18,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
 
@@ -102,6 +104,22 @@ std::string decodeXmlEntities(std::string s) {
         }
     }
     return s;
+}
+
+// A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
+std::string builtinPdfText(const std::string& path) {
+    std::ifstream in(fs::u8path(path), std::ios::binary);
+    if (!in) throw std::runtime_error("Can't read PDF " + path + ": the file can't be opened.");
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    try {
+        return detail::pdfText(bytes.str(), kMaxExtractBytes);
+    } catch (const detail::PdfTextTooLong&) {
+        throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
+                                 " MB of text; split it before indexing.");
+    } catch (const std::runtime_error& e) {
+        throw std::runtime_error("Can't read PDF " + path + ": " + e.what() + ".");
+    }
 }
 
 // Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
@@ -325,31 +343,43 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
         const std::string pdftotext = findProgramOnPath("pdftotext");
-        if (pdftotext.empty()) throw MissingDocumentReader(path, "pdftotext");
-        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-        const std::string extract = "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
+        ProcessResult r;
+        bool noPdftotext = pdftotext.empty();
+        if (!noPdftotext) {
+            // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+            const std::string extract =
+                "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
+            r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+        }
 #else
         const std::string extract = "pdftotext -layout " + detail::shellQuote(safe.str()) + " -";
-#endif
         ProcessResult r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
-        const bool noPdftotext = r.exitCode == 127;
+        bool noPdftotext = r.exitCode == 127;
+#endif
+        const char* reader = "pdftotext";
 #ifdef __APPLE__
         // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
         if (noPdftotext) {
             r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
                                        detail::shellQuote(path),
                                    120000, "", {}, kMaxExtractBytes);
+            reader = "macOS";
+            noPdftotext = false;
         }
-#else
-        if (noPdftotext) throw MissingDocumentReader(path, "pdftotext");
 #endif
+        if (noPdftotext) {
+            // No reader program on this PC (a clean Windows or Linux): GAIA's own.
+            r = ProcessResult{};
+            r.stdout_output = builtinPdfText(path);
+            r.exitCode = 0;
+        }
         if (r.stdout_output.size() >= kMaxExtractBytes) {
             throw std::runtime_error("PDF " + path + " has more than " +
                                      std::to_string(kMaxExtractBytes >> 20) +
                                      " MB of text; split it before indexing.");
         }
         if (r.exitCode != 0) {
-            throw std::runtime_error("Can't read PDF " + path + ": " + (noPdftotext ? "macOS" : "pdftotext") +
+            throw std::runtime_error("Can't read PDF " + path + ": " + reader +
                                      " failed: " + r.stderr_output.substr(0, 300));
         }
         size_t start = 0;
