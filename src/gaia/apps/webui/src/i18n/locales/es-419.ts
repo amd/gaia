@@ -3118,6 +3118,8 @@ const messages: Messages = {
     'whatsNew.notes': 'Leer las notas de la versión',
     'whatsNew.moreNotes': 'Más en las notas de la versión',
     'whatsNew.close': 'Entendido',
+    'whatsNew.earlier.one': '{n} versión anterior está en las notas de la versión',
+    'whatsNew.earlier.other': '{n} versiones anteriores están en las notas de la versión',
     'settings.memory.embedder.label': 'Modelo de embeddings',
     'settings.memory.embedder.checking': 'Revisando dónde se generan los embeddings de documentos y memoria…',
     'settings.memory.embedder.npu': 'NPU',

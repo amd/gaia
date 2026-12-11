@@ -3173,6 +3173,8 @@ export const enMessages = {
     'whatsNew.notes': 'Read the release notes',
     'whatsNew.moreNotes': 'More in the release notes',
     'whatsNew.close': 'Got it',
+    'whatsNew.earlier.one': '{n} earlier release is in the release notes',
+    'whatsNew.earlier.other': '{n} earlier releases are in the release notes',
     'settings.memory.embedder.label': 'Embedding model',
     'settings.memory.embedder.checking': 'Checking where documents and memory are embedded…',
     'settings.memory.embedder.npu': 'NPU',
