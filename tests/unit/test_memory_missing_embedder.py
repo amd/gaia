@@ -10,6 +10,7 @@ restart retries it. Every test mocks Lemonade.
 
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -325,3 +326,83 @@ def test_unreachable_reports_structured_parts():
         _message, key, params = host.memory_unavailable_parts()
     assert key == "chat.memoryUnreachableConfigured"
     assert params == {"detailSuffix": " (timed out)"}
+
+
+def _en_memory_templates():
+    import json
+    import re
+
+    text = (
+        Path(__file__).resolve().parents[1].parent
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    return {
+        key: json.loads(f'"{raw}"')
+        for key, raw in re.findall(
+            r"'(chat\.memory[A-Za-z]+)':\s*\"((?:[^\"\\]|\\.)*)\"", text
+        )
+    }
+
+
+def _render(template, params):
+    import re
+
+    return re.sub(r"\{(\w+)\}", lambda m: params[m.group(1)], template)
+
+
+def test_the_english_warning_templates_render_the_backend_sentences(tmp_path):
+    """The en locale copies carry backend prose; a drift on either side fails here."""
+    templates = _en_memory_templates()
+    checked = []
+
+    def check(parts):
+        message, key, params = parts
+        assert _render(templates[key], params) == message
+        checked.append(key)
+
+    with _lemonade([NOT_FOUND], pulled=False, pull_error="disk full"):
+        host = _start(tmp_path)
+    check(host.memory_unavailable_parts())
+
+    from gaia.agents.base.memory import (
+        MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED,
+        MEMORY_UNAVAILABLE_MODEL_NOT_PULLED,
+        MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE,
+    )
+
+    # The not-registered embedder takes the download-it-yourself remedy.
+    host = _bare_host(MEMORY_UNAVAILABLE_MODEL_NOT_PULLED)
+    check(host.memory_unavailable_parts())
+
+    check(_bare_host(MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED).memory_unavailable_parts())
+
+    host = _bare_host(
+        MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE, _memory_unavailable_detail="timed out"
+    )
+    with patch("gaia.agents.base.memory.configured_lemonade_url", return_value=None):
+        check(host.memory_unavailable_parts())
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value="myserver:1234"),
+    ):
+        check(host.memory_unavailable_parts())
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value=None),
+    ):
+        check(host.memory_unavailable_parts())
+
+    assert checked == [
+        "chat.memoryNotPulledRetry",
+        "chat.memoryNotPulledDownload",
+        "chat.memoryLoadFailed",
+        "chat.memoryUnreachable",
+        "chat.memoryUnreachableAt",
+        "chat.memoryUnreachableConfigured",
+    ]

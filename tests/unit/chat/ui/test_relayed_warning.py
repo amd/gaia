@@ -70,7 +70,13 @@ def test_a_relayed_progress_line_stays_a_plain_status():
 @pytest.mark.asyncio
 async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
     """A short turn ends in seconds; the warning must still be there on reopening."""
-    warning = {"type": "status", "status": "warning", "message": _NOTICE}
+    warning = {
+        "type": "status",
+        "status": "warning",
+        "message": _NOTICE,
+        "key": "chat.mcpLoadFailed",
+        "params": {"namesSuffix": ": weatherbox", "error": "bad JSON"},
+    }
     tool = {"type": "tool_start", "tool": "search_file", "detail": "notes"}
     result = {"type": "tool_result", "title": "Found 2 files", "success": True}
     progress = {"type": "status", "status": "working", "message": "Reading"}
@@ -83,6 +89,10 @@ async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
         ("tool", "Using search_file", True),
     ]
     assert not any(s["active"] for s in steps)
+    # The saved row keeps its key/params, so a reopened chat renders it in the
+    # reader's language instead of the stored English label (#7116).
+    assert steps[0]["key"] == "chat.mcpLoadFailed"
+    assert steps[0]["params"] == {"namesSuffix": ": weatherbox", "error": "bad JSON"}
 
 
 _PARAMS = {"namesSuffix": ": weatherbox", "error": "bad JSON"}

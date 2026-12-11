@@ -182,3 +182,15 @@ describe('structured warning statuses (#7116)', () => {
         expect(warnings[0].label).toContain("embedding model 'embed-model'");
     });
 });
+
+it('renders a saved structured warning from its key, not its English label', () => {
+    useChatStore.setState({ locale: 'ar' });
+    render(<AgentActivity isActive={false} steps={[{
+        id: 1, type: 'status', success: false,
+        label: "Memory is unavailable this session: the embedding model 'embed-model' has not been pulled into Lemonade",
+        key: 'chat.memoryNotPulledRetry',
+        params: { model: 'embed-model', detailSuffix: '', url: 'https://amd-gaia.ai/docs/reference/troubleshooting' },
+        timestamp: 1,
+    }]} />);
+    expect(screen.getByText(/الذاكرة غير متاحة في هذه الجلسة/)).toBeVisible();
+});

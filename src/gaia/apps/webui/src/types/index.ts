@@ -921,6 +921,10 @@ export interface AgentStep {
     label: string;
     /** Detailed content shown when expanded. */
     detail?: string;
+    /** A structured warning's locale key (#7116); rendered over `label` when known. */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Tool name (for type='tool'). */
     tool?: string;
     /** Governance decision (for type='policy_alert'). */

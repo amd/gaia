@@ -109,6 +109,12 @@ def test_manager_construction_failure_reaches_the_user(configured_home):
     [warning] = agent.console.warnings
     assert "MCP servers are unavailable" in warning
     assert "is corrupt" in warning
+    assert agent.console.structured == [
+        (
+            "chat.mcpUnavailableCorrupt",
+            {"detail": "mcp_servers.json at /x is corrupt: Expecting value"},
+        )
+    ]
 
 
 def test_config_load_failure_names_the_servers(configured_home):
@@ -147,7 +153,7 @@ def test_tool_limit_skip_names_each_server_and_count(configured_home):
         (
             "chat.mcpOverLimit",
             {
-                "servers": "github (30 tools), slack (25 tools)",
+                "servers": "github (30), slack (25)",
                 "total": "55",
                 "limit": "50",
             },
@@ -174,6 +180,17 @@ def test_a_server_that_fails_to_start_is_named(configured_home):
     # A hand-added server isn't listed in Settings > Connectors: name its file.
     assert "Settings > Connectors" not in warning
     assert f"weatherbox is set up in {configured_home / 'mcp_servers.json'}" in warning
+    assert agent.console.structured == [
+        (
+            "chat.mcpFailedHandAddedOne",
+            {
+                "reasons": "weatherbox ([WinError 2] The system cannot find the file)",
+                "connectors": "",
+                "handAdded": "weatherbox",
+                "configPath": str(configured_home / "mcp_servers.json"),
+            },
+        )
+    ]
 
 
 def test_a_failed_connector_points_at_settings_and_a_hand_added_one_at_its_file(
@@ -190,6 +207,17 @@ def test_a_failed_connector_points_at_settings_and_a_hand_added_one_at_its_file(
     [warning] = agent.console.warnings
     assert "Check GitHub in Settings > Connectors." in warning
     assert f"weatherbox is set up in {configured_home / 'mcp_servers.json'}" in warning
+    assert agent.console.structured == [
+        (
+            "chat.mcpFailedBothOne",
+            {
+                "reasons": "mcp-github (exited with code 1); weatherbox (no such command)",
+                "connectors": "GitHub",
+                "handAdded": "weatherbox",
+                "configPath": str(configured_home / "mcp_servers.json"),
+            },
+        )
+    ]
 
 
 def test_servers_within_the_limit_load_without_a_notice(configured_home):
