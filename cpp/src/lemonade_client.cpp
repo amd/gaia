@@ -19,6 +19,8 @@
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 #include "path_utils.h"
+#include "settings.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -106,21 +108,9 @@ int effectiveTimeout(int timeoutSec) {
     return timeoutSec > 0 ? timeoutSec : HttpClientConfig{}.timeoutSec;
 }
 
-std::string toLowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string trimAscii(const std::string& s) {
-    const auto first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return {};
-    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
-}
-
 // Mirrors Python _model_ids_match(): trim, lowercase, strip a leading "user.".
 std::string normalizeModelId(const std::string& raw) {
-    std::string id = toLowerAscii(trimAscii(raw));
+    std::string id = detail::lowerAscii(detail::trim(raw));
     if (id.rfind("user.", 0) == 0) id.erase(0, 5);
     return id;
 }
@@ -184,7 +174,7 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         "--parallel 1",
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
-    return trimAscii(raw->get<std::string>());
+    return detail::trim(raw->get<std::string>());
 }
 
 std::filesystem::path gaiaConfigPath() {
@@ -220,7 +210,7 @@ json readGaiaConfig() {
 std::string preferredLlamacppBackend(const json& cfg) {
     const auto it = cfg.find("llamacpp_backend");
     if (it == cfg.end() || it->is_null() || !it->is_string()) return {};
-    const std::string word = toLowerAscii(trimAscii(it->get<std::string>()));
+    const std::string word = detail::lowerAscii(detail::trim(it->get<std::string>()));
     if (word.empty() || word == "auto") return {};
     return word;
 }
@@ -232,7 +222,7 @@ bool fullModelServerOn(const json& cfg) {
         }
     }
     if (const auto mode = cfg.find("harness_mode"); mode != cfg.end() && mode->is_string()) {
-        if (toLowerAscii(trimAscii(mode->get<std::string>())) == "compact") return false;
+        if (detail::lowerAscii(detail::trim(mode->get<std::string>())) == "compact") return false;
     }
     return true;
 }
@@ -247,10 +237,10 @@ struct ServerIdentity {
 
 ServerIdentity parseServerIdentity(const std::string& rawUrl) {
     ServerIdentity id;
-    std::string s = trimAscii(rawUrl);
+    std::string s = detail::trim(rawUrl);
     const auto sep = s.find("://");
     if (sep == std::string::npos) return id;
-    id.scheme = toLowerAscii(s.substr(0, sep));
+    id.scheme = detail::lowerAscii(s.substr(0, sep));
     if (id.scheme != "http" && id.scheme != "https") return id;
     std::string rest = s.substr(sep + 3);
     const auto slash = rest.find('/');
@@ -274,7 +264,7 @@ ServerIdentity parseServerIdentity(const std::string& rawUrl) {
     if (id.host.size() >= 2 && id.host.front() == '[' && id.host.back() == ']') {
         id.host = id.host.substr(1, id.host.size() - 2);
     }
-    id.host = toLowerAscii(id.host);
+    id.host = detail::lowerAscii(id.host);
     if (id.host.empty()) return id;
     if (id.host == "127.0.0.1" || id.host == "::1") id.host = "localhost";
     id.valid = true;
@@ -283,16 +273,16 @@ ServerIdentity parseServerIdentity(const std::string& rawUrl) {
 
 bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
     const auto mode = cfg.find("lemonade_mode");
-    if (mode == cfg.end() || !mode->is_string() || toLowerAscii(trimAscii(mode->get<std::string>())) != "external") {
+    if (mode == cfg.end() || !mode->is_string() || detail::lowerAscii(detail::trim(mode->get<std::string>())) != "external") {
         return false;
     }
     // LEMONADE_BASE_URL overrides external mode unless it is GAIA's own export or ignored.
-    const std::string embedded = trimAscii(getEnvVar("GAIA_LEMONADE_EMBEDDED"));
-    const std::string envUrl = embedded == "1" ? "" : trimAscii(getEnvVar("LEMONADE_BASE_URL"));
+    const std::string embedded = detail::trim(setting(Setting::LemonadeEmbedded));
+    const std::string envUrl = embedded == "1" ? "" : detail::trim(setting(Setting::LemonadeBaseUrl));
     if (!envUrl.empty()) {
         std::string ignored;
         if (const auto ig = cfg.find("lemonade_env_url_ignored"); ig != cfg.end() && ig->is_string()) {
-            ignored = trimAscii(ig->get<std::string>());
+            ignored = detail::trim(ig->get<std::string>());
         }
         const auto a = parseServerIdentity(envUrl);
         const auto b = parseServerIdentity(ignored);
@@ -381,7 +371,7 @@ LemonadeClient::LemonadeClient(const LemonadeClientConfig& config)
     // Resolve base URL: config → env LEMONADE_BASE_URL → default
     std::string url = config.baseUrl;
     if (url.empty()) {
-        url = getEnvVar("LEMONADE_BASE_URL");
+        url = setting(Setting::LemonadeBaseUrl);
     }
     if (url.empty()) {
         url = LEMONADE_DEFAULT_URL;
@@ -661,8 +651,8 @@ void LemonadeClient::unloadModel(const std::string& modelName, bool ignoreIfNotL
         const std::string body = httpPost("/unload", payload, 30);
         throwIfErrorBody(body);
     } catch (const HttpError& e) {
-        const std::string lowerBody = toLowerAscii(e.body());
-        const std::string lowerMsg = toLowerAscii(e.what());
+        const std::string lowerBody = detail::lowerAscii(e.body());
+        const std::string lowerMsg = detail::lowerAscii(e.what());
         if (ignoreIfNotLoaded && !modelName.empty() && e.status() == 404 &&
             (lowerBody.find("not loaded") != std::string::npos ||
              lowerMsg.find("not loaded") != std::string::npos)) {
@@ -871,7 +861,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                     if (const json* lc = findObject(*recipes, "llamacpp")) {
                         if (const auto db = lc->find("default_backend");
                             db != lc->end() && db->is_string()) {
-                            effectiveBackend = toLowerAscii(trimAscii(db->get<std::string>()));
+                            effectiveBackend = detail::lowerAscii(detail::trim(db->get<std::string>()));
                         }
                     }
                 }
@@ -903,7 +893,8 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         payload["ctx_size"] = ctxSize;
     }
     const bool saveOptions =
-        ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !isUsersServerUrl(baseUrl_, gaiaCfg);
+        ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !usersServer_ &&
+        !isUsersServerUrl(baseUrl_, gaiaCfg);
     if (saveOptions) {
         payload["save_options"] = true;
     }

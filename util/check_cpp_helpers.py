@@ -34,10 +34,7 @@ HELPERS_HOME = "cpp/src/text_util.h"
 SETTINGS_HOME = "cpp/src/settings.cpp"
 
 # Files that keep their own copies, each with the reason.
-ALLOWLIST = {
-    # PR #10059 rewrites this file's error handling; it moves over after that lands.
-    "cpp/src/lemonade_client.cpp",
-}
+ALLOWLIST: set[str] = set()
 # Public headers can't include the internal settings.h, so they may read by name.
 SETTINGS_EXEMPT_PREFIXES = ("cpp/include/",)
 
