@@ -20,7 +20,7 @@ The framework handles failures at every layer — LLM connection, JSON parsing, 
 
 ### LLM Connection Failures
 
-A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
+A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
 
 ```
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
@@ -296,6 +296,8 @@ Copying, printing or comparing a JSON value recurses once per level of nesting, 
 
 Conversation history persists between `processQuery()` calls on the same agent. Previous queries and tool results are visible to subsequent LLM calls. For multi-user scenarios, create a new `Agent` instance per user session to prevent data leakage.
 
+With `historyCompaction` on, a turn may fold the oldest turns into a summary at the start of the first kept user message (see [Long Conversations](/cpp/overview#long-conversations)). A host that keeps the chat itself and hands it back with `setHistory()` each turn finds the turn's own messages at `history()` from `before - messagesRemovedLastTurn()`, where `before` is the size it set, and strips the summary with `gaia::history_summary::withoutSummary()`. Handed the same chat again, the agent reuses the summary it wrote instead of writing a new one, until `clearHistory()`.
+
 ---
 
 ## Production Deployment
@@ -367,7 +369,7 @@ Four fields cover keys, retries and large tool output:
 | `disallowedTools` | empty | Experimental. Tool names or globs the agent may not see or call (JSON: an array of non-empty strings). The host applies it with `toolRegistry().withholdTools(config().disallowedTools)` once every tool is registered, because a glob matching no tool is an error; the base `Agent` does not. `gaiacpp` applies it at start-up |
 | `allowedTools` | empty | Experimental. The only tool names or globs the agent may see or call; empty means no allow-list. The host applies it with `toolRegistry().allowOnlyTools(config().allowedTools)`, as it does `disallowedTools`; the base `Agent` does not. Fails closed: a tool registered later that matches none is dropped, and one `disallowedTools` also names stays withheld. `gaiacpp` applies it at start-up |
 
-The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address. `toJson()` never writes `apiKey`.
+The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address or the server `LEMONADE_BASE_URL` names (same scheme, host and port; `lemonadeKeyGoesTo()`). `toJson()` never writes `apiKey`.
 
 ### HTTPS Support
 
@@ -887,7 +889,9 @@ public:
 Every failure — connection refused, timeout, TLS unavailable, or a non-2xx
 status — throws `HttpError` (a `std::runtime_error`) naming the URL and the
 failure mode; the client never returns an empty response instead. `HttpError`
-also exposes `status()` and `body()` for programmatic handling.
+also exposes `status()` and `body()` for programmatic handling, and
+`certificateRejected()`, true when the server's TLS certificate failed
+verification, a failure that sending the request again can't fix.
 
 ```cpp
 gaia::HttpClient http({"https://api.example.com"});

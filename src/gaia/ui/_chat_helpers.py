@@ -41,6 +41,7 @@ from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
+from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
     LemonadeModelUnavailableError,
@@ -3633,7 +3634,10 @@ def _dispatch_sidecar_query(
         relayed_turns is not None
         and bool(session_id)
         and session_id_supported(profile, handle.api_version)
-        and complete_turns_supported(profile, handle.api_version)
+        and (
+            complete_turns_supported(profile, handle.api_version)
+            or proxy.capabilities().get("turns_complete") is True
+        )
         and compaction_enabled()
     )
     context: list = []
@@ -4749,7 +4753,7 @@ def _preflight_load(
         active_ctx = 0
         for m in chat_models:
             if _model_ids_match(m.get("model_name"), model_id):
-                active_ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                active_ctx = entry_ctx_size(m) or 0
                 break
         # Reload conditions:
         #   - no chat model active
@@ -4758,8 +4762,12 @@ def _preflight_load(
         # The previous guard ``active_ctx and active_ctx < required``
         # let a 0-ctx state pass through, which is exactly the broken-model
         # state where reload is most needed.
-        ctx_too_small = active_is_expected and (
-            active_ctx == 0 or active_ctx < required_ctx
+        # A server the user runs keeps the window its owner loaded the model at.
+        users_server = is_users_server(base_url)
+        ctx_too_small = (
+            active_is_expected
+            and not users_server
+            and (active_ctx == 0 or active_ctx < required_ctx)
         )
         needs_load = not chat_models or not active_is_expected or ctx_too_small
         if not needs_load:
@@ -4822,8 +4830,7 @@ def _preflight_load(
                     _forget_models_not_loaded(resident_chat_models)
                     if any(
                         _model_ids_match(m.get("model_name"), model_id)
-                        and (m.get("recipe_options", {}).get("ctx_size") or 0)
-                        >= required_ctx
+                        and (users_server or (entry_ctx_size(m) or 0) >= required_ctx)
                         for m in resident_chat_models
                     ):
                         logger.debug(
@@ -4836,7 +4843,7 @@ def _preflight_load(
                 load_started = _time.monotonic()
                 replaced = []
                 # A server the user runs keeps its models: GAIA only loads there.
-                may_unload = not is_users_server(base_url)
+                may_unload = not users_server
                 if may_unload:
                     # The same model at too small a window is reloaded, not
                     # loaded twice: a copy this UI loaded, or one Lemonade
@@ -4846,7 +4853,7 @@ def _preflight_load(
                     for m in resident_chat_models:
                         if not _model_ids_match(m.get("model_name"), model_id):
                             continue
-                        window = (m.get("recipe_options") or {}).get("ctx_size") or 0
+                        window = entry_ctx_size(m) or 0
                         # No window reported is the broken state #1030 needs
                         # a reload for, whoever loaded it.
                         nobody_chose = window == 0 or window in _auto_load_windows()

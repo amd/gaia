@@ -29,8 +29,8 @@
       }
     },
     "python": {
-      "commit": "5f18b90f3ddb6ce154c6a1b268299edcecd9beda",
-      "run_id": 48134715678,
+      "commit": "918c7cb74fdc7380f9adde125dfb309b056b6e4e",
+      "run_id": 48612030074,
       "areas": {
         "hub/agents/gaia/python": {
           "percent": 6.23,
@@ -43,14 +43,14 @@
           "covered": 45680
         },
         "src/gaia/installer": {
-          "percent": 91.08,
-          "lines": 3982,
-          "covered": 3627
+          "percent": 91.21,
+          "lines": 4017,
+          "covered": 3664
         },
         "src/gaia/llm": {
-          "percent": 91.51,
-          "lines": 14665,
-          "covered": 13420
+          "percent": 91.61,
+          "lines": 14887,
+          "covered": 13638
         },
         "src/gaia/other": {
           "percent": 84.32,

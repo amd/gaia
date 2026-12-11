@@ -245,6 +245,10 @@ public:
 
     /// The user message kept in conversation history for a `/research` turn.
     static std::string researchMessage(const std::string& notes, const std::string& topic);
+
+    /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
+    /// Empty when skills are off (`--no-skills`).
+    std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -294,6 +298,18 @@ public:
     static std::optional<std::string> unrunCommandNote(const std::string& request,
                                                        const std::string& answer,
                                                        const std::vector<CallSeen>& calls);
+
+    /// Why the turn doesn't back the answer's report that it ran a program ("I ran the script",
+    /// "the script ran successfully and printed 45.0"): no shell command ran this turn.
+    /// nullopt when there is no such claim, or a command ran.
+    static std::optional<std::string> unbackedRunClaim(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls);
+
+    /// Why the turn doesn't back the answer's report that it changed a file ("I have corrected
+    /// `total` in pricing.py", "Files changed: x.py"): no tool wrote or edited one this turn.
+    /// nullopt when there is no such claim, or something could have made the change.
+    static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
 
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
@@ -475,6 +491,7 @@ private:
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
+        int llmRetries = 0, rateLimited = 0;
         UsageStats usage;
         double wallSeconds = 0.0;
     };

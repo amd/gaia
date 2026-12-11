@@ -4,7 +4,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageSettings } from '../ImageSettings';
-import { ApiError } from '../../../services/api';
+import { ApiError, downloadModel } from '../../../services/api';
 import * as api from '../../../services/imageApi';
 import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -14,6 +14,7 @@ import { useModelStore } from '../../../stores/modelStore';
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getSetupPlan: vi.fn(() => new Promise(() => undefined)),
+    downloadModel: vi.fn(),
 }));
 vi.mock('../../../services/imageApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../../../services/imageApi')>();
@@ -132,5 +133,44 @@ describe('ImageSettings', () => {
         expect(screen.queryByLabelText('Model')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
         expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('offers to download the chosen model now, and shows its progress', async () => {
+        const chosen = { ...SETTINGS, model: 'SDXL-Turbo' };
+        mockedApi.getImageSettings.mockResolvedValueOnce(chosen).mockResolvedValue({
+            ...chosen,
+            models: [Z, { ...SDXL, download_progress: { model_name: 'SDXL-Turbo', state: 'downloading', percent: 42 } }],
+        });
+        vi.mocked(downloadModel).mockResolvedValue({ status: 'downloading', model: 'SDXL-Turbo' });
+        render(<ImageSettings />);
+        expect(text(await screen.findByText(/isn't downloaded yet/))).toBe("SDXL-Turbo isn't downloaded yet (6.46 GB).");
+        fireEvent.click(screen.getByRole('button', { name: 'Download now' }));
+        expect(downloadModel).toHaveBeenCalledWith('SDXL-Turbo');
+        expect(text(await screen.findByText(/Downloading SDXL-Turbo/))).toBe('Downloading SDXL-Turbo: 42%');
+        expect((screen.getByRole('button', { name: /Downloading/ }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("says why a download failed and offers it again", async () => {
+        mockedApi.getImageSettings.mockResolvedValue({
+            ...SETTINGS, model: 'SDXL-Turbo',
+            models: [Z, { ...SDXL, download_progress: { model_name: 'SDXL-Turbo', state: 'error', message: 'disk full' } }],
+        });
+        render(<ImageSettings />);
+        expect((await screen.findByRole('alert')).textContent).toBe("The download didn't finish: disk full");
+        expect(screen.getByRole('button', { name: 'Download again' })).toBeTruthy();
+    });
+
+    it('says why a download could not start', async () => {
+        mockedApi.getImageSettings.mockResolvedValue({ ...SETTINGS, model: 'SDXL-Turbo' });
+        vi.mocked(downloadModel).mockRejectedValue(new ApiError('x', 400, 'Lemonade refused the pull', null));
+        render(<ImageSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Download now' }));
+        expect((await screen.findByRole('alert')).textContent).toBe("The download didn't finish: Lemonade refused the pull");
+    });
+
+    it('asks no download for a model already on the PC', async () => {
+        render(<ImageSettings />);
+        await screen.findByLabelText('Model');
+        expect(screen.queryByRole('button', { name: 'Download now' })).toBeNull();
     });
 });

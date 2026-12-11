@@ -132,6 +132,7 @@
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -223,12 +224,7 @@ size_t countOf(const std::string& hay, const std::string& needle) {
 
 template <typename Pred>
 bool waitFor(Pred pred, int ms) {
-    const auto deadline = Clock::now() + milliseconds(ms);
-    while (!pred()) {
-        if (Clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(milliseconds(3));
-    }
-    return true;
+    return static_cast<bool>(testsupport::waitUntil(pred, "the awaited event", milliseconds(ms), milliseconds(3)));
 }
 
 std::string readFile(const fs::path& p) {
@@ -498,7 +494,7 @@ public:
         server_.set_keep_alive_max_count(1);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(milliseconds(1));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~RawMcpServer() {
         server_.stop();
@@ -1472,7 +1468,7 @@ TEST(RedTeam2Approval, AStopCheckThatThrowsOrIsSlowLeavesTheHandlerUsable) {
     std::atomic<int> polls{0};
     std::thread late([&] {
         waitFor([&] { return cards.ids().size() == 2; }, 5000);
-        std::this_thread::sleep_for(milliseconds(400));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return polls.load() >= 3; }, "the stop check to throw"));
         handler.answerConfirmation(cards.ids().back(), "allow");
     });
     EXPECT_THROW(handler.requestConfirmation("deploy", json::object(),
@@ -1927,7 +1923,10 @@ public:
         stdin_ = in[1];
         stdout_ = outPipe[0];
 #endif
-        reader_ = std::thread([this] { readLoop(); });
+        reader_ = std::thread([this] {
+            readLoop();
+            readerDone_ = true;
+        });
     }
 
     ~PipedChild() {
@@ -1985,11 +1984,10 @@ public:
         GetExitCodeProcess(process_, &code);
         exitCode_ = static_cast<int>(code);
 #else
-        const auto deadline = Clock::now() + milliseconds(ms);
         int status = 0;
-        while (waitpid(pid_, &status, WNOHANG) != pid_) {
-            if (Clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(milliseconds(10));
+        if (!testsupport::waitUntil([&] { return waitpid(pid_, &status, WNOHANG) == pid_; }, "gaiacpp to exit",
+                                    milliseconds(ms), milliseconds(10))) {
+            return false;
         }
         exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 #endif
@@ -2013,6 +2011,8 @@ public:
         return n;
     }
     size_t terminals() const { return count("final") + count("error"); }
+    /// True once the reader has hit the end of the child's output.
+    bool readerDone() const { return readerDone_.load(); }
 
 private:
     void readLoop() {
@@ -2053,6 +2053,7 @@ private:
     std::string out_;
     std::thread reader_;
     std::atomic<bool> stopReading_{false};
+    std::atomic<bool> readerDone_{false};
     bool stdinClosed_ = false;
     bool exited_ = false;
     int exitCode_ = -1;
@@ -2106,7 +2107,7 @@ public:
         });
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(milliseconds(2));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~CountingLlm() {
         server_.stop();
@@ -2438,13 +2439,9 @@ TEST(RedTeam2StdioEvents, StormsOfEventsQueriesAndCancelsKeepOneAnswerPerPostAnd
         child->closeStdin();
         ASSERT_TRUE(child->waitExit(180000)) << "gaiacpp --stdio never finished the storm: " << dump();
         EXPECT_EQ(child->exitCode(), 0) << dump();
-        // The reader thread may still hold the last of the pipe: wait until the output stops growing.
-        for (size_t seen = 0, quiet = 0; quiet < 4;) {
-            std::this_thread::sleep_for(milliseconds(60));
-            const size_t now = child->output().size();
-            quiet = now == seen ? quiet + 1 : 0;
-            seen = now;
-        }
+        // The reader thread may still hold the last of the pipe.
+        ASSERT_TRUE(testsupport::waitUntil([&] { return child->readerDone(); }, "the reader to reach the output's end"))
+            << dump();
         size_t terminals = 0;
         std::map<std::string, size_t> inbox;
         for (const auto& e : child->events()) {

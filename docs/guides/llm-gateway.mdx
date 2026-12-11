@@ -25,8 +25,9 @@ so it cannot quietly become a readable file.
 It is never written to a GAIA file. `~/.gaia/gateway.json` records the base URL,
 which models you enabled, and what GAIA learned about them, and has no field a secret could occupy.
 
-Lemonade itself holds the token in memory only and forgets it on restart. GAIA notices
-and restores it from the credential store, or from `LEMONADE_AMD_API_KEY` /
+Lemonade itself holds the token in memory only and forgets it on restart, including when
+GAIA's background service stops it while idle. The service restores it each time it
+starts Lemonade again, before any app sends a message: from the credential store, or from `LEMONADE_AMD_API_KEY` /
 `GAIA_GATEWAY_TOKEN` in GAIA's environment when the gateway is AMD's, which is why you
 are not asked again.
 `gaia gateway install` restores it too. Installing with a different `--base-url` deletes
@@ -108,7 +109,8 @@ clears it. GAIA never switches to another model on its own; it tells you instead
   **Settings > Advanced > Custom model ID** if you typed the ID there); the TUI points
   you to `/model`.
 
-A 401 or 403 is an authentication problem, not a missing model, so it is not recorded.
+A 401 or 403 is an authentication problem or a content-filter verdict, not a missing
+model, so it is not recorded.
 
 ### Gateways with a different auth header
 
@@ -386,6 +388,7 @@ a set of prompts would route, run `python util/hybrid_classify_live.py "<prompt>
 | The probe returns 404 or redirects | Wrong host. `llm.amd.com` is the SSO portal; the API is `llm-api.amd.com/Unified/v1`. |
 | `auth` succeeds but discovers 0 models | The gateway rejected the key. Lemonade stores it without validating, so this is where a bad key first shows. Run `scripts/diagnose-gateway-auth.ps1`. |
 | `The selected cloud model is unavailable (HTTP 404)` | The gateway no longer serves that model, or your account cannot use it. Run `gaia gateway models`, then `gaia gateway use <id>` with a deployed one. `gaia gateway test --model <id>` checks a model before you switch. |
+| `content filter blocked this request` (HTTP 403) | The gateway's Azure content filter flagged the prompt, often as a possible jailbreak when a message tells the model exactly how to reply. Your token is fine and sending the same message again fails the same way. Reword it, or switch models with `gaia gateway use <id>`. When the stream gives no reason, GAIA re-sends the request once, unstreamed and capped at one token, to read the gateway's verdict. |
 | A gateway model answers all at once instead of streaming | Expected. The gateway does not stream that model, so GAIA switched to a non-streaming call and said so. See [Models that cannot stream](#models-that-cannot-stream). |
 
 ## What the gateway offers

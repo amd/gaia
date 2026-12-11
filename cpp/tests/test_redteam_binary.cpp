@@ -41,6 +41,7 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -81,12 +82,7 @@ bool has(const std::string& hay, const std::string& needle) { return hay.find(ne
 
 template <typename Pred>
 bool waitFor(Pred pred, int ms) {
-    const auto deadline = Clock::now() + milliseconds(ms);
-    while (!pred()) {
-        if (Clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(milliseconds(5));
-    }
-    return true;
+    return static_cast<bool>(testsupport::waitUntil(pred, "the awaited event", milliseconds(ms)));
 }
 
 std::string readFile(const fs::path& p) {
@@ -440,11 +436,10 @@ public:
         GetExitCodeProcess(process_, &code);
         exitCode_ = static_cast<int>(code);
 #else
-        const auto deadline = Clock::now() + milliseconds(ms);
         int status = 0;
-        while (waitpid(pid_, &status, WNOHANG) != pid_) {
-            if (Clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(milliseconds(10));
+        if (!testsupport::waitUntil([&] { return waitpid(pid_, &status, WNOHANG) == pid_; }, "gaiacpp to exit",
+                                    milliseconds(ms), milliseconds(10))) {
+            return false;
         }
         exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 #endif
@@ -1394,16 +1389,15 @@ TEST(RedTeamSidecar, ConcurrentRequestsOnOneSessionAndClientsThatLeaveMidStream)
         // The session frees itself: a later turn on it is accepted within a few seconds.
         mock.pushResponse(okReply);
         int last = 0;
-        const bool freed = waitFor(
+        const bool freed = static_cast<bool>(testsupport::waitUntil(
             [&] {
                 const json body = {{"query", "again"}, {"run_id", "after-" + std::to_string(i) + "-" + randomHex(rng, 6)},
                                    {"context", json::array()}, {"session_id", "leaver-session"}};
                 const auto r = sidecar->send("POST", "/v1/gaia/query", body.dump());
                 last = r ? r->status : -1;
-                if (last != 200) std::this_thread::sleep_for(milliseconds(100));
                 return last == 200;
             },
-            20000);
+            "the session to accept a new turn", milliseconds(20000), milliseconds(100)));
         ASSERT_TRUE(freed) << "after client " << i << " left mid-stream the session answers " << last << " for 20 s";
     }
     EXPECT_TRUE(sidecar->running());

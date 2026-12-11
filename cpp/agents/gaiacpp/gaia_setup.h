@@ -67,6 +67,11 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// Whether a long chat's older turns are summarized instead of dropped, as the Python
+/// agent decides it: GAIA_HISTORY_COMPACTION (on or off) wins, else `history_compaction`
+/// in GAIA's config.json, on by default. Throws on any other value, naming its source.
+bool historyCompactionEnabled();
+
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
@@ -80,6 +85,13 @@ GaiaServer runningGaiaServer();
 /// server, GAIA's running server, GAIA's stopped server on its last port, then
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
+
+/// True when `url` is on the user's own server: lemonade_mode "external" picks the server
+/// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
+/// host, port and path, as
+/// Python's is_users_server compares them. GAIA never reloads a model there.
+/// Throws when GAIA's config.json can't be read.
+bool isUsersServer(const std::string& url);
 
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
@@ -129,7 +141,8 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 
 /// The key a request to `url` carries when no flag or settings file names one,
 /// in resolveApiKey's order: GAIA_API_KEY; else `lemonadeKey` (the user's
-/// LEMONADE_API_KEY) to a loopback address only; else, when the user set
+/// LEMONADE_API_KEY) to a loopback address or the server LEMONADE_BASE_URL
+/// names, never another host (lemonadeKeyGoesTo); else, when the user set
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);

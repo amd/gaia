@@ -5,6 +5,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
+import { UntestedBackendTag } from '../UntestedBackendTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
@@ -42,6 +43,7 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                         <span className="mc-chips">
                             {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
                             <Support entry={e} />
+                            <UntestedBackendTag show={!!e.backend_untested} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
@@ -66,7 +68,7 @@ interface CheckRowProps {
     onChange: (on: boolean) => void;
 }
 
-function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
+export function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
     return (
         <li className={`mc-row${checked ? ' is-ticked' : ''}${disabled ? ' is-off' : ''}`}>
             <label className="mc-row-main">

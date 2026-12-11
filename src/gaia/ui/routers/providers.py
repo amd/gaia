@@ -558,6 +558,7 @@ def _suggested_local_models() -> set:
 def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
     from gaia.installer import model_choice
+    from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
         NPU_MODEL_LADDER,
         _model_ids_match,
@@ -582,6 +583,9 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
+    experimental, saved = (
+        _untested_engines_offered() if provider == LOCAL else (True, [])
+    )
     out: List[Dict[str, Any]] = []
     for m in listed:
         model_id = str(m.get("id") or "")
@@ -599,6 +603,13 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 _model_ids_match(model_id, k) for k in npu_kept
             ):
                 continue
+            # Setup's rule: an untested engine only when asked for, or already chosen.
+            if not model_choice.is_chat_catalog_entry(
+                m,
+                experimental=experimental
+                or any(_model_ids_match(model_id, k) for k in saved),
+            ):
+                continue
         elif not model_id.startswith(f"{provider}."):
             continue
         ranked = rank(model_id)
@@ -609,6 +620,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "downloaded": bool(m.get("downloaded")) or is_cloud,
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
+                "backend_untested": provider == LOCAL and recipe_untested(m),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -632,6 +644,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "labels": [],
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
+                    "backend_untested": False,
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,
@@ -697,6 +710,22 @@ def _last_local_model() -> List[str]:
         logger.warning("Listing models without the one last used: %s", e)
         return []
     return [last] if last else []
+
+
+def _untested_engines_offered() -> Tuple[bool, List[str]]:
+    """The Experimental backends switch, and the models the user already chose.
+
+    An unreadable config.json offers neither: the active view reports it.
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.installer import model_choice
+    from gaia.llm.backend_support import experimental_backends_on
+
+    try:
+        return experimental_backends_on(), model_choice.saved_chat_models()
+    except GaiaConfigError as e:
+        logger.warning("Listing only tested engines: %s", e)
+        return False, []
 
 
 def _added_models() -> List[Dict[str, Any]]:
@@ -2165,12 +2194,12 @@ def refuse_blocked_cloud_model(model_id: str) -> None:
 
 def _loaded_ctx(health: Dict[str, Any], model_id: str) -> Optional[int]:
     from gaia.llm.model_device import find_loaded, loaded_entries
+    from gaia.llm.model_server_info import entry_ctx_size
 
     entry = find_loaded(loaded_entries(health), model_id)
     if entry is None:
         return None
-    ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-    return ctx if isinstance(ctx, int) and ctx > 0 else None
+    return entry_ctx_size(entry)
 
 
 _CLOUD_CONTEXT_DETAIL = (
@@ -2239,8 +2268,8 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     flat = npu_default_ctx(model_id) if runs_on_npu(model_id) else GPU_CTX_SIZE
     name = display_name(model_id)
     automatic = span["automatic"] if span else flat
-    # GAIA doesn't reload on a server it doesn't own, so the loaded window is the one in force.
-    if loaded_ctx and chosen is None and _server_owner(_base_url()) != "gaia":
+    # GAIA doesn't reload on the user's server, so the loaded window is the one in force.
+    if loaded_ctx and chosen is None and _uses_users_server():
         automatic = loaded_ctx
     return {
         "model": model_id,
@@ -2302,7 +2331,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
         if view["loaded_ctx"] == (view["chosen"] or view["automatic"]):
             # Already loaded at that size: a reload would only stall chat.
             reload = {"started": False, "reason": "already_loaded"}
-        elif _server_owner(_base_url()) != "gaia":
+        elif _uses_users_server():
             reload = {"started": False, "reason": "not_gaias_server"}
         elif busy_reason in ("warm_up", "request"):
             # Applied once the model is free: nothing else would shrink a window.
@@ -2315,7 +2344,27 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
             reload = {"started": True, "reason": None}
         else:
             reload = {"started": False, "reason": "restarting"}
+    else:
+        reload = _wait_for_first_load(model_id)
     return {**view, "reload": reload}
+
+
+def _wait_for_first_load(model_id: str) -> Optional[Dict[str, Any]]:
+    """Queue a size picked while the boot preload, a warm-up or a turn loads the model.
+
+    That load lists no model yet and finishes at the size it started with; the
+    warm-up that follows a boot preload, or the turn's end, applies the queue.
+    """
+    from .._chat_helpers import _active_sse_handlers, model_load_lock
+
+    if _warming_up() or model_load_lock.locked():
+        reason = "warm_up"
+    elif _active_sse_handlers:
+        reason = "busy"
+    else:
+        return None
+    _pending_context_reload.add(model_id)
+    return {"started": False, "reason": reason}
 
 
 class ContextCapRequest(BaseModel):
@@ -2458,11 +2507,13 @@ def apply_pending_context_reload() -> List[str]:
 
     if _active_sse_handlers or _warming_up():
         return []
+    from gaia.llm.lemonade_choice import is_users_server
+
     health = _read_health()
-    if _server_owner(_base_url()) != "gaia":
+    if is_users_server(_base_url()):
         logger.info(
-            "Not reloading %s for a new context size: the model server isn't "
-            "GAIA's. The size applies the next time the model loads.",
+            "Not reloading %s for a new context size: GAIA is set to use your "
+            "own Lemonade. The size applies the next time the model loads.",
             ", ".join(sorted(_pending_context_reload)),
         )
         _pending_context_reload.clear()
@@ -2754,6 +2805,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """Loaded / warming / idle / stopped, with device, memory and context window."""
     from gaia.llm.model_device import describe_placement
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.model_server_info import entry_ctx_size
 
     from .. import warmup
 
@@ -2824,7 +2876,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["placement"] = describe_placement(
             entry.get("recipe"), entry, system_info, backend
         )
-        view["ctx_size"] = (entry.get("recipe_options") or {}).get("ctx_size")
+        view["ctx_size"] = entry_ctx_size(entry)
     try:
         view["memory"] = _memory_view(system_info, view["model"], view["ctx_size"])
     except (ModelFitError, ProviderError) as e:
@@ -2839,19 +2891,29 @@ _restart_error: Optional[str] = None
 
 def _restart_job(model_id: str, server_up: bool) -> None:
     """Reload *model_id* through GAIA's checked load path, then free ``_restart_lock``."""
-    from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        _forget_fitted_ctx,
+        resolve_lemonade_base_url,
+    )
     from gaia.llm.lemonade_manager import LemonadeManager
 
     global _restart_error
     try:
         if server_up:
             # pylint: disable=protected-access
-            LemonadeClient(verbose=False)._ensure_model_loaded(model_id, force=True)
-        elif not LemonadeManager.ensure_ready(quiet=True, model=model_id):
-            raise RuntimeError(
-                "the model server did not start; see ~/.gaia/gaia.log for "
-                "why, then press Restart again"
+            # A reload the user asked for loads at the size Settings shows.
+            LemonadeClient(verbose=False)._ensure_model_loaded(
+                model_id, force=True, resize=True
             )
+        else:
+            # A start-up load re-measures too, rather than reuse this process's window.
+            _forget_fitted_ctx(resolve_lemonade_base_url(), model_id)
+            if not LemonadeManager.ensure_ready(quiet=True, model=model_id):
+                raise RuntimeError(
+                    "the model server did not start; see ~/.gaia/gaia.log for "
+                    "why, then press Restart again"
+                )
     except Exception as e:  # noqa: BLE001 - surfaced in /local/status and the log
         logger.error("Restarting the local model %s failed: %s", model_id, e)
         _restart_error = f"Restarting {display_name(model_id)} failed: {e}"

@@ -68,12 +68,17 @@ and `gaia` is `gaiacpp`'s alias for agent runs:
 
 `gaia -p` never runs the other harness in place of `gaiacpp`: a missing
 `gaiacpp`, or a flag only the Python harness has (`--attempts`,
-`--time-limit`, `--verbose`, `--model hybrid`), is an error that names the
-fix. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
+`--verbose`, `--model hybrid`), is an error that names the
+fix. `--time-limit` reaches `gaiacpp` as `--max-turn-seconds`. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
 `--mcp-config`, `--api-key-env`, `--native-tools`, `--append-system-prompt`,
 `--append-system-prompt-file`, `--resume`, `--continue`,
-`--no-session-persistence`, `--json-schema`) pass through `gaia -p` to it, and
-are the same kind of error with `--harness gaiapy`.
+`--no-session-persistence`, `--json-schema`, `--allowed-tools`,
+`--max-turn-tokens`) pass through `gaia -p` to it, and
+are the same kind of error with `--harness gaiapy`. So does every other switch
+`gaiacpp -p` takes, such as `--api-key-header` or `--ctx-size`, as typed.
+A run that names another model server (`--base-url`, `GAIA_BASE_URL`, `baseUrl`
+in the settings file, `--provider`) is left to `gaiacpp` to reach: `gaia -p`
+starts GAIA's background service and model server only for a run that uses them.
 Nor does `--harness gaiapy` ever run `gaiacpp`:
 where the Python harness isn't in the same install as `gaia`, as in the
 desktop app, the run goes through GAIA's background service, and it is refused
@@ -93,6 +98,10 @@ either name on `PATH` is always the agent itself.
   [Running as the GAIA agent in the Agent UI](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui).
 - **The model table.** `tests/unit/test_cpp_model_registry_mirror.py` fails when
   the C++ model registry drifts from the Python one.
+- **How GAIA talks.** `gaiacpp` compiles in the Python harness's always-on
+  `gaia-voice` skill, so both answer short first and go deeper only when asked,
+  and keep the same honesty rules. `GaiaVoiceTest` fails when the compiled-in
+  copy differs from the file.
 
 ## Working on one
 

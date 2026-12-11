@@ -21,6 +21,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <signal.h>
+#include <unistd.h>
+
+#include "../src/pipe_write.h"
 #endif
 
 using namespace gaia;
@@ -214,6 +221,46 @@ TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
     }
     EXPECT_FALSE(transport.isConnected());
     EXPECT_THROW(transport.sendRequest("tools/list"), std::runtime_error);
+}
+
+#ifndef _WIN32
+namespace {
+/// Puts SIGPIPE back to its default (kill the process) for one test, whatever another test set.
+class DefaultSigpipe {
+public:
+    DefaultSigpipe() : old_(std::signal(SIGPIPE, SIG_DFL)) {}
+    ~DefaultSigpipe() { std::signal(SIGPIPE, old_); }
+
+private:
+    void (*old_)(int);
+};
+
+bool sigpipePending() {
+    sigset_t pending;
+    sigemptyset(&pending);
+    sigpending(&pending);
+    return sigismember(&pending, SIGPIPE) == 1;
+}
+}  // namespace
+#endif
+
+TEST(MCPClientTest, AWriteToAPipeWithNoReaderFailsInsteadOfKillingTheProcess) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no SIGPIPE";
+#else
+    DefaultSigpipe sigpipe;
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    close(fds[0]);
+    const std::string data = "hello\n";
+    for (int i = 0; i < 3; ++i) {
+        errno = 0;
+        EXPECT_FALSE(gaia::writeAllNoSigpipe(fds[1], data.data(), data.size()));
+        EXPECT_EQ(errno, EPIPE);
+    }
+    EXPECT_FALSE(sigpipePending()) << "the SIGPIPE the write raised was left for the next unblock to deliver";
+    close(fds[1]);
+#endif
 }
 
 // ---- MCPClient Tests ----

@@ -10,6 +10,7 @@
 #include "support/mock_llm_server.h"
 #include "support/recording_console.h"
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
 #include <gaia/console.h>
@@ -540,10 +541,17 @@ TEST(MCPAgentLivenessTest, StopEndsAnMcpCallAndTheServerComesBackOnNextUse) {
 
     std::atomic<bool> stop{false};
     agent->setCancelCheck([&stop] { return stop.load(); });
+    const auto callsSent = [&log] {
+        size_t n = 0;
+        for (const auto& line : log.lines()) n += contains(line, "\"method\":\"tools/call\"") ? 1 : 0;
+        return n;
+    };
     for (int i = 0; i < 15; ++i) {
         stop = false;
-        std::thread stopper([&stop] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::thread stopper([&stop, &callsSent, i] {
+            EXPECT_TRUE(testsupport::waitUntil([&] { return callsSent() > static_cast<size_t>(i); },
+                                               "the server to receive the call"))
+                << "round " << i;
             stop = true;
         });
         const auto start = Clock::now();
@@ -611,12 +619,8 @@ TEST(MCPAgentLivenessTest, AStoppedTurnDoesNotStartTheServerAgainJustToStopIt) {
     ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
     ASSERT_EQ(log.pids().size(), 1u);
-    bool exited = false;
-    for (int i = 0; i < 250 && !exited; ++i) {
-        exited = processExited(log.pids().front());
-        if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    ASSERT_TRUE(exited) << "the server did not exit";
+    const long first = log.pids().front();
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(first); }, "the server to exit"));
 
     agent.setCancelCheck([] { return true; });
     const json r = agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", kHang}});
@@ -653,12 +657,7 @@ TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
     ASSERT_EQ(log.pids().size(), 1u);
     const long first = log.pids().front();
-    bool exited = false;
-    for (int i = 0; i < 250 && !exited; ++i) {
-        exited = processExited(first);
-        if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    ASSERT_TRUE(exited) << "the server did not exit";
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(first); }, "the server to exit"));
 
     const json r = agent.processQuery("run it");
     EXPECT_EQ(r.value("stop_reason", ""), "time_limit_reached") << r.dump();
@@ -749,7 +748,7 @@ public:
         port_ = server_->bind_to_any_port("127.0.0.1");
         if (port_ <= 0) throw std::runtime_error("SlowMcpHttpServer: bind failed");
         thread_ = std::thread([this] { server_->listen_after_bind(); });
-        while (!server_->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        EXPECT_TRUE(testsupport::waitListening(*server_));
     }
     ~SlowMcpHttpServer() {
         {
@@ -1145,21 +1144,18 @@ TEST(MCPCancelTest, StoppingAStdioServerEndsWhatItStarted) {
     ASSERT_TRUE(transport.connect());
     transport.sendRequest("tools/call", call(json::array({{{"spawn_sleeper", pidFile}}, {{"reply", json::object()}}})));
     long sleeper = 0;
-    for (int i = 0; i < 200 && sleeper == 0; ++i) {
-        std::ifstream in(pidFile);
-        in >> sleeper;
-        if (sleeper == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    ASSERT_NE(sleeper, 0) << "the server did not start its grandchild";
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(pidFile);
+            in >> sleeper;
+            return sleeper != 0;
+        },
+        "the server to start its grandchild"));
     ASSERT_TRUE(processAlive(sleeper));
     transport.setCancelCheck([] { return true; });
     EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
-    bool gone = false;
-    for (int i = 0; i < 100 && !gone; ++i) {
-        gone = !processAlive(sleeper);
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT_TRUE(gone) << "the server's child " << sleeper << " outlived it";
+    EXPECT_TRUE(testsupport::waitUntil([&] { return !processAlive(sleeper); }, "the server's grandchild to exit"))
+        << "the server's child " << sleeper << " outlived it";
 }
 #endif
 
@@ -1182,26 +1178,29 @@ TEST(MCPCancelTest, StoppingAStdioServerStartedByAWrapperEndsTheWholeGroup) {
     ASSERT_TRUE(transport.connect());
     transport.sendRequest("tools/call", call(json::array({{{"reply", json::object()}}})));
     long grandchild = 0;
-    for (int i = 0; i < 200 && grandchild == 0; ++i) {
-        std::ifstream in(pidFile);
-        in >> grandchild;
-        if (grandchild == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    ASSERT_NE(grandchild, 0) << "the wrapper did not start its grandchild";
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(pidFile);
+            in >> grandchild;
+            return grandchild != 0;
+        },
+        "the wrapper to start its grandchild"));
     ASSERT_TRUE(processAlive(grandchild));
     transport.setCancelCheck([] { return true; });
     EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
     // Orphans are reaped by init, so give that a moment.
     std::vector<long> watched = log.pids();
     watched.push_back(grandchild);
-    std::vector<long> alive = watched;
-    for (int i = 0; i < 150 && !alive.empty(); ++i) {
-        alive.clear();
-        for (long pid : watched) {
-            if (processAlive(pid)) alive.push_back(pid);
-        }
-        if (!alive.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
+    std::vector<long> alive;
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] {
+            alive.clear();
+            for (long pid : watched) {
+                if (processAlive(pid)) alive.push_back(pid);
+            }
+            return alive.empty();
+        },
+        "the server and everything it started to exit"));
     for (long pid : alive) ADD_FAILURE() << "process " << pid << " outlived the server (grandchild " << grandchild << ")";
 }
 
@@ -1225,24 +1224,21 @@ std::chrono::milliseconds stopWrappedServer(ServerLog& log, const std::string& t
     EXPECT_TRUE(transport.connect());
     transport.sendRequest("tools/call", call(json::array({{{"reply", json::object()}}})));
     grandchild = 0;
-    for (int i = 0; i < 200 && grandchild == 0; ++i) {
-        std::ifstream in(pidFile);
-        in >> grandchild;
-        if (grandchild == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT_NE(grandchild, 0) << "the wrapper did not start its grandchild";
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(pidFile);
+            in >> grandchild;
+            return grandchild != 0;
+        },
+        "the wrapper to start its grandchild"));
     transport.setCancelCheck([] { return true; });
     const auto start = std::chrono::steady_clock::now();
     EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
 }
 
-bool goneSoon(long pid) {
-    for (int i = 0; i < 150; ++i) {
-        if (!processAlive(pid)) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return false;
+::testing::AssertionResult goneSoon(long pid) {
+    return testsupport::waitUntil([pid] { return !processAlive(pid); }, "process " + std::to_string(pid) + " to exit");
 }
 
 } // namespace

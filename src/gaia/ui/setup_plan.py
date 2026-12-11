@@ -65,6 +65,10 @@ def _lemonade() -> Dict[str, Any]:
         "url": info["base_url"] if external else running_embedded_lemonade_url(),
     }
     lemonade["remote"] = not _is_local(lemonade)
+    if not external:
+        from gaia.config import GaiaConfig
+
+        lemonade["models_folder"] = GaiaConfig.load().lemonade_models_dir
     return lemonade
 
 
@@ -400,19 +404,24 @@ def _catalog(
     skipped: List[str],
     selected: List[str],
     system_info: Optional[Dict[str, Any]] = None,
+    *,
+    experimental: bool,
 ) -> List[Dict[str, Any]]:
     """Every model setup can pull or use: the plan, GAIA's chat models, each
     chat model already downloaded in this Lemonade (FLM included), and each
     image model Settings › Image creation offers that is on this PC.
 
     *system_info* is Lemonade's ``/system-info``: a model whose backend can't
-    run on this PC doesn't fit. None when it couldn't be read."""
+    run on this PC doesn't fit. None when it couldn't be read. A chat model on
+    an engine GAIA hasn't tested is listed only when *experimental*, or when
+    the user already chose it."""
     from gaia.installer.init_command import (
         INIT_PROFILES,
         bytes_already_on_disk,
         is_embedding_model_id,
         remaining_download_gb,
     )
+    from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
@@ -422,6 +431,7 @@ def _catalog(
     from gaia.sd.settings import DEFAULT_IMAGE_MODEL, image_model_choices
 
     same = model_choice.ids_match
+    saved = [chat_id, *model_choice.saved_chat_models()]
     lemonade_list = (
         client.list_models(show_all=True).get("data", []) if client is not None else []
     )
@@ -431,6 +441,10 @@ def _catalog(
 
     def listed(model_id: str, ids: List[str]) -> bool:
         return any(same(model_id, m) for m in ids)
+
+    def chat_entry(entry: Dict[str, Any]) -> bool:
+        offered = experimental or listed(entry.get("id") or "", saved)
+        return model_choice.is_chat_catalog_entry(entry, experimental=offered)
 
     order: List[str] = []
     offered = [
@@ -463,7 +477,7 @@ def _catalog(
         if (
             model_id
             and e.get("downloaded")
-            and model_choice.is_chat_catalog_entry(e)
+            and chat_entry(e)
             # Lemonade marks every cloud model downloaded; none is on this PC.
             and not is_cloud_model_entry(e)
             and not listed(model_id, order)
@@ -538,8 +552,10 @@ def _catalog(
                 "chat_choice": not is_embedding_model_id(model_id)
                 and not model_choice.optional_role(model_id)
                 and not model_choice.is_vision_only(model_id)
-                and (entry is None or model_choice.is_chat_catalog_entry(entry)),
+                and (entry is None or chat_entry(entry)),
                 "support": None if is_image else model_choice.support_label(model_id),
+                # Its engine isn't one GAIA has tested; separate from ``support``.
+                "backend_untested": entry is not None and recipe_untested(entry),
                 "reads_images": model_choice.reads_images(model_id),
                 # An image model already on the server, offered beside SDXL-Turbo.
                 "image_choice": is_image
@@ -584,6 +600,7 @@ def build_plan(
         resolve_init_chat_model,
         with_chat_model,
     )
+    from gaia.llm.backend_support import experimental_backends_on
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
         recommend_default_chat_model,
@@ -638,6 +655,7 @@ def build_plan(
             except LemonadeClientError as e:
                 logger.warning("Setup plan: /system-info failed: %s", e)
         disk = model_choice.model_store(system_info, local=_is_local(lemonade))
+        experimental = experimental_backends_on()
         catalog = _catalog(
             client,
             profile,
@@ -649,6 +667,7 @@ def build_plan(
             skipped,
             selected,
             system_info,
+            experimental=experimental,
         )
     except (GaiaConfigError, ModelFitError) as e:
         raise SetupPlanError(str(e)) from e
@@ -698,6 +717,7 @@ def build_plan(
         ),
         "disk_warning": shortfall["message"] if shortfall else None,
         "skipped_models": skipped,
+        "experimental_backends": experimental,
         "options": _options(client, capacity),
         "models": models,
         "catalog": catalog,

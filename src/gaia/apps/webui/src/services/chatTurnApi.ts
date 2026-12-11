@@ -17,6 +17,14 @@ import type {
 import type { FollowUpOutcome } from '../utils/messageQueue';
 import { apiFetch } from './api';
 
+/** An "always allow" kept for every chat, across restarts, until removed. */
+export interface SavedGrant {
+  key: string;
+  label: string;
+  /** When it was saved, in seconds since the epoch. */
+  at: number;
+}
+
 /** Cancel an active streaming chat session (sets SSE handler cancelled flag). */
 export async function cancelStream(sessionId: string): Promise<{ cancelled: boolean }> {
     return apiFetch('POST', '/chat/cancel', { session_id: sessionId });
@@ -64,16 +72,17 @@ export async function getActiveRuns(): Promise<ActiveRuns> {
     return apiFetch('GET', '/chat/active');
 }
 
-/** Answer a tool confirmation: allow once, always allow this call in this chat, or deny. */
+/** Answer a tool confirmation: allow once, always allow this call (in this chat or every chat), or deny. */
 export async function confirmTool(
     sessionId: string,
     approved: boolean,
-    options: { always?: boolean; confirmId?: string } = {},
-): Promise<{ status: string; approved: boolean; granted: string | null }> {
+    options: { always?: boolean; everywhere?: boolean; confirmId?: string } = {},
+): Promise<{ status: string; approved: boolean; granted: string | null; everywhere?: boolean }> {
     return apiFetch('POST', '/chat/confirm-tool', {
         session_id: sessionId,
         approved,
         always: options.always ?? false,
+        ...(options.always && options.everywhere ? { everywhere: true } : {}),
         ...(options.confirmId ? { confirm_id: options.confirmId } : {}),
     });
 }
@@ -93,8 +102,14 @@ export async function getPermissions(sessionId: string): Promise<SessionPermissi
     return apiFetch('GET', `/chat/permissions/${encodeURIComponent(sessionId)}`);
 }
 
-export async function listAllPermissions(): Promise<{ default_mode: PermissionMode; sessions: SessionPermissions[] }> {
+export async function listAllPermissions(): Promise<{ default_mode: PermissionMode; sessions: SessionPermissions[]; saved?: SavedGrant[] }> {
     return apiFetch('GET', '/chat/permissions');
+}
+
+/** Remove one "always allow" kept for every chat, or all of them when `key` is omitted. */
+export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGrant[] }> {
+    const q = key ? `?key=${encodeURIComponent(key)}` : '';
+    return apiFetch('DELETE', `/chat/permissions/saved${q}`);
 }
 
 /** Set the mode new chats start in (`full_access` in the config the TUI shares). */

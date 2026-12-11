@@ -36,6 +36,7 @@
 #include "gaia/process.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -550,6 +551,18 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
 }
 
 // ---- turns ----
+
+TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
+    mock_.pushResponse(answer("Hello."));
+    start();
+    ask("why is the sky blue?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
 
 TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     mock_.pushResponse(answer("Hello."));
@@ -2800,11 +2813,10 @@ public:
         GetExitCodeProcess(process_, &code);
         exitCode_ = static_cast<int>(code);
 #else
-        const auto deadline = std::chrono::steady_clock::now() + limit;
         int status = 0;
-        while (waitpid(pid_, &status, WNOHANG) != pid_) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!testsupport::waitUntil([&] { return waitpid(pid_, &status, WNOHANG) == pid_; }, "the child to exit", limit,
+                                    std::chrono::milliseconds(10))) {
+            return false;
         }
         exitCode_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 #endif
@@ -2815,11 +2827,9 @@ public:
 
     // True once every writer of the child's stdout has closed it, within `limit`.
     bool waitStdoutEof(std::chrono::milliseconds limit) {
-        const auto deadline = std::chrono::steady_clock::now() + limit;
-        while (!stdoutEof_ && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        return stdoutEof_;
+        return static_cast<bool>(testsupport::waitUntil([&] { return stdoutEof_.load(); },
+                                                        "the child's stdout to close", limit,
+                                                        std::chrono::milliseconds(10)));
     }
 
 private:
@@ -2977,6 +2987,52 @@ TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACal
     EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
+TEST_F(GaiacppStdioBinary, StartupStatusListsClaudePluginSkillsAndRunsSlashCommand) {
+    const fs::path fakeHome = dir_ / "fake-home";
+    const fs::path pluginDir = fakeHome / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(fakeHome / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nSTDIO_PSTACK_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(fakeHome / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(fakeHome / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done recalling."));
+
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(fakeHome.u8string());
+    profileEnv.set(fakeHome.u8string());
+
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r =
+        run(mock.baseUrl(), flags, {json{{"gaia_query", "/pstack:recall check status"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    bool listed = false;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") != "status" || !e.contains("skills") || !e["skills"].is_array()) continue;
+        for (const auto& s : e["skills"]) {
+            if (s.value("name", "") == "pstack:recall") {
+                listed = true;
+                EXPECT_EQ(s.value("description", ""), "Rebuild recent working context.");
+            }
+        }
+    }
+    EXPECT_TRUE(listed) << r.stdout_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u) << r.stdout_output;
+    EXPECT_NE(bodies[0].find("STDIO_PSTACK_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
 }
 
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.

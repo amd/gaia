@@ -264,6 +264,44 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     expect(journey.config().default_model).toBe(UNTESTED_CHAT_MODEL);
 });
 
+// #10328: with Experimental backends turned on in Customize, the Loom model is
+// offered with an Untested backend tag, and setup runs its Test on it.
+test('Experimental backends offers a Loom model tagged Untested backend, and setup tests it', async ({ page, journey, say, shot, open }) => {
+    const LOOM = 'Qwen4-35B-A3B-Loom';
+    await journey.startFake({ models: [...ALL_MODELS, LOOM] });
+    await journey.startBackend();
+    await open();
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.customize') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
+    await expect(page.locator(`[title="${LOOM}"]`), 'off: no model on an untested backend').toHaveCount(0);
+
+    // The input is drawn as a track; a person clicks the row's label.
+    await page.locator('label.setting-row', { hasText: say('settings.server.experimental') }).click();
+    const sheet = page.getByRole('alertdialog');
+    await expect(sheet).toContainText(say('settings.server.experimentalConfirmBody'));
+    await shot('experimental-confirm');
+    await sheet.getByRole('button', { name: say('settings.server.experimentalConfirm') }).click();
+    await expect(page.getByRole('switch', { name: say('settings.server.experimental') })).toBeChecked();
+
+    const change = page.getByRole('button', { name: say('setup.models.change') });
+    if (await change.count()) await change.click();
+    const chat = page.locator('.mc-job').first();
+    const more = chat.locator('details.mc-more');
+    if (await more.count() && !(await more.getAttribute('open'))) await more.locator('summary').click();
+    const row = chat.locator('li.mc-row', { has: page.locator(`[title="${LOOM}"]`) });
+    await expect(row.locator('.mc-chip.is-untested-backend')).toHaveText(say('setup.label.untestedBackend'));
+    await row.locator('label').click();
+    await expect(row.getByRole('radio')).toBeChecked();
+    await shot('untested-backend-offered');
+
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await testToReady(page, say, shot);
+    await expectTestsPassed(page, journey.url, ['chat', 'embedding', 'agent']);
+    expect(journey.config().default_model).toBe(LOOM);
+    expect(journey.config().experimental_backends).toBe(true);
+});
+
 // #10112: an image model already on the user's server is offered, and setup saves it.
 test('an image model already on the server can create images instead of downloading SDXL-Turbo', async ({ page, journey, say, shot, open }) => {
     const NOISE = 'TheNoise-Flux-Schnell';
@@ -388,6 +426,37 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await expect(reader).toBeVisible();
     await expect(reader.locator('option').first()).not.toBeEmpty();
     await shot('vision-choice');
+});
+
+// rc5 (#10307, #10308): a PC with no Lemonade, whose user runs Lemonade on a Strix
+// Halo and reaches it on a port forwarded to this PC. Setup offered no address while
+// no server answered, and then judged that server's NPU by this PC's driver.
+test('a PC with no Lemonade connects to a server on another PC and is offered its NPU model', async ({ page, journey, say, shot, open }) => {
+    const users = await journey.startUsersServer({ apiKey: 'users-key', models: ALL_MODELS, env: { FAKE_LEMONADE_NPU: '1' } });
+    await journey.startBackendOnEmptyPc({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    const toggle = page.getByRole('button', { name: say('setup.offer.otherServer') });
+    await expect(toggle).toBeVisible({ timeout: 3 * 60_000 });
+    await toggle.click();
+    const form = page.locator('#setup-other-server');
+    await form.locator('input[type=text]').fill(users);
+    await form.locator('input[type=password]').fill('users-key');
+    await shot('no-lemonade-other-server');
+    await form.getByRole('button', { name: say('setup.offer.connect') }).click();
+    await expect(form).toHaveCount(0, { timeout: 60_000 });
+    await pastChecks(page, say);
+
+    const plan = (await (await page.request.get(`${journey.url}/api/setup/plan`, { headers: { 'x-gaia-ui': '1', 'x-gaia-client': 'agent-ui' } })).json()) as {
+        lemonade: { mode: string };
+        npu: { present: boolean; ready: boolean; problems: Array<{ title: string }> } | null;
+        catalog: Array<{ id: string; fits?: boolean; fit_reason?: string | null }>;
+    };
+    expect(plan.lemonade.mode).toBe('external');
+    expect(plan.npu, "the server's NPU").toMatchObject({ present: true, ready: true, problems: [] });
+    const flm = plan.catalog.filter((m) => m.id.endsWith('-FLM'));
+    expect(flm.length, 'NPU models offered').toBeGreaterThan(0);
+    for (const m of flm) expect(m.fits, `${m.id}: ${m.fit_reason}`).not.toBe(false);
+    expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
 });
 
 /** From an empty home to Customize, with gaiacpp picked as the agent. */

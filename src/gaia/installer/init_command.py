@@ -1414,6 +1414,11 @@ def _tone_wav(path: str, seconds: float = 1.0, rate: int = 16000) -> None:
 
 def _hf_hub_cache() -> str:
     """Where Lemonade keeps downloaded models: the Hugging Face hub cache."""
+    from gaia.llm.models_folder import chosen_models_folder
+
+    chosen = chosen_models_folder()
+    if chosen:
+        return str(chosen)
     if os.environ.get("HF_HUB_CACHE"):
         return os.environ["HF_HUB_CACHE"]
     if os.environ.get("HF_HOME"):
@@ -1738,6 +1743,10 @@ class InitCommand:
         self._no_hub_build_for_machine = False
         # Set when a runtime step failed and the agent installs on the way out.
         self._runtime_failed = False
+        # Set when a --skip-chat-model setup went on without the backend or embedder.
+        self._local_models_off = False
+        # Set when a --skip-chat-model setup had every local model skipped by the user.
+        self._local_models_skipped = False
         # Why the agent could not be checked or installed, for refresh_agent().
         self._agent_problem: Optional[str] = None
         # "transient" when running setup again may fix _agent_problem, else "other".
@@ -2108,11 +2117,23 @@ class InitCommand:
             # the model pickers without a separate profile.
             if not has_backend_install and self.profile in HARDWARE_CHAT_PROFILES:
                 self._enable_npu_if_present()
-            self._component("backend", "active")
-            if not self._ensure_llamacpp_backend():
-                self._component("backend", "failed")
-                return self._fail_before_agent(has_hub_agent_check)
-            self._component("backend", "done")
+            if self._no_local_model_wanted():
+                self._local_models_skipped = True
+                self._print(
+                    "   Skipped the llama.cpp backend: chat runs in the cloud and the "
+                    "memory model is turned off, so nothing runs on this PC. Memory "
+                    "and document search stay off until you add the memory model "
+                    "(Agent UI: Settings > Agent & model)."
+                )
+            else:
+                self._component("backend", "active")
+                if self._ensure_llamacpp_backend():
+                    self._component("backend", "done")
+                else:
+                    self._component("backend", "failed")
+                    if not self.skip_chat_model:
+                        return self._fail_before_agent(has_hub_agent_check)
+                    self._continue_without_local_models("the llama.cpp backend")
 
             # Step 3+: Download models (unless skipped)
             if not self.skip_models:
@@ -2123,8 +2144,16 @@ class InitCommand:
                     total_steps,
                     f"Downloading models for '{self.profile}' profile...",
                 )
-                if not self._download_models():
-                    return self._fail_before_agent(has_hub_agent_check)
+                if self._local_models_off:
+                    self._print(
+                        "   Skipped: nothing local can run without the backend."
+                    )
+                elif not self._download_models():
+                    # A refused --force-models is a wrong command, not a download
+                    # that failed, so it still stops the run.
+                    if not self.skip_chat_model or self._force_models_refused():
+                        return self._fail_before_agent(has_hub_agent_check)
+                    self._continue_without_local_models("the embedding model")
 
             # Install pip extras (after models, before verify)
             if has_pip_extras:
@@ -2254,6 +2283,19 @@ class InitCommand:
 
                 traceback.print_exc()
             return 1
+
+    def _continue_without_local_models(self, missing: str) -> None:
+        """Warn that a setup with no local chat model goes on without *missing*.
+
+        Nothing local answers chat there, so only memory and document search wait.
+        """
+        self._local_models_off = True
+        self._print_warning(
+            f"Setup could not get {missing}. This setup has no local chat model, "
+            "so it continues; memory and document search will not work until it "
+            f"is installed. Run `{self._rerun_command()} --skip-chat-model` again to "
+            "install it."
+        )
 
     def _fail_before_agent(self, installs_agent: bool) -> int:
         """Exit 1 for a failed runtime step, installing the profile's agent first.
@@ -2794,14 +2836,21 @@ class InitCommand:
         if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
+        cfg = GaiaConfig.load()
+        # Keep a backend the user already chose (e.g. ROCm or CPU) instead of
+        # overwriting it back to Vulkan.
+        if cfg.llamacpp_backend:
+            return self._install_backend(f"llamacpp:{cfg.llamacpp_backend}", "llamacpp")
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
         tested = [
-            b["name"] for b in available_llamacpp_backends(client.get_system_info())
+            b["name"]
+            for b in available_llamacpp_backends(
+                client.get_system_info(), experimental=False
+            )
         ]
         if tested:
             backend = tested[0]
-            if GaiaConfig.load().llamacpp_backend != backend:
-                GaiaConfig.save_key("llamacpp_backend", backend)
+            GaiaConfig.save_key("llamacpp_backend", backend)
             return self._install_backend(f"llamacpp:{backend}", "llamacpp")
         backend = client._default_llamacpp_backend()
         if not backend:
@@ -3083,6 +3132,21 @@ class InitCommand:
             self._print(f"   Skipping {model_id} (in skipped_models). {caveat or ''}")
         return model_ids
 
+    def _no_local_model_wanted(self) -> bool:
+        """A cloud-chat run whose embedding models the user skipped: llama.cpp would run nothing."""
+        if not self.skip_chat_model or self.skip_models or self.extra_models:
+            return False
+        from gaia.llm.lemonade_client import LemonadeClient
+
+        profile_config = INIT_PROFILES[self.profile]
+        model_ids = list(profile_config["models"]) or LemonadeClient(
+            verbose=self.verbose
+        ).get_required_models(profile_config["agent"])
+        wanted, _ = model_choice.split_skipped(
+            [m for m in model_ids if is_embedding_model_id(m)], self._skip_list()
+        )
+        return not wanted
+
     def _skipped_chat_model(self) -> Optional[str]:
         """The chat model when this run left it out; ``--check`` calls that not ready."""
         if self.skip_chat_model:
@@ -3172,6 +3236,10 @@ class InitCommand:
         )
         self.events.emit("retrying", model=model_id, until=int(until))
 
+    def _force_models_refused(self) -> bool:
+        """``--force-models`` against the user's own server, which GAIA won't do."""
+        return self.force_models and self._uses_saved_server()
+
     def _download_models(self) -> bool:
         """
         Download models for the selected profile.
@@ -3183,7 +3251,7 @@ class InitCommand:
         Returns:
             True if all models downloaded, False on failure
         """
-        if self.force_models and self._uses_saved_server():
+        if self._force_models_refused():
             self._print_error(
                 "--force-models deletes models, and GAIA doesn't delete models "
                 "from your own Lemonade Server. Delete them there, then re-run "
@@ -3936,7 +4004,8 @@ class InitCommand:
                 ),
             ]
 
-            if not model_ids or self.skip_models:
+            # Loading a model would make Lemonade fetch the backend that just failed.
+            if not model_ids or self.skip_models or self._local_models_off:
                 return True
 
             # Prompt to run model verification (can be slow)
@@ -4605,6 +4674,16 @@ class InitCommand:
             )
         elif agent_missing:
             headline = "GAIA initialization complete - no chat agent installed"
+        elif self._local_models_skipped:
+            headline = (
+                "GAIA initialization complete. Memory and document search are off "
+                "until you add the memory model"
+            )
+        elif self._local_models_off:
+            headline = (
+                "GAIA initialization complete, except memory and document search: "
+                "the local backend or embedding model is missing (see above)"
+            )
         else:
             headline = "GAIA initialization complete!"
         color = "red" if setup_incomplete else "green"

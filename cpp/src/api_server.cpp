@@ -4,7 +4,7 @@
 // ApiServer — OpenAI-compatible HTTP server wrapping a GAIA Agent.
 
 #include "gaia/api_server.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <atomic>
@@ -83,13 +83,6 @@ bool constantTimeEquals(const std::string& a, const std::string& b) {
         diff |= static_cast<unsigned char>(ca ^ cb);
     }
     return diff == 0;
-}
-
-std::string trim(const std::string& s) {
-    auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    auto e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
 }
 
 // localhost, ::1, or a literal IPv4 address in 127.0.0.0/8 — never a name
@@ -370,8 +363,8 @@ public:
     /// What must still be sent so the streamed content ends with `answer`.
     std::string reconcile(const std::string& answer) {
         std::lock_guard<std::mutex> lk(mu_);
-        const std::string want = trim(answer);
-        const std::string sent = trim(contentSent_);
+        const std::string want = detail::trim(answer);
+        const std::string sent = detail::trim(contentSent_);
         if (want.empty()) return "";
         if (sent.size() >= want.size() &&
             sent.compare(sent.size() - want.size(), want.size(), want) == 0) {
