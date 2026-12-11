@@ -1664,7 +1664,7 @@ class CompletionEvidence:
         admitted = bool(_ADMITS_UNSAVED.search(answer.replace("’", "'")))
         checkable = self.instructed or self.disk_tool_ran
         prose = _drop_refused_quotes(_FENCES.sub("", answer))
-        bare_names = self._bare_names()
+        known_names = self._bare_names()
         for sentence in re.split(r"(?<=[.!?])\s+|\n", prose):
             if _EARLIER.search(sentence):
                 continue
@@ -1674,7 +1674,7 @@ class CompletionEvidence:
             if not claims_file_write(sentence):
                 continue
             named = destination_paths(
-                claimed_clause(sentence, claims_file_write), bare_names=bare_names
+                claimed_clause(sentence, claims_file_write), bare_names=known_names
             )
             # A write tool's own backup is its by-product, not a claimed output.
             paths = [path for path in named if not self._is_backup(path)]
@@ -1682,11 +1682,11 @@ class CompletionEvidence:
                 continue
             # "Saved report.json with the errors in app.log": the log it read,
             # but only beside a save this run really made.
-            cited = _cited_paths(sentence, bare_names) & set(paths)
+            cited = _cited_paths(sentence, known_names) & set(paths)
             if cited:
                 saved = [
                     path
-                    for path in mentioned_paths(sentence, bare_names)
+                    for path in mentioned_paths(sentence, known_names)
                     if path not in cited and self._wrote(path)
                 ]
                 if saved:

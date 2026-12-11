@@ -419,7 +419,7 @@ def test_destination_scope(text, expected):
     assert save_obligations(text) == expected
 
 
-def test_a_bare_identifier_is_a_path_only_when_the_caller_knows_it(tmp_path):
+def test_a_bare_identifier_is_a_path_only_when_the_caller_knows_it():
     """#10327: a backticked automation id is a word, not an output."""
     sentence = "The automation is set up as `c04033ed`."
     assert destination_paths(sentence) == ["c04033ed"]  # a request may name it
@@ -514,6 +514,15 @@ def test_a_terse_deletion_of_an_extensionless_file_is_still_checked(tmp_path):
         "No removal of" in gap and "runlog" in gap
         for gap in gaps(ledger, "Deleted `runlog`.")
     )
+
+
+def test_a_summary_saved_as_a_bare_name_still_gets_a_missing_write_gap(tmp_path):
+    """ "as `notes`" names no path, so the pathless fallback carries the warning."""
+    ledger = CompletionEvidence("Save the summary.", str(tmp_path))
+    assert gaps(ledger, "I saved the summary as a file called `notes`.") == [
+        "The requested output file has no recorded successful write; "
+        "an earlier side-effect file does not fulfill that save."
+    ]
 
 
 def test_archived_single_page_does_not_prove_full_file_read(ledger):
