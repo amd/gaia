@@ -646,8 +646,8 @@ void paceDuckDuckGo(const std::string& host, const std::function<bool()>& ended)
     {
         std::lock_guard<std::mutex> lock(mu);
         const auto now = std::chrono::steady_clock::now();
-        slot = sent.empty() ? now : std::max(now, sent.back() + kSearchInterval);
-        if (sent.size() >= kSearchBurst) slot = std::max(slot, sent[sent.size() - kSearchBurst] + kSearchBurstWindow);
+        slot = sent.empty() ? now : (std::max)(now, sent.back() + kSearchInterval);
+        if (sent.size() >= kSearchBurst) slot = (std::max)(slot, sent[sent.size() - kSearchBurst] + kSearchBurstWindow);
         while (!sent.empty() && sent.front() + kSearchBurstWindow <= slot) sent.pop_front();
         sent.push_back(slot);
     }
@@ -690,10 +690,10 @@ long long searchCooldownLeft(const std::string& provider) {
 long long searchTurnedAway(const std::string& provider, long long retryAfter) {
     std::lock_guard<std::mutex> lock(searchCooldownMutex());
     SearchCooldown& c = searchCooldowns()[provider];
-    const int doublings = std::min(c.blockedInARow, 10);
+    const int doublings = (std::min)(c.blockedInARow, 10);
     ++c.blockedInARow;
     const long long wait =
-        std::min(kSearchCooldownMaxSeconds, std::max(retryAfter, kSearchCooldownSeconds << doublings));
+        (std::min)(kSearchCooldownMaxSeconds, (std::max)(retryAfter, kSearchCooldownSeconds << doublings));
     c.until = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
     return wait;
 }
