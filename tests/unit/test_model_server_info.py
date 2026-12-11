@@ -70,7 +70,9 @@ def config_file(tmp_path, monkeypatch):
 
 
 def test_only_tested_backends_this_machine_can_run_are_offered():
-    names = [b["name"] for b in available_llamacpp_backends(SYSINFO)]
+    names = [
+        b["name"] for b in available_llamacpp_backends(SYSINFO, experimental=False)
+    ]
     # rocm and cpu run here but GAIA hasn't tested them; metal is unsupported.
     assert names == ["vulkan"]
 
@@ -440,7 +442,7 @@ def test_an_untested_backend_saved_earlier_still_loads(config_file):
 
 
 def test_a_bad_backend_on_disk_fails_loudly(config_file):
-    config_file.write_text(json.dumps({"llamacpp_backend": "directx"}))
+    config_file.write_text(json.dumps({"llamacpp_backend": "bad backend!"}))
     with pytest.raises(
         config_mod.GaiaConfigError, match="gaia config set llamacpp_backend auto"
     ):

@@ -87,7 +87,7 @@ _FOR_LOOP = re.compile(
 )
 _TABLE_ROW = re.compile(r'\{\s*Setting::\w+\s*,\s*"(?P<name>[A-Z][A-Z0-9_]*)"')
 _ENV_READ = re.compile(
-    r'\b(?:getEnvVar|getenv|_wgetenv|readEnv|readEnvUtf8)\(\s*L?"(?P<name>[A-Z][A-Z0-9_]*)"'
+    r'\b(?:getEnvVar|readEnvVar|getenv|_wgetenv|readEnv)\(\s*L?"(?P<name>[A-Z][A-Z0-9_]*)"'
 )
 
 HELPERS_FIX = (
