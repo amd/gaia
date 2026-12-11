@@ -148,6 +148,8 @@ export interface StreamEvent {
     always_label?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
+    /** A re-run of a call the user declined: what the card asks (#9855). */
+    rerun_question?: string;
     /** What the call does: read, write, execute, or destructive (for permission_request events). */
     risk?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */

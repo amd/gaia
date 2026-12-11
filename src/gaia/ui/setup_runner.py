@@ -364,6 +364,7 @@ def _agent_turn_failure(model_id: str) -> str:
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
+        _is_local_url,
         is_cloud_model_with_catalog,
     )
     from gaia.ui.routers.providers import display_name
@@ -380,8 +381,10 @@ def _agent_turn_failure(model_id: str) -> str:
     if cloud:
         what = f"GAIA's test chat on {name}, which runs in the cloud, got no answer."
     else:
-        device = _device_for(LemonadeClient(verbose=False), model_id)
-        where = f"this PC's {device.upper()}" if device else "this PC"
+        client = LemonadeClient(verbose=False)
+        device = _device_for(client, model_id)
+        host = "this PC" if _is_local_url(client.base_url) else "your model server"
+        where = f"{host}'s {device.upper()}" if device else host
         what = f"{name} loads on {where}, but GAIA's test chat on it got no answer."
     return (
         f"{what} Test again, or choose another chat model. The setup report "
@@ -844,7 +847,7 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
 
 #: Test failures that say nothing is wrong with the file: Retry tests again,
 #: and never deletes or re-downloads the model. A "broken" one is ``verify``.
-TEST_KINDS = ("memory", "memory_in_use", "stuck", "answer", "window")
+TEST_KINDS = ("refused", "memory", "memory_in_use", "stuck", "answer", "window")
 
 
 def _test_failure(
@@ -852,6 +855,12 @@ def _test_failure(
 ) -> Tuple[str, str]:
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
+    if kind == "refused":
+        return kind, (
+            f"{model_id} is downloaded, but the model server refused GAIA's key "
+            f"for it{why}. Enter the server's admin key, then press Retry; "
+            "nothing is downloaded again."
+        )
     if kind == "memory_in_use":
         return kind, error or (
             f"{model_id} is downloaded, but the memory it needs is held by a "

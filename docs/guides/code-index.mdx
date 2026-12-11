@@ -139,7 +139,7 @@ Both files are written atomically (temp file + rename), and the metadata records
 
 ## Privacy
 
-All processing is local. No source code is sent to external services. Sensitive filenames are skipped automatically: `.env`, `.env.*`, `.htpasswd`, SSH private keys (`id_rsa`, `id_ed25519`, …), and any `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`.
+All processing is local. No source code is sent to external services. Sensitive filenames are skipped automatically: every file the file tools refuse to read (`.env`, `credentials.json`, `secrets.json`, `service_account.json`, SSH private keys such as `id_rsa` and `id_ed25519`, and any `*.pem`, `*.key`, `*.crt`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`), plus `.env.*` and `.htpasswd`. A symlink that leads out of the repository is not indexed, and search never returns a credential file an older index still holds.
 
 ## Testing
 

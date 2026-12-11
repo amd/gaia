@@ -14,7 +14,8 @@ It checks the two things that have actually broken:
 * **The health payload still carries the fields GAIA reads** — the top-level keys
   always, and the nested ``all_models_loaded[N].recipe_options.ctx_size`` when a
   model happens to be loaded. ``ctx_size`` already moved once, in 9.1.4, out of
-  the top level into that nested shape.
+  the top level into that nested shape. A Loom model takes no ``ctx_size``; its
+  bundle fixes the window, read from the entry's ``max_context_window``.
 
   A freshly started server has no model loaded, so the nested check usually does
   not run. It SAYS so rather than reporting a pass it did not earn — load a model
@@ -99,6 +100,8 @@ def check_loaded_model_shape(payload: dict[str, Any]) -> tuple[list[str], bool]:
     if not isinstance(loaded, list) or not loaded:
         return [], False
 
+    from gaia.llm.model_server_info import FIXED_WINDOW_RECIPES as fixed_window_recipes
+
     findings: list[str] = []
     for entry in loaded:
         if not isinstance(entry, dict):
@@ -113,6 +116,15 @@ def check_loaded_model_shape(payload: dict[str, Any]) -> tuple[list[str], bool]:
                 "loaded context size from there (9.1.4 moved it out of the top "
                 f"level). Entry keys: {sorted(entry)}"
             )
+        elif entry.get("recipe") in fixed_window_recipes:
+            window = entry.get("max_context_window")
+            if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+                findings.append(
+                    f"all_models_loaded[] {entry.get('recipe')} entry has no "
+                    "positive 'max_context_window' — its window is fixed by the "
+                    "model bundle and GAIA reads it from there. Entry keys: "
+                    f"{sorted(entry)}"
+                )
         elif "ctx_size" not in options:
             findings.append(
                 "all_models_loaded[].recipe_options has no 'ctx_size' — GAIA "

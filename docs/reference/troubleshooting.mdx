@@ -476,8 +476,9 @@ What GAIA does on a small PC:
   memory, not just the PC's total. When it won't fit, they pick the next smaller
   model and say how much the larger one needs and how much is free.
 - **The context window shrinks to fit.** Gemma-4-E4B and the Qwen3.5 models load
-  with a 65,536-token window when there is room, and otherwise steps down in 8,192-token steps to no
-  less than 32,768. The log says so. Restart GAIA after freeing memory to get the
+  with their full window when there is room (131,072 tokens for Gemma, 262,144 for
+  Qwen3.5, or your **Context cap** if lower), and otherwise step down in 8,192-token
+  steps to no less than 32,768. The log says so. Restart GAIA after freeing memory to get the
   full window back.
 - **Below 32,768 tokens, GAIA refuses.** The flagship's prompt and tools alone
   take about 20,000 tokens, so a smaller window could not answer.
@@ -574,7 +575,9 @@ error. To run the chat model in the cloud instead, see
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
     server's memory. On the Vulkan backend GAIA also keeps the model's token-embedding tables
     in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the
-    embedder) instead of system RAM. Some models and llama.cpp builds can't start with
+    embedder) instead of system RAM. It does that only on its own server on this PC with one
+    GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).
 

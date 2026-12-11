@@ -270,3 +270,15 @@ func TestSignInHiddenSpotsOnlyAMaskedAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedDirExpandsTildeInGaiaHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	t.Setenv("GAIA_HOME", "~/gaia-elsewhere")
+	got, ok := embeddedDir()
+	if want := filepath.Join(home, "gaia-elsewhere", "lemonade"); !ok || got != want {
+		t.Errorf("embeddedDir() = %q, %v; want %q", got, ok, want)
+	}
+}

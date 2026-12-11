@@ -41,6 +41,7 @@ from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
+from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
     LemonadeModelUnavailableError,
@@ -86,6 +87,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
 from . import permissions as session_permissions
@@ -134,6 +136,15 @@ def _register_agent_memory_ops(agent) -> None:
 # Active SSE handlers keyed by session_id.  The /api/chat/confirm-tool
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
+
+
+def active_turn_written_files(session_id: str) -> list[str]:
+    """Absolute paths written so far in *session_id*'s running turn."""
+    handler = _active_sse_handlers.get(session_id)
+    if handler is None or not hasattr(handler, "turn_ledger"):
+        return []
+    return handler.turn_ledger.written_files()
+
 
 # asyncio keeps only weak references to tasks; this set keeps them alive.
 _background_tasks: set = set()
@@ -724,8 +735,6 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
-#: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^\[)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -938,7 +947,7 @@ def _title_from_question(user_msg: str) -> Optional[str]:
     """
     user_msg = _RESEARCH_COMMAND_RE.sub("", user_msg or "", count=1)
     words = UPLOAD_LINK_RE.sub(" ", user_msg)
-    text = " ".join(_MARKDOWN_LINK_RE.sub(r"\1", words).split())
+    text = " ".join(strip_markdown_links(words).split())
     if not text and (first := UPLOAD_LINK_RE.search(user_msg)):
         text = first.group("label").strip() or first.group("name")
     text = _mask_title_secrets(text, text)
@@ -3201,6 +3210,11 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    allowed_paths: list | None = None,
+    folders: list | None = None,
+    withheld: list | None = None,
+    internet_off: bool = False,
+    hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
 ) -> str | None:
     """One prompt through *agent_type*'s installed binary, with no chat history.
 
@@ -3209,6 +3223,10 @@ def relay_one_prompt(
     *handler* must be a background-mode ``SSEOutputHandler``: its events are
     read back here once the turn ends. *stats* receives the answer's token
     counts, failed runs included, so a caller can price the run.
+
+    *allowed_paths*, *folders*, *withheld*, *internet_off* and
+    *hold_internet_off* hold the run to a chat's scope and Internet switch, as
+    :func:`_dispatch_sidecar_query` does for a chat turn.
     """
     _dispatch_sidecar_query(
         handler,
@@ -3216,7 +3234,12 @@ def relay_one_prompt(
         history_pairs=[],
         model_id=model_id,
         agent_type=agent_type,
+        allowed_paths=allowed_paths,
+        folders=folders,
+        withheld=withheld,
         memory=memory,
+        internet_off=internet_off,
+        hold_internet_off=hold_internet_off,
         max_steps=max_steps,
     )
     # Drained only after the turn ends: safe because event_queue is unbounded.
@@ -3611,7 +3634,10 @@ def _dispatch_sidecar_query(
         relayed_turns is not None
         and bool(session_id)
         and session_id_supported(profile, handle.api_version)
-        and complete_turns_supported(profile, handle.api_version)
+        and (
+            complete_turns_supported(profile, handle.api_version)
+            or proxy.capabilities().get("turns_complete") is True
+        )
         and compaction_enabled()
     )
     context: list = []
@@ -4727,7 +4753,7 @@ def _preflight_load(
         active_ctx = 0
         for m in chat_models:
             if _model_ids_match(m.get("model_name"), model_id):
-                active_ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                active_ctx = entry_ctx_size(m) or 0
                 break
         # Reload conditions:
         #   - no chat model active
@@ -4736,8 +4762,12 @@ def _preflight_load(
         # The previous guard ``active_ctx and active_ctx < required``
         # let a 0-ctx state pass through, which is exactly the broken-model
         # state where reload is most needed.
-        ctx_too_small = active_is_expected and (
-            active_ctx == 0 or active_ctx < required_ctx
+        # A server the user runs keeps the window its owner loaded the model at.
+        users_server = is_users_server(base_url)
+        ctx_too_small = (
+            active_is_expected
+            and not users_server
+            and (active_ctx == 0 or active_ctx < required_ctx)
         )
         needs_load = not chat_models or not active_is_expected or ctx_too_small
         if not needs_load:
@@ -4800,8 +4830,7 @@ def _preflight_load(
                     _forget_models_not_loaded(resident_chat_models)
                     if any(
                         _model_ids_match(m.get("model_name"), model_id)
-                        and (m.get("recipe_options", {}).get("ctx_size") or 0)
-                        >= required_ctx
+                        and (users_server or (entry_ctx_size(m) or 0) >= required_ctx)
                         for m in resident_chat_models
                     ):
                         logger.debug(
@@ -4814,7 +4843,7 @@ def _preflight_load(
                 load_started = _time.monotonic()
                 replaced = []
                 # A server the user runs keeps its models: GAIA only loads there.
-                may_unload = not is_users_server(base_url)
+                may_unload = not users_server
                 if may_unload:
                     # The same model at too small a window is reloaded, not
                     # loaded twice: a copy this UI loaded, or one Lemonade
@@ -4824,7 +4853,7 @@ def _preflight_load(
                     for m in resident_chat_models:
                         if not _model_ids_match(m.get("model_name"), model_id):
                             continue
-                        window = (m.get("recipe_options") or {}).get("ctx_size") or 0
+                        window = entry_ctx_size(m) or 0
                         # No window reported is the broken state #1030 needs
                         # a reload for, whoever loaded it.
                         nobody_chose = window == 0 or window in _auto_load_windows()
@@ -5927,6 +5956,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 event_type = event.get("type", "")
                 if event_type in ("answer", "agent_error") and event.get("content"):
                     event = {**event, "content": _agent_ui_wording(event["content"])}
+                if event_type in ("answer", "agent_error") and isinstance(
+                    event.get("failure"), str
+                ):
+                    event = {**event, "failure": _agent_ui_wording(event["failure"])}
                 if (
                     event_type == "agent_error"
                     and event.get("fatal")
@@ -7081,7 +7114,14 @@ def _settled_quietly(future) -> None:
 # docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
 # empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
-    {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
+    {
+        "corrupted",
+        "encrypted",
+        "empty",
+        "empty_file",
+        "unsupported_workbook",
+        "workbook_too_large",
+    }
 )
 
 

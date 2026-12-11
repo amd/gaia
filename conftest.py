@@ -42,6 +42,9 @@ from tests.unit.real_home_guard import account_home, is_temporary_home, is_withi
 
 REPO_ROOT = Path(__file__).resolve().parent
 
+# @pytest.mark.quarantine(issue=N, since=...) and its 14-day check.
+pytest_plugins = ["tests.quarantine"]
+
 
 def _source_roots():
     """Directories to shadow with, newest-wins order handled by the caller.
@@ -130,6 +133,8 @@ _STATE_ENV = {
     "GAIA_GATEWAY_FILE": ("gateway", "gateway.json"),
     # The network policy: a developer's own "Local only" must not change results.
     "GAIA_POLICY_FILE": ("policy", "policy.json"),
+    # "Always allow" answers kept for every chat.
+    "GAIA_ALWAYS_ALLOW_FILE": ("always-allow", "always_allow.json"),
     # The stdio agent writes each session's chat history under it.
     "GAIA_TUI_HOME": ("tui",),
     # Opened when gaia is first imported, so it must be set before that.

@@ -17,6 +17,7 @@
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -75,6 +76,11 @@ public:
         int maxHelpers = -1;
         int helperMaxSteps = 30;         // one helper's step budget
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        // Instructions from the program that started the run, put after everything else in the
+        // system prompt. Empty = the prompt is exactly the agent's own.
+        std::string appendSystemPrompt;
+        // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
+        std::string answerSchema;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -131,6 +137,10 @@ public:
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
 
+    /// Session id stamped on tool_history rows written during turns; empty disables logging
+    /// (e.g. for temporary one-shot runs).
+    void setMemorySessionId(std::string sessionId) { memorySessionId_ = std::move(sessionId); }
+
     /// The scopes learned skill changes are read from in memory: the Python
     /// flagship's own, so a correction it saved applies here too.
     static const std::vector<std::string>& learnedSkillScopes();
@@ -159,6 +169,33 @@ public:
     /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
+    /// Apply the launch config's role, once, after the MCP servers connect (so their tools can be
+    /// named): load the skill set config().skillManifest / skillSet name, then keep only the
+    /// tools config().allowedTools and `flagAllowed` (--allowed-tools) name (each narrows), then
+    /// withhold config().disallowedTools and `flagDisallowed` (--disallowed-tools). Nothing set: no-op.
+    /// The skill set loads with Options::skills off too: that switch covers the skills the model
+    /// picks for itself (the catalog, list_skills, load_skill), not the ones the user named.
+    /// @param settingsFile Names where disallowedTools / allowedTools came from in an error.
+    /// @param unmatched Null: a config glob matching no tool is an error, as a flag's always is.
+    ///        Set (a host whose tools vary by chat): such a glob is kept and returned here instead.
+    ///        An allowedTools glob matching nothing still narrows: the list fails closed.
+    ///        With `unmatched` null, lists that leave no tool at all are a warning on stderr;
+    ///        a host passing `unmatched` checks toolRegistry().size() and warns itself.
+    /// @return The tools withheld, sorted.
+    /// @throws SkillError, std::runtime_error naming the setting to fix; nothing is half-applied
+    ///         by a failed skill load.
+    std::vector<std::string> applyLaunchConfig(const std::vector<std::string>& flagDisallowed = {},
+                                               const std::string& settingsFile = "",
+                                               std::vector<std::string>* unmatched = nullptr,
+                                               const std::vector<std::string>& flagAllowed = {});
+
+    /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
+    static std::string noToolsLeftWarning(const std::string& where);
+
+    /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
+    /// manifest parses and declares the set. Skills are found only when the set loads.
+    /// @throws SkillError as Agent::loadSkillSet() would.
+    static bool checkSkillConfig(const std::string& manifest, const std::string& set);
     /// Connects the MCP servers the user set up in GAIA (`serversPath`, its mcp_servers.json) that
     /// are on for the flagship in the activations ledger at `activationsPath`, as the Python
     /// flagship does. A server that can't start doesn't stop the agent: the user is told at the
@@ -190,10 +227,13 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
+    /// Keeps the result for remember's source check and flags instructions planted in it.
+    void onToolResult(const std::string& name, const json& args, json& result) override;
 
     UsageStats sideUsage() const override;
 
@@ -205,6 +245,10 @@ public:
 
     /// The user message kept in conversation history for a `/research` turn.
     static std::string researchMessage(const std::string& notes, const std::string& topic);
+
+    /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
+    /// Empty when skills are off (`--no-skills`).
+    std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -254,6 +298,18 @@ public:
     static std::optional<std::string> unrunCommandNote(const std::string& request,
                                                        const std::string& answer,
                                                        const std::vector<CallSeen>& calls);
+
+    /// Why the turn doesn't back the answer's report that it ran a program ("I ran the script",
+    /// "the script ran successfully and printed 45.0"): no shell command ran this turn.
+    /// nullopt when there is no such claim, or a command ran.
+    static std::optional<std::string> unbackedRunClaim(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls);
+
+    /// Why the turn doesn't back the answer's report that it changed a file ("I have corrected
+    /// `total` in pricing.py", "Files changed: x.py"): no tool wrote or edited one this turn.
+    /// nullopt when there is no such claim, or something could have made the change.
+    static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
 
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
@@ -383,6 +439,8 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
+    mutable std::mutex toolMaterialMu_;
+    std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
@@ -395,6 +453,8 @@ private:
     void registerLoopControlTools();
     void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
+    std::string memorySessionId_ = "gaiacpp";
+    std::optional<std::int64_t> turnEraseCount_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     std::string turnVisionModel_;        // see setVisionReader
@@ -421,11 +481,17 @@ private:
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::mutex egressMu_;     // guards the two below
+    EgressGuard egress_;      // this turn's private reads and what web tools sent; reset each turn
+    size_t egressNoted_ = 0;  // turnToolCalls() already given to egress_
+    /// Ask before a web or MCP call carries text this turn read from a private source.
+    void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
+        int llmRetries = 0, rateLimited = 0;
         UsageStats usage;
         double wallSeconds = 0.0;
     };

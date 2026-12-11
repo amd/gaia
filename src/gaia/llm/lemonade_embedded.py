@@ -155,7 +155,17 @@ def _lemond_config(ctx_size: Optional[int] = None) -> Dict[str, object]:
     return {**_LEMOND_CONFIG, "global_timeout": request_budget_seconds(ctx_size)}
 
 
+def _models_dir() -> str:
+    """The models folder chosen in setup, else Lemonade's Hugging Face default."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.models_folder import DEFAULT_MODELS_DIR
+
+    return GaiaConfig.load().lemonade_models_dir or DEFAULT_MODELS_DIR
+
+
 _HEALTH_PATH = "/api/v1/health"
+# Long enough for a slow link to download and unpack the embeddable artifact.
+_INSTALL_LOCK_TIMEOUT = 1800.0
 # lemond's liveness route: no auth, and unlike /health it takes no router lock,
 # so it still answers while a model load or eviction holds that lock.
 _LIVE_PATH = "/live"
@@ -187,6 +197,10 @@ class EmbeddedLemonadeError(RuntimeError):
 class EmbeddedLemonadeNotAnswering(EmbeddedLemonadeError):
     """The recorded server process is up but not answering. Nothing was started
     or stopped, so asking again later may find it back."""
+
+
+class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
+    """lemond quit during start, not over its port: often damaged files."""
 
 
 class _PortTaken(Exception):
@@ -980,7 +994,49 @@ class EmbeddedLemonade:
         if self.is_installed() and not force:
             log.debug("Embedded Lemonade %s already installed", self.version)
             return self.dist_dir
+        with self._install_lock():
+            # Another GAIA process may have finished it while this one waited.
+            if self.is_installed() and not force:
+                return self.dist_dir
+            return self._install_locked(force)
 
+    @contextmanager
+    def _install_lock(self, timeout: float = _INSTALL_LOCK_TIMEOUT):
+        """Hold the cross-process lock over unpacking this version.
+
+        Two installs at once (setup in the Agent UI and in a terminal) both
+        unpack into ``dist_dir``; on Windows one then fails on a locked
+        ``lemond.exe`` and the folder is left half-filled.
+
+        Raises:
+            EmbeddedLemonadeError: Another GAIA process held it past *timeout*.
+        """
+        from gaia.daemon.lock import try_lock, unlock
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / "install.lock"
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            deadline = time.monotonic() + timeout
+            if not try_lock(fd):
+                log.info("Waiting for another GAIA process installing Lemonade")
+                while not try_lock(fd):
+                    if time.monotonic() >= deadline:
+                        raise EmbeddedLemonadeError(
+                            f"Another GAIA process has been installing Lemonade "
+                            f"Server for {timeout:.0f}s and holds {path}. Wait "
+                            "for it to finish, then run `gaia init` again."
+                        )
+                    time.sleep(0.5)
+            try:
+                yield
+            finally:
+                unlock(fd)
+        finally:
+            os.close(fd)
+
+    def _install_locked(self, force: bool) -> Path:
+        """:meth:`install`, under :meth:`_install_lock`."""
         if force and self.is_installed():
             running = self.status()
             if running.running or running.unresponsive_pid:
@@ -1188,7 +1244,7 @@ class EmbeddedLemonade:
                 )
         # Rewritten on every start(), so a device-profile or GAIA_CTX_SIZE change
         # moves the request budget with it rather than leaving a stale number.
-        merged = {**existing, **_lemond_config()}
+        merged = {**existing, **_lemond_config(), "models_dir": _models_dir()}
         for key in _LEMOND_STRIPPED_KEYS:
             if key in merged:
                 log.warning(
@@ -1566,8 +1622,13 @@ class EmbeddedLemonade:
             return []
         bin_root = os.path.normcase(str(bin_dir.resolve()))
         killed = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            if (proc.info.get("name") or "").lower() not in names:
+        # Not process_iter: its per-pid cache keeps a reused pid's old name.
+        for pid in psutil.pids():
+            try:
+                proc = psutil.Process(pid)
+                if proc.name().lower() not in names:
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
             try:
                 exe = proc.exe()
@@ -2285,7 +2346,9 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeError(self._exit_message(process, port, api_key))
+                raise EmbeddedLemonadeExitedError(
+                    self._exit_message(process, port, api_key)
+                )
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)
@@ -2528,16 +2591,22 @@ class EmbeddedLemonade:
 
     # -- backends ---------------------------------------------------------
 
-    def install_backend(self, spec: str, timeout: float = 1800.0) -> None:
+    def install_backend(self, spec: str, timeout: float = 1800.0) -> Dict:
         """Download an inference backend into the private cache.
 
         Backends are not part of the embeddable artifact. ``llamacpp:cpu`` and
         ``llamacpp:vulkan`` together are ~141 MB and cover GAIA's default
         models; ``llamacpp:rocm`` pulls a ~4.3 GB per-GPU ROCm runtime.
+        Lemonade can report success yet keep an older build, so one still
+        short of ``installed`` is installed once more with ``--force``.
 
         Args:
             spec: ``recipe:backend``, e.g. ``llamacpp:vulkan``.
             timeout: Seconds to allow the download.
+
+        Returns:
+            The backend's ``/system-info`` entry after installing, or ``{}``
+            when Lemonade doesn't report it.
 
         Raises:
             EmbeddedLemonadeError: No instance is running, or the install
@@ -2556,18 +2625,53 @@ class EmbeddedLemonade:
                 f"API key. Run `gaia lemonade embedded stop` then `start` to "
                 f"re-record it."
             )
+        self._run_backend_install(spec, status.port, api_key, timeout, force=False)
+        entry = self._backend_entry(spec, status.port, api_key)
+        if entry.get("state") in ("installable", "update_required", "update_available"):
+            log.warning(
+                "Lemonade kept %s at %s (%s); installing again with --force",
+                spec,
+                entry.get("version") or "no version",
+                entry.get("state"),
+            )
+            self._run_backend_install(spec, status.port, api_key, timeout, force=True)
+            entry = self._backend_entry(spec, status.port, api_key)
+        log.info("Installed backend %s: %s", spec, entry.get("state"))
+        return entry
 
+    def _backend_entry(self, spec: str, port: int, api_key: str) -> Dict:
+        """``recipes.<recipe>.backends.<backend>`` from ``/system-info``, or ``{}``."""
+        recipe, _, backend = spec.partition(":")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/system-info",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                info = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise EmbeddedLemonadeError(
+                f"Installed backend '{spec}', but GAIA's Lemonade Server on port "
+                f"{port} didn't report it afterwards: {e}. Read {self.log_path}."
+            ) from e
+        recipes = info.get("recipes") if isinstance(info, dict) else None
+        entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        found = backends.get(backend) if isinstance(backends, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def _run_backend_install(
+        self, spec: str, port: int, api_key: str, timeout: float, force: bool
+    ) -> None:
+        """Run ``lemonade backends install`` for *spec* against *port*."""
+        argv = [str(self.client_path), "--port", str(port), "backends", "install"]
+        if force:
+            argv.append("--force")
+        argv.append(spec)
         env = child_env({"LEMONADE_API_KEY": api_key})
         try:
             result = subprocess.run(
-                [
-                    str(self.client_path),
-                    "--port",
-                    str(status.port),
-                    "backends",
-                    "install",
-                    spec,
-                ],
+                argv,
                 env=env,
                 capture_output=True,
                 text=True,
@@ -2586,7 +2690,6 @@ class EmbeddedLemonade:
             raise EmbeddedLemonadeError(
                 f"Installing backend '{spec}' failed (exit "
                 f"{result.returncode}): {(result.stderr or result.stdout).strip()}. "
-                f"Run `{self.client_path} --port {status.port} backends` to see "
+                f"Run `{self.client_path} --port {port} backends` to see "
                 f"which specs this machine supports."
             )
-        log.info("Installed backend %s", spec)

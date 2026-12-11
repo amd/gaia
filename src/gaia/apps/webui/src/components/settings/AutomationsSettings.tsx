@@ -53,7 +53,7 @@ export function daysPhrase(days: string, t: Translate): string {
     });
 }
 
-function kindLabel(item: Automation, t: Translate): string {
+export function kindLabel(item: Automation, t: Translate): string {
     if (item.heartbeat) return t('settings.automations.kind.heartbeat');
     return t(`settings.automations.kind.${item.kind}` as MessageKey);
 }

@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -433,6 +434,86 @@ TEST(NativeToolCallsTest, KnownSamplingFollowsTheModeTheModelRunsIn) {
     EXPECT_DOUBLE_EQ((*qwen35Thinking)["temperature"].get<double>(), 1.0) << "override switches to thinking profile";
     EXPECT_DOUBLE_EQ((*qwen35Thinking)["top_p"].get<double>(), 0.95);
     EXPECT_FALSE(knownSampling("some-unknown-model").has_value());
+}
+
+TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", ""), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "off"), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " OFF "), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
+
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", ""), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "off"), std::optional<bool>(false));
+
+    for (const char* noSwitch : {"Gemma-4-E4B-it-GGUF", "gpt-oss-20b-GGUF", "Muse-Glimmer-30B-GGUF"}) {
+        EXPECT_EQ(knownThinking(noSwitch, "low"), std::nullopt) << noSwitch;
+        EXPECT_EQ(knownThinking(noSwitch, "off"), std::nullopt) << noSwitch;
+    }
+
+    const auto qwen4Off = knownSampling("Qwen4-35B-A3B-GGUF", false);
+    ASSERT_TRUE(qwen4Off.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4Off)["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["presence_penalty"].get<double>(), 1.5);
+
+    const auto qwen4On = knownSampling("Qwen4-35B-A3B-GGUF", true);
+    ASSERT_TRUE(qwen4On.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4On)["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ((*qwen4On)["top_p"].get<double>(), 0.95);
+    EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
+}
+
+TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+    cfg.cardSampling = true;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+
+    auto runWithEffort = [&](const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+    };
+    runWithEffort("off");
+    runWithEffort("low");
+    runWithEffort("high");
+    runWithEffort("");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+
+    const json off = json::parse(bodies[0]);
+    EXPECT_EQ(off.value("reasoning_effort", ""), "off");
+    EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_DOUBLE_EQ(off["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ(off["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ(off["presence_penalty"].get<double>(), 1.5);
+
+    const json low = json::parse(bodies[1]);
+    EXPECT_EQ(low.value("reasoning_effort", ""), "low");
+    EXPECT_EQ(low["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(low["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ(low["presence_penalty"].get<double>(), 0.0);
+
+    const json high = json::parse(bodies[2]);
+    EXPECT_EQ(high.value("reasoning_effort", ""), "high");
+    EXPECT_EQ(high["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(high["temperature"].get<double>(), 1.0);
+
+    const json unset = json::parse(bodies[3]);
+    EXPECT_FALSE(unset.contains("reasoning_effort"));
+    EXPECT_EQ(unset["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(unset["temperature"].get<double>(), 1.0);
 }
 
 TEST(NativeToolCallsTest, SwitchingModelMidSessionSwitchesTheThinkingField) {
@@ -2147,6 +2228,29 @@ TEST(ModelLoadTest, AModelTheServerDoesNotListIsSaidInFullFeaturedWords) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
+    // A restarted Lemonade forgets its cloud keys, and the provider's models go with them.
+    for (const auto& [model, where] : {std::pair<std::string, std::string>{"amd.DeepSeek-V4.1-Flash",
+                                                                           "the AMD LLM Gateway"},
+                                       {"fireworks.glm-5p3-flash", "Fireworks AI"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // "in the TUI provider settings" is Python's TUI_PROVIDER_SETTINGS; the Agent UI swaps it.
+        EXPECT_EQ(r.value("result", ""), "GAIA's AI engine lost its connection to " + where +
+                                             " (it may have restarted), so `" + model +
+                                             "` isn't available. Reconnect " + where +
+                                             " in the TUI provider settings, then send your message again.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
@@ -2267,7 +2371,7 @@ public:
         server_.Post("/api/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~LlamaServer() {
         server_.stop();

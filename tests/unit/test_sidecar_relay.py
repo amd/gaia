@@ -47,6 +47,7 @@ class _FakeHandler:
         self.active_relay_response = None
         self.done_calls = 0
         self.relay_question = None
+        self.relay_confirmation = None
         self.step_away_result = False
         self.retake_result = True
 
@@ -56,8 +57,11 @@ class _FakeHandler:
     def set_relay_question(self, request_id):
         self.relay_question = request_id
 
-    def set_relay_confirmation(self, *_args):
-        pass
+    def set_relay_confirmation(self, confirm_id, *_args):
+        self.relay_confirmation = confirm_id
+
+    def relay_confirmation_pending(self, confirm_id=None):
+        return confirm_id == self.relay_confirmation
 
     def record_tool_started(self, tool_name):
         self.turn_ledger.tool_started(tool_name)

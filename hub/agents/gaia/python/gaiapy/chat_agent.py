@@ -689,10 +689,16 @@ def _start_failure(program: str, run_dir: Path, exc: OSError) -> Dict[str, Any]:
 #: Without it the model told Agent UI users it has no scheduler.
 _AGENT_UI_SCHEDULE_LINE = (
     "Recurring tasks: the Agent UI runs a prompt on a schedule from "
-    '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
+    '**Scheduled** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
-    "is unavailable. This replaces any **UNSUPPORTED:** entry for scheduling."
+    "is unavailable."
+)
+
+#: Every other front end has no scheduler, unless the calendar skill is offered.
+_NO_SCHEDULE_LINE = (
+    "Recurring tasks: scheduling is not available here. Say so and link "
+    "https://github.com/amd/gaia/issues/new?template=feature_request.md ."
 )
 
 
@@ -2375,9 +2381,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
 **FILE SEARCH AND AUTO-INDEX WORKFLOW:**
 - Use 1-2 distinctive keywords, not full phrases. WRONG: find_files("Acme Corp API reference"). RIGHT: find_files("api").
-- First call must NOT use `deep_search=true`. Quick search covers CWD, Documents, Downloads, Desktop.
+- Search working folder only (`scope="cwd"` / `deep_search=false`); widen only if asked.
 - 1 hit + content question (any "what / how / who / when / where") → index + query + answer in one turn, no confirmation.
-- Multiple hits → numbered list, user picks. Zero hits → try a synonym, then `browse_directory`.
+- Multiple hits → list, user picks. Zero hits → report missing + close matches; only search elsewhere if asked.
 - Always surface tool `display_message` fields to the user.
 
 **DIRECTORY BROWSING WORKFLOW:** "what's in my Documents?" → `browse_directory`. "show me the project structure" → `tree`. Specific-file metadata → `file_info`. Save a frequently-used path → `bookmark`.
@@ -2464,9 +2470,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         # Only advertise web and media tools the profile registers.
         # List only what this session lacks; a contradicting line wins on Gemma.
         lacking = ["cloud storage", "file conversion", "live collaboration"]
-        # Never by front end: all of them share this prompt's cached read.
-        if not self._offers_calendar():
-            lacking.insert(0, "scheduling")
+        # Scheduling differs by front end, so it is said in session_context.
         # The core email tools only read; sending comes with the send-email skill.
         reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
         if not reads_email:
@@ -2533,7 +2537,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
         if spec.early_return:
             return ""
-        return _AGENT_UI_SCHEDULE_LINE if self._offers_scheduling() else ""
+        if self._offers_scheduling():
+            return _AGENT_UI_SCHEDULE_LINE
+        return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -3753,21 +3759,119 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            # platform.processor() is often empty on Linux and is a family/stepping
+            # identifier rather than a model name on Windows.
+            processor = platform.processor()
+            system = platform.system()
+            if system == "Windows":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    ) as cpu_key:
+                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
+                            0
+                        ]
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from Windows registry: %s", exc
+                    )
+                    processor = ""
+            elif system == "Darwin":
+                import subprocess
+
+                try:
+                    processor = subprocess.check_output(
+                        ["sysctl", "-n", "machdep.cpu.brand_string"],
+                        text=True,
+                        timeout=2,
+                    ).strip()
+                except (
+                    OSError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    logger.warning("Could not read CPU model from sysctl: %s", exc)
+                    processor = ""
+            elif system == "Linux":
+                try:
+                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+                        processor = next(
+                            (
+                                line.split(":", 1)[1].strip()
+                                for line in cpuinfo
+                                if line.startswith("model name") and ":" in line
+                            ),
+                            processor,
+                        )
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from /proc/cpuinfo: %s", exc
+                    )
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 

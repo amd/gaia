@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/lemonade_client.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "gaia/local_only.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 
@@ -84,7 +86,7 @@ std::string describeServerError(const json& body) {
 void throwIfErrorBody(const std::string& body) {
     json parsed;
     try {
-        parsed = json::parse(body);
+        parsed = parseBoundedJson(body);
     } catch (const json::parse_error&) {
         return; // not a JSON body -- the caller handles the raw text
     }
@@ -167,13 +169,17 @@ void LemonadeClient::setBaseUrl(const std::string& url) {
     http_.setBaseUrl(baseUrl_);
 }
 
-void LemonadeClient::setApiKey(const std::string& key) {
-    if (key.empty()) {
-        http_.removeDefaultHeader("Authorization");
-        hasApiKey_ = false;
-        return;
-    }
-    http_.setDefaultHeader("Authorization", "Bearer " + key);
+void LemonadeClient::setApiKey(const std::string& key, const std::string& header) {
+    if (!header.empty()) (void)apiKeyHeaderFor("", header);  // throws on a name a key can't travel in
+    if (!apiKeyHeaderName_.empty()) http_.removeDefaultHeader(apiKeyHeaderName_);
+    http_.removeDefaultHeader("Authorization");
+    apiKeyHeaderName_.clear();
+    hasApiKey_ = false;
+    http_.setUrlSignIn(key.empty() || header.empty());
+    if (key.empty()) return;
+    auto [name, value] = apiKeyHeaderFor(key, header);
+    http_.setDefaultHeader(name, value);
+    apiKeyHeaderName_ = name;
     hasApiKey_ = true;
 }
 
@@ -208,7 +214,7 @@ bool LemonadeClient::isServerRunning() {
 bool LemonadeClient::ready() {
     try {
         std::string body = httpGet("/health", 5);
-        json j = json::parse(body);
+        json j = parseBoundedJson(body);
         return j.value("status", "") == "ok";
     } catch (...) {
         return false;
@@ -227,19 +233,29 @@ const json* loadedModel(const json& health, const std::string& model) {
     return nullptr;
 }
 
-int loadedContextSize(const json& entry) {
-    const auto options = entry.find("recipe_options");
-    if (options == entry.end() || !options->is_object()) return 0;
-    const auto ctx = options->find("ctx_size");
-    return ctx != options->end() && ctx->is_number_integer() ? ctx->get<int>() : 0;
-}
 }  // namespace
+
+int loadedContextSize(const json& entry) {
+    if (!entry.is_object()) return 0;
+    const auto positive = [](const json& v) { return v.is_number_integer() && v.get<long long>() > 0; };
+    const auto options = entry.find("recipe_options");
+    if (options != entry.end() && options->is_object()) {
+        const auto ctx = options->find("ctx_size");
+        if (ctx != options->end() && positive(*ctx)) return ctx->get<int>();
+    }
+    // Loom takes no ctx_size: its bundle fixes the window, reported here.
+    const auto window = entry.find("max_context_window");
+    if (entry.value("recipe", "") == "loom" && window != entry.end() && positive(*window)) {
+        return window->get<int>();
+    }
+    return 0;
+}
 
 LemonadeHealth LemonadeClient::healthCheck() {
     LemonadeHealth h;
     try {
         std::string body = httpGet("/health", 10);
-        h.raw = json::parse(body);
+        h.raw = parseBoundedJson(body);
         h.running = true;
 
         // Extract loaded model id and context size from health response.
@@ -295,7 +311,7 @@ json LemonadeClient::serverProps() {
     if (baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1") return json();
     std::string root = baseUrl_;
     if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-    return json::parse(http_.get(root + "/props", {}, 10, 10).body);
+    return parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
 }
 
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
@@ -306,12 +322,12 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
             // A bare llama.cpp server answers /props beside /v1.
             std::string root = baseUrl_;
             if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-            const json props = json::parse(http_.get(root + "/props", {}, 10, 10).body);
+            const json props = parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
             cap.slots = props.value("total_slots", 0);
             if (cap.slots <= 0) cap.unknown = redactUrlCredentials(root) + "/props names no total_slots";
             return cap;
         }
-        const json health = json::parse(httpGet("/health", 10));
+        const json health = parseBoundedJson(httpGet("/health", 10));
         const json* entry = loadedModel(health, modelId);
         if (!entry) {
             cap.unknown = modelId + " is not among the models " + displayUrl() + "/health reports loaded";
@@ -379,12 +395,12 @@ json LemonadeClient::listModels(bool showAll) {
     std::string path = "/models";
     if (showAll) path += "?show_all=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getModelDetails(const std::string& modelId) {
     std::string body = httpGet("/models/" + modelId, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 void LemonadeClient::unloadModel() {
@@ -411,19 +427,19 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
 
 json LemonadeClient::getStats() {
     std::string body = httpGet("/stats", 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::setParams(const json& params) {
     std::string body = httpPost("/params", params.dump(), 30);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
@@ -441,7 +457,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string raw = httpPost("/pull", body.dump(), timeoutSec);
     throwIfErrorBody(raw);
     try {
-        return json::parse(raw);
+        return parseBoundedJson(raw);
     } catch (const json::parse_error&) {
         return json{{"status", "success"}, {"raw", raw}};
     }
@@ -461,7 +477,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
         const std::string raw = httpPost("/embeddings", body.dump(-1, ' ', false,
                                                                   json::error_handler_t::replace), 120);
         throwIfErrorBody(raw);
-        const json resp = json::parse(raw);
+        const json resp = parseBoundedJson(raw);
         if (!resp.contains("data") || !resp["data"].is_array() ||
             resp["data"].size() != end - start) {
             throw std::runtime_error("Embeddings from " + displayUrl() + " with model " + model +
@@ -506,7 +522,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     }
 
     std::string body = httpPost("/load", payload.dump(), timeoutSec);
-    json result = json::parse(body);
+    json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
 }
@@ -548,7 +564,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
         // A larger loaded window serves the request; reloading would evict another client's model.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx) {
+        // The user's own server keeps whatever window its owner loaded the model at.
+        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -580,7 +597,18 @@ std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {
 // Inference
 // ---------------------------------------------------------------------------
 
+void LemonadeClient::refuseCloudUnderLocalOnly(const json& requestBody) {
+    if (!localOnly()) return;
+    const auto named = requestBody.find("model");
+    const std::string model = named != requestBody.end() && named->is_string() ? named->get<std::string>() : model_;
+    const std::string why = localOnlyRefusal(model, baseUrl_, [this](const std::string& m) {
+        return recipesInCatalog(m, httpGet("/models?show_all=true", 10));
+    });
+    if (!why.empty()) throw CloudDisabledError(why);
+}
+
 std::string LemonadeClient::chatCompletions(const json& requestBody, int timeoutSec) {
+    refuseCloudUnderLocalOnly(requestBody);
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.
     // The read timeout restarts with every byte, so the whole reply gets the limit too.
     HttpReplyLimits limits;
@@ -625,6 +653,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       std::vector<ToolCall>& outToolCalls,
                                                       int timeoutSec) {
     outToolCalls.clear();
+    refuseCloudUnderLocalOnly(requestBody);
 
     json body = requestBody;
     body["stream"] = true;

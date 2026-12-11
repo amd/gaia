@@ -48,6 +48,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.home import make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -275,6 +276,9 @@ def check_memory_content(content: str) -> None:
 
 #: Maximum conversation turn length (chars) stored / injected into prompts.
 MAX_TURN_LENGTH: int = 4000
+
+#: How far from the end of its turn a deleted message's stored turn may be.
+TURN_MATCH_WINDOW_S: float = 120.0
 MAX_EXTRACTION_TURN_LENGTH: int = 256000
 
 #: Maximum FTS5 query length (chars).  Longer queries are pathological input.
@@ -960,8 +964,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = Path.home() / ".gaia"
-    gaia_dir.mkdir(parents=True, exist_ok=True)
+    gaia_dir = make_private_dir(Path.home() / ".gaia")
     return gaia_dir / "memory.db"
 
 
@@ -992,6 +995,8 @@ class MemoryStore:
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._db_path = db_path
+        if str(db_path) != ":memory:":
+            make_private_sqlite(db_path)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._lock = threading.Lock()
         self._closed = False
@@ -1016,6 +1021,8 @@ class MemoryStore:
             # prevents spurious errors when the dashboard REST singleton and
             # the ChatAgent instance share the same WAL file concurrently.
             self._conn.execute("PRAGMA busy_timeout=5000")
+            # Forgotten memories are zeroed in the file, not left in free pages.
+            self._conn.execute("PRAGMA secure_delete=ON")
             if self._schema_is_current_locked():
                 return
             # One write transaction, not one per statement: another process
@@ -2633,6 +2640,18 @@ class MemoryStore:
             _mentions(stems, content_stems(c))
             for c, _ in self._forgotten_rows(said_before)
         )
+
+    def mentions_sensitive(self, text: str) -> bool:
+        """Whether *text*, such as a past turn, repeats a current sensitive memory."""
+        stems = content_stems(text)
+        if not stems:
+            return False
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT content FROM knowledge WHERE sensitive = 1 "
+                "AND superseded_by IS NULL"
+            ).fetchall()
+        return any(_mentions(stems, content_stems(r[0])) for r in rows)
 
     def is_current(
         self, content: str, category: str, context: Optional[str] = None
@@ -5429,6 +5448,14 @@ class MemoryStore:
             except Exception:
                 self._conn.rollback()
                 raise
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            logger.warning(
+                "[MemoryStore] the deleted chat %s may stay in %s-wal until the "
+                "next checkpoint: another connection kept the log from being cleared.",
+                session_id,
+                self._db_path,
+            )
         logger.info(
             "[MemoryStore] deleted session %s: %d conversation turns, %d tool calls",
             session_id,
@@ -5436,6 +5463,63 @@ class MemoryStore:
             tool_deleted,
         )
         return {"conversations": conv_deleted, "tool_history": tool_deleted}
+
+    def delete_turns(
+        self, session_id: str, turns: List[Tuple[str, List[str], datetime]]
+    ) -> int:
+        """Delete the stored turns matching messages deleted from a chat.
+
+        Each of *turns* is ``(role, texts, ended_at)``, *ended_at* being when
+        that message's turn finished, which is when memory stored it. A turn
+        matches only when stored within ``TURN_MATCH_WINDOW_S`` of it and its
+        content is one of *texts* (cut to the stored length), or for an answer
+        starts with one, since an answer may carry an appended note; of the
+        matches the closest in time goes. A message whose turn was never
+        stored (a private or memory-off turn) matches nothing, so an earlier
+        "yes" is never taken in its place. Returns how many were deleted.
+        """
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT id, role, content, timestamp FROM conversations "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            doomed: List[int] = []
+            for role, texts, ended_at in turns:
+                probes = [t[:MAX_TURN_LENGTH] for t in texts if t and t.strip()]
+                matches = []
+                for r in rows:
+                    if r[0] in doomed or r[1] != role:
+                        continue
+                    gap = abs((_as_datetime(r[3]) - ended_at).total_seconds())
+                    # An answer may carry an appended note; a question never does.
+                    same = (
+                        (lambda c, p: c.startswith(p))
+                        if role == "assistant"
+                        else (lambda c, p: c == p)
+                    )
+                    if gap <= TURN_MATCH_WINDOW_S and any(
+                        same(r[2], p) for p in probes
+                    ):
+                        matches.append((gap, r[0]))
+                if matches:
+                    doomed.append(min(matches)[1])
+            if not doomed:
+                return 0
+            try:
+                self._conn.executemany(
+                    "DELETE FROM conversations WHERE id = ?", [(i,) for i in doomed]
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        logger.info(
+            "[MemoryStore] deleted %d conversation turn(s) of session %s",
+            len(doomed),
+            session_id,
+        )
+        return len(doomed)
 
     def seed_bulk(self, items: List[Dict]) -> List[str]:
         """Bulk-insert knowledge rows, bypassing dedup.

@@ -49,6 +49,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
+from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -298,14 +299,61 @@ def _is_query_route(path: str, profile: RelayProfile) -> bool:
     return path.rstrip("/") == f"/v1/{profile.agent_id}/query"
 
 
-def _user_wait(event: Dict[str, Any], answers_confirmations: bool) -> Optional[str]:
-    """The prompt or question id the sidecar now waits on the user for, if any."""
+def _has_risk_note(event: Dict[str, Any]) -> bool:
+    """True when the sidecar warns about this call: a saved grant never answers it."""
+    context = event.get("prompt_context")
+    return isinstance(context, dict) and bool(context.get("risk_note"))
+
+
+def _user_wait(
+    event: Dict[str, Any], answers_confirmations: bool, handler: Any = None
+) -> Optional[str]:
+    """The prompt or question id the sidecar now waits on the user for, if any.
+
+    A prompt a saved grant answered without showing waits on nobody.
+    """
     etype = event.get("type")
     if etype == "needs_input":
         return str(event.get("request_id") or "") or None
     if etype == "needs_confirmation" and answers_confirmations:
-        return str(event.get("confirm_id") or "") or None
+        confirm_id = str(event.get("confirm_id") or "") or None
+        if confirm_id and handler is not None:
+            if not handler.relay_confirmation_pending(confirm_id):
+                return None
+        return confirm_id
     return None
+
+
+def _with_relayed_failure_record(
+    content: str,
+    failure: Optional[str],
+    *,
+    model_id: Optional[str] = None,
+    agent: Optional[str] = None,
+) -> str:
+    """Append a local GF-* failure record note when the sidecar did not write one."""
+    from gaia.llm.failure_record import (
+        RECORD_ID_RE,
+        record_local_failure,
+        record_note,
+    )
+
+    if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
+        return content
+    reason = content or failure or ""
+    if not reason:
+        return content
+    note = record_note(
+        record_local_failure(
+            RuntimeError(reason),
+            where="ui_chat",
+            model=model_id,
+            agent=agent,
+        )
+    )
+    if not note:
+        return content
+    return f"{content}\n\n{note}" if content else note
 
 
 def _dispatch_one(
@@ -317,6 +365,7 @@ def _dispatch_one(
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
+    model_id: Optional[str] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -349,9 +398,27 @@ def _dispatch_one(
         confirm_id = str(event.get("confirm_id") or "")
         if confirm_id:
             tool = str(event.get("action", ""))
+            rerun_question = event.get("rerun_question")
+            if not (isinstance(rerun_question, str) and rerun_question.strip()):
+                rerun_question = None
+            # A re-run of a declined call is allowed once or not at all.
+            grantable_scope = (
+                str(event.get("always_scope") or "")
+                if tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
+                and event.get("needs_person") is not True
+                and not _has_risk_note(event)
+                else ""
+            )
+            # Covered by an "always allow" the person kept for every chat.
+            if grantable_scope and saved_grants.allows(tool, grantable_scope):
+                if handler.allow_relay_without_asking(confirm_id):
+                    return False
             always_scope = (
                 str(event.get("always_scope") or "")
-                if offers_always and tool not in _FRESH_CONSENT_TOOLS
+                if offers_always
+                and tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
                 else ""
             )
             event_args = event.get("args")
@@ -364,6 +431,8 @@ def _dispatch_one(
                 confirm_id,
                 always_scope or None,
                 path_access if isinstance(path_access, str) else None,
+                tool,
+                str(event.get("always_label") or "") or None,
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -383,6 +452,10 @@ def _dispatch_one(
                     request["always_label"] = str(event["always_label"])
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
+            if rerun_question is not None:
+                request["rerun_question"] = rerun_question
+            if event.get("needs_person") is True or rerun_question is not None:
+                request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
@@ -624,8 +697,18 @@ def _dispatch_one(
         if event.get("failed") is True:
             # The sidecar's turn ended on a model failure; the answer says so.
             out["failed"] = True
-            if isinstance(event.get("failure"), str):
-                out["failure"] = event["failure"]
+            failure_text = (
+                event["failure"] if isinstance(event.get("failure"), str) else None
+            )
+            if failure_text is not None:
+                out["failure"] = failure_text
+            # A native sidecar writes no GF-* fault record of its own.
+            out["content"] = _with_relayed_failure_record(
+                cleaned,
+                failure_text,
+                model_id=model_id,
+                agent=profile.agent_id,
+            )
             # A live pre-answer estimate is not this failed turn's usage, and
             # ``final`` carries none: do not leave the meter showing the guess.
             handler.relay_context = None
@@ -1099,10 +1182,11 @@ def relay_query(
                 session_id,
                 approved_before,
                 on_followup_taken=on_followup_taken,
+                model_id=model_id,
             ):
                 terminated = True
                 break
-            waiting_on = _user_wait(event, answers_confirmations)
+            waiting_on = _user_wait(event, answers_confirmations, handler)
             if waiting_on is not None:
                 if event.get("type") == "needs_input":
                     handler.set_relay_question(waiting_on)

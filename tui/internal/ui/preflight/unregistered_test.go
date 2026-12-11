@@ -23,7 +23,7 @@ func TestAnUnregisteredAgentIsFixedByRestartingTheDaemon(t *testing.T) {
 	}{
 		{"flagship, empty list", "gaia", agentsEmpty, "gaia init"},
 		{"flagship, other agents listed", "gaia", onlyOther, "gaia init"},
-		{"another agent, empty list", "notes", agentsEmpty, "gaia hub install notes"},
+		{"another agent, empty list", "notes", agentsEmpty, "gaia init"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,7 +38,7 @@ func TestAnUnregisteredAgentIsFixedByRestartingTheDaemon(t *testing.T) {
 }
 
 func TestADaemon404NamesTheRestart(t *testing.T) {
-	for id, wantInstall := range map[string]string{"gaia": "gaia init", "notes": "gaia hub install notes"} {
+	for id, wantInstall := range map[string]string{"gaia": "gaia init", "notes": "gaia init"} {
 		d := Ladder{AgentID: id}.Status("call the agent", 404,
 			`{"detail":"unknown agent '`+id+`'. Registered: chat"}`)
 		assertRestartRemedy(t, d.AsRemedy(), wantInstall)
@@ -91,8 +91,8 @@ func assertRestartRemedy(t *testing.T, r Remedy, wantInstall string) {
 	if !strings.Contains(r.Action, "`"+wantInstall+"`") {
 		t.Errorf("action %q does not name %q", r.Action, wantInstall)
 	}
-	if strings.Contains(r.Action, "gaia hub install gaia") {
-		t.Errorf("the flagship was sent to the hub: %q", r.Action)
+	if strings.Contains(r.Action, "gaia hub") {
+		t.Errorf("the remedy sends the user to the hub: %q", r.Action)
 	}
 	if r.Where == "" {
 		t.Error("no log to look at")

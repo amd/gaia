@@ -22,11 +22,13 @@
 #include <iosfwd>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <gaia/json_event_handler.h>
 #include <gaia/security.h>
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
@@ -46,6 +48,8 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
+    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    std::string launchEffort;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
     // host that left stops the work at once; unset = stdout is trusted until a
@@ -87,41 +91,47 @@ public:
     /// True once a write to stdout failed: the host left, maybe without closing stdin.
     bool hostGone() const { return hostGone_.load(); }
 
-    /// Write one event line (thread-safe).
-    void write(const json& event);
-
-    bool dev() const { return options_.dev; }
-
     /// Every event `type` this server writes.
     static const std::vector<std::string>& eventTypes();
-    /// Every `gaia_control` verb it acts on.
+    /// Every `gaia_control` verb of the terminal UI's protocol it acts on.
     static const std::vector<std::string>& controlVerbs();
+    /// The verbs only gaiacpp has, for a host that posts events (experimental).
+    static const std::vector<std::string>& hostVerbs();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
 
 private:
     struct Item {
-        enum Kind { Query, Clear, Stop, Reject } kind;
+        enum Kind { Query, Clear, Stop, Reject, Events } kind;
         std::string text;
         bool cancelled = false;
     };
 
+    /// Write one event line (thread-safe). The library's events come through here too.
+    void write(const json& event);
     void pumpStdin();
     /// @throws std::invalid_argument when a field has the wrong type.
     void applyControl(const json& message);
     void cancelInFlightLocked(const std::string& why);
+    void refuseOpenApprovals();
     void hostLeft(const std::string& why);
     void watchHost();
     /// Forget the history and this session's "always" grants.
     void clearConversation();
-    /// Exactly one terminal event per query, whatever fails.
-    void runQuery(const std::string& query);
-    json runTurn(const std::string& query);
+    /// Exactly one terminal event per query, whatever fails. `events`: a turn on
+    /// the waiting events instead, or one status when none wait.
+    void runQuery(const std::string& query, bool events = false);
+    /// post_event: hand the agent the event and write one status, queued or refused.
+    void postEvent(const json& message);
+    /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.
+    void eventsWaiting();
+    static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
     json warmUp();
     json memoryDump();
     json switchableModels();
-    ToolConfirmResult confirm(const std::string& tool, const json& args);
+    ToolConfirmResult decide(const std::string& tool, const json& args,
+                             const std::function<ToolConfirmResult()>& ask);
     /// The terminal UI's folder prompt: true when the user let `path` in.
     bool askForPath(const std::string& path);
     json statusEvent();
@@ -140,22 +150,22 @@ private:
     std::condition_variable queueCv_;
     std::deque<Item> queue_;
 
+    // Owned by the agent as its output handler: the events and the approval wait.
+    JsonEventOutputHandler* events_ = nullptr;
+
     // Permission state, shared between the turn thread and the stdin reader.
-    std::condition_variable decisionCv_;
     std::shared_ptr<AllowedToolsStore> grants_;
     bool fullAccess_;
     bool acceptEdits_;
     std::condition_variable doneCv_;
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
+    bool waitingOwed_ = false;  // events were left waiting while a query was in flight
     bool finished_ = false;
     bool inputClosed_ = false;
     std::atomic<bool> cancelled_{false};
-    std::string pendingConfirmId_;
-    std::string decision_;
-    unsigned long long turnCounter_ = 0;
-    std::string runId_;
-    std::set<std::string> declinedPaths_;  // folder prompts answered no in declinedRun_
-    std::string declinedRun_;
+    int openCards_ = 0;     // approvals this server let through to a card, for the log
+    std::string answered_;  // the last decision a card took, for the log
+    std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
 };
 
 }  // namespace gaia

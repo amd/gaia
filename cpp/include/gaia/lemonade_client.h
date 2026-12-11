@@ -77,6 +77,11 @@ struct GAIA_API LemonadeStatus {
 
 // ---- Client ----
 
+/// The window a loaded /health entry runs at, or 0 when it reports none:
+/// recipe_options.ctx_size, or for a recipe whose bundle fixes the window
+/// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
+GAIA_API int loadedContextSize(const json& entry);
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
@@ -208,7 +213,8 @@ public:
     ///
     /// Mirrors Python Agent._ensure_model_loaded():
     ///   1. healthCheck()
-    ///   2. If modelId matches AND (ctxSize == 0 OR contextSize matches) → skip
+    ///   2. If modelId is loaded AND (ctxSize == 0 OR its window is at least ctxSize
+    ///      OR the server is the user's own) → skip
     ///   3. Otherwise call loadModel()
     ///
     /// When called with no args, falls back to stored model_ / contextSize_.
@@ -231,6 +237,7 @@ public:
     ///                     one read (default: LEMONADE_REQUEST_TIMEOUT). A reply still
     ///                     arriving after that is given up on.
     /// @throws std::runtime_error on HTTP or connection error, or a reply over maxReplyBytes()
+    /// @throws CloudDisabledError while Local only is on and the model may run in the cloud
     std::string chatCompletions(const json& requestBody,
                                 int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
 
@@ -280,11 +287,17 @@ public:
     }
     void setContextSize(int ctx) { contextSize_ = ctx; }
 
+    /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
+    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    bool usersServer() const { return usersServer_; }
+    void setUsersServer(bool users) { usersServer_ = users; }
+
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
 
-    /// Sends `Authorization: Bearer <key>` on every request; empty removes it.
-    void setApiKey(const std::string& key);
+    /// Sends `Authorization: Bearer <key>` on every request, or `<header>: <key>`
+    /// when @p header names one; an empty key removes it.
+    void setApiKey(const std::string& key, const std::string& header = "");
     bool hasApiKey() const { return hasApiKey_; }
 
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
@@ -309,6 +322,9 @@ public:
     }
 
 private:
+    /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
+    void refuseCloudUnderLocalOnly(const json& requestBody);
+
     /// Normalize URL: strip trailing slashes, preserve /v1 or /api/v1, append /api/v1 otherwise.
     static std::string normalizeUrl(const std::string& url);
 
@@ -330,10 +346,12 @@ private:
     std::string baseUrl_;
     std::string model_;
     int contextSize_ = 0;
+    bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
     bool debug_ = false;
     bool hasApiKey_ = false;
+    std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
