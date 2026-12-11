@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 
 import pytest
-from gaiapy.stdio import MODEL_COMMAND_PREFIX, SKILLS_COMMAND_PREFIX
 
 from gaia.agents.base.tool_grants import BROWSER_PANE_SKILL
 from gaia.llm.lemonade_choice import DETECT_PORTS
@@ -49,6 +48,12 @@ def _only_match(rel: str, pattern: str) -> str:
         "If the line moved or was reworded, update the pattern here."
     )
     return found[0]
+
+
+# Read from source: the unit lane runs without the gaiapy package installed.
+_STDIO = "hub/agents/gaia/python/gaiapy/stdio.py"
+MODEL_COMMAND_PREFIX = _only_match(_STDIO, r'(?m)^MODEL_COMMAND_PREFIX = "([^"]+)"$')
+SKILLS_COMMAND_PREFIX = _only_match(_STDIO, r'(?m)^SKILLS_COMMAND_PREFIX = "([^"]+)"$')
 
 
 @pytest.mark.parametrize("rel,pattern", MODEL_COPIES, ids=[c[0] for c in MODEL_COPIES])
