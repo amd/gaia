@@ -13,6 +13,7 @@
 #include "gaia/utf8.h"
 #include "retry_after.h"
 #include "text_util.h"
+#include "think_tags.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -868,42 +869,6 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     tail = detail::lowerAscii(std::move(tail));
     return tail == kSuffix;
 }
-
-// The text inside <think>...</think> in a streamed reply, one token at a time. A tag split
-// across tokens is held back until the next token completes or rules it out.
-class ThinkTagReader {
-public:
-    std::string insideOf(const std::string& token) {
-        std::string text = held_ + token;
-        held_.clear();
-        std::string inside;
-        size_t i = 0;
-        while (i < text.size()) {
-            const std::string marker = inThink_ ? "</think>" : "<think>";
-            const size_t at = text.find(marker, i);
-            if (at == std::string::npos) {
-                size_t keep = 0;
-                for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
-                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
-                        keep = k;
-                        break;
-                    }
-                }
-                if (inThink_) inside += text.substr(i, text.size() - i - keep);
-                held_ = text.substr(text.size() - keep);
-                break;
-            }
-            if (inThink_) inside += text.substr(i, at - i);
-            inThink_ = !inThink_;
-            i = at + marker.size();
-        }
-        return inside;
-    }
-
-private:
-    bool inThink_ = false;
-    std::string held_;
-};
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -1036,7 +1001,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             countReasoning(piece);
         });
         // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
-        ThinkTagReader thinkTags;
+        bool inThink = false;
+        std::string heldTag;
         // A file being written shows as it grows rather than only once it is saved.
         ToolDraftReporter drafts(
             [this](const std::string& name) {
@@ -1062,10 +1028,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
+                [this, &accumulated, &inThink, &heldTag, &countReasoning](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
-                    const std::string thought = thinkTags.insideOf(token);
+                    const std::string thought = detail::splitThinkTags(token, inThink, heldTag).inside;
                     if (!thought.empty()) countReasoning(thought);
                     console_->printStreamToken(token);
                 },

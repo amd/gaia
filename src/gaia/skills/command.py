@@ -8,7 +8,9 @@ installed skill; the agent turns it on and sends the model
 that skill's instructions instead of hoping the model picks it.
 
 The Agent UI (``webui/src/utils/skillCommand.ts``) and the TUI
-(``tui/internal/ui/chat/research.go``) read the same token rule.
+(``tui/internal/ui/chat/research.go``) read the same token rule, and gaiacpp
+mirrors the parser; ``tests/fixtures/skill_command_cases.json`` holds the cases
+all four are tested on.
 """
 
 from __future__ import annotations
