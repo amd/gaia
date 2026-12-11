@@ -1771,6 +1771,8 @@ class InitCommand:
         self._agent_problem_kind = "other"
         # The working agent stayed because the hub couldn't be asked about it.
         self._agent_kept = False
+        # Why gaiacpp, the GAIA agent here, is still missing after its step.
+        self._native_problem: Optional[str] = None
 
     def _print(self, message: str, end: str = "\n"):
         """Print message to stdout."""
@@ -4387,7 +4389,7 @@ class InitCommand:
         no agent without it (#2972).
         """
         if self._is_hub_agent_available(FLAGSHIP_AGENT_ID):
-            return None
+            return self._native_problem
         if self._profile_installs_flagship():
             return (
                 "GAIA agent not installed yet -- run: "
@@ -4400,6 +4402,60 @@ class InitCommand:
         )
 
     def _ensure_hub_agent_installed(self) -> None:
+        """Install this profile's hub agent, then gaiacpp when it is the GAIA agent."""
+        self._ensure_hub_agent_package()
+        if self._profile_installs_flagship():
+            self._ensure_native_flagship()
+
+    def _ensure_native_flagship(self) -> None:
+        """Download gaiacpp when it is the GAIA agent and missing or from another release.
+
+        It is the agent when ``flagship_agent`` says so, or when nothing was
+        chosen on a PC a release builds it for. A saved ``gaiapy`` is left
+        alone. A failed download never switches the agent: it is reported, and
+        setup ends incomplete unless a working older copy stays.
+        """
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+        from gaia.daemon.sidecars.errors import SidecarError
+
+        self._native_problem = None
+        if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+            return
+        installed = fetch.native_flagship()
+        if installed is not None and not gaiacpp_fetch.update_available(installed):
+            self._print_success("gaiacpp agent is installed")
+            return
+        self._print(
+            "   Updating gaiacpp, the GAIA agent..."
+            if installed is not None
+            else "   Downloading gaiacpp, the GAIA agent..."
+        )
+        try:
+            target = gaiacpp_fetch.download()
+        except (SidecarError, RuntimeError) as e:
+            if installed is not None:
+                self._agent_problem = f"Could not update gaiacpp at {installed}: {e}"
+                self._agent_kept = True
+                self._print_warning(
+                    f"Could not update gaiacpp ({e}); keeping the one at "
+                    f"{installed}. Run `{self._flagship_install_command()}` again "
+                    "to retry."
+                )
+                return
+            self._native_problem = (
+                f"gaiacpp, the GAIA agent, could not be downloaded: "
+                f"{str(e).rstrip('.')}. Run "
+                f"`{self._flagship_install_command()}` again, or use the "
+                "Full-featured agent instead: gaia config set flagship_agent gaiapy"
+            )
+            self._agent_problem = self._native_problem
+            self._agent_problem_kind = _failure_kind(e)
+            self._agent_kept = False
+            self._print_error(self._native_problem)
+            return
+        self._print_success(f"Installed gaiacpp at {target}")
+
+    def _ensure_hub_agent_package(self) -> None:
         """Install this profile's hub agent from the Agent Hub catalog if it
         isn't already available.
 
@@ -4548,7 +4604,8 @@ class InitCommand:
         The desktop app runs this after an update. Returns 1 with the cause as
         the last line of stderr when the agent could not be checked or replaced,
         and :data:`AGENT_KEPT_EXIT` when the hub couldn't be reached and the
-        installed agent stays, so the app can carry on and try again later.
+        installed agent stays, or gaiacpp could not be downloaded, so the app
+        can carry on and try again later.
         """
         try:
             self._ensure_hub_agent_installed()
@@ -4557,7 +4614,9 @@ class InitCommand:
             self._agent_kept = False
         if self._agent_problem:
             print(f"Error: {self._agent_problem}", file=sys.stderr)
-            return AGENT_KEPT_EXIT if self._agent_kept else 1
+            # A missing gaiacpp still lets the app open, where Settings can pick Full-featured.
+            kept = self._agent_kept or self._native_problem is not None
+            return AGENT_KEPT_EXIT if kept else 1
         return 0
 
     def _installed_agent_is_stale(self, agent_id: str, installed) -> bool:

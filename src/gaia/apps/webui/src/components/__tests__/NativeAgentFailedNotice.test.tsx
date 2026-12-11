@@ -45,9 +45,9 @@ describe('NativeAgentFailedNotice', () => {
         expect(usePython()).toBeInTheDocument();
     });
 
-    it('says the chat runs on gaiacpp (Beta) and changes nothing by itself', () => {
+    it('says the chat runs on gaiacpp and changes nothing by itself', () => {
         render(<NativeAgentFailedNotice />);
-        expect(text(screen.getByRole('note'))).toContain('This chat is running on Fast and light (Beta).');
+        expect(text(screen.getByRole('note'))).toContain('This chat is running on Fast and light.');
         expect(api.getAgentPrograms).not.toHaveBeenCalled();
         expect(api.updateSettings).not.toHaveBeenCalled();
     });

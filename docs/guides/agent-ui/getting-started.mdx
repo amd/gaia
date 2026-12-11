@@ -164,10 +164,11 @@ chat list shows only that device's models. Setup keeps llama.cpp on Vulkan
 when it starts. On an integrated GPU, **Change how memory is split** opens GPU
 memory from there or from Check this PC. It is optional: unless you pick a
 new size, GAIA changes nothing. **Agent** picks the program that runs GAIA,
-each shown with its download size: **Full-featured** (`gaiapy`, recommended and
-the default) has every tool and feature and is the most tested, but uses more
-memory and starts more slowly; **Fast and light** (`gaiacpp`, beta) starts in a
-fraction of a second and typically uses under 30 MB of memory, but is less tested.
+each shown with its download size: **Fast and light** (`gaiacpp`, recommended and
+the default) starts in a fraction of a second and typically uses under 30 MB of
+memory, but has fewer tools so far; **Full-featured** (`gaiapy`) has every tool
+and feature, but uses more memory and starts more slowly. On a PC with no
+gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.
 **Compare the two** under the choice lists what changes on Fast and light: its
 file changes can't be undone from the
 chat, document search matches words and not meaning, it can't create images,

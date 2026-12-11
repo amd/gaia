@@ -133,7 +133,7 @@ func TestAgentProgramSwitchesToNativeAndBack(t *testing.T) {
 	f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
 	m, oldClient := programSession(t, f, preflight.FlagshipAgentPython)
 	m.chat.AppendStatus("earlier line")
-	if strings.Contains(header(t, m), "(Fast and light · Beta)") {
+	if strings.Contains(header(t, m), "(Fast and light)") {
 		t.Fatal("test setup: the Python session's header already says gaiacpp")
 	}
 
@@ -179,7 +179,7 @@ func TestAgentProgramSwitchesToNativeAndBack(t *testing.T) {
 	if !strings.Contains(all, "earlier line") || !strings.Contains(all, want) {
 		t.Fatalf("the transcript or its divider did not survive the switch:\n%s", all)
 	}
-	if !strings.Contains(header(t, m), "(Fast and light · Beta)") {
+	if !strings.Contains(header(t, m), "(Fast and light)") {
 		t.Fatalf("the header does not mark gaiacpp after the switch:\n%s", header(t, m))
 	}
 
@@ -191,7 +191,7 @@ func TestAgentProgramSwitchesToNativeAndBack(t *testing.T) {
 	if got := f.saved(t); got != preflight.FlagshipAgentPython {
 		t.Fatalf("the saved choice is %q after switching back", got)
 	}
-	if strings.Contains(header(t, m), "(Fast and light · Beta)") {
+	if strings.Contains(header(t, m), "(Fast and light)") {
 		t.Fatalf("the header still marks gaiacpp after switching back:\n%s", header(t, m))
 	}
 	texts = nil
@@ -397,7 +397,7 @@ func TestAgentProgramSwitchReportsAFailedSave(t *testing.T) {
 	}
 }
 
-func TestAgentProgramListingNamesBothMarksBetaCurrentAndUnavailable(t *testing.T) {
+func TestAgentProgramListingNamesBothMarksCurrentAndUnavailable(t *testing.T) {
 	f := installPrograms(t, catalog.PythonAgentBinary)
 	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
 
@@ -419,14 +419,14 @@ func TestAgentProgramListingNamesBothMarksBetaCurrentAndUnavailable(t *testing.T
 	if !strings.Contains(py, "running now") || strings.Contains(py, "Beta") || !strings.HasPrefix(py, "●") {
 		t.Errorf("the Python row is wrong: %q", py)
 	}
-	if !strings.Contains(cpp, "Beta") || strings.Contains(cpp, "running now") || !strings.HasPrefix(cpp, "○") {
+	if strings.Contains(cpp, "Beta") || strings.Contains(cpp, "running now") || !strings.HasPrefix(cpp, "○") {
 		t.Errorf("the native row is wrong: %q", cpp)
 	}
 	for _, want := range []string{
-		"Full-featured", "Every tool and feature, and well tested", "Heavier",
+		"Full-featured", "Every tool and feature.", "Heavier",
 		"Fast and light", "Starts quickly", "Fewer tools",
 		"Not on this PC yet: /agent gaiacpp offers to download it.",
-		"No saved choice yet", "/agent gaiapy", "/agent gaiacpp",
+		"No saved choice yet: GAIA runs the default, " + catalog.DefaultFlagshipChoice(), "/agent gaiapy", "/agent gaiacpp",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the listing does not say %q:\n%s", want, got)
@@ -442,7 +442,7 @@ func TestAgentProgramListingNamesBothMarksBetaCurrentAndUnavailable(t *testing.T
 	m = m.WithAgentPin(catalog.AgentEnv)
 	updated, _ = m.agentProgram("")
 	got = lastLine(t, updated.(FlagshipModel))
-	if strings.Contains(got, "Unavailable") || !strings.Contains(got, "Beta · running now · your saved choice") ||
+	if strings.Contains(got, "Unavailable") || !strings.Contains(got, "Fast and light · running now · your saved choice") ||
 		!strings.Contains(got, "pinned to gaiacpp by "+catalog.AgentEnv) {
 		t.Errorf("the listing for an installed, saved, pinned gaiacpp is wrong:\n%s", got)
 	}

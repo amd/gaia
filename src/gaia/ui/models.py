@@ -393,7 +393,7 @@ class SettingsResponse(BaseModel):
     developer_coder_claude_code_installed: bool = False
     # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
     # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
-    flagship_agent: str = "gaiapy"
+    flagship_agent: str = "gaiacpp"
     # False when gaiacpp is not installed on this PC, so it cannot be chosen.
     gaiacpp_available: bool = False
     # The shared policy file, not the Agent UI database. Local only clears
@@ -440,10 +440,10 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiapy (the Python agent) or "
-            "gaiacpp (the native C++ agent, beta). Applies from the next "
-            "message. Choosing gaiacpp where it is not installed is refused. "
-            "Omit the field to leave the choice unchanged."
+            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
+            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "from the next message. Choosing gaiacpp where it is not installed "
+            "is refused. Omit the field to leave the choice unchanged."
         ),
     )
     developer_mode: Optional[bool] = Field(
