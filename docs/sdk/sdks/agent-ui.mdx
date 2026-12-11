@@ -1711,12 +1711,6 @@ Deleting a chat deletes its copies.
     on), the same files the agent's read tools refuse.
   </Accordion>
 
-  <Accordion title="GET /api/files/image">
-    Stream an image file from the filesystem for display in the UI. **403**
-    for files that hold credentials or keys, the same rule as
-    `GET /api/files/preview`.
-  </Accordion>
-
   <Accordion title="GET /api/media/{kind}/{name}">
     Serve an image (`kind=image`) or audio file (`kind=audio`) GAIA generated,
     for the chat's inline `image` and `audio` cards. `name` must be one plain
@@ -1749,15 +1743,6 @@ server connector lives under [Connectors](#connectors) — `mcp_server` is one
 of that router's connector types.
 
 <AccordionGroup>
-  <Accordion title="GET /api/mcp/servers">
-    List configured MCP servers (from `~/.gaia/mcp_servers.json`) and their
-    enabled state.
-  </Accordion>
-
-  <Accordion title="GET /api/mcp/servers/{name}/tools">
-    List tools exposed by a specific MCP server (opens a transient connection).
-  </Accordion>
-
   <Accordion title="GET /api/mcp/status">
     Runtime MCP client status from the most recent chat session — connected
     servers, aggregate tool count, last-error details.
