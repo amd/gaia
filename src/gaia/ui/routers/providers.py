@@ -717,11 +717,12 @@ def _untested_engines_offered() -> Tuple[bool, List[str]]:
 
     An unreadable config.json offers neither: the active view reports it.
     """
-    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.config import GaiaConfigError
     from gaia.installer import model_choice
+    from gaia.llm.backend_support import experimental_backends_on
 
     try:
-        return GaiaConfig.load().experimental_backends, model_choice.saved_chat_models()
+        return experimental_backends_on(), model_choice.saved_chat_models()
     except GaiaConfigError as e:
         logger.warning("Listing only tested engines: %s", e)
         return False, []

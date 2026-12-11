@@ -36,6 +36,7 @@
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/model_registry.h>
@@ -1131,6 +1132,11 @@ Settings buildSettings(const Cli& cli) {
     } catch (const gaia::json::exception& e) {
         throw std::runtime_error(settingsFrom + ": a value has the wrong type (" + e.what() +
                                  "). Fix that value and run again.");
+    }
+    // --model with --base-url reads only the environment, so a broken config.json can't stop it.
+    if (reachesModel) {
+        s.cfg.historyCompaction = explicitTarget ? gaia::history_summary::envOverride().value_or(true)
+                                                 : gaia::historyCompactionEnabled();
     }
     // With no limit given anywhere, the reply limit follows the loaded window.
     if (!merged.contains("maxTokens")) {
