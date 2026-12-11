@@ -2007,10 +2007,9 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         failedPrefix_->drop >= rawOffset &&
         prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
         const size_t drop = failedPrefix_->drop - rawOffset;
-        if (drop <= turnStart &&
+        if (drop <= turnStart && failedPrefix_->drop <= failedPrefix_->count &&
             static_cast<double>(bytesBetween(messages, drop, messages.size())) * perByte <=
                 static_cast<double>(budget)) {
-            if (drop == 0) return true;
             const std::string block = failedPrefix_->block;
             messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
             turnStart -= drop;
