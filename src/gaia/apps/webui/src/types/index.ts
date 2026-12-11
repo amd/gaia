@@ -346,6 +346,8 @@ export interface ContextUsage {
     history_used: number;
     turns_in_view: number;
     turns_hidden: number;
+    /** Earlier turns a stored summary stands in for; neither in view nor hidden. */
+    turns_summarized?: number;
     /** Oldest turns the next overflow drops, by their question. */
     at_risk: string[];
     at_risk_tokens: number;
@@ -1231,6 +1233,35 @@ export interface ContextChoice {
     note: string | null;
     /** On PUT for a loaded model: whether GAIA started reloading it at the new size. */
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
+}
+
+/** Why a chat's older turns can't be summarized before its window shrinks. */
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
+
+/** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
+    model: string;
+    local: true;
+    window: number;
+    turns: number;
+    history_tokens: number;
+    history_budget: number;
+    /** False until the chat's agent has measured its prompt and tools since GAIA started. */
+    overhead_measured: boolean;
+    summaries: { available: boolean; blocker: SummaryBlocker | null };
+    /** With `ctx_size`: whether that window holds the history. */
+    fit?: { ctx_size: number; history_budget: number; fits: boolean; turns_hidden: number };
+};
+
+/** POST /api/chat/compact/{id}: older turns folded into the chat's summary. */
+export interface ChatCompacted {
+    ctx_size: number;
+    history_budget: number;
+    turns_folded: number;
+    tokens_before: number;
+    tokens_after: number;
+    summary_tokens: number;
+    fits: boolean;
 }
 
 /** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
