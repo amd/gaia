@@ -5295,6 +5295,9 @@ def _captured_stderr(mode: str, default: Any) -> Any:
 _NO_SIGN_IN_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
+_INHERITED_PYTHON_HOME = frozenset({"PYTHONHOME", "UV_INTERNAL__PYTHONHOME"})
+
+
 def _segment_env(
     assignments: Dict[str, str], marked: bool = True, absolute_path_only: bool = False
 ) -> Dict[str, str]:
@@ -5315,6 +5318,11 @@ def _segment_env(
     from gaia.skills.human_only import agent_child_env
 
     env = child_env(assignments)
+    # GAIA's own interpreter home (uv's launcher sets it) breaks every other Python.
+    assigned = {name.upper() for name in assignments}
+    for key in [k for k in env if k.upper() in _INHERITED_PYTHON_HOME]:
+        if key.upper() not in assigned:
+            del env[key]
     if marked:
         # Marked last, so a command's own assignment can't clear it.
         env = agent_child_env(env)

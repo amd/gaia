@@ -129,6 +129,15 @@ def test_header_says_to_load_every_matching_skill_not_just_one():
     assert len(CATALOG_HEADER) // 4 < 150
 
 
+def test_header_says_an_unloaded_skill_is_no_reason_to_refuse():
+    """Told only that an unloaded skill's commands "wait for approval", a model
+    refused to run gh at all on a Full-access session where gh was signed in."""
+    header = " ".join(CATALOG_HEADER.split())
+    assert "Never refuse its commands as unloaded or missing" in header
+    assert "load the skill and check" in header
+    assert "waits for the user's approval" not in header
+
+
 def test_pairs_render_on_both_sides_of_the_pair(tmp_path):
     _write_skill(tmp_path, "deck", "Build a deck.", pairs_with=("sources", "data"))
     _write_skill(tmp_path, "sources", "Read the user's documents.")

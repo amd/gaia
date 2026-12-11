@@ -178,7 +178,7 @@ describe('open buttons', () => {
         show({ open: 'page.documents' }, { open: 'page.schedules' });
         fireEvent.click(button('Open Document library')!);
         expect(useChatStore.getState().showDocLibrary).toBe(true);
-        fireEvent.click(button('Open Scheduled tasks')!);
+        fireEvent.click(button('Open Scheduled')!);
         expect(useChatStore.getState().showSchedules).toBe(true);
     });
 
@@ -204,7 +204,7 @@ describe('device settings', () => {
         act(() => useChatStore.setState({ setLocale }));
         show({ setting: 'language' });
         const radios = screen.getAllByRole('radio');
-        expect(radios).toHaveLength(4);
+        expect(radios).toHaveLength(5);
         expect(radios[0]).toHaveAttribute('aria-checked', 'true');
         fireEvent.click(radios[1]);
         expect(setLocale).toHaveBeenCalledWith('ar');
@@ -212,6 +212,8 @@ describe('device settings', () => {
         expect(setLocale).toHaveBeenCalledWith('pt-BR');
         fireEvent.click(radios[3]);
         expect(setLocale).toHaveBeenCalledWith('es-419');
+        fireEvent.click(radios[4]);
+        expect(setLocale).toHaveBeenCalledWith('de');
     });
 
     it('resource usage follows the resource monitor store', () => {

@@ -155,6 +155,14 @@ def _lemond_config(ctx_size: Optional[int] = None) -> Dict[str, object]:
     return {**_LEMOND_CONFIG, "global_timeout": request_budget_seconds(ctx_size)}
 
 
+def _models_dir() -> str:
+    """The models folder chosen in setup, else Lemonade's Hugging Face default."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.models_folder import DEFAULT_MODELS_DIR
+
+    return GaiaConfig.load().lemonade_models_dir or DEFAULT_MODELS_DIR
+
+
 _HEALTH_PATH = "/api/v1/health"
 # Long enough for a slow link to download and unpack the embeddable artifact.
 _INSTALL_LOCK_TIMEOUT = 1800.0
@@ -1236,7 +1244,7 @@ class EmbeddedLemonade:
                 )
         # Rewritten on every start(), so a device-profile or GAIA_CTX_SIZE change
         # moves the request budget with it rather than leaving a stale number.
-        merged = {**existing, **_lemond_config()}
+        merged = {**existing, **_lemond_config(), "models_dir": _models_dir()}
         for key in _LEMOND_STRIPPED_KEYS:
             if key in merged:
                 log.warning(
@@ -1614,8 +1622,13 @@ class EmbeddedLemonade:
             return []
         bin_root = os.path.normcase(str(bin_dir.resolve()))
         killed = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            if (proc.info.get("name") or "").lower() not in names:
+        # Not process_iter: its per-pid cache keeps a reused pid's old name.
+        for pid in psutil.pids():
+            try:
+                proc = psutil.Process(pid)
+                if proc.name().lower() not in names:
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
             try:
                 exe = proc.exe()

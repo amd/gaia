@@ -65,12 +65,16 @@ def _desktop(version: str) -> list[str]:
 def _combined(version: str) -> list[str]:
     return [
         f"gaia-{version}-darwin-arm64.pkg",
-        f"gaia-{version}-darwin-x64.pkg",
         f"gaia-{version}-win-x64-setup.exe",
         f"gaia-{version}.x86_64.rpm",
         "gaia-installers-SHA256SUMS.txt",
         f"gaia_{version}_amd64.deb",
     ]
+
+
+def _intel_pkg(version: str) -> str:
+    """Attached when its build delivers; never promised."""
+    return f"gaia-{version}-darwin-x64.pkg"
 
 
 def _mac_update(version: str) -> list[str]:
@@ -105,8 +109,10 @@ INSTALLERS = ["install.sh", "install.ps1"]
 # None carried the Mac update zip (#5682) or the frozen gaia, so a complete
 # release adds them.
 V0_25_2 = _desktop("0.25.2") + _combined("0.25.2") + TUI + FEEDS
+V0_25_2 += [_intel_pkg("0.25.2")]
 V0_25_3 = _desktop("0.25.3") + TUI + FEEDS
 V0_25_4_RC1 = _desktop("0.25.4-rc.1") + _combined("0.25.4-rc.1") + TUI + FEEDS
+V0_25_4_RC1 += [_intel_pkg("0.25.4-rc.1")]
 COMPLETE_0_25_2 = V0_25_2 + _mac_update("0.25.2") + CORE + GAIACPP + INSTALLERS
 COMPLETE_0_25_4_RC1 = (
     V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE + GAIACPP + INSTALLERS
@@ -163,9 +169,22 @@ def test_a_complete_release_passes(tag, names):
     assert _missing(tag, names) == []
 
 
-@pytest.mark.parametrize("gone", COMPLETE_0_25_2)
+@pytest.mark.parametrize(
+    "gone", [n for n in COMPLETE_0_25_2 if n != _intel_pkg("0.25.2")]
+)
 def test_any_single_missing_file_fails(gone):
     assert _missing("v0.25.2", [n for n in COMPLETE_0_25_2 if n != gone]) == [gone]
+
+
+@pytest.mark.parametrize(
+    "tag, names", [("v0.25.2", COMPLETE_0_25_2), ("v0.25.4-rc1", COMPLETE_0_25_4_RC1)]
+)
+def test_a_release_without_its_intel_mac_files_passes(tag, names):
+    # Publishing never waits for the Intel Mac runner, final or RC.
+    rel = parse_tag(tag)
+    intel = set(cra.intel_mac_assets(rel))
+    assert _missing(tag, [n for n in names if n not in intel]) == []
+    assert not intel & set(cra.promised_assets(rel))
 
 
 def test_a_failed_or_empty_upload_does_not_count():
@@ -186,7 +205,7 @@ def test_a_final_follows_its_flagship_lock(monkeypatch):
 
 def test_an_rc_needs_every_package_whatever_the_lock_says(monkeypatch):
     monkeypatch.setattr(cra.artifacts, "platform_has_sidecar", lambda p: False)
-    gone = "gaia-0.25.4-rc.1-darwin-x64.pkg"
+    gone = "gaia-0.25.4-rc.1-darwin-arm64.pkg"
     names = [n for n in COMPLETE_0_25_4_RC1 if n != gone]
     assert _missing("v0.25.4-rc1", names) == [gone]
 
@@ -356,6 +375,13 @@ def _run(
         f: "version: 1\nfiles:\n  - url: a.bin\n    size: 1024\npath: a.bin\n"
         for f in FEEDS
     }
+    # Every checksum file vouches for every file, unless a test says otherwise.
+    sums = "".join(f"{'0' * 64}  {n}\n" for n in names)
+    manifests = {
+        "gaia-core-SHA256SUMS.txt": sums,
+        "gaia-installers-SHA256SUMS.txt": sums,
+        **manifests,
+    }
     names = [*names, "a.bin", "a.bin.blockmap"]
 
     def gh(cmd, **kwargs):
@@ -379,7 +405,7 @@ def _run(
 def test_the_cli_fails_and_names_the_files(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, V0_25_3, "--tag", "v0.25.3")
     assert code == 1
-    assert out.startswith("::error::release v0.25.3 is missing 22 of ")
+    assert out.startswith("::error::release v0.25.3 is missing 21 of ")
     assert "gaia-0.25.3-win-x64-setup.exe" in out
     assert "install.sh" in out and "install.ps1" in out
     assert "'Attach terminal installers'" in out and "'GitHub Release'" in out
@@ -404,6 +430,200 @@ def test_the_cli_fails_a_manifest_naming_an_unattached_file(monkeypatch, capsys)
 def test_a_final_cannot_skip_the_windows_setup():
     with pytest.raises(SystemExit, match="final"):
         cra.main(["--repo", "amd/gaia", "--tag", "v0.25.3", "--skip-windows-setup"])
+
+
+RC1_INTEL_PKG = "gaia-0.25.4-rc.1-darwin-x64.pkg"
+RC1_ARM_PKG = "gaia-0.25.4-rc.1-darwin-arm64.pkg"
+
+
+def test_an_rc_allowed_a_missing_installer_passes_without_it(monkeypatch, capsys):
+    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_ARM_PKG]
+    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_ARM_PKG)
+    code, out = _run(monkeypatch, capsys, names, *argv)
+    assert code == 0
+    assert f"without {RC1_ARM_PKG}" in out
+
+
+def test_an_rc_allowed_one_installer_still_fails_for_another(monkeypatch, capsys):
+    other = "gaia_0.25.4-rc.1_amd64.deb"
+    names = [n for n in COMPLETE_0_25_4_RC1 if n not in (RC1_ARM_PKG, other)]
+    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_ARM_PKG)
+    code, out = _run(monkeypatch, capsys, names, *argv)
+    assert code == 1
+    assert "is missing 1 of " in out and other in out
+
+
+def test_an_rc_not_allowed_still_fails_for_the_installer(monkeypatch, capsys):
+    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_ARM_PKG]
+    code, out = _run(monkeypatch, capsys, names, "--tag", "v0.25.4-rc1")
+    assert code == 1 and RC1_ARM_PKG in out
+
+
+@pytest.mark.parametrize(
+    "tag, names", [("v0.25.2", COMPLETE_0_25_2), ("v0.25.4-rc1", COMPLETE_0_25_4_RC1)]
+)
+def test_the_cli_passes_a_release_without_the_intel_mac_files(
+    monkeypatch, capsys, tag, names
+):
+    intel = set(cra.intel_mac_assets(parse_tag(tag)))
+    code, out = _run(
+        monkeypatch, capsys, [n for n in names if n not in intel], "--tag", tag
+    )
+    assert code == 0, out
+    assert "Intel Mac: not attached" in out
+
+
+# ── Intel Mac files: never promised, checked once attached ──────────────────
+
+RC1 = parse_tag("v0.25.4-rc1")
+RC1_CORE = "gaia-core-darwin-x64.tar.gz"
+RC1_AGENT = "gaia-agent-darwin-x64"
+
+
+def _sums(*names: str) -> str:
+    return "".join(f"{'a' * 64}  {n}\n" for n in names)
+
+
+def _agent_manifest(size: int = 1024, filename: str = RC1_AGENT) -> str:
+    return json.dumps(
+        {"platforms": {"darwin-x64": {"filename": filename, "size": size}}}
+    )
+
+
+def test_attached_intel_mac_files_with_their_checksums_pass():
+    assets = _assets([RC1_CORE, RC1_INTEL_PKG, RC1_AGENT])
+    texts = {
+        "gaia-core-SHA256SUMS.txt": _sums("gaia-core-win32-x64.tar.gz", RC1_CORE),
+        "gaia-installers-SHA256SUMS.txt": _sums(RC1_ARM_PKG, RC1_INTEL_PKG),
+        "gaia-agent-release.json": _agent_manifest(),
+    }
+    assert cra.intel_mac_problems(RC1, assets, texts) == []
+
+
+def test_no_intel_mac_files_is_no_problem():
+    assert cra.intel_mac_problems(RC1, _assets(["install.sh"]), {}) == []
+    assert cra.intel_mac_vouchers(RC1, _assets(["install.sh"])) == []
+
+
+@pytest.mark.parametrize(
+    "name, voucher",
+    [
+        (RC1_CORE, "gaia-core-SHA256SUMS.txt"),
+        (RC1_INTEL_PKG, "gaia-installers-SHA256SUMS.txt"),
+    ],
+)
+def test_an_intel_mac_file_its_checksums_omit_fails(name, voucher):
+    texts = {voucher: _sums("something-else")}
+    (problem,) = cra.intel_mac_problems(RC1, _assets([name]), texts)
+    assert name in problem and voucher in problem and "no checksum" in problem
+
+
+def test_an_intel_mac_file_without_its_checksum_file_fails():
+    (problem,) = cra.intel_mac_problems(RC1, _assets([RC1_CORE]), {})
+    assert "gaia-core-SHA256SUMS.txt is not" in problem
+
+
+def test_a_failed_intel_mac_upload_fails():
+    assets = _assets([RC1_INTEL_PKG])
+    assets[0]["state"] = "starter"
+    (problem,) = cra.intel_mac_problems(RC1, assets, {})
+    assert "upload failed or is empty" in problem
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        json.dumps({"platforms": {}}),
+        _agent_manifest(size=999),
+        _agent_manifest(filename="gaia-agent-darwin-arm64"),
+        "not json",
+    ],
+)
+def test_an_rc_agent_its_manifest_does_not_list_fails(manifest):
+    texts = {"gaia-agent-release.json": manifest}
+    (problem,) = cra.intel_mac_problems(RC1, _assets([RC1_AGENT]), texts)
+    assert "cannot install it" in problem
+
+
+def test_a_final_has_no_intel_mac_agent_to_check():
+    final = parse_tag("v0.25.4")
+    assert "gaia-agent-darwin-x64" not in cra.intel_mac_assets(final)
+
+
+def test_the_cli_reads_only_the_vouchers_of_attached_files(monkeypatch, capsys):
+    names = [n for n in COMPLETE_0_25_2 if n != _intel_pkg("0.25.2")]
+    names.append("gaia-core-darwin-x64.tar.gz")
+    code, out = _run(monkeypatch, capsys, names, "--tag", "v0.25.2")
+    assert code == 0, out
+    assert "Intel Mac: gaia-core-darwin-x64.tar.gz" in out
+
+
+def test_the_cli_fails_an_intel_mac_file_its_checksums_omit(monkeypatch, capsys):
+    sums = {"gaia-installers-SHA256SUMS.txt": _sums("gaia-0.25.2-darwin-arm64.pkg")}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        COMPLETE_0_25_2,
+        "--tag",
+        "v0.25.2",
+        manifests={
+            **{
+                f: "version: 1\nfiles:\n  - url: a.bin\n    size: 1024\npath: a.bin\n"
+                for f in FEEDS
+            },
+            **sums,
+        },
+    )
+    assert code == 1
+    assert "Intel Mac files are attached but unusable" in out
+    assert "gaia-0.25.2-darwin-x64.pkg" in out
+
+
+def test_a_final_cannot_be_allowed_a_missing_installer():
+    with pytest.raises(SystemExit, match="final"):
+        cra.main(
+            [
+                "--repo",
+                "amd/gaia",
+                "--tag",
+                "v0.25.4",
+                "--allow-missing",
+                "gaia-0.25.4-darwin-x64.pkg",
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gaia-0.25.4-rc.1-win-x64-setup.exe",  # --skip-windows-setup's job
+        "gaia-agent-ui-0.25.4-rc.1-arm64.dmg",
+        "gaia-core-linux-x64.tar.gz",
+        "gaia-0.25.4-rc.2-darwin-x64.pkg",  # another RC's
+        "install.sh",
+    ],
+)
+def test_only_a_terminal_installer_can_be_excused(name):
+    with pytest.raises(SystemExit, match="not one of"):
+        cra.main(
+            ["--repo", "amd/gaia", "--tag", "v0.25.4-rc1", "--allow-missing", name]
+        )
+
+
+def test_the_excusable_names_are_the_four_terminal_packages():
+    assert sorted(cra.terminal_installers(parse_tag("v0.25.4-rc1"))) == sorted(
+        [
+            "gaia-0.25.4-rc.1-darwin-arm64.pkg",
+            RC1_INTEL_PKG,
+            "gaia_0.25.4-rc.1_amd64.deb",
+            "gaia-0.25.4-rc.1.x86_64.rpm",
+        ]
+    )
+
+
+def test_the_dir_mode_takes_no_allow_missing(tmp_path):
+    with pytest.raises(SystemExit):
+        cra.main(["--dir", str(tmp_path), "--allow-missing", RC1_INTEL_PKG])
 
 
 def test_an_unreadable_release_fails_instead_of_passing(monkeypatch):
@@ -477,16 +697,18 @@ def test_the_step_only_excuses_an_rc(jobs):
 
 
 @pytest.mark.parametrize(
-    "is_rc, windows_ok, skipped",
+    "is_rc, windows_ok, skipped, missing",
     [
-        ("false", "true", False),
-        ("false", "", False),
-        ("true", "true", False),
-        ("true", "", True),
+        ("false", "true", False, ""),
+        ("false", "", False, ""),
+        ("true", "true", False, ""),
+        ("true", "", True, ""),
+        ("true", "true", False, "a.pkg"),
+        ("true", "true", False, "a.pkg b.deb"),
     ],
 )
 def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
-    tmp_path, jobs, is_rc, windows_ok, skipped
+    tmp_path, jobs, is_rc, windows_ok, skipped, missing
 ):
     bash = shutil.which("bash")
     if sys.platform == "win32" or not bash:
@@ -512,10 +734,14 @@ def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
         TAG_NAME="v0.25.4-rc1",
         IS_RC=is_rc,
         WINDOWS_SETUP_OK=windows_ok,
+        MISSING_INSTALLERS=missing,
     )
     subprocess.run([bash, "-c", step["run"]], env=env, check=True)
     args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
     assert ("--skip-windows-setup" in args) is skipped
+    # One --allow-missing per name tui-installers-complete reported, no more.
+    excused = [args[i + 1] for i, a in enumerate(args) if a == "--allow-missing"]
+    assert excused == missing.split()
     # The check runs inside util/gh_retry.py, which waits out a spent API budget.
     assert args[:4] == ["util/gh_retry.py", "--max-wait-seconds", "3600", "--"]
     assert args[4:8] == [
