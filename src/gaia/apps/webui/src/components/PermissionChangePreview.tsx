@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useT } from '../i18n/useT';
 import { CodeBlock } from './PermissionPrompt';
-import { unseenWith, visibleWith } from './CalendarApproval';
+import { IsolatedRuns, unseenWith, visibleWith } from './CalendarApproval';
 import { lineClass } from './render/primitiveShared';
 import './render/render.css';
 import './PermissionChangePreview.css';
@@ -68,7 +68,7 @@ function EditDiff({ lines }: { lines: string[] }) {
     return (
         <>
             <pre dir="ltr" className="render-diff__body perm-card-diff" data-testid="perm-edit-diff">
-                {shown.map((line, i) => <div key={i} className={lineClass(line)}>{fileText(line, true)}</div>)}
+                {shown.map((line, i) => <div key={i} className={lineClass(line)}><IsolatedRuns text={fileText(line, true)} /></div>)}
             </pre>
             {long && (
                 <button type="button" className="perm-card-args-toggle" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
