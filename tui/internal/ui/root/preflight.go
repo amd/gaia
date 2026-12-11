@@ -100,7 +100,19 @@ func (m FlagshipModel) chatProvider(agent catalog.Agent) string {
 // keeps a session that never launches anything from constructing a daemon client.
 func (m *FlagshipModel) preflightTransport() preflight.Transport {
 	if m.pfTransport == nil {
-		m.pfTransport = preflight.NewDaemonTransport(daemon.New(daemon.Options{Logf: m.logf}))
+		m.pfTransport = preflight.NewDaemonTransport(daemon.New(daemon.Options{
+			Logf: m.logf,
+			// A restart deferred because a chat is still working shows on
+			// screen with the launch notices, not only in the log (#6002).
+			Noticef: func(format string, args ...any) {
+				notice := fmt.Sprintf(format, args...)
+				if m.launchNotice == "" {
+					m.launchNotice = notice
+				} else {
+					m.launchNotice += "\n" + notice
+				}
+			},
+		}))
 	}
 	return m.pfTransport
 }

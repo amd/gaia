@@ -9773,6 +9773,11 @@ def _handle_daemon_start():
         print(f"❌ {e}")
         sys.exit(1)
     print(f"✅ GAIA daemon running (pid {inst.pid}, port {inst.port})")
+    # The TUI captures this output; a deferred restart is worth showing there,
+    # not only in the log (#6002).
+    notice = client.deferred_restart_notice()
+    if notice:
+        print(notice, file=sys.stderr)
 
 
 def _handle_daemon_status():

@@ -137,6 +137,10 @@ def _register_agent_memory_ops(agent) -> None:
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
 
+# The handler whose turn runs on this thread, so a daemon check made from
+# inside a starting turn does not count that turn against itself (#6002).
+_turn_tls = threading.local()
+
 
 def active_turn_written_files(session_id: str) -> list[str]:
     """Absolute paths written so far in *session_id*'s running turn."""
@@ -154,15 +158,23 @@ def active_turns_in_flight() -> Optional[str]:
     """Why restarting the daemon now would cut off an Agent UI turn, or None.
 
     The daemon cannot see turns this backend runs in-process or relays straight
-    to an agent. A chat still starting its turn, such as the one asking the
-    daemon whether it may restart, has neither and does not count.
+    to an agent, so they count here: a turn executing its query, a relayed run
+    parked on a tool or approval, a turn still starting (counted for every
+    caller but its own), and a stopped turn whose agent thread is still
+    running. None of these expire with the recent-traffic window.
     """
-    running = sum(
-        1
-        for handler in list(_active_sse_handlers.values())
-        if getattr(handler, "in_process_turn_active", False)
-        or getattr(handler, "active_relay_run_id", None) is not None
-    )
+    mine = getattr(_turn_tls, "handler", None)
+    running = 0
+    for handler in list(_active_sse_handlers.values()):
+        if getattr(handler, "in_process_turn_active", False) or (
+            getattr(handler, "active_relay_run_id", None) is not None
+        ):
+            running += 1
+        elif handler is not mine and getattr(handler, "turn_starting", False):
+            running += 1
+    for session_id in list(_stopping_sessions):
+        if stuck_producer(session_id) is not None:
+            running += 1
     if not running:
         return None
     return f"{running} Agent UI chat(s) are still answering"
@@ -5355,6 +5367,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             # #2109: force a blocked email-relay socket read to error out —
             # the orphan-cleanup mirror of the explicit /api/chat/cancel path.
             sse_handler.close_active_relay_response()
+        if sse_handler is not None:
+            sse_handler.turn_starting = False
         _active_sse_handlers.pop(session_id, None)
         if sse_handler is not None:
             session_permissions.for_session(session_id).detach(sse_handler)
@@ -5390,6 +5404,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         run.handler = sse_handler
         sse_handler.turn_slot = getattr(run, "slot", None)
         # Register so /api/chat/confirm-tool can find this handler.
+        sse_handler.turn_starting = True
         _active_sse_handlers[session_id] = sse_handler
 
         # ── Immediate browser feedback ────────────────────────────────────
@@ -5525,6 +5540,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         inbox_holder: dict = {}
 
         def _run_agent():
+            _turn_tls.handler = sse_handler
             recording = TurnRecording(session_id)
             turn_box["recording"] = recording
             try:
@@ -5807,6 +5823,15 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 # and the next turn's pre-flight reloads an evicted model.
                 t_query = _time.monotonic()
                 result_holder["agent"] = agent
+                # An update is installed but the daemon waits for other work
+                # to finish; say so on this chat too, as the relay path does.
+                from gaia.daemon.client import deferred_restart_notice
+
+                _notice = deferred_restart_notice()
+                if _notice:
+                    sse_handler._emit(
+                        {"type": "status", "status": "info", "message": _notice}
+                    )
                 sse_handler.in_process_turn_active = True
                 try:
                     result = agent.process_query(query)

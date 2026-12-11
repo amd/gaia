@@ -890,3 +890,103 @@ def test_an_agent_ui_chat_shows_why_the_update_is_not_running_yet(monkeypatch):
         events.append(handler.event_queue.get_nowait())
     notes = [e for e in events if e.get("type") == "status"]
     assert any("out of date" in e.get("message", "") for e in notes), events
+
+
+def test_a_starting_turn_counts_for_other_callers_but_not_itself(monkeypatch):
+    from gaia.ui import _chat_helpers as helpers
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    monkeypatch.setattr(helpers, "_active_sse_handlers", {})
+    starting = SSEOutputHandler()
+    starting.turn_starting = True
+    helpers._active_sse_handlers["chat-a"] = starting
+
+    # Any other caller (a second chat's check) sees the starting turn as busy,
+    # however long it parks before its query.
+    assert helpers.active_turns_in_flight() == "1 Agent UI chat(s) are still answering"
+
+    # The turn itself, asking whether the daemon may restart, does not count.
+    helpers._turn_tls.handler = starting
+    try:
+        assert helpers.active_turns_in_flight() is None
+    finally:
+        helpers._turn_tls.handler = None
+
+
+def test_a_stopped_turn_whose_agent_thread_still_runs_keeps_the_daemon(monkeypatch):
+    from gaia.ui import _chat_helpers as helpers
+
+    monkeypatch.setattr(helpers, "_active_sse_handlers", {})
+    monkeypatch.setattr(helpers, "_stopping_sessions", {})
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    helpers._stopping_sessions["chat-stuck"] = thread
+    try:
+        assert helpers.active_turns_in_flight() == (
+            "1 Agent UI chat(s) are still answering"
+        )
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+    # The exited thread is pruned and no longer holds the daemon.
+    assert helpers.active_turns_in_flight() is None
+    assert "chat-stuck" not in helpers._stopping_sessions
+
+
+class _NoticingAgent(_InProcessAgent):
+    def __init__(self):
+        super().__init__()
+        self.notices = []
+
+    def process_query(self, _message, **_kwargs):
+        if self.console is not None:
+            queued = list(self.console.event_queue.queue)
+            self.notices = [
+                event.get("message")
+                for event in queued
+                if isinstance(event, dict) and event.get("status") == "info"
+            ]
+        return super().process_query(_message, **_kwargs)
+
+
+def test_an_in_process_turn_shows_the_deferred_restart_notice_once(monkeypatch):
+    notice = (
+        "GAIA's background service is out of date (v0). It keeps running "
+        "because 1 Agent UI chat(s) are still answering."
+    )
+    client._set_deferred_notice(notice)
+    try:
+        for _ in range(2):
+            agent = _NoticingAgent()
+            _run_in_process_turn(monkeypatch, agent)
+            # Once per turn: a second turn while still deferred shows it
+            # again, but never twice within one turn.
+            assert agent.notices == [notice]
+    finally:
+        client._set_deferred_notice(None)
+
+
+class _PreQueryAgent(_InProcessAgent):
+    def __init__(self):
+        super().__init__()
+        self.at_register = []
+
+    def _register_tools(self):
+        from gaia.ui import _chat_helpers as helpers
+
+        # Pre-query: the turn is starting, on its own producer thread.
+        self.at_register.append(helpers.active_turns_in_flight())
+
+
+def test_a_turn_in_its_pre_query_phase_does_not_count_itself(monkeypatch):
+    agent = _PreQueryAgent()
+    _run_in_process_turn(monkeypatch, agent)
+    # At registration time the turn is starting and excluded for itself;
+    # while its query runs it counts (seen by the agent, as above).
+    assert agent.at_register and all(seen is None for seen in agent.at_register)
+    assert agent.seen == ["1 Agent UI chat(s) are still answering"]
+    from gaia.ui import _chat_helpers as helpers
+
+    assert helpers.active_turns_in_flight() is None
