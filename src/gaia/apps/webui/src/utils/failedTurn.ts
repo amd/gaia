@@ -1,6 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { MessageKey } from '../i18n/registry';
+import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
 
 /** What a failed turn's card is headed with. */
@@ -63,6 +65,26 @@ export function describeFailedTurn(content: string): FailedTurn {
         if (sections.includes(named.section) && named.re.test(text)) targets[named.section] = named.target;
     }
     return { kind, raw, sections, targets };
+}
+
+/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
+    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'],
+    ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
+    ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+];
+
+/** *text* in the app's language when it is only the backend's outage sentences, else as written. */
+export function serverMessageText(t: Translate, text: string): string {
+    const said: string[] = [];
+    let rest = text.trim();
+    while (rest) {
+        const hit = SERVER_SENTENCES.find(([english]) => rest.startsWith(english));
+        if (!hit) return text;
+        said.push(t(hit[1]));
+        rest = rest.slice(hit[0].length).trimStart();
+    }
+    return said.length ? said.join(' ') : text;
 }
 
 /** The server's own words for Details, without the wrapper the app adds. */
