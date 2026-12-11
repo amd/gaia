@@ -747,6 +747,7 @@ class TestInitCommandWebuiBuild(unittest.TestCase):
             cmd = InitCommand.__new__(InitCommand)
             cmd.profile = "minimal"
             cmd.skip_models = True
+            cmd.skip_chat_model = False
             cmd.skip_webui_build = False
             cmd.server_only = False
             cmd.events = MagicMock()
