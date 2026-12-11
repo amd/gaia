@@ -20,6 +20,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -414,7 +415,28 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
-    EXPECT_FALSE(r.contains("note")) << r.dump();
+    // Some containers mask the host's /proc/cpuinfo; never invent a model name.
+    if (!r.contains("cpu_model")) {
+        EXPECT_NE(r.value("note", "").find("CPU model"), std::string::npos) << r.dump();
+    } else {
+        EXPECT_FALSE(r.value("cpu_model", "").empty()) << r.dump();
+    }
+    EXPECT_TRUE(r.contains("gpu_devices")) << r.dump();
+    EXPECT_TRUE(r.contains("npu_devices")) << r.dump();
+    // A model server is not running in this test, so unknown devices must not look absent.
+    EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
+    const auto tool = BashTools::systemInfo([] {
+        return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
+                                  {"amd_npu", {{"available", true}, {"name", "Ryzen AI NPU"}}},
+                                  {"nvidia_gpu", {{"available", false}, {"name", "Unavailable GPU"}}}}}};
+    });
+    const json r = tool.callback(json::object());
+    EXPECT_EQ(r["gpu_devices"], json::array({"Radeon 860M"}));
+    EXPECT_EQ(r["npu_devices"], json::array({"Ryzen AI NPU"}));
+    EXPECT_EQ(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
 // Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
@@ -2220,6 +2242,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_TRUE(has(compactTools, "bash_execute"));
     EXPECT_TRUE(has(compactTools, "file_read"));
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // The prompt never sends a compact model to a tool it isn't offered.
+    EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
     AgentConfig full = compact;
     full.featureTier = "full";
@@ -2228,6 +2252,7 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
 }
 
@@ -4334,6 +4359,23 @@ TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
     ASSERT_FALSE(bodies.empty());
     EXPECT_NE(bodies[0].find("set_loop_state creates nothing"), std::string::npos)
         << "system prompt must say set_loop_state creates no goal";
+}
+
+TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
+                               "Never run sudo, runas or another elevation command yourself",
+                               "do not try those files by any route",
+                               "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
 }
 
 namespace {

@@ -170,6 +170,91 @@ TEST(AgentResilience, TransientFailureIsRetried) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST(AgentResilience, A429RetryAfterIsHonouredAndCounted) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered");
+    EXPECT_EQ(r["status"], "success");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 1);
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps[0]["kind"], "llm");
+    EXPECT_EQ(steps[0]["llm_retries"], 1);
+    EXPECT_EQ(steps[0]["rate_limited"], 1);
+}
+
+TEST(AgentResilience, A503RetryAfterIsRetriedButNotCountedAsRateLimited) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"busy"})", 503, "0");
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 0);
+}
+
+TEST(AgentResilience, ClosingAnswerRetriesAreCountedToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a": 1, "b": 2})"));
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");  // closing call
+    mock.pushResponse(answer("done"));                        // its retry
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 1;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "done");
+    EXPECT_EQ(r["status"], "incomplete") << "the step limit ended the turn";
+    EXPECT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 1);
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps.back()["kind"], "llm") << "the closing call is the last line";
+    EXPECT_EQ(steps.back()["llm_retries"], 1);
+    EXPECT_EQ(steps.back()["rate_limited"], 1);
+}
+
+TEST(AgentResilience, Every429IsCountedEvenWhenTheRetriesRunOut) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 2) << "the final 429 counts too";
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps.back()["kind"], "llm_error");
+    EXPECT_EQ(steps.back()["rate_limited"], 2);
+}
+
 TEST(AgentResilience, AnUnreadable200IsRetriedLikeAServerError) {
     // A gateway's HTML page, an empty body and a reply with no choices, each with HTTP 200.
     for (const char* garbage : {"<html><body>502 from the proxy</body></html>", "", R"({"id":"x","choices":[]})"}) {
