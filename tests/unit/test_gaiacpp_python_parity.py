@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import pytest
 
+from gaia.agents.base import history, history_compaction
 from gaia.agents.base.denied_effects import (
     _NEUTRAL_PROGRAMS,
     _PATH_DELETERS,
@@ -26,6 +27,7 @@ from gaia.agents.base.memory_store import (
     MAX_FTS_QUERY_LENGTH,
 )
 from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+from gaia.ui import whats_new
 from gaia.web.client import _DDG_CHALLENGE_MARKERS, SEARCH_BLOCK_STATUSES
 
 REPO = Path(__file__).resolve().parents[2]
@@ -36,6 +38,7 @@ REPO = Path(__file__).resolve().parents[2]
 GAIACPP_ONLY_MUTATORS = frozenset({"chmod", "chown", "chgrp"})
 
 _STRING = r'"((?:[^"\\]|\\.)*)"'
+_C_LITERALS = r'(?:\s*"(?:[^"\\]|\\.)*")+'
 
 
 def _strings(body: str) -> list:
@@ -52,6 +55,18 @@ def string_tuple(body: str) -> tuple:
 
 def int_set(body: str) -> frozenset:
     return frozenset(int(n) for n in re.findall(r"\d+", body))
+
+
+def c_text(body: str) -> str:
+    """Adjacent C string literals as the one string they make, \\xNN bytes as UTF-8."""
+    joined = "".join(re.findall(_STRING, body))
+    raw = joined.encode("latin-1").decode("unicode_escape")
+    return raw.encode("latin-1").decode("utf-8")
+
+
+def numbers(body: str) -> tuple:
+    found = re.findall(r"\d+(?:\.\d+)?", re.sub(r"//[^\n]*", "", body))
+    return tuple(float(n) if "." in n else int(n) for n in found)
 
 
 def _source(rel: str, pattern: str) -> str:
@@ -153,6 +168,77 @@ MIRRORS = [
         str,
         "the one Go constant, so the TUI keeps a single copy of the text",
         lambda: "lemonade.UntestedBackendTag",
+    ),
+    Mirror(
+        "chat summary: opening marker",
+        "cpp/src/history_summary.cpp",
+        r"kSummaryOpen =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction.SUMMARY_OPEN",
+        lambda: history_compaction.SUMMARY_OPEN,
+    ),
+    Mirror(
+        "chat summary: closing marker",
+        "cpp/src/history_summary.cpp",
+        r"kSummaryClose =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction.SUMMARY_CLOSE",
+        lambda: history_compaction.SUMMARY_CLOSE,
+    ),
+    Mirror(
+        "chat summary: hidden-turns note",
+        "cpp/src/history_summary.cpp",
+        r"kHiddenTurnsNote =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history.HIDDEN_TURNS_NOTE",
+        lambda: history.HIDDEN_TURNS_NOTE,
+    ),
+    Mirror(
+        "chat summary: summarizer system prompt",
+        "cpp/src/history_summary.cpp",
+        r"kSummarySystem =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction._SUMMARY_SYSTEM",
+        lambda: history_compaction._SUMMARY_SYSTEM,
+    ),
+    Mirror(
+        "chat summary: request quoting limits",
+        "cpp/src/history_summary.cpp",
+        r"(kRequestsShare = [\d.]+;.*?kClippedRequestChars = \d+;)",
+        numbers,
+        "history_compaction.REQUESTS_SHARE, REQUEST_CHARS, CLIPPED_REQUEST_CHARS",
+        lambda: (
+            history_compaction.REQUESTS_SHARE,
+            history_compaction.REQUEST_CHARS,
+            history_compaction.CLIPPED_REQUEST_CHARS,
+        ),
+    ),
+    Mirror(
+        "chat summary: size bounds",
+        "cpp/src/history_summary.cpp",
+        r"int summaryCap\(long budgetTokens\)[^;]*budgetTokens / 8, (\d+, \d+)\)",
+        numbers,
+        "history_compaction.SUMMARY_MIN_TOKENS, SUMMARY_MAX_TOKENS",
+        lambda: (
+            history_compaction.SUMMARY_MIN_TOKENS,
+            history_compaction.SUMMARY_MAX_TOKENS,
+        ),
+    ),
+    Mirror(
+        "what's new: the state file both apps share",
+        "tui/internal/whatsnew/whatsnew.go",
+        r'\bStateFile = "([^"]+)"',
+        str,
+        "gaia.ui.whats_new.STATE_FILE",
+        lambda: whats_new.STATE_FILE,
+    ),
+    Mirror(
+        "what's new: releases shown",
+        "tui/internal/whatsnew/whatsnew.go",
+        r"\bmaxReleases = (\d+)",
+        int,
+        "gaia.ui.whats_new.MAX_RELEASES",
+        lambda: whats_new.MAX_RELEASES,
     ),
 ]
 
