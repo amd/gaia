@@ -186,6 +186,10 @@ const OTHER_LANGUAGES: Array<[locale: string, ...rest: Case]> = [
     ['pt-BR', 'atalhos', 'settings.shortcuts', 1],
     ['pt-BR', 'notificacoes', 'settings.section.notifications', 1],
     ['pt-BR', 'orcamento', 'settings.spend.title', 1],
+    // Swiss German writes ß as ss.
+    ['de', 'Größe', 'images.settings.size', 1],
+    ['de', 'Grösse', 'images.settings.size', 1],
+    ['de', 'GROSSE', 'images.settings.size', 1],
     ['ar', 'الخصوصية', 'settings.section.privacy', 1],
     ['ar', 'الوضع الداكن', 'settings.appearance', 1],
     ['ar', 'الذاكرة', 'settings.section.memory', 1],

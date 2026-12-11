@@ -268,6 +268,80 @@ def test_a_denied_pipeline_does_not_block_its_helpers(tmp_path):
     )
 
 
+def _heredoc(body: str) -> str:
+    return "python - <<'PY'\n" + body + "\nPY"
+
+
+def test_a_declined_heredoc_script_does_not_block_another_one(tmp_path):
+    # ai-pc-evals pc-10: declining a python-pptx check blocked the deck build.
+    assert not _overlaps(
+        "run_shell_command",
+        _shell(_heredoc("from pptx import Presentation\nprint('ready')")),
+        "run_shell_command",
+        _shell(
+            _heredoc(
+                "import sys\nsys.path.insert(0, r'C:/skills/slide-decks')\n"
+                "from slidedeck.build import build_deck\nbuild_deck('b')"
+            )
+        ),
+        tmp_path,
+    )
+
+
+def test_a_heredoc_is_read_as_the_code_it_holds(tmp_path):
+    effects = effects_of_shell_command(
+        _heredoc("import os\nos.remove('old.log')"), str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+    assert not any(e.kind == SCRIPT for e in effects)
+    assert not any(
+        e.kind == COMMAND and e.target in ("from", "import") for e in effects
+    )
+
+
+def test_a_heredoc_of_data_names_no_commands(tmp_path):
+    effects = effects_of_shell_command(
+        "cat > notes.txt <<EOF\nrm everything\nEOF\necho done", str(tmp_path)
+    )
+    assert not any(e.kind == COMMAND for e in effects)
+    assert any(e.kind == PATH and e.target.endswith("notes.txt") for e in effects)
+
+
+@pytest.mark.parametrize(
+    "launcher", ["sudo python3 -", "env FOO=1 python3 -", "xargs -0 python3 -"]
+)
+def test_a_launched_heredoc_is_read_as_its_code(tmp_path, launcher):
+    # A launcher in front of the reader must not hide the body's deletion.
+    effects = effects_of_shell_command(
+        launcher + " <<'PY'\nimport os\nos.remove('old.log')\nPY", str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+
+
+@pytest.mark.parametrize(
+    "command, written, read",
+    [
+        ("sed -i.bak 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed --in-place=.orig -e 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed -ni 's/a/b/p' config.yaml", "config.yaml", None),
+        ("dd if=boot.img of=disk.img bs=1", "disk.img", "boot.img"),
+    ],
+)
+def test_in_place_edits_record_the_file_they_rewrite(tmp_path, command, written, read):
+    targets = {
+        os.path.normcase(e.target)
+        for e in effects_of_shell_command(command, str(tmp_path))
+        if e.kind == PATH
+    }
+    assert os.path.normcase(str(tmp_path / written)) in targets
+    if read:
+        assert os.path.normcase(str(tmp_path / read)) not in targets
+
+
 def test_a_denied_host_is_denied_through_every_client(tmp_path):
     denied = _shell("curl -s https://api.github.com/repos/acme/x/issues")
     for tool_name, args in [

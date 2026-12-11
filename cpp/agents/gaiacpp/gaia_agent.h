@@ -491,6 +491,7 @@ private:
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
+        int llmRetries = 0, rateLimited = 0;
         UsageStats usage;
         double wallSeconds = 0.0;
     };
