@@ -427,10 +427,15 @@ struct HealthServer {
     httplib::Server srv;
     std::thread thread;
     std::atomic<int> loads{0};
+    std::atomic<bool> unloaded{false};
     int port = 0;
     explicit HealthServer(std::string health) {
-        srv.Get("/api/v1/health", [health](const httplib::Request&, httplib::Response& res) {
-            res.set_content(health, "application/json");
+        srv.Get("/api/v1/health", [this, health](const httplib::Request&, httplib::Response& res) {
+            res.set_content(unloaded ? R"({"status":"ok","all_models_loaded":[]})" : health, "application/json");
+        });
+        srv.Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            unloaded = true;
+            res.set_content("{}", "application/json");
         });
         srv.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
             ++loads;
