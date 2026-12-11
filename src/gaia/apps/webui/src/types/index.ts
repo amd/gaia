@@ -332,7 +332,20 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** Estimated tokens the next model call holds, by kind (GET /api/chat/context). */
+/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+export interface ContextMeasured {
+    source: 'lemonade';
+    model?: string | null;
+    prompt_tokens: number;
+    /** What the request wrote back, thinking included. */
+    completion_tokens: number;
+    /** The window one request gets on the server, when it reports it. */
+    window?: number;
+    cached_tokens?: number;
+    slot?: number;
+}
+
+/** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
     window: number;
     reply_reserve: number;
@@ -341,7 +354,16 @@ export interface ContextUsage {
     documents: number;
     history: number;
     query: number;
+    /** With `measured`, the server's count of the latest request; else the estimate. */
     used: number;
+    /** Reasoning sent back to the model. */
+    thinking?: number;
+    /** Counted by the server but not itemized: chat formatting and the like. */
+    other?: number;
+    /** The sum of the itemized estimates, before fitting them to `measured`. */
+    estimated_used?: number;
+    /** Absent or null: every number is an estimate. */
+    measured?: ContextMeasured | null;
     history_budget: number;
     history_used: number;
     turns_in_view: number;

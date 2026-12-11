@@ -258,6 +258,11 @@ def context_categories(usage: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
     if usage.get("query"):
         rows.append(("query", "Your message", usage["query"]))
+    if usage.get("thinking"):
+        rows.append(("thinking", "Thinking", usage["thinking"]))
+    if usage.get("other"):
+        # Counted by the server, not itemized by GAIA: chat formatting and the like.
+        rows.append(("other", "Chat formatting and other", usage["other"]))
     return [
         {"key": key, "label": label, "tokens": tokens} for key, label, tokens in rows
     ]

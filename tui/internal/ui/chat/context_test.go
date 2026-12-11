@@ -177,3 +177,26 @@ func TestFrameContextWarning(t *testing.T) {
 		})
 	}
 }
+
+// Lemonade counted 410K of a 1M window while the estimate saw 100K: the meter
+// shows what the server holds, updated during the turn, thinking included.
+func TestContextMeterShowsTheMeasuredLoad(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "refactor the solver")
+	r := report(90000, 2000)
+	r.Window = 1_000_000
+	r.Thinking = 120000
+	r.Used = 410000
+	r.Other = 15000
+	r.Measured = &event.ContextMeasured{Source: "lemonade", PromptTokens: 409000, CompletionTokens: 1000, Window: 1_000_000}
+	m.takeContextUsage(r)
+	if h, _ := m.contextHint(); h.text != "ctx 41%" {
+		t.Errorf("measured meter read %q, want ctx 41%%", h.text)
+	}
+	got := m.contextBreakdown()
+	for _, want := range []string{"Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade", "thinking sent back", "120.0k", "chat formatting and other", "15.0k"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("breakdown lacks %q:\n%s", want, got)
+		}
+	}
+}
