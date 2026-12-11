@@ -31,12 +31,17 @@ describe('a long turn', () => {
         // A sixth of the work, timed on this runner first: a shared runner that
         // is simply slow raises the bound, so a wall clock alone can't call it
         // a rendering regression. It also warms the JIT before the real run.
+        // Three calibrations, the slowest kept: one sample on a shared Windows
+        // runner varies enough to fail a run that takes the same time twice.
         const small = Array.from({ length: 100 }, (_, i) => call(i + 1));
-        const base0 = performance.now();
-        const warm = render(<AgentActivity steps={small} isActive={true} running={true} />);
-        act(() => { vi.advanceTimersByTime(1000); });
-        warm.unmount();
-        const base = performance.now() - base0;
+        let base = 0;
+        for (let run = 0; run < 3; run++) {
+            const base0 = performance.now();
+            const warm = render(<AgentActivity steps={small} isActive={true} running={true} />);
+            act(() => { vi.advanceTimersByTime(1000); });
+            warm.unmount();
+            base = Math.max(base, performance.now() - base0);
+        }
 
         const steps = Array.from({ length: 600 }, (_, i) => call(i + 1));
         steps[steps.length - 1] = call(600, { active: true, success: undefined, result: undefined });
