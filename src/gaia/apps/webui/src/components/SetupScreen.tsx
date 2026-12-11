@@ -496,12 +496,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const selectModel = useModelStore((s) => s.select);
     const [choice, setChoice] = useState<ProviderId>('local');
     const [phase, setPhase] = useState<Phase>('check');
-    const [customizing, setCustomizing] = useState(false);
     // GPU memory isn't a step: it opens from Check this PC or Customize, and goes back there.
     const [gpuFrom, setGpuFrom] = useState<'check' | 'models'>('models');
     const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
     /** A step opened from the rail or Back/Next while setup is further on; null shows where setup is. */
     const [viewing, setViewing] = useState<Stage | null>(null);
+    const leftSetupFrom = useRef<Stage | null>(null);
     /** Steps already shown, so Next and the rail can return to them. */
     const [visited, setVisited] = useState<Set<Stage>>(() => new Set<Stage>(['check']));
     // Where setup really is, read by stepTo before this render computes it.
@@ -965,7 +965,6 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const customize = useCallback(() => {
         if (running && viewing != null) return;
         setChoice('local');
-        setCustomizing(true);
         stepTo('models');
     }, [stepTo, running, viewing]);
 
@@ -978,7 +977,6 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         e.stopPropagation();
         if (running && viewing != null) return;
         if (where === 'cloud') {
-            setCustomizing(false);
             stepTo('agent');
             return;
         }
@@ -996,7 +994,6 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {
         if (running && viewing != null) return;
-        setCustomizing(false);
         setChoice(provider);
         // Back returns to the cloud choice, and the model in use stays picked.
         setWhere('cloud');
@@ -1312,8 +1309,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         { id: 'ready', label: t('setup.ready.step'), key: 'setup.ready.step' },
     ];
     const railOf = (s: Stage): Stage => (s === 'models' || s === 'key' || s === 'agent' ? 'plan' : s === 'gpu' ? (gpuFrom === 'check' ? 'check' : 'plan') : s);
-    // Your setup reopens on the screen the user chose there.
-    const setupScreen: Stage = cloud ? 'key' : customizing ? 'models' : 'plan';
+    // Your setup reopens on the screen the user last left it from, so Back retraces their steps.
+    if (viewing == null && (phase === 'plan' || phase === 'models' || phase === 'key' || phase === 'agent')) leftSetupFrom.current = phase;
+    const setupScreen: Stage = leftSetupFrom.current ?? (cloud ? 'key' : 'plan');
     const at = trail.findIndex((s) => s.id === railOf(liveStage));
     // A step can be opened once setup has reached it.
     const runStep = (id: Stage) => id === 'download' || id === 'test' || id === 'ready';
