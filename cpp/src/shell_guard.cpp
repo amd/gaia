@@ -1217,7 +1217,12 @@ private:
                 const size_t slash = fixed.rfind('/');
                 target = slash == std::string::npos ? std::string(".") : unescaped(fixed.substr(0, slash + 1));
             }
-            for (const auto& base : st.folders) out_.changed.push_back(joined(base, target));
+            for (const auto& base : st.folders) {
+                const std::string place = joined(base, target);
+                // /dev/null and the standard streams are not files in a folder.
+                if (place.rfind("/dev/", 0) == 0 && !Workspace::isGitBashDevicePath(place)) continue;
+                out_.changed.push_back(place);
+            }
         }
         if (!ws_) return;
         if (field.unknown) {

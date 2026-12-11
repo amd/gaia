@@ -2,6 +2,19 @@
   "description": "Shell commands that would write, make, move or delete in a folder no approval opens: GAIA's own folder (outside its documents, chat, screenshots and eval folders) and the system folders of tests/fixtures/write_guard_cases.json. Both agents must agree on every case: tests/unit/test_guard_parity_fixtures.py runs them through gaia.agents.tools.shell_tools._hard_target and cpp/tests/test_parity_guards.cpp through gaia::judgeShellCommand and gaia::protectedFolderOf. Each runs from {home}/work. {home} is a temporary home folder the test makes and {windir} the WINDIR environment variable, both written with forward slashes. A case with \"os\" runs only there (\"posix\" is Linux and macOS). Only cases where the two are meant to agree belong here: a command that only reads a protected folder is not one of them.",
   "cases": [
     {
+      "command": "ls nope 2>/dev/null; echo done",
+      "protected": false
+    },
+    {
+      "command": "echo x > /dev/null",
+      "protected": false
+    },
+    {
+      "command": "echo x > /dev/sda",
+      "protected": true,
+      "os": "posix"
+    },
+    {
       "command": "echo x > {home}/.gaia/memory.db",
       "protected": true
     },
