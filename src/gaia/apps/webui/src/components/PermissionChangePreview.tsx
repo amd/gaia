@@ -92,7 +92,7 @@ export function ChangePreview({ args }: { args: Record<string, unknown> }) {
             {change.kind === 'edit'
                 ? <EditDiff lines={change.lines} />
                 : change.text
-                ? <CodeBlock code={fileText(change.text, true)} previewLines={CHANGE_PREVIEW_LINES} testId="perm-write-preview" exact />
+                ? <CodeBlock code={fileText(change.text, true)} previewLines={CHANGE_PREVIEW_LINES} testId="perm-write-preview" exact isolateRuns />
                 : <p className="perm-card-detail">{t('prompt.emptyFile')}</p>}
             {hidden && <p className="perm-card-risk" role="note" data-testid="perm-change-unseen">{t('prompt.unseenChars')}</p>}
         </div>

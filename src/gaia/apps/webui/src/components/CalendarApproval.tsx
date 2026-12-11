@@ -301,12 +301,13 @@ function When({ start, end }: { start: string; end: string }) {
  * as its own `<bdi>`. Plain bidi would pull European numbers after an RTL run
  * into that run and read them backwards (`x = ع 10 - 3` drawn as `x = 3 - 10 ع`);
  * isolated runs stay where they were written, so what is approved reads as saved.
- * Spaces and punctuation stay inside a letter run only between its words, so a
- * whole RTL phrase still reads as one phrase; digit runs are consecutive digits.
+ * Spaces, punctuation and numbers stay inside a letter run only when another
+ * letter of the run follows, so a whole RTL phrase (with its number) reads as
+ * one phrase; digit runs are consecutive digits.
  */
 const ARABIC_INDIC_DIGIT = /^[\u0660-\u0669\u06F0-\u06F9]$/;
 const RTL_LETTER = /^[\u0590-\u08FF\uFB1D-\uFB4F\uFB50-\uFDFF\uFE70-\uFEFF\u{1E900}-\u{1E95F}]$/u;
-const RUN_NEUTRAL = /^[\u0020\u0009\u00A0\p{M}\p{P}\p{S}\u200C\u200D]$/u;
+const RUN_NEUTRAL = /^[\u0020\u0009\u00A0\p{M}\p{Nd}\p{P}\p{S}\u200C\u200D]$/u;
 
 type RunKind = 'letters' | 'digits';
 
@@ -340,8 +341,9 @@ export function IsolatedRuns({ text }: { text: string }) {
                 next += 1;
                 continue;
             }
-            // Digit runs end at the first non-digit; letter runs keep the
-            // spaces and punctuation between words of one phrase.
+            // Digit runs end at the first non-digit; letter runs keep what sits
+            // between their words (spaces, punctuation, numbers) only when
+            // another letter of the run follows.
             if (kind === 'digits' || !RUN_NEUTRAL.test(chars[next])) break;
             let after = next;
             while (after < chars.length && RUN_NEUTRAL.test(chars[after])) after += 1;

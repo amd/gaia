@@ -5,7 +5,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PermissionPrompt } from '../PermissionPrompt';
+import { CodeBlock, PermissionPrompt } from '../PermissionPrompt';
 import { editLines, fileText, fileUnseen } from '../PermissionChangePreview';
 import { unseenWith, visibleWith } from '../CalendarApproval';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -225,6 +225,8 @@ describe('a file preview shows every direction and invisible mark', () => {
         ['x = ע 10 - 3', ['ע']],
         ['ع١٠ - 3', ['ع', '١٠']],
         ['title = "مرحبا بالعالم" 10', ['مرحبا بالعالم']],
+        ['السعر 10 دولار', ['السعر 10 دولار']],
+        ['السعر ١٠ دولار', ['السعر ١٠ دولار']],
     ])('isolates each RTL run in %j so the numbers stay put', (content, runs) => {
         show('write_file', { file_path: 'a.py', content: `${content}\n` });
 
@@ -254,6 +256,15 @@ describe('a file preview shows every direction and invisible mark', () => {
             .filter((run) => run.parentElement?.tagName === 'BDI')
             .map((run) => run.textContent);
         expect(runs).toEqual(['ع']);
+    });
+
+    it('leaves tool output in the activity panel exactly as it rendered', () => {
+        const { container, rerender } = render(<CodeBlock code="x = ع 10 - 3" testId="plain-code" />);
+        expect(container.querySelectorAll('bdi')).toHaveLength(0);
+        expect(screen.getByTestId('plain-code').textContent).toBe('x = ع 10 - 3');
+
+        rerender(<CodeBlock code="x = ع 10 - 3" testId="plain-code" isolateRuns />);
+        expect([...container.querySelectorAll('bdi')].map((run) => run.textContent)).toEqual(['ع']);
     });
 });
 

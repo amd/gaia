@@ -372,12 +372,14 @@ function saveEverywhere(on: boolean): void {
 export const CODE_PREVIEW_LINES = 12;
 
 /** Long text, collapsed past `previewLines` lines (the code a gated call runs, a tool's output). */
-export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'perm-code', exact = false }: {
+export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'perm-code', exact = false, isolateRuns = false }: {
     code: string;
     previewLines?: number;
     testId?: string;
     /** Keep every blank line; only the final line break is dropped. */
     exact?: boolean;
+    /** Wrap RTL runs in their own `<bdi>`; approval previews only, not tool output. */
+    isolateRuns?: boolean;
 }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
@@ -386,9 +388,9 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
     const shown = (long && !expanded ? lines.slice(0, previewLines) : lines).join('\n');
     return (
         <>
-            <pre dir="ltr" className={`perm-card-pre perm-card-code${expanded ? ' is-expanded' : ''}`} data-testid={testId}>{shown.split('\n').map((line, i) => (
+            <pre dir="ltr" className={`perm-card-pre perm-card-code${expanded ? ' is-expanded' : ''}`} data-testid={testId}>{isolateRuns ? shown.split('\n').map((line, i) => (
                 <Fragment key={i}>{i > 0 && '\n'}<IsolatedRuns text={line} /></Fragment>
-            ))}</pre>
+            )) : shown}</pre>
             {long && (
                 <button
                     type="button"
@@ -606,7 +608,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <bdi>{forwarded ? <MarkedText text={riskNote} /> : riskNote}</bdi>
                         </p>
                     )}
-                    {code && <CodeBlock code={visibleText(code, true)} />}
+                    {code && <CodeBlock code={visibleText(code, true)} isolateRuns />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>
                     )}
