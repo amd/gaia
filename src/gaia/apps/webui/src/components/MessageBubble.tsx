@@ -53,6 +53,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails } from '../utils/failedTurn';
 import { splitUploadedImages } from '../utils/messageImages';
+import { stripToolCallJson } from '../utils/toolCallJson';
 import { ImageThumbs } from './ImageThumbs';
 import {
     buildCitationIndex, docForToken, findCitations, findPages,
@@ -231,16 +232,6 @@ export function dropErrorsEchoedInAnswer(
     });
     return { steps: kept, echoed, endedBy };
 }
-
-/**
- * Safety-net regex to strip raw tool-call JSON from rendered message content.
- *
- * Primary filtering happens server-side in sse_handler.py (see _TOOL_CALL_JSON_RE
- * and _TOOL_CALL_JSON_SUB_RE). This frontend regex is a secondary safety net for
- * messages that were persisted before the backend filter was in place, or in case
- * any tool-call JSON leaks through. Keep in sync with the server-side pattern.
- */
-const TOOL_CALL_JSON_RE = /\s*\{\s*"?tool"?\s*:\s*"[^"]+"\s*,\s*"?tool_args"?\s*:\s*\{[^}]*\}\s*\}/g;
 
 /**
  * Keys that belong to the agent's JSON envelope. An object made up only of
@@ -434,7 +425,7 @@ export function cleanToolCallContent(content: string, streaming = false): string
     let cleaned = content;
 
     // Remove all tool-call JSON blocks from the content
-    cleaned = cleaned.replace(TOOL_CALL_JSON_RE, '');
+    cleaned = stripToolCallJson(cleaned);
 
     // Remove/extract LLM JSON blocks (thought, answer, tool) from output.
     // These have nested braces so we use a brace-depth parser instead of regex.

@@ -9,7 +9,7 @@ import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
-import { TOOL_CALL_JSON_SAFETY_RE, carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
+import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
 import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
@@ -81,6 +81,7 @@ import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../st
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
@@ -803,8 +804,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         }
                     }
                     // Safety net: strip any tool-call JSON that leaked past the
-                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_RE).
-                    let cleaned = fullContent.replace(TOOL_CALL_JSON_SAFETY_RE, '').trim();
+                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
+                    let cleaned = stripToolCallJson(fullContent).trim();
                     // Strip LLM JSON envelope ({"thought":"...", "answer":"..."} format).
                     // This handles the case where the entire response is wrapped in JSON.
                     cleaned = stripStreamingEnvelope(cleaned);

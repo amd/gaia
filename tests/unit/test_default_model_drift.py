@@ -6,15 +6,24 @@
 Python owns both: ``DEFAULT_MODEL_NAME`` in ``gaia.llm.lemonade_client`` and
 ``DETECT_PORTS`` in ``gaia.llm.lemonade_choice``. The Agent UI, the TUI and the
 native agent can't import them, so each keeps one copy, read here from source.
+The same goes for the native client's Lemonade URL and timeouts, and for the
+command words and skill name the TUI shares with the agent.
 """
 
 import re
 from pathlib import Path
 
 import pytest
+from gaiapy.stdio import MODEL_COMMAND_PREFIX, SKILLS_COMMAND_PREFIX
 
+from gaia.agents.base.tool_grants import BROWSER_PANE_SKILL
 from gaia.llm.lemonade_choice import DETECT_PORTS
-from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+from gaia.llm.lemonade_client import (
+    DEFAULT_LEMONADE_URL,
+    DEFAULT_MODEL_LOAD_TIMEOUT,
+    DEFAULT_MODEL_NAME,
+    DEFAULT_REQUEST_TIMEOUT,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -58,4 +67,71 @@ def test_tui_lemonade_ports_match_python():
         f"{rel} LocalPorts {go_ports} differ from "
         f"gaia.llm.lemonade_choice.DETECT_PORTS {tuple(DETECT_PORTS)}; "
         "change both together."
+    )
+
+
+# (file, Go constant, the Python value it must equal, where Python defines it)
+TUI_STRING_COPIES = [
+    (
+        "tui/internal/ui/chat/modelcmd.go",
+        "modelCommandPrefix",
+        MODEL_COMMAND_PREFIX,
+        "gaiapy.stdio.MODEL_COMMAND_PREFIX",
+    ),
+    (
+        "tui/internal/ui/chat/skillscmd.go",
+        "skillsCommandPrefix",
+        SKILLS_COMMAND_PREFIX,
+        "gaiapy.stdio.SKILLS_COMMAND_PREFIX",
+    ),
+    (
+        "tui/internal/client/skills.go",
+        "browserPaneSkill",
+        BROWSER_PANE_SKILL,
+        "gaia.agents.base.tool_grants.BROWSER_PANE_SKILL",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "rel,name,python,owner", TUI_STRING_COPIES, ids=[c[1] for c in TUI_STRING_COPIES]
+)
+def test_tui_string_matches_python(rel, name, python, owner):
+    go = _only_match(rel, rf'(?m)^const {name} = "([^"]*)"$')
+    assert go == python, (
+        f"{rel} {name} {go!r} differs from {owner} {python!r}; " "change both together."
+    )
+
+
+CPP_LEMONADE = "cpp/include/gaia/lemonade_client.h"
+
+
+def test_cpp_lemonade_url_matches_python():
+    cpp = _only_match(CPP_LEMONADE, r'LEMONADE_DEFAULT_URL\s*=\s*"([^"]+)";')
+    assert cpp == DEFAULT_LEMONADE_URL, (
+        f"{CPP_LEMONADE} LEMONADE_DEFAULT_URL {cpp!r} differs from "
+        f"gaia.llm.lemonade_client.DEFAULT_LEMONADE_URL {DEFAULT_LEMONADE_URL!r}."
+    )
+
+
+@pytest.mark.parametrize(
+    "name,python,owner",
+    [
+        (
+            "LEMONADE_REQUEST_TIMEOUT",
+            DEFAULT_REQUEST_TIMEOUT,
+            "DEFAULT_REQUEST_TIMEOUT",
+        ),
+        (
+            "LEMONADE_MODEL_LOAD_TIMEOUT",
+            DEFAULT_MODEL_LOAD_TIMEOUT,
+            "DEFAULT_MODEL_LOAD_TIMEOUT",
+        ),
+    ],
+)
+def test_cpp_lemonade_timeout_matches_python(name, python, owner):
+    cpp = int(_only_match(CPP_LEMONADE, rf"{name}\s*=\s*(\d+);"))
+    assert cpp == python, (
+        f"{CPP_LEMONADE} {name} {cpp} differs from "
+        f"gaia.llm.lemonade_client.{owner} {python}; change both together."
     )
