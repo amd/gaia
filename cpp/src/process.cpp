@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/process.h"
+#include "gaia/utf8.h"
 
 #include <algorithm>
 #include <array>
@@ -82,35 +83,80 @@ using detail::narrow;
 using detail::widen;
 #endif
 
-/// Read up to maxBytes from a FILE*, returning the captured data.
-std::string readStream(FILE* stream, size_t maxBytes) {
-    if (!stream) return "";
+/// One stream as it is captured: its first `headCap` bytes, the last `tailCap` of the rest, and how many came
+/// after the head. Memory stays under headCap + 2 * tailCap however much the command writes.
+struct Capture {
+    Capture(size_t head, size_t tail) : headCap(head), tailCap(tail) {}
 
-    std::string output;
-    std::array<char, 4096> buffer;
-    size_t totalRead = 0;
-
-    bool ended = false;
-    while (totalRead < maxBytes) {
-        size_t toRead = std::min(buffer.size(),
-                                 maxBytes - totalRead);
-        size_t bytesRead = std::fread(buffer.data(), 1, toRead, stream);
-        if (bytesRead == 0) {
-            ended = true;
-            break;
+    void add(const char* data, size_t n) {
+        const size_t toHead = std::min(n, headCap - std::min(headCap, head.size()));
+        head.append(data, toHead);
+        data += toHead;
+        n -= toHead;
+        if (n == 0) return;
+        dropped += n;
+        if (tailCap == 0) return;
+        if (n >= tailCap) {
+            tail.assign(data + (n - tailCap), tailCap);
+            return;
         }
-        output.append(buffer.data(), bytesRead);
-        totalRead += bytesRead;
+        tail.append(data, n);
+        // Trimmed at twice the cap, so a long stream is copied once per cap, not once per read.
+        if (tail.size() >= 2 * tailCap) tail.erase(0, tail.size() - tailCap);
     }
 
-    // Drain remaining data so the process doesn't block on a full pipe, but don't store it.
-    // Never after the stream ended or a read was cancelled: one more read could wait for good
-    // on a pipe a background process still holds.
-    while (!ended && std::fread(buffer.data(), 1, buffer.size(), stream) > 0) {
-        // discard
+    /// Moves the capture into a result's fields for one stream.
+    void store(std::string& out, std::string& outTail, std::uint64_t& outDropped) {
+        if (tail.size() > tailCap) tail.erase(0, tail.size() - tailCap);
+        out = std::move(head);
+        outTail = std::move(tail);
+        outDropped = dropped;
     }
 
-    return output;
+    size_t headCap;
+    size_t tailCap;
+    std::string head;
+    std::string tail;
+    std::uint64_t dropped = 0;
+};
+
+/// Read a FILE* to its end into `capture`.
+void readStream(FILE* stream, Capture& capture) {
+    if (!stream) return;
+    std::array<char, 4096> buffer;
+    // Read to the end even past the caps, or the process would block on a full pipe. Never again
+    // after a read returned nothing: one more could wait for good on a pipe a background process holds.
+    for (;;) {
+        const size_t bytesRead = std::fread(buffer.data(), 1, buffer.size(), stream);
+        if (bytesRead == 0) break;
+        capture.add(buffer.data(), bytesRead);
+    }
+}
+
+/// `head`, then when `dropped` bytes followed it a line saying how many are missing, then `tail`.
+std::string joinCapture(const std::string& head, const std::string& tail, std::uint64_t dropped) {
+    // Nothing is missing when the tail holds every byte past the head.
+    if (dropped == tail.size()) return head + tail;
+    // Whole characters on both sides of the cut.
+    size_t headEnd = head.size();
+    if (!head.empty()) {
+        const size_t last = utf8Boundary(head, head.size() - 1);
+        if (static_cast<unsigned char>(head[last]) >= 0xC0 && utf8SequenceLength(head, last) == 0) headEnd = last;
+    }
+    size_t tailStart = 0;
+    while (tailStart < tail.size() && tailStart < 3 && (static_cast<unsigned char>(tail[tailStart]) & 0xC0) == 0x80) {
+        ++tailStart;
+    }
+    const std::uint64_t total = head.size() + dropped;
+    const std::uint64_t omitted = dropped - tail.size() + (head.size() - headEnd) + tailStart;
+    std::string out = head.substr(0, headEnd);
+    if (tail.empty()) {
+        return out + "\n... [output cut here: " + std::to_string(omitted) + " more bytes were not kept, of " +
+               std::to_string(total) + " in all]";
+    }
+    return out + "\n... [" + std::to_string(omitted) + " bytes of output left out here: this is the first " +
+           std::to_string(headEnd) + " and the last " + std::to_string(tail.size() - tailStart) + " of " +
+           std::to_string(total) + " bytes] ...\n" + tail.substr(tailStart);
 }
 
 #ifdef _WIN32
@@ -218,7 +264,7 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
 // Simple (no-timeout) execution via popen
 // ---------------------------------------------------------------------------
 
-[[maybe_unused]] ProcessResult runSimple(const std::string& command, size_t maxOutputBytes) {
+[[maybe_unused]] ProcessResult runSimple(const std::string& command, size_t maxOutputBytes, size_t maxTailBytes) {
     ProcessResult result;
 
     // Build command that captures stderr to a temp file so we can read it
@@ -273,7 +319,9 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
     }
 
     // Read stdout
-    result.stdout_output = readStream(pipe.get(), maxOutputBytes);
+    Capture out(maxOutputBytes, maxTailBytes);
+    readStream(pipe.get(), out);
+    out.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
 
     // Get exit code
     int status;
@@ -293,7 +341,9 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
     if (!stderrFile.empty()) {
         FILE* errFile = std::fopen(stderrFile.c_str(), "r");
         if (errFile) {
-            result.stderr_output = readStream(errFile, maxOutputBytes);
+            Capture err(maxOutputBytes, maxTailBytes);
+            readStream(errFile, err);
+            err.store(result.stderr_output, result.stderrTail, result.stderrDropped);
             std::fclose(errFile);
         }
         std::remove(stderrFile.c_str());
@@ -311,6 +361,7 @@ std::vector<std::string> childEnvironment(const std::map<std::string, std::strin
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
                              size_t maxOutputBytes,
+                             size_t maxTailBytes,
                              const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
@@ -471,15 +522,15 @@ ProcessResult runWithTimeout(const std::string& command,
     // Read pipes in background threads while waiting for process with timeout.
     // This avoids deadlock: reading before waiting blocks if child keeps stdout
     // open; waiting before reading loses output if pipe buffer fills.
-    std::string capturedStdout, capturedStderr;
+    Capture capturedStdout(maxOutputBytes, maxTailBytes), capturedStderr(maxOutputBytes, maxTailBytes);
     std::atomic<int> readersDone{0};
 
     std::thread convergentStdout([&]() {
-        capturedStdout = foldCrLf(readStream(stdoutFile, maxOutputBytes));
+        readStream(stdoutFile, capturedStdout);
         ++readersDone;
     });
     std::thread convergentStderr([&]() {
-        capturedStderr = foldCrLf(readStream(stderrFile, maxOutputBytes));
+        readStream(stderrFile, capturedStderr);
         ++readersDone;
     });
 
@@ -526,8 +577,18 @@ ProcessResult runWithTimeout(const std::string& command,
     convergentStdout.join();
     convergentStderr.join();
 
-    result.stdout_output = std::move(capturedStdout);
-    result.stderr_output = std::move(capturedStderr);
+    capturedStdout.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
+    capturedStderr.store(result.stderr_output, result.stderrTail, result.stderrDropped);
+    result.stdout_output = foldCrLf(std::move(result.stdout_output));
+    result.stderr_output = foldCrLf(std::move(result.stderr_output));
+    // The count of dropped bytes includes the tail, so it shrinks with it.
+    const auto foldTail = [](std::string& tail, std::uint64_t& dropped) {
+        const size_t before = tail.size();
+        tail = foldCrLf(std::move(tail));
+        dropped -= before - tail.size();
+    };
+    foldTail(result.stdoutTail, result.stdoutDropped);
+    foldTail(result.stderrTail, result.stderrDropped);
 
     if (stdoutFile) std::fclose(stdoutFile);
     else CloseHandle(stdoutReadH);
@@ -546,6 +607,7 @@ ProcessResult runWithTimeout(const std::string& command,
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
                              size_t maxOutputBytes,
+                             size_t maxTailBytes,
                              const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
@@ -666,8 +728,8 @@ ProcessResult runWithTimeout(const std::string& command,
     auto startTime = std::chrono::steady_clock::now();
     bool processFinished = false;
 
-    std::string stdoutBuf;
-    std::string stderrBuf;
+    Capture stdoutBuf(maxOutputBytes, maxTailBytes);
+    Capture stderrBuf(maxOutputBytes, maxTailBytes);
     std::array<char, 4096> readBuf;
 
     while (!processFinished) {
@@ -692,20 +754,14 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
-                if (stdoutBuf.size() < maxOutputBytes) {
-                    stdoutBuf.append(readBuf.data(),
-                                     std::min(static_cast<size_t>(n), maxOutputBytes - stdoutBuf.size()));
-                }
+                stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
         {
             ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
-                if (stderrBuf.size() < maxOutputBytes) {
-                    stderrBuf.append(readBuf.data(),
-                                     std::min(static_cast<size_t>(n), maxOutputBytes - stderrBuf.size()));
-                }
+                stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
 
@@ -729,27 +785,19 @@ ProcessResult runWithTimeout(const std::string& command,
     while (true) {
         ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
-        if (stdoutBuf.size() < maxOutputBytes) {
-            size_t space = maxOutputBytes - stdoutBuf.size();
-            stdoutBuf.append(readBuf.data(),
-                            std::min(static_cast<size_t>(n), space));
-        }
+        stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
     while (true) {
         ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
-        if (stderrBuf.size() < maxOutputBytes) {
-            size_t space = maxOutputBytes - stderrBuf.size();
-            stderrBuf.append(readBuf.data(),
-                            std::min(static_cast<size_t>(n), space));
-        }
+        stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
 
     close(stdoutPipe[0]);
     close(stderrPipe[0]);
 
-    result.stdout_output = std::move(stdoutBuf);
-    result.stderr_output = std::move(stderrBuf);
+    stdoutBuf.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
+    stderrBuf.store(result.stderr_output, result.stderrTail, result.stderrDropped);
 
     return result;
 }
@@ -779,6 +827,10 @@ const std::map<std::string, std::string>& ChildEnvScope::current() {
     return t_childEnv ? *t_childEnv : none;
 }
 
+std::string ProcessResult::stdoutText() const { return joinCapture(stdout_output, stdoutTail, stdoutDropped); }
+
+std::string ProcessResult::stderrText() const { return joinCapture(stderr_output, stderrTail, stderrDropped); }
+
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
 // ---------------------------------------------------------------------------
@@ -788,7 +840,8 @@ ProcessResult ProcessRunner::run(
         int timeoutMs,
         const std::string& cwd,
         const std::map<std::string, std::string>& callEnv,
-        size_t maxOutputBytes) {
+        size_t maxOutputBytes,
+        size_t maxTailBytes) {
 
     // A ChildEnvScope's variables win: the call's own can't clear one.
     std::map<std::string, std::string> env = ChildEnvScope::current();
@@ -827,14 +880,15 @@ ProcessResult ProcessRunner::run(
     // Run the command. `env` goes to the child alone: this process's own variables are not touched.
     ProcessResult result;
     if (timeoutMs > 0) {
-        result = runWithTimeout(command, timeoutMs, maxOutputBytes, env);
+        result = runWithTimeout(command, timeoutMs, maxOutputBytes, maxTailBytes, env);
     } else {
 #ifdef _WIN32
         // _popen would hand the command this process's stdin; -1 waits without a limit.
-        result = runWithTimeout(command, -1, maxOutputBytes, env);
+        result = runWithTimeout(command, -1, maxOutputBytes, maxTailBytes, env);
 #else
         // popen can't give the child variables of its own.
-        result = env.empty() ? runSimple(command, maxOutputBytes) : runWithTimeout(command, 0, maxOutputBytes, env);
+        result = env.empty() ? runSimple(command, maxOutputBytes, maxTailBytes)
+                             : runWithTimeout(command, 0, maxOutputBytes, maxTailBytes, env);
 #endif
     }
 
@@ -1316,7 +1370,7 @@ namespace {
 /// reported about the folder and environment it ended in.
 ProcessResult runSessionScript(const std::function<std::string(const std::string&, const std::string&)>& buildScript,
                                bool posixScript, const std::string& shell, const std::string& command,
-                               int timeoutMs, size_t maxOutputBytes, std::string& stateOut) {
+                               int timeoutMs, size_t maxOutputBytes, size_t maxTailBytes, std::string& stateOut) {
     ProcessResult result;
     // Removed however this function exits, including on a throw.
     TempFileSet temps;
@@ -1365,7 +1419,7 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
 
     // No cwd/env arguments: the script applies both inside the child, so the
     // calling process is never mutated and concurrent sessions cannot collide.
-    result = ProcessRunner::run(invocation, timeoutMs, "", {}, maxOutputBytes);
+    result = ProcessRunner::run(invocation, timeoutMs, "", {}, maxOutputBytes, maxTailBytes);
     stateOut = readFileContents(stateFile);
     return result;
 }
@@ -1374,7 +1428,8 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
 
 ProcessResult ShellSession::run(const std::string& command,
                                 int timeoutMs,
-                                size_t maxOutputBytes) {
+                                size_t maxOutputBytes,
+                                size_t maxTailBytes) {
     ProcessResult result;
 
     if (command.empty()) {
@@ -1417,7 +1472,7 @@ ProcessResult ShellSession::run(const std::string& command,
         unset.swap(impl_->unset);
         std::string state;
         runSessionScript(build, impl_->posixScript, impl_->shell, impl_->posixScript ? ":" : "rem", 30000, 4096,
-                         state);
+                         0, state);
         overrides.swap(impl_->overrides);
         unset.swap(impl_->unset);
         const size_t marker = state.find(kEnvMarker);
@@ -1435,7 +1490,8 @@ ProcessResult ShellSession::run(const std::string& command,
     }
 
     std::string state;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes, state);
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
+                              maxTailBytes, state);
     impl_->absorbState(state);
 
     if (!movedNote.empty()) {
