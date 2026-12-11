@@ -1168,26 +1168,208 @@ def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     return ""
 
 
-#: One request at a time per local model in this process. With --kv-unified
-#: every slot is promised the whole window from one shared pool, and two active
-#: requests that together outgrow it both fail with "Context size has been
-#: exceeded" (llama.cpp never evicts an active slot). Idle slots are purged
-#: when room is needed, so one active request always fits. The daemon's broker
-#: lease does the same across processes.
-_LOCAL_REQUEST_LOCKS: Dict[str, threading.RLock] = {}
+class _ModelRequestGate:
+    """Lets in as many of this process's requests to one model as it serves at once.
+
+    Re-entrant per thread, like a ``threading.RLock``: a thread already inside
+    enters again at once. ``acquire(capacity=n)`` waits while *n* requests are
+    in, or fewer when one inside asked for less; capacity one waits until it is
+    alone, and requests arriving while it waits queue behind it.
+
+    A thread inside that waits for or checks a load of the model sends it
+    nothing meanwhile, so it steps aside (:meth:`step_aside`). A load or unload
+    (:meth:`begin_load`) waits until every other thread inside has stepped
+    aside or left, so it never cuts off a reply; while it waits and runs, no
+    request enters or steps back. A thread steps back (:meth:`step_back`) only
+    with room under what the model serves now, which the load may have changed.
+    """
+
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self._depth: Dict[int, int] = {}
+        self._capacity: Dict[int, int] = {}
+        self._alone_waiting = 0
+        self._aside: Dict[int, int] = {}
+        self._loads_waiting = 0
+        self._loading: Optional[int] = None
+
+    def acquire(
+        self, blocking: bool = True, timeout: float = -1, *, capacity: int = 1
+    ) -> bool:
+        me = threading.get_ident()
+        with self._cv:
+            if me in self._depth:
+                self._depth[me] += 1
+                return True
+            alone = capacity <= 1
+            deadline = None if timeout < 0 else time.monotonic() + timeout
+            if alone:
+                self._alone_waiting += 1
+            try:
+                while not self._has_room(capacity, alone):
+                    remaining = (
+                        None if deadline is None else deadline - time.monotonic()
+                    )
+                    if not blocking or (remaining is not None and remaining <= 0):
+                        return False
+                    self._cv.wait(remaining)
+            finally:
+                if alone:
+                    self._alone_waiting -= 1
+            self._depth[me] = 1
+            self._capacity[me] = capacity
+            return True
+
+    def release(self) -> None:
+        me = threading.get_ident()
+        with self._cv:
+            if me not in self._depth:
+                raise RuntimeError("cannot release un-acquired lock")
+            self._depth[me] -= 1
+            if self._depth[me]:
+                return
+            del self._depth[me]
+            del self._capacity[me]
+            self._cv.notify_all()
+
+    def _has_room(self, capacity: int, alone: bool) -> bool:
+        if not self._depth:
+            return True
+        if alone or self._alone_waiting or self._load_pending():
+            return False
+        return len(self._depth) < min(capacity, *self._capacity.values())
+
+    def _load_pending(self) -> bool:
+        return bool(self._loads_waiting) or self._loading is not None
+
+    def _using(self, me: int) -> List[int]:
+        """The other threads inside that have not stepped aside."""
+        return [t for t in self._depth if t != me and t not in self._aside]
+
+    def _wait_until(self, ready: Callable[[], bool], timeout: float) -> bool:
+        if ready():
+            return True
+        deadline = time.monotonic() + timeout
+        while not ready():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._cv.wait(remaining)
+        return True
+
+    def step_aside(self) -> bool:
+        """Mark the calling thread inside as not using the model; False when
+        it is not inside. Nested calls count, like the gate itself."""
+        me = threading.get_ident()
+        with self._cv:
+            if me not in self._depth:
+                return False
+            self._aside[me] = self._aside.get(me, 0) + 1
+            self._cv.notify_all()
+            return True
+
+    def step_back(self, timeout: float, *, capacity: int = 1) -> bool:
+        """Use the model again after :meth:`step_aside`.
+
+        Waits while a load is pending or running, and until the threads using
+        the model leave room under *capacity*, what the model serves now (never
+        more than this thread entered with). False on timeout, still aside.
+        """
+        me = threading.get_ident()
+        with self._cv:
+            if self._aside[me] > 1:
+                self._aside[me] -= 1
+                return True
+            capacity = min(capacity, self._capacity[me])
+
+            def ready() -> bool:
+                if self._load_pending():
+                    return False
+                using = self._using(me)
+                if not using:
+                    return True
+                return len(using) < min(capacity, *(self._capacity[t] for t in using))
+
+            if not self._wait_until(ready, timeout):
+                return False
+            del self._aside[me]
+            self._capacity[me] = capacity
+            self._cv.notify_all()
+            return True
+
+    def leave_aside(self) -> None:
+        """Undo one :meth:`step_aside` without waiting, as a thread does on its
+        way out after a failure."""
+        me = threading.get_ident()
+        with self._cv:
+            count = self._aside.get(me, 0)
+            if count > 1:
+                self._aside[me] = count - 1
+            elif count:
+                del self._aside[me]
+            self._cv.notify_all()
+
+    def want_load(self) -> None:
+        """Announce a load or unload: from now on nobody enters or steps back
+        until :meth:`end_load`."""
+        with self._cv:
+            self._loads_waiting += 1
+
+    def begin_load(self, timeout: float) -> bool:
+        """After :meth:`want_load`: wait until no other thread inside uses the
+        model and no other load runs, then run this one. False on timeout."""
+        me = threading.get_ident()
+        with self._cv:
+            if not self._wait_until(
+                lambda: self._loading is None and not self._using(me), timeout
+            ):
+                return False
+            self._loads_waiting -= 1
+            self._loading = me
+            return True
+
+    def end_load(self) -> None:
+        """Finish the calling thread's load, or give up its :meth:`want_load`."""
+        me = threading.get_ident()
+        with self._cv:
+            if self._loading == me:
+                self._loading = None
+            else:
+                self._loads_waiting -= 1
+            self._cv.notify_all()
+
+
+#: This process's requests to each local model. With --kv-unified every slot is
+#: promised the whole window from one shared pool, and two active requests that
+#: together outgrow it both fail with "Context size has been exceeded" (llama.cpp
+#: never evicts an active slot), so a model runs one request at a time unless
+#: Lemonade reports it serves more safely (see
+#: :meth:`LemonadeClient.parallel_capacity`). The daemon's broker lease does the
+#: same across processes.
+_LOCAL_REQUEST_LOCKS: Dict[str, _ModelRequestGate] = {}
 _LOCAL_REQUEST_LOCKS_GUARD = threading.Lock()
+
+#: One check-and-load per local model at a time in this process, so requests
+#: sharing a model never load it twice at once.
+_MODEL_LOAD_LOCKS: Dict[str, threading.RLock] = {}
 
 
 def _local_model_key(model: str) -> str:
     return model[len("user.") :] if model.startswith("user.") else model
 
 
-def _local_request_lock(model: str) -> threading.RLock:
-    """The lock serializing this process's requests to local *model*."""
+def _local_request_lock(model: str) -> _ModelRequestGate:
+    """The gate for this process's requests to local *model*."""
     with _LOCAL_REQUEST_LOCKS_GUARD:
         return _LOCAL_REQUEST_LOCKS.setdefault(
-            _local_model_key(model), threading.RLock()
+            _local_model_key(model), _ModelRequestGate()
         )
+
+
+def _model_load_lock(model: str) -> threading.RLock:
+    """The lock around this process's check-and-load of local *model*."""
+    with _LOCAL_REQUEST_LOCKS_GUARD:
+        return _MODEL_LOAD_LOCKS.setdefault(_local_model_key(model), threading.RLock())
 
 
 #: Replies per model still being read after their caller left (``watch_stream``
@@ -1271,63 +1453,211 @@ LEASE_LOAD_MARGIN_S = 900
 
 
 @contextmanager
-def _holding_local_request_lock(model: str):
-    """Hold *model*'s lock; a wait for it is reported and cancellable.
+def _holding_local_request_lock(model: str, capacity: int = 1):
+    """Hold *model*'s gate; a wait for it is reported and cancellable.
 
     Reported and cancelled like a broker wait (see
     :func:`gaia.daemon.broker_client.lease_wait_listener`), so a request queued
     behind another in this process reads as waiting, and a stopped turn stops.
+    *capacity* is how many requests may hold it together (see
+    :class:`_ModelRequestGate`).
     """
-    from gaia.daemon import broker_client
-
     lock = _local_request_lock(model)
-    if not lock.acquire(blocking=False):
-        limit, source = broker_client.current_wait_limit()
-        started = time.monotonic()
-        next_update = started
-        while True:
-            now = time.monotonic()
-            if limit is not None and now - started >= limit:
-                raise broker_client.BrokerUnavailableError(
-                    f"no turn on '{model}' within the {limit:g}s wait limit: "
-                    "another request in this process is still using it. The "
-                    "model is busy, not broken."
-                    + broker_client.wait_limit_hint(source),
-                    status_code=504,
-                )
-            if now >= next_update:
-                broker_client.notify_wait(
-                    {
-                        "event": "queued",
-                        "scope": "process",
-                        "model": model,
-                        "position": 1,
-                        "queue_length": 1,
-                        "waited_s": now - started,
-                        "reason": "another request in this process is using it",
-                    }
-                )
-                next_update = now + broker_client.LOCAL_WAIT_UPDATE_EVERY_S
-            broker_client.check_cancelled(f"'{model}' (in use by this process)")
-            if lock.acquire(timeout=broker_client.LOCAL_WAIT_POLL_S):
-                break
-        try:
-            broker_client.notify_wait(
-                {
-                    "event": "granted",
-                    "scope": "process",
-                    "model": model,
-                    "waited_s": time.monotonic() - started,
-                }
-            )
-        except BaseException:
-            lock.release()
-            raise
+    # Only a gate takes a capacity; one admits a single holder like any lock.
+    share = {"capacity": capacity} if capacity > 1 else {}
+    if not lock.acquire(blocking=False, **share):
+        _wait_in_process(
+            model,
+            lambda wait: lock.acquire(timeout=wait, **share),
+            undo=lock.release,
+            busy="another request in this process is still using it",
+            reason="another request in this process is using it",
+            cancel_label=f"'{model}' (in use by this process)",
+        )
     try:
         _wait_for_drains(model)
         yield
     finally:
         lock.release()
+
+
+def _wait_in_process(
+    model: str,
+    attempt: Callable[[float], bool],
+    *,
+    undo: Optional[Callable[[], None]] = None,
+    busy: str,
+    reason: str,
+    cancel_label: str,
+) -> None:
+    """Retry *attempt* until it succeeds, reported and cancellable like a broker wait.
+
+    *attempt* waits up to the seconds it is given and says whether it got what
+    it waits for. The wait limit raises :class:`BrokerUnavailableError` naming
+    *busy*; queue updates name *reason*. *undo* gives back what the last
+    attempt got if reporting the grant fails.
+    """
+    from gaia.daemon import broker_client
+
+    limit, source = broker_client.current_wait_limit()
+    started = time.monotonic()
+    next_update = started
+    while True:
+        now = time.monotonic()
+        if limit is not None and now - started >= limit:
+            raise broker_client.BrokerUnavailableError(
+                f"no turn on '{model}' within the {limit:g}s wait limit: "
+                f"{busy}. The model is busy, not broken."
+                + broker_client.wait_limit_hint(source),
+                status_code=504,
+            )
+        if now >= next_update:
+            broker_client.notify_wait(
+                {
+                    "event": "queued",
+                    "scope": "process",
+                    "model": model,
+                    "position": 1,
+                    "queue_length": 1,
+                    "waited_s": now - started,
+                    "reason": reason,
+                }
+            )
+            next_update = now + broker_client.LOCAL_WAIT_UPDATE_EVERY_S
+        broker_client.check_cancelled(cancel_label)
+        if attempt(broker_client.LOCAL_WAIT_POLL_S):
+            break
+    try:
+        broker_client.notify_wait(
+            {
+                "event": "granted",
+                "scope": "process",
+                "model": model,
+                "waited_s": time.monotonic() - started,
+            }
+        )
+    except BaseException:
+        if undo is not None:
+            undo()
+        raise
+
+
+@contextmanager
+def _stepped_aside(model: str, capacity: Callable[[], int]):
+    """Step this thread's request to local *model* aside while it waits for or
+    checks a load (see :class:`_ModelRequestGate`), and back in afterwards with
+    room under *capacity*, read once the load is done."""
+    gate = _local_request_lock(model)
+    if not gate.step_aside():
+        yield
+        return
+    try:
+        yield
+    except BaseException:
+        gate.leave_aside()
+        raise
+    try:
+        if not gate.step_back(0, capacity=capacity()):
+            _wait_in_process(
+                model,
+                lambda wait: gate.step_back(wait, capacity=capacity()),
+                busy=(
+                    "other requests in this process are using it, and it now "
+                    "serves fewer at once"
+                ),
+                reason="other requests in this process are using it",
+                cancel_label=f"'{model}' (in use by this process)",
+            )
+    except BaseException:
+        gate.leave_aside()
+        raise
+
+
+@contextmanager
+def _holding_model_alone(model: str):
+    """Keep this process's other requests off local *model* while this thread
+    loads or unloads it.
+
+    Waits, reported and cancellable, until every other request using it has
+    finished its reply; the wait limit fails this load rather than cutting a
+    reply off. Requests waiting for a load of their own have stepped aside and
+    do not count. Nobody enters or steps back meanwhile.
+    """
+    gate = _local_request_lock(model)
+    aside = gate.step_aside()
+    try:
+        with _model_load_lock(model):
+            gate.want_load()
+            try:
+                if not gate.begin_load(0):
+                    _wait_in_process(
+                        model,
+                        gate.begin_load,
+                        busy=(
+                            "other requests in this process are still using it, "
+                            "and loading it now would cut them off"
+                        ),
+                        reason=(
+                            "it waits for the other requests in this process "
+                            "to finish before loading"
+                        ),
+                        cancel_label=f"'{model}' (to load once its replies finish)",
+                    )
+                _wait_for_drains(model)
+                yield
+            finally:
+                gate.end_load()
+    finally:
+        if aside:
+            gate.leave_aside()
+
+
+def _capacity_from_parallel(parallel: Any) -> int:
+    """Requests a model serves at once without one failing another, from the
+    ``parallel`` object Lemonade's ``/health`` reports for it; one otherwise."""
+    if not isinstance(parallel, dict):
+        return 1
+    requests = parallel.get("requests")
+    if isinstance(requests, bool) or not isinstance(requests, int) or requests < 2:
+        return 1
+    # Each request has its own context, or a full pool makes it wait, not fail.
+    if parallel.get("kv") == "per_request" or parallel.get("on_overflow") == "queue":
+        return requests
+    return 1
+
+
+#: (base_url, model) -> capacity of each model the last ``/health`` listed.
+_PARALLEL_CAPACITY: Dict[Tuple[str, str], int] = {}
+
+
+def _forget_parallel_capacity(base_url: str, model: Optional[str] = None) -> None:
+    """Forget what *base_url* served for *model* (every model when None), as a
+    load or unload in this process changes it; the next ``/health`` reads it."""
+    with _LOCAL_REQUEST_LOCKS_GUARD:
+        for key in list(_PARALLEL_CAPACITY):
+            if key[0] == base_url and (
+                model is None or key[1] == _local_model_key(model)
+            ):
+                del _PARALLEL_CAPACITY[key]
+
+
+def _remember_parallel_capacity(base_url: str, health: Any) -> None:
+    """Record the capacity of every model *health* lists as loaded, and forget
+    the models it no longer lists."""
+    if not isinstance(health, dict):
+        return
+    loaded = {}
+    for entry in health.get("all_models_loaded") or []:
+        if not isinstance(entry, dict):
+            continue
+        capacity = _capacity_from_parallel(entry.get("parallel"))
+        for name in (entry.get("model_name"), entry.get("id")):
+            if isinstance(name, str) and name:
+                loaded[(base_url, _local_model_key(name))] = capacity
+    with _LOCAL_REQUEST_LOCKS_GUARD:
+        for key in [k for k in _PARALLEL_CAPACITY if k[0] == base_url]:
+            del _PARALLEL_CAPACITY[key]
+        _PARALLEL_CAPACITY.update(loaded)
 
 
 def _slots_in_flags(flags: List[str]) -> Optional[int]:
@@ -6628,6 +6958,21 @@ class LemonadeClient:
                     return slots
         return 1
 
+    def parallel_capacity(self, model_name: str) -> int:
+        """How many requests the loaded *model_name* serves at once.
+
+        Lemonade's ``/health`` reports it per loaded model (``parallel``); it
+        counts only when each request has its own context or a full pool makes
+        requests wait (:func:`_capacity_from_parallel`). Taken from the last
+        ``/health`` this process read, which every request's load check
+        refreshes, so it costs no request of its own. A model that read did not
+        list counts as one, so its load runs alone.
+        """
+        with _LOCAL_REQUEST_LOCKS_GUARD:
+            return _PARALLEL_CAPACITY.get(
+                (self.base_url, _local_model_key(model_name)), 1
+            )
+
     def get_model_info(self, model_name: str) -> Dict[str, Any]:
         """
         Get a model's download size and status from the server's catalog.
@@ -7859,7 +8204,7 @@ class LemonadeClient:
         # load's own inner lease folds into this one.
         #
         # The ensure below also re-checks ctx: an embedder warm-up can unload the LLM.
-        with self._model_slot_lease(model, request_timeout=timeout):
+        with self._model_slot_lease(model, request_timeout=timeout, shared=True):
             if auto_download:
                 self._ensure_model_loaded(model, auto_download=True)
 
@@ -7932,7 +8277,7 @@ class LemonadeClient:
         # Re-entrant per thread, so the load's own inner lease folds into this.
         # As a generator the lease is acquired on first iteration and released
         # when the consumer finishes or closes the stream.
-        with self._model_slot_lease(model, request_timeout=timeout):
+        with self._model_slot_lease(model, request_timeout=timeout, shared=True):
             self._ensure_model_loaded(model, auto_download)
             from gaia.daemon.broker_client import check_cancelled
 
@@ -8415,9 +8760,13 @@ class LemonadeClient:
                 model,
             )
             return ModelOutputCorruptedError()
+        from gaia.daemon.broker_client import BrokerUnavailableError
+
         try:
-            self.unload_model(model, ignore_if_not_loaded=True)
-        except LemonadeClientError as e:
+            # Other requests sharing the model finish their replies first.
+            with _holding_model_alone(model):
+                self.unload_model(model, ignore_if_not_loaded=True)
+        except (LemonadeClientError, BrokerUnavailableError) as e:
             self.log.error(
                 "Could not unload %s after its corrupted reply, so the next "
                 "message may reuse the same state: %s",
@@ -8554,7 +8903,7 @@ class LemonadeClient:
 
         # Same lease as chat: a request beside another one on a unified KV
         # pool can exhaust it and fail both.
-        with self._model_slot_lease(model):
+        with self._model_slot_lease(model, shared=True):
             try:
                 return _request_with_retry()
             except (requests.exceptions.RequestException, LemonadeClientError) as e:
@@ -8569,7 +8918,7 @@ class LemonadeClient:
     ) -> Generator[Dict[str, Any], None, None]:
         """:meth:`_stream_completions_leased`, holding the model's lease for
         the whole stream, as chat streaming does."""
-        with self._model_slot_lease(model):
+        with self._model_slot_lease(model, shared=True):
             yield from self._stream_completions_leased(model=model, **kwargs)
 
     def _stream_completions_leased(
@@ -10527,17 +10876,23 @@ class LemonadeClient:
                 f"unload/settle/load. Another process likely reloaded it."
             )
 
-        self.unload_model(model, ignore_if_not_loaded=True)
-        self._wait_model_state(
-            model, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
-        )
-        # A test pin must not become the window Lemonade reloads at afterwards.
-        self.load_model(
-            model, auto_download=True, prompt=False, ctx_size=pin, save_options=False
-        )
-        settled = self._wait_model_state(
-            model, present=True, deadline_s=PIN_LOAD_SETTLE_DEADLINE_S
-        )
+        # The re-pin replaces the model under every request using it.
+        with _holding_model_alone(model):
+            self.unload_model(model, ignore_if_not_loaded=True)
+            self._wait_model_state(
+                model, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+            )
+            # A test pin must not become the window Lemonade reloads at afterwards.
+            self.load_model(
+                model,
+                auto_download=True,
+                prompt=False,
+                ctx_size=pin,
+                save_options=False,
+            )
+            settled = self._wait_model_state(
+                model, present=True, deadline_s=PIN_LOAD_SETTLE_DEADLINE_S
+            )
         settled_ctx = entry_ctx_size(settled) or 0
         if settled_ctx != pin:
             raise LemonadeClientError(
@@ -10549,7 +10904,13 @@ class LemonadeClient:
             )
         self.log.info(f"Model '{model}' pinned at ctx={settled_ctx} (#1892)")
 
-    def _model_slot_lease(self, model: str, request_timeout: Optional[float] = None):
+    def _model_slot_lease(
+        self,
+        model: str,
+        request_timeout: Optional[float] = None,
+        *,
+        shared: bool = False,
+    ):
         """Hold a host-broker model-slot lease across a load (#2151 / V2-11).
 
         The lease declares how long its holder may keep the slot: one request
@@ -10559,7 +10920,9 @@ class LemonadeClient:
 
         Serializes this load against every other process sharing the
         single-tenant Lemonade slot, and every request to a local model against
-        the others in this process (``_local_request_lock``). The broker part is
+        the others in this process (``_local_request_lock``). A *shared* lease,
+        for an inference request, lets this process's requests to *model* run
+        side by side up to :meth:`parallel_capacity`. The broker part is
         a no-op when the broker is not configured (standalone ``gaia llm`` etc.)
         — that is the absence of a broker, not a silent fallback. When the broker IS configured but unreachable, the
         underlying context manager raises loudly rather than racing the slot.
@@ -10594,6 +10957,7 @@ class LemonadeClient:
             except ImportError:
                 print(f"⏳ {reason}")
 
+        capacity = self.parallel_capacity(model) if shared else 1
         lease = model_lease(
             model,
             priority=self.model_lease_priority,
@@ -10603,6 +10967,7 @@ class LemonadeClient:
             + LEASE_LOAD_MARGIN_S
             # A stopped NPU reply may keep the lease while the worker drains it.
             + stream_watchdog.DRAIN_LIMIT_S,
+            shares=capacity,
         )
 
         @contextmanager
@@ -10612,7 +10977,7 @@ class LemonadeClient:
             t0 = time.perf_counter()
             with lease:
                 t1 = time.perf_counter()
-                with _holding_local_request_lock(model):
+                with _holding_local_request_lock(model, capacity):
                     perf_trace.note_wait("lease_wait_s", t1 - t0)
                     perf_trace.note_wait("lock_wait_s", time.perf_counter() - t1)
                     yield
@@ -10666,7 +11031,15 @@ class LemonadeClient:
         with self._model_slot_lease(model):
             t0 = time.perf_counter()
             try:
-                self._ensure_model_loaded_locked(model, force=force, resize=resize)
+                # Checking sends the model nothing, so requests sharing it go
+                # on meanwhile; a load itself waits until they finish
+                # (_holding_model_alone), and this request then goes on with
+                # the room the model has after it.
+                with _stepped_aside(model, lambda: self.parallel_capacity(model)):
+                    with _model_load_lock(model):
+                        self._ensure_model_loaded_locked(
+                            model, force=force, resize=resize
+                        )
             finally:
                 perf_trace.note_wait("ensure_loaded_s", time.perf_counter() - t0)
 
@@ -10873,35 +11246,38 @@ class LemonadeClient:
         # corrupt checkpoint) previously got hidden by a blanket
         # ``except Exception: log.debug(...)``, so the downstream chat call
         # failed generically with no model id, URL, or fix. Surface it loudly.
-        if self.model_load_listener is not None:
-            self.model_load_listener(
-                model, "downloading" if is_downloaded is False else "loading"
-            )
-        _load_start = time.monotonic()
-        try:
-            self.load_model(
-                model, auto_download=True, prompt=False, ctx_size=expected_ctx
-            )
-        except (
-            ModelDownloadCancelledError,
-            InsufficientDiskSpaceError,
-            InsufficientMemoryError,
-        ):
-            # Already specific + actionable — propagate unchanged.
-            raise
-        except LemonadeClientError as e:
-            raise LemonadeClientError(
-                f"Failed to load model '{model}' on {redact_url_userinfo(self.base_url)}: {e} "
-                f"Check that the model is available and the Lemonade server "
-                f"has enough memory. {lemonade_log_hint(self.base_url)} "
-                f"{TUI_SETUP_HINT}"
-            ) from e
-        # Recorded only after a successful load — a failed/cancelled load
-        # raises above and never reaches here, so it can't be misattributed
-        # as ttft on a request that never got a response.
-        self._last_model_load_seconds = time.monotonic() - _load_start
-        if self.model_load_listener is not None:
-            self.model_load_listener(model, "loaded")
+        # A (re)load replaces the model under every request using it, so it
+        # waits until this process's other requests on it have finished.
+        with _holding_model_alone(model):
+            if self.model_load_listener is not None:
+                self.model_load_listener(
+                    model, "downloading" if is_downloaded is False else "loading"
+                )
+            _load_start = time.monotonic()
+            try:
+                self.load_model(
+                    model, auto_download=True, prompt=False, ctx_size=expected_ctx
+                )
+            except (
+                ModelDownloadCancelledError,
+                InsufficientDiskSpaceError,
+                InsufficientMemoryError,
+            ):
+                # Already specific + actionable — propagate unchanged.
+                raise
+            except LemonadeClientError as e:
+                raise LemonadeClientError(
+                    f"Failed to load model '{model}' on {redact_url_userinfo(self.base_url)}: {e} "
+                    f"Check that the model is available and the Lemonade server "
+                    f"has enough memory. {lemonade_log_hint(self.base_url)} "
+                    f"{TUI_SETUP_HINT}"
+                ) from e
+            # Recorded only after a successful load — a failed/cancelled load
+            # raises above and never reaches here, so it can't be misattributed
+            # as ttft on a request that never got a response.
+            self._last_model_load_seconds = time.monotonic() - _load_start
+            if self.model_load_listener is not None:
+                self.model_load_listener(model, "loaded")
 
         # Print model ready message
         try:
@@ -11268,6 +11644,7 @@ class LemonadeClient:
                 f"{wait}s, or at once if the model's load options change."
             )
 
+        _forget_parallel_capacity(self.base_url, model_name)
         noted = call_ledger.begin(
             "load", url=url, request=dict(request_data), timeout_s=timeout
         )
@@ -11595,6 +11972,7 @@ class LemonadeClient:
                 self.log.info("Model %s not loaded; nothing to unload", model_name)
                 return {"status": "not_loaded", "model_name": model_name}
             raise
+        _forget_parallel_capacity(self.base_url, model_name)
         if model_name is None or self.model == model_name:
             self.model = None
         self.log.info(f"Model unloaded successfully: {response}")
@@ -11618,7 +11996,9 @@ class LemonadeClient:
             LemonadeClientError: If the health check fails
         """
         url = f"{self.base_url}/health"
-        return self._send_request("get", url, timeout=timeout or PROBE_TIMEOUT)
+        health = self._send_request("get", url, timeout=timeout or PROBE_TIMEOUT)
+        _remember_parallel_capacity(self.base_url, health)
+        return health
 
     def get_stats(self) -> Dict[str, Any]:
         """
