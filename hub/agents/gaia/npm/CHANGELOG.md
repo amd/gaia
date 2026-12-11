@@ -25,6 +25,22 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
+- **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
+  prompt passes half the loaded window, older tool results are archived out of it in one
+  batch, each leaving a stub that names the `read_tool_output` call that reads it back;
+  the latest steps stay whole. On by default for local models in both harnesses
+  (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
+  `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
+- **gaiacpp remembers what earlier turns read.** An archived tool result now leaves its
+  key lines in the conversation (the first line, then lines with numbers, headings and
+  declarations), so many follow-up questions need no second read. Earlier turns keep
+  those lines instead of being dropped when a chat outgrows the window. A stored result
+  of a file that has since changed is refused as out of date, so the agent reads the
+  file again. Windows of 16K or less archive in larger batches.
 - **Your own Lemonade keeps its window.** On a Lemonade Server you run yourself, the
   agent now fits chats to the window the model is loaded with and never reloads your
   model at its own size.

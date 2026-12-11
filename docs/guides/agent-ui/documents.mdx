@@ -211,7 +211,10 @@ GAIA's own folders, the same in every chat, wait behind one line.
   turning the internet off while an older one is working ends that turn.
 - **Session** gives the chat ID with a copy button, when the chat started, its
   agent, and the GAIA and Lemonade versions, for a bug report or a log search.
-- **Context & performance** is the breakdown described in
+- **Context & performance** shows the model's window beside its title once the chat is measured. It opens
+  with **Context size**, described in
+  [Change the context size from the chat](/guides/agent-ui/chat#change-the-context-size-from-the-chat),
+  then the breakdown described in
   [See how full the context is](/guides/agent-ui/chat#see-how-full-the-context-is).
 - **Outputs** appears once the chat has produced something. It lists
   everything, newest first: files created
@@ -297,7 +300,7 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-Undo needs Full-featured. Fast and light (`gaiacpp`, beta) doesn't record file
+Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
 changes yet, so under an answer whose turn wrote a file or ran a command it
 shows one line, "Undo isn't available on Fast and light", in place of the two
 buttons. For the same kind of reason, **Context & performance** says that Fast

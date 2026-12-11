@@ -319,10 +319,11 @@ class GaiaConfig:
             and their models, tagged "Untested backend". Off shows only the
             tested ones; a backend or model already chosen keeps loading.
         flagship_agent: which program is the GAIA agent in the Agent UI and
-            the terminal UI: ``gaiapy`` (the Python agent) or ``gaiacpp`` (the
-            native C++ agent, beta). ``None`` means the user has not chosen,
-            and both the Agent UI and the terminal UI run the Python agent;
-            an installed ``gaiacpp`` runs only once it is chosen.
+            the terminal UI: ``gaiacpp`` (the native C++ agent) or ``gaiapy``
+            (the full-featured Python agent). ``None`` means the user has not
+            chosen, and both run the default: ``gaiacpp`` on a PC a release
+            builds it for, else ``gaiapy`` (``gaia.harnesses.default_harness``).
+            ``gaia init`` downloads ``gaiacpp`` when it is the agent.
         cloud_reasoning_effort: ``off`` (the default) sends cloud models no
             ``reasoning_effort``, leaving each at its provider's default.
             ``low``, ``medium`` or ``high`` turns on a one-time probe per cloud
@@ -370,9 +371,9 @@ class GaiaConfig:
             normal speed (50-200).
         read_aloud_auto: Read every finished reply aloud without being asked.
         dynamic_tools: Start a flagship session on its most-used tools, in short
-            form, and move to every tool at most once, so the first reply reads
-            less and the prompt cache survives. Applies to new sessions.
-            ``GAIA_DYNAMIC_TOOLS`` overrides it.
+            form, and add the few each request needs, so the first reply reads
+            less. ``GAIA_TOOL_LIST=jump`` instead moves to every tool at most
+            once. Applies to new sessions. ``GAIA_DYNAMIC_TOOLS`` overrides it.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``

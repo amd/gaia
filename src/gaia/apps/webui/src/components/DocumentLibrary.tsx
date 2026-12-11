@@ -19,6 +19,7 @@ import type { Document, IndexFolderResponse } from '../types';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { shownTitle } from '../utils/sessionTitle';
+import { REMOVE_UNDO_MS } from '../utils/undo';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles } from './folderIndexResult';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
@@ -90,7 +91,7 @@ export const INDEX_POLL_MS = 1000;
 /** A library longer than this gets a filter box. */
 const FILTER_AFTER = 5;
 /** How long a removed document can be put back before it is deleted. */
-export const REMOVE_UNDO_MS = 6000;
+export { REMOVE_UNDO_MS };
 
 interface PendingRemoval { id: string; name: string }
 
