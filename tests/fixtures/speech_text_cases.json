@@ -220,6 +220,11 @@
    "id": "nbsp after emphasis mark",
    "markdown": "* x*",
    "speech": "* x*"
+  },
+  {
+   "id": "single-character emphasis",
+   "markdown": "Option **A** or **B**, then *x* and _y_.",
+   "speech": "Option A or B, then x and y."
   }
  ],
  "pieces": [
