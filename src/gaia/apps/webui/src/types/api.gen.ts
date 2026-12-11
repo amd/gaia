@@ -1396,7 +1396,8 @@ export interface ScheduleDescription {
   unit?: ("second" | "minute" | "hour" | "day" | "week") | null;
 }
 /**
- * ``ask`` prompts for every gated tool; ``full_access`` runs them unasked.
+ * ``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
+ * need asking; ``full_access`` runs them all unasked.
  */
 export interface PermissionModeRequest {
   mode: string;

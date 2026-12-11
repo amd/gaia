@@ -31,6 +31,15 @@ import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { isForwardedNote, riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
+/** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
+const AUTO_REASONS: Record<string, MessageKey> = {
+    always_asked: 'prompt.autoWhy.alwaysAsked',
+    too_long: 'prompt.autoWhy.tooLong',
+    no_model: 'prompt.autoWhy.noModel',
+    check_failed: 'prompt.autoWhy.checkFailed',
+    flagged_blank: 'prompt.autoWhy.flagged',
+};
+
 /** One-line description of a tool call, e.g. `run_shell_command · git status`. */
 function summarize(n: GaiaNotification): { key: string; text: string } {
     const args = n.toolArgs ?? {};
@@ -417,6 +426,10 @@ export function formatCountdown(seconds: number): string {
 
 function PromptCard({ notification }: { notification: GaiaNotification }) {
     const t = useT();
+    const autoKey = notification.autoReasonCode ? AUTO_REASONS[notification.autoReasonCode] : undefined;
+    const autoReason = autoKey
+        ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
+        : notification.autoReason;
     const respond = useNotificationStore((s) => s.respondToPermission);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -571,6 +584,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {rerunQuestion && (
                         <p className="perm-card-detail perm-card-question" data-testid="perm-rerun-question">
                             <bdi><MarkedText text={visibleText(rerunQuestion, true)} /></bdi>
+                        </p>
+                    )}
+                    {autoReason && (
+                        <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
+                            {t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi>
                         </p>
                     )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
