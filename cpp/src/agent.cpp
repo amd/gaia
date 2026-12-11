@@ -3219,12 +3219,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // A page and its envelope must fit the result limit, or the page itself is clipped.
     readPageChars_ = (std::max)(256, resultCharLimit("read_tool_output", cfg) - 256);
-    const bool hostedModel = runsOnHostedProvider(cfg);
-    const int evictWindow = turnWindow(cfg, hostedModel);
+    const bool hostedAtStart = runsOnHostedProvider(cfg);
+    const int evictWindow = turnWindow(cfg, hostedAtStart);
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
-    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedModel)) {
+    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
         evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
         evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
     }
@@ -3300,13 +3300,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                std::to_string(window) + "-token context window; replies are capped at " +
                                std::to_string(window / 2) + ". Raise --ctx-size to allow more.");
     }
+    // A hosted model has its provider's window, not a local one.
+    const auto hostedModel = [this, &cfg] { return runsOnHostedProvider(cfg); };
     size_t removedFront = 0;  // history messages folded or dropped from the front this turn
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
     if (cfg.historyCompaction) {
         promptOverheadBytes = composeSystemPromptFor(cfg).size() +
                               (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
-        foldsHistory = foldOlderTurns(messages, turnStart, cfg, turnWindow(cfg, hostedModel), promptOverheadBytes,
+        foldsHistory = foldOlderTurns(messages, turnStart, cfg, turnWindow(cfg, hostedModel()), promptOverheadBytes,
                                       removedFront);
     }
     // Earlier turns' results predate this turn's first step, so they may leave at its head.
@@ -4249,13 +4251,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (counted > 0) tokens = counted + restoredTokens;
             if (counted > 0 && foldsHistory) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
-                tokensPerByte_ = std::clamp(
-                    static_cast<double>(tokens) / static_cast<double>(bytes + promptOverheadBytes), 0.05, 1.0);
+                tokensPerByte_ = std::clamp(static_cast<double>(counted + restoredTokens) /
+                                                static_cast<double>(bytes + promptOverheadBytes),
+                                            0.05, 1.0);
             }
         }
         // Asked again: the first model call can reveal a hosted provider.
         int window = cfg.budgetWindow();
-        if (runsOnHostedProvider(cfg)) window = std::max(window, 131072);
+        if (hostedModel()) window = std::max(window, 131072);
         // A chat that summarizes folds its older turns at the next turn's start instead.
         if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
