@@ -7,18 +7,20 @@ service" and "Start Lemonade Server", though GAIA can't tell what that URL
 serves.
 """
 
-from types import SimpleNamespace
-
 import gaia.agents.base.memory as memory
 from gaia.agents.base.memory import MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE, MemoryMixin
 
 
+class _Host(MemoryMixin):
+    pass
+
+
 def _host():
-    return SimpleNamespace(
-        _memory_store=None,
-        _memory_unavailable_reason=MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE,
-        _memory_unavailable_detail="Request failed with status 502",
-    )
+    host = _Host()
+    host._memory_store = None
+    host._memory_unavailable_reason = MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE
+    host._memory_unavailable_detail = "Request failed with status 502"
+    return host
 
 
 def test_a_user_set_url_is_named_without_credentials(monkeypatch):
