@@ -513,6 +513,32 @@ void Workspace::setRemedy(std::string remedy) {
     remedy_ = std::move(remedy);
 }
 
+void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provider) {
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnly_ = std::move(provider);
+}
+
+std::shared_ptr<const Workspace> Workspace::forReading() const {
+    std::vector<std::string> roots;
+    std::function<std::vector<std::string>()> provider;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        provider = readOnly_;
+        remedy = remedy_;
+    }
+    if (provider) {
+        for (const auto& extra : provider()) {
+            if (!extra.empty()) roots.push_back(extra);
+        }
+    }
+    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    return view;
+}
+
 bool Workspace::contains(const std::string& path) const {
     const std::string expanded = expandHome(path);
     const std::vector<std::string> roots = this->roots();
@@ -1476,6 +1502,21 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
             return target(written);
         };
     }
+    return tool;
+}
+
+ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs) {
+    ToolCallback inner = std::move(tool.callback);
+    tool.callback = [inner, ws, pathArgs](const json& args) -> json {
+        const std::shared_ptr<const Workspace> view = ws->forReading();
+        for (const auto& name : pathArgs) {
+            if (!args.contains(name) || !args[name].is_string()) continue;
+            const std::string why = view->checkPath(args[name].get<std::string>());
+            if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+        }
+        return inner(args);
+    };
     return tool;
 }
 
