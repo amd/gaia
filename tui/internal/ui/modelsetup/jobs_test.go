@@ -644,3 +644,29 @@ func TestEveryScreenFitsWithTheNewRows(t *testing.T) {
 		}
 	}
 }
+
+// A model on a Lemonade engine GAIA hasn't tested carries the Untested backend
+// tag beside its own Untested label; a tested one doesn't.
+func TestAModelOnAnUntestedBackendIsTagged(t *testing.T) {
+	p := bigPC()
+	loom := f.Entry("Qwen3-8B-Loom", chat, 5, true, false, false, f.Bool(true), 6, 64)
+	loom.Support = f.Str(setupapi.SupportUntested)
+	loom.BackendUntested = true
+	p.Catalog = append(p.Catalog, loom)
+	h := bigHarness(t, &f.Fake{P: p, G: discreteGPU()})
+	h.focusJob(jobChat, "Qwen3-8B-Loom")
+	row := ""
+	for _, line := range strings.Split(h.screen(), "\n") {
+		if strings.Contains(line, "Qwen3-8B-Loom") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, labelUntested) || !strings.Contains(row, labelUntestedBackend) {
+		t.Fatalf("Loom row lacks Untested and Untested backend:\n%s", h.screen())
+	}
+	for _, line := range strings.Split(h.screen(), "\n") {
+		if strings.Contains(line, "gpt-oss-20b") && strings.Contains(line, labelUntestedBackend) {
+			t.Fatalf("a llama.cpp model is tagged Untested backend: %q", line)
+		}
+	}
+}
