@@ -3067,7 +3067,7 @@ const messages: Messages = {
     'whatsNew.notes': 'قراءة ملاحظات الإصدار',
     'whatsNew.moreNotes': 'المزيد في ملاحظات الإصدار',
     'whatsNew.close': 'حسنًا',
-    'whatsNew.earlier.one': 'إصدارات سابقة في ملاحظات الإصدار: {n}',
+    'whatsNew.earlier.one': 'إصدار سابق في ملاحظات الإصدار: {n}',
     'whatsNew.earlier.other': 'إصدارات سابقة في ملاحظات الإصدار: {n}',
     'settings.memory.embedder.label': 'نموذج التضمين',
     'settings.memory.embedder.checking': 'جارٍ التحقق من مكان تضمين المستندات والذاكرة…',

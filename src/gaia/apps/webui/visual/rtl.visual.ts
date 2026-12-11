@@ -7341,6 +7341,44 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+/** An update that skipped releases: three grouped under their own titles, and a link to the rest. */
+async function withWhatsNewGrouped(page: Page): Promise<void> {
+    const release = (version: string, items: string[], fixed: string[]) => ({
+        version,
+        url: `https://amd-gaia.ai/docs/releases/v${version}`,
+        new: items,
+        fixed,
+        more: 4,
+    });
+    await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
+        due: true,
+        version: '0.28.0',
+        earlier: 2,
+        releases_url: 'https://amd-gaia.ai/docs/releases',
+        releases: [
+            release('0.28.0', ['Choose Local or Cloud instead of a model', 'Ask GAIA how to use GAIA'], ['The installed packages start the GAIA agent']),
+            release('0.27.2', ['Documents GAIA writes open beside the chat'], ['gaia -p keeps an answer it reached after a denied step']),
+            release('0.27.1', ["GAIA's eyes replace the step spinner"], ['A leftover %VAR% in a Windows PATH no longer gates every read-only command']),
+        ],
+    } }));
+    await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`What's new groups the releases an update skipped and links the rest (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withWhatsNewGrouped);
+        const dialog = page.locator('.whats-new');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await expect(dialog.locator('.whats-new-release-title')).toHaveCount(3);
+        await expect(dialog.locator('.whats-new-list li')).toHaveCount(7);
+        await expect(dialog.locator('.whats-new-note a')).toHaveAttribute('href', 'https://amd-gaia.ai/docs/releases');
+        await shot(page, `whats-new-grouped-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.whats-new', 'bdi')).toEqual([]);
+        expect(await looseNumbers(page, '.whats-new')).toEqual([]);
+    });
+}
+
 /** No GAIA agent until the notice installs it; until then a new chat is refused as the backend refuses it. */
 async function withAgentToInstall(page: Page): Promise<void> {
     let installed = false;
