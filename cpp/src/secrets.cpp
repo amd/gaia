@@ -22,6 +22,14 @@ namespace {
 
 // `[-–—]` from the Python patterns, spelled in UTF-8 bytes.
 #define GAIA_SEP "(?:is|was|to|:|=|-|\xE2\x80\x93|\xE2\x80\x94)"
+// Stands in for Python's (?<![\w-]): a token prefix glued to a word or a `-` is part of a name.
+#define GAIA_NOT_IN_NAME "(?:^|[^A-Za-z0-9_-])"
+// "is in the vault", "is not set": a place or a state follows, not a value.
+#define GAIA_NO_VALUE R"((?!\s+(?:in|on|at|with|not|stored|kept|saved|the|a|an)[.,;!?]?(?:\s|$)))"
+// ñ, ł and é in either case: icase folds ASCII only.
+#define GAIA_N "(?:\xC3\xB1|\xC3\x91|n)"
+#define GAIA_L "(?:\xC5\x82|\xC5\x81|l)"
+#define GAIA_E "(?:\xC3\xA9|\xC3\x89)(?![A-Za-z0-9_])"
 
 struct Pattern {
     std::regex re;
@@ -41,25 +49,41 @@ const std::vector<Pattern>& credentialPatterns() {
         const auto flags = std::regex::ECMAScript | std::regex::icase | std::regex::optimize;
         const auto casedFlags = std::regex::ECMAScript | std::regex::optimize;
         const std::vector<PatternSource> sources = {
-            {R"(\bsk-ant-[a-zA-Z0-9_-]{10,})", false},
-            {R"(\bsk-[a-zA-Z0-9_-]{20,})", false},
-            {R"(\bgh[pousr]_[a-zA-Z0-9]{20,})", false},
-            {R"(\bgithub_pat_[a-zA-Z0-9_]{20,})", false},
-            {R"(\bAKIA[0-9A-Z]{16}\b)", false},
-            {R"(\bAIza[0-9A-Za-z_-]{20,})", false},
-            {R"(\bxox[baprs]-[a-zA-Z0-9-]{10,})", false},
-            {R"(\bglpat-[a-zA-Z0-9_-]{20,})", false},
+            {GAIA_NOT_IN_NAME R"((sk-ant-[a-zA-Z0-9_-]{10,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((sk-[a-zA-Z0-9_-]{20,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((gh[pousr]_[a-zA-Z0-9]{20,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((github_pat_[a-zA-Z0-9_]{20,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((AKIA[0-9A-Z]{16}\b))", false, 1},
+            {GAIA_NOT_IN_NAME R"((AIza[0-9A-Za-z_-]{20,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((xox[baprs]-[a-zA-Z0-9-]{10,}))", false, 1},
+            {GAIA_NOT_IN_NAME R"((glpat-[a-zA-Z0-9_-]{20,}))", false, 1},
             {R"(\bBearer\s+[a-zA-Z0-9._-]{20,})", false},
             // Group 1 stands in for a lookbehind: `_` may precede the word (DB_PASSWORD), a letter may not.
-            {R"((?:^|[^A-Za-z0-9])((?:password|passphrase|api[_ -]?key|secret(?:[_ -]?(?:access[_ -]?)?key)?|access[_ -]?token|auth[_ -]?token|credential)s?\b\s*(?:is(?!\s+(?:in|on|at|with|not|stored|kept|saved|the|a|an)\b)|:|=)\s*\S+))",
+            {R"((?:^|[^A-Za-z0-9])((?:password|passphrase|api[_ -]?key|secret(?:[_ -]?(?:access[_ -]?)?key)?|access[_ -]?token|auth[_ -]?token|credential)s?\b\s*(?:is)" GAIA_NO_VALUE
+             R"(|:|=)\s*\S+))",
              false, 1},
+            // The same in other languages or with an aside: "contraseña es X", "password, by the way, is X".
+            {R"((?:^|[^A-Za-z0-9])((?:password|passphrase|passcode|contrase)" GAIA_N
+             R"(a|passwort|kennwort|mot de passe|senha|wachtwoord|has)" GAIA_L
+             R"(o|api[_ -]?key|secret|access[_ -]?token|auth[_ -]?token|credential)s?\b(?:\s*,[^,\n]{1,40},)?\s*(?:(?:is|was)\b)" GAIA_NO_VALUE
+             R"(|(?:es|era|ist|war|est|e|jest)\b|)" GAIA_E R"(|[:=])\s*\S+))",
+             false, 1},
+            // Short forms need a value shaped like one: "pw is hunter2", never "pwd is /home/me".
+            {R"(\b(?:pw|pwd)\b\s*(?:(?:is|es|era|ist|war|est|e|jest|was)\b|)" GAIA_E
+             R"(|[:=])\s*(?![/~])(?=\S*[0-9!@#$%^&*])\S{4,})",
+             false},
+            // A password word right before a value with a letter and a digit or symbol: "password hunter2".
+            {R"(\b(?:password|passphrase|passcode|pw|pwd|contrase)" GAIA_N
+             R"(a|passwort|kennwort|senha|wachtwoord)\b\s+(?![/~])(?=\S*[A-Za-z])(?=\S*[0-9!@#$%^&*])\S{4,})",
+             false},
             // An environment-style name with a value that is not a number, a boolean or a short setting.
             {R"((?:^|[^A-Za-z0-9_])((?:[A-Z0-9]+_)*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|(?:API|ACCESS|PRIVATE|SECRET)_KEY))"
-             R"((?:\s*[=:]\s*(?!(?:[0-9]+|[Tt]rue|TRUE|[Ff]alse|FALSE)[,;]?(?:\s|$))\S+|)"
-             R"((?:_[A-Z0-9]+)+\s*[=:]\s*(?!(?:[0-9]+|[Tt]rue|TRUE|[Ff]alse|FALSE)[,;]?(?:\s|$))\S{8,})))",
+             R"((?:[ \t]*[=:][ \t]*(?!(?:[0-9]+|[Tt]rue|TRUE|[Ff]alse|FALSE)[,;]?(?:\s|$))\S+|)"
+             R"((?:_[A-Z0-9]+)+[ \t]*[=:][ \t]*(?!(?:[0-9]+|[Tt]rue|TRUE|[Ff]alse|FALSE)[,;]?(?:\s|$))\S{8,})))",
              false, 1, true},
             {R"(\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})", false},
-            {R"(\b[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,}\b)", false},
+            // A file extension right after it (sales_2024_report.pdf) marks a filename.
+            {R"(\b[A-Z][A-Z0-9]{2,}[-_][0-9]{2,}[-_][A-Z][A-Z0-9]{2,}\b(?!\.[A-Za-z0-9]{1,5}\b))", false},
             {R"(\bpin(?:'s)?(?:\s+number)?\s+(?:for|on|at|of)(?:\s+\w+){1,8}?\s*)" GAIA_SEP
              R"(\s*\d{3,8}\b)",
              false},
@@ -92,6 +116,11 @@ const std::vector<Pattern>& credentialPatterns() {
 }
 
 #undef GAIA_SEP
+#undef GAIA_NOT_IN_NAME
+#undef GAIA_NO_VALUE
+#undef GAIA_N
+#undef GAIA_L
+#undef GAIA_E
 
 bool precededByGpio(const std::string& text, std::size_t pos) {
     if (pos < 5) return false;
@@ -255,36 +284,33 @@ std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::stri
     cardSpans(text, spans);
     privateKeySpans(text, spans);
 
-    // Line by line, in bounded windows: std::regex backtracks recursively, and
-    // a credential never needs more than a few hundred characters of context.
+    // In bounded windows: std::regex backtracks recursively, and a credential
+    // never needs more than a few hundred characters of context. A value may
+    // sit on the line after its keyword, so windows cross line breaks.
     constexpr std::size_t kWindow = 4096;
     constexpr std::size_t kOverlap = 256;
-    std::size_t lineStart = 0;
-    while (lineStart < text.size()) {
-        std::size_t lineEnd = text.find('\n', lineStart);
-        if (lineEnd == std::string::npos) lineEnd = text.size();
-        for (std::size_t w = lineStart; w < lineEnd; w += kWindow - kOverlap) {
-            const std::size_t wEnd = std::min(lineEnd, w + kWindow);
-            const std::string chunk = text.substr(w, wEnd - w);
-            for (const auto& p : credentialPatterns()) {
-                for (std::sregex_iterator it(chunk.begin(), chunk.end(), p.re), end; it != end; ++it) {
-                    const std::size_t s = w + static_cast<std::size_t>(it->position(p.group));
-                    if (p.notAfterGpio && precededByGpio(text, s)) continue;
-                    std::size_t e = w + static_cast<std::size_t>(it->position(0) + it->length(0));
-                    // A match cut by the window edge may run on: match it again from its own start.
-                    if (e == wEnd && wEnd < lineEnd) {
-                        const std::string rest = text.substr(s, std::min(lineEnd, s + kWindow) - s);
-                        std::smatch full;
-                        if (std::regex_search(rest, full, p.re, std::regex_constants::match_continuous)) {
-                            e = std::max(e, s + static_cast<std::size_t>(full.length(0)));
-                        }
+    const auto at = [&text](std::size_t i) { return text.begin() + static_cast<std::string::difference_type>(i); };
+    for (std::size_t w = 0; w < text.size(); w += kWindow - kOverlap) {
+        const std::size_t wEnd = std::min(text.size(), w + kWindow);
+        // Past the first window, `^` and `\b` judge the character before it.
+        const auto flags = w > 0 ? std::regex_constants::match_prev_avail : std::regex_constants::match_default;
+        for (const auto& p : credentialPatterns()) {
+            for (std::sregex_iterator it(at(w), at(wEnd), p.re, flags), end; it != end; ++it) {
+                const std::size_t s = w + static_cast<std::size_t>(it->position(p.group));
+                if (p.notAfterGpio && precededByGpio(text, s)) continue;
+                std::size_t e = w + static_cast<std::size_t>(it->position(0) + it->length(0));
+                // A match cut by the window edge may run on: match it again from its own start.
+                if (e == wEnd && wEnd < text.size()) {
+                    const std::string rest = text.substr(s, std::min(text.size(), s + kWindow) - s);
+                    std::smatch full;
+                    if (std::regex_search(rest, full, p.re, std::regex_constants::match_continuous)) {
+                        e = std::max(e, s + static_cast<std::size_t>(full.length(0)));
                     }
-                    spans.emplace_back(s, e);
                 }
+                spans.emplace_back(s, e);
             }
-            if (wEnd == lineEnd) break;
         }
-        lineStart = lineEnd + 1;
+        if (wEnd == text.size()) break;
     }
 
     if (spans.empty()) return spans;

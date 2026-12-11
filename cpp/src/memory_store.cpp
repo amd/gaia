@@ -144,6 +144,8 @@ constexpr int kSchemaVersion = 8;
 constexpr int kOldestShared = 2;
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH
+constexpr const char* kCredentialTurnWithheld =
+    "[redacted: this memory looks like a credential. Use /memory to review or remove it.]";
 constexpr size_t kMaxToolField = 500;  // MAX_FTS_QUERY_LENGTH in Python
 constexpr double kConfidenceBumpPerRecall = 0.02;  // CONFIDENCE_BUMP_PER_RECALL in Python
 constexpr const char* kImportedKey = "gaiacpp_memory_cpp_imported";
@@ -239,6 +241,20 @@ std::string firstChars(const std::string& text, size_t n) {
         if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80 && chars++ == n) return text.substr(0, i);
     }
     return text;
+}
+
+// True when a stored turn still shows a credential. "API_KEY=[secret removed]"
+// reads as an assignment, but its value is already the mask.
+bool holdsUnmaskedCredential(const std::string& text) {
+    for (const auto& [begin, end] : credentialSpans(text)) {
+        bool masked = false;
+        for (const std::string mark : {"[secret removed]", "[redacted]"}) {
+            const size_t at = end == 0 ? std::string::npos : text.rfind(mark, end - 1);
+            masked = masked || (at != std::string::npos && at >= begin && end <= at + mark.size());
+        }
+        if (!masked) return true;
+    }
+    return false;
 }
 
 // `text` on one line: every break Python's str.splitlines() honours becomes a space.
@@ -707,8 +723,8 @@ size_t MemoryStore::count() {
 
 void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
     if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
-    // Python masks turns at write time; its readers don't mask again.
-    const std::string masked = redactCredentials(content);
+    // As Python's _mask_credentials does before store_turn; URL credentials go too.
+    const std::string masked = redactCredentials(maskCredentials(content));
     std::lock_guard<std::mutex> lock(mutex_);
     db_->prepare(
            "INSERT INTO conversations (session_id, role, content, context, timestamp) "
@@ -1319,8 +1335,11 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         }
         json results = json::array();
         for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to)) {
-            results.push_back({{"session_id", t.sessionId}, {"role", t.role},
-                               {"content", redactCredentials(t.content)}, {"timestamp", t.timestamp}});
+            // A turn stored before turns were masked is withheld whole, as Python's _redact_credentials does.
+            const std::string content =
+                holdsUnmaskedCredential(t.content) ? kCredentialTurnWithheld : redactCredentials(t.content);
+            results.push_back(
+                {{"session_id", t.sessionId}, {"role", t.role}, {"content", content}, {"timestamp", t.timestamp}});
         }
         if (!results.empty()) return {{"status", "found"}, {"count", results.size()}, {"results", results}};
         return {{"status", "empty"}, {"count", 0}, {"results", results},
