@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # SD (Stable Diffusion) integration tests with Lemonade server
-# Tests real image generation with SD-Turbo (fastest model)
+# Real image creation with SDXL-Turbo (the default) and image reading with Gemma
 # Platform: Windows (self-hosted runner with AMD hardware)
 
 name: SD Integration Tests (Windows)
@@ -50,6 +50,9 @@ on:
       - 'src/gaia/sd/**'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_sd_integration.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/fixtures/gaia/media/**'
+      - 'src/gaia/llm/vlm_client.py'
       - 'tests/unit/test_sd_mixin.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -94,6 +97,9 @@ on:
       - 'src/gaia/sd/**'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_sd_integration.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/fixtures/gaia/media/**'
+      - 'src/gaia/llm/vlm_client.py'
       - 'tests/unit/test_sd_mixin.py'
   workflow_dispatch:
 
@@ -172,28 +178,21 @@ jobs:
               throw "gaia init --profile sd exited $LASTEXITCODE - SD tests cannot run. The init output above names the failing stage; the embedded server log is lemonade/lemond.log under GAIA_HOME (default ~/.gaia)."
           }
 
-      - name: Run SD Integration Tests (Fast - SD-Turbo only)
+      - name: Create an image with SDXL-Turbo, then read one with Gemma
         shell: cmd
         env:
           # init succeeded, so an unreachable server or missing model must fail, not skip.
           GAIA_REQUIRE_SD: '1'
+          GAIA_RUN_MEDIA_LIVE: '1'
         run: |
           call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
 
-          echo ================================================================
-          echo           SD INTEGRATION TESTS (SD-Turbo - Fast)
-          echo ================================================================
-          echo.
-
-          REM Only the fast tests (SD-Turbo, 512x512); SDXL-Base takes 5+ min per image.
+          REM The two models `gaia init --profile sd` installs: SDXL-Turbo, the
+          REM image model users get, and Gemma, which reads images.
           REM --capture=sys avoids fd-level capture crash on Windows (ValueError: I/O on closed file)
           REM One invocation, exit code kept: cmd reports only its LAST command's status.
-          pytest tests/integration/test_sd_integration.py::TestSDIntegration::test_generate_small_image tests/integration/test_sd_integration.py::TestLemonadeClientSDMethods::test_list_sd_models -v -rs --tb=short --capture=sys
-          set sd_exit=%ERRORLEVEL%
-
-          echo.
-          echo SD integration tests exit code: %sd_exit%
-          exit /b %sd_exit%
+          pytest tests/integration/test_sd_integration.py::TestSDIntegration::test_generate_with_the_default_model tests/integration/test_sd_integration.py::TestLemonadeClientSDMethods::test_list_sd_models tests/integration/test_media_live.py::test_gemma_reads_the_text_on_a_sign -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
 
       - name: Cleanup
         if: always()

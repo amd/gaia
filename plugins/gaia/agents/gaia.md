@@ -32,9 +32,10 @@ retry with different flags to get past an error.
 
 gaiacpp chooses its own model; you pass none. It reads, in order: its settings
 file (`~/.config/gaiacpp/config.json`, `%APPDATA%\gaiacpp\config.json` on
-Windows), then the model GAIA set up (`default_model` in `~/.gaia/config.json`).
-That is a local model on this PC unless the user chose a cloud one in GAIA or in
-that settings file (`"provider": "fireworks"` with `FIREWORKS_API_KEY` set).
+Windows), then the model last picked in GAIA (`last_model`, else `default_model`,
+in `~/.gaia/config.json`). That is a local model on this PC unless the user chose
+a Fireworks one in GAIA, which runs with the key saved there, or set
+`"provider": "fireworks"` in that settings file.
 Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 ## What it may do
@@ -47,20 +48,21 @@ this conversation for GAIA to make changes, and never add `--full-access` or
 
 ## When it does not start
 
-Stop at the first failure and report it with the fix below. Do not look for
-gaiacpp elsewhere, download it, or install anything yourself.
-
-- `gaiacpp: command not found`: GAIA is not installed, or its folder is not on
-  this session's PATH. The user installs GAIA, which puts `gaiacpp` on PATH, then
-  restarts Claude Code. To read the script before running it:
-  - macOS and Linux: `curl -fsSLo install.sh https://amd-gaia.ai/install.sh`,
-    then `sh install.sh`
-  - Windows PowerShell: `irm https://amd-gaia.ai/install.ps1 -OutFile install.ps1`,
-    then `Get-Content .\install.ps1 -Raw | iex`
-  - Or the desktop app from https://amd-gaia.ai/#install
-- The model server did not answer: GAIA's local model is not set up yet. After
-  installing, the user runs `gaia-cli` once (or `gaia init --yes`), which sets up
-  the model server and downloads a model of several gigabytes. Never tell anyone
-  to run `lemonade-server serve`; that command no longer exists.
-- `FIREWORKS_API_KEY is not set`: the user chose a cloud model and sets that
-  variable before starting Claude Code. Never ask for the key in the chat.
+- `gaiacpp: command not found`: only then, as a second Bash call, run the same
+  command with `~/.gaia/bin/gaiacpp` in place of `gaiacpp`. Never chain the two
+  with `||` or `;`: the user would be asked to approve a command that may not
+  run. GAIA's installer puts it there, and that folder reaches Claude Code's
+  PATH only after a restart.
+- That says `No such file or directory` too: GAIA is not installed. These two
+  places are the only ones to try; never guess another folder or user name.
+  Stop and report exactly this: "GAIA is not installed. The `gaia:tools`
+  skill's Set up GAIA steps install it and choose a model, with the user's yes
+  at each step." Do not download or install anything yourself: only the main
+  conversation can ask the user.
+- The model server did not answer: GAIA has no model set up yet. Report that,
+  with gaiacpp's message, and point to the same Set up GAIA steps. Never tell
+  anyone to run `lemonade-server serve`; that command no longer exists.
+- `Fireworks needs your API key`: the user chose a cloud model and saved no
+  key. They paste it into `gaia-cli`'s `/provider` screen, or set
+  `FIREWORKS_API_KEY` where Claude Code sees it and restart Claude Code. Never
+  ask for the key in the chat.

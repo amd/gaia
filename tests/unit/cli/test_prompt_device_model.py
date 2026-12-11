@@ -132,7 +132,7 @@ def test_explicit_model_wins_over_device(gaia_home, monkeypatch):
     assert calls["client"]["model"] == GGUF_MODEL
 
 
-SAVED_DEFAULT = "Qwen3.6-35B-A3B-GGUF"
+SAVED_DEFAULT = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture

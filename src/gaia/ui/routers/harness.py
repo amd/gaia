@@ -22,7 +22,7 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header
+from ..security import require_local_pc, require_ui_header
 
 logger = get_logger(__name__)
 
@@ -343,7 +343,11 @@ def get_features() -> Dict[str, Any]:
         ) from e
 
 
-@router.put("/api/harness", dependencies=[Depends(require_ui_header)])
+# Changes which tools the agent on this PC gets, like feature_tier.
+@router.put(
+    "/api/harness",
+    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+)
 def update_features(
     body: FeaturesUpdate, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:

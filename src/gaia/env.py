@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional
 
 import dotenv
 
@@ -142,6 +142,66 @@ def load_env() -> bool:
         _load_working_dir_credentials(Path(cwd_path))
         found = True
     return found
+
+
+# Settings that turn a guard off or widen it. Set, each is named at startup so
+# one left in a .env doesn't weaken GAIA unnoticed. Flags count when truthy,
+# lists and paths when non-empty.
+GUARD_WEAKENING_SWITCHES: Dict[str, str] = {
+    "GAIA_AUTO_APPROVE_TOOLS": "flag",
+    "GAIA_BROWSER_ALLOW_PRIVATE": "flag",
+    "GAIA_AUTONOMOUS_ALLOW_TUNNEL": "flag",
+    "GAIA_SIDECAR_ALLOW_NO_TOKEN": "flag",
+    "GAIA_WEB_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_ORIGINS": "value",
+    "GAIA_MCP_ALLOWED_ORIGINS": "value",
+    "GAIA_POLICY_FILE": "value",
+    "GAIA_ALWAYS_ALLOW_FILE": "value",
+}
+
+
+def guard_weakening_switches() -> List[str]:
+    """The :data:`GUARD_WEAKENING_SWITCHES` set now, each marked if a ``.env`` set it.
+
+    ``GAIA_AUTO_APPROVE_TOOLS`` is only honored from the real environment, so
+    only that value counts for it.
+    """
+    import gaia  # pylint: disable=import-outside-toplevel
+
+    found = []
+    for name, kind in GUARD_WEAKENING_SWITCHES.items():
+        if name == "GAIA_AUTO_APPROVE_TOOLS":
+            value = gaia.pre_dotenv_env(name)
+        else:
+            value = os.environ.get(name)
+        value = (value or "").strip()
+        on = value.lower() in _TRUTHY if kind == "flag" else bool(value)
+        if not on:
+            continue
+        from_dotenv = gaia.pre_dotenv_env(name) != os.environ.get(name)
+        found.append(f"{name} (from a .env file)" if from_dotenv else name)
+    return found
+
+
+def report_guard_weakening_switches() -> Optional[str]:
+    """Log one warning naming each guard-weakening switch that is set.
+
+    Returns the logged line, or None when none is set.
+    """
+    found = guard_weakening_switches()
+    if not found:
+        return None
+    from gaia.logger import get_logger  # pylint: disable=import-outside-toplevel
+
+    line = (
+        "Security settings loosened by environment: "
+        + ", ".join(found)
+        + ". Unset them unless you meant to; see "
+        "https://amd-gaia.ai/docs/sdk/security#settings-that-loosen-a-guard."
+    )
+    get_logger(__name__).warning(line)
+    return line
 
 
 def credential(name: str) -> Optional[str]:

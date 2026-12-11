@@ -122,6 +122,52 @@ def test_daemon_refuses_a_malformed_exit_with_pid(daemon, monkeypatch):
     assert lifetime.EXIT_WITH_PID_ENV in _log()
 
 
+def test_a_second_daemon_for_the_same_home_exits_at_once(daemon):
+    inst = daemon()
+    second = subprocess.run(
+        [sys.executable, "-m", "gaia.daemon"],
+        cwd=paths.host_dir(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert f"another daemon (pid {inst.pid}" in _log() + second.stderr
+    assert instance.read_instance().pid == inst.pid
+    assert instance.is_live(inst), "the first daemon was disturbed"
+
+
+def test_a_daemon_exits_once_the_last_app_it_served_is_gone(daemon):
+    import requests
+
+    from gaia.daemon.constants import API_PREFIX, AUTH_SCHEME
+    from gaia.daemon.lemonade_clients import SWEEP_INTERVAL
+
+    inst = daemon()
+    app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+    try:
+        r = requests.post(
+            f"{inst.base_url}{API_PREFIX}/lemonade/clients",
+            headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
+            json={"kind": "app", "pids": [app.pid], "name": "test app"},
+            timeout=10,
+        )
+        assert r.status_code == 200, r.text
+        time.sleep(lifetime.APPS_CLOSED_GRACE_SECONDS + lifetime.CHECK_SECONDS)
+        assert instance.is_live(inst), "exited while the app was running"
+        app.kill()
+        app.wait(timeout=30)
+        gone = client.wait_until_gone(
+            inst,
+            timeout=SWEEP_INTERVAL + lifetime.APPS_CLOSED_GRACE_SECONDS + EXIT_WITHIN,
+        )
+        assert gone, "the daemon outlived the last app it served"
+        assert "the last GAIA app closed" in _log()
+    finally:
+        if app.poll() is None:
+            app.kill()
+
+
 def _child_pytest(probe: str, *extra: str) -> subprocess.CompletedProcess:
     env = {
         k: v

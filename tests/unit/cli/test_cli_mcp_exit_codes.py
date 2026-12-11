@@ -209,6 +209,10 @@ class TestFailuresExitOne:
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "win32")
         monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
+        monkeypatch.setattr(
+            "gaia.utils.process_tree.taskkill_exe",
+            lambda: r"C:\Windows\System32\taskkill.exe",
+        )
 
         def run(cmd, **_kwargs):
             raise cli.subprocess.CalledProcessError(1, cmd)
@@ -345,6 +349,8 @@ class TestNonFailuresStayZero:
         pid_file = in_tmp / "gaia.mcp.pid"
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "linux")
+        # Not the real pid 4242, which can be another user's live process on a runner.
+        monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
 
         def gone(_pid, _sig):
             raise ProcessLookupError

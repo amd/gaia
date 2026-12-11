@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Consent boundaries and durable context records."""
 
+import functools
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from gaia.engineering import store as store_module
+from gaia.engineering.repository import repository_lock
 from gaia.engineering.service import EngineeringService
 from gaia.engineering.store import JobStore, clean_context, private_directory
 
@@ -46,7 +48,12 @@ def test_grants_recipient_expiry_revocation_and_cursor(tmp_path):
         store.context(fresh["id"], "codex")
 
 
-def test_atomic_concurrent_feedback_preserves_all_updates(tmp_path):
+def test_atomic_concurrent_feedback_preserves_all_updates(tmp_path, monkeypatch):
+    # 12 queued writers outlast the 15 s production wait on a loaded CI runner
+    # (#8687); a lost update still fails the asserts below, not the clock.
+    monkeypatch.setattr(
+        store_module, "repository_lock", functools.partial(repository_lock, timeout=300)
+    )
     store = JobStore(tmp_path)
     job = store.create("codex", "Task", "initial", {})
     with ThreadPoolExecutor(max_workers=6) as pool:

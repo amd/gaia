@@ -174,6 +174,9 @@ func (l localRunner) walk(ctx context.Context, cfg Config, models *[]gaiainit.Mo
 		rep.Chat = chat
 		rep.ChatModel = chatID
 		*models = st.Models
+		if st.AgentOnly() {
+			l.markUntrustedPathAgent(&rep, cfg, &row)
+		}
 		return row
 	})
 	for _, step := range steps {
@@ -315,7 +318,7 @@ func (l localRunner) checkBinary(_ context.Context, cfg Config) Row {
 				"right program to run.", found.Unverified, catalog.SentinelName)
 		row.Remedy = Remedy{
 			Action:  "Install it again so the install can finish and verify itself.",
-			Command: catalog.InstallCommand(cfg.AgentID),
+			Command: catalog.InstallCommand,
 			Where:   catalog.AgentDocsURL,
 		}
 		row.Raw = found.Unverified
@@ -1078,6 +1081,30 @@ func (l localRunner) agentMissingRow(st gaiainit.Status) Row {
 			Where:   installDocs,
 		},
 		Raw: strings.Join(st.Reasons, "\n"),
+	}
+}
+
+// markUntrustedPathAgent keeps the agent row from ticking a copy on PATH that
+// setup is about to replace: `gaia init --check` trusts only a copy GAIA
+// installed or verified, so a pip-installed one there doesn't count.
+func (l localRunner) markUntrustedPathAgent(rep *Report, cfg Config, model *Row) {
+	found := catalog.Find(l.opts.Binary, cfg.AgentID)
+	if !found.Found() || !found.OnPATH {
+		return
+	}
+	for i := range rep.Rows {
+		row := &rep.Rows[i]
+		if row.Key != KeyBinary || row.State != StateOK {
+			continue
+		}
+		row.State = StateUnknown
+		row.Disposition = status.DispositionNotify
+		row.Line = "found on PATH, not installed by GAIA"
+		row.Detail = found.Path + " is on your PATH, but GAIA didn't install it and " +
+			"can't check it, so setup installs GAIA's own copy."
+		model.Detail = "The copy on your PATH (" + found.Path + ") wasn't installed by " +
+			"GAIA, so it doesn't count.\n" + model.Detail
+		return
 	}
 }
 

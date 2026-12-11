@@ -214,7 +214,7 @@ PLACES: Dict[str, Place] = {
         "docs.title",
     ),
     "page.schedules": Place(
-        "Scheduled tasks",
+        "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
     ),
@@ -240,12 +240,22 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "portuguese", "right to left", "spanish", "español"),
+        (
+            "language",
+            "arabic",
+            "portuguese",
+            "right to left",
+            "spanish",
+            "español",
+            "german",
+            "deutsch",
+        ),
         (
             "English",
             "العربية (Arabic)",
             "Português do Brasil",
             "Español Latino Americano",
+            "Deutsch",
         ),
     ),
     "resource_usage": Control(

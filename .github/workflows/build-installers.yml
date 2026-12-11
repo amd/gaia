@@ -145,6 +145,7 @@ on:
       - 'util/release_tag.py'
       - 'util/check_release_assets.py'
       - 'util/gaiacpp_release_assets.py'
+      - 'util/requirements-release-tools.txt'
       # custom-agent-mcp-harness runs these against the built wheel.
       - 'src/gaia/agents/base/console.py'
       - 'src/gaia/agents/registry.py'
@@ -305,10 +306,11 @@ jobs:
         working-directory: src/gaia/apps/webui
         shell: bash
         # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        # Install scripts stay on: electron and node-pty need them for the packaged app.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
-            npx -y npm@11 ci && break
+            npx -y npm@11.21.3 ci && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -525,7 +527,7 @@ jobs:
         # evaluated AFTER `if:`, which is why we can't inline the secret
         # forwarding here.
         if: matrix.platform == 'windows' && env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORG_ID != ''
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3
         with:
           api-token: ${{ env.SIGNPATH_API_TOKEN }}
           organization-id: ${{ env.SIGNPATH_ORG_ID }}
@@ -547,8 +549,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pip install build --quiet
-          python -m build --wheel --outdir /tmp/gaia-wheel
+          python -m pip install --quiet --require-hashes -r util/requirements-release-tools.txt
+          python -m build --wheel --no-isolation --outdir /tmp/gaia-wheel
           WHEEL=$(ls /tmp/gaia-wheel/*.whl | head -n1)
           echo "path=${WHEEL}" >> "$GITHUB_OUTPUT"
           echo "Built wheel: ${WHEEL}"
@@ -1359,7 +1361,7 @@ jobs:
           name: ${{ inputs.artifact_prefix }}${{ matrix.platform }}-installer
           path: release-assets
       - name: Upload to GitHub Release (draft)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: release-assets/*

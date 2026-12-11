@@ -568,6 +568,35 @@ def test_a_long_space_run_in_a_denial_does_not_stall_the_process():
     assert large_s < 1.0, f"scan took {large_s:.2f}s"
 
 
+def test_a_long_run_of_adverbs_after_a_passive_verb_does_not_stall_the_process():
+    """Two adverb runs next to each other let N adverbs split N ways."""
+    small = "notes.md was " + "now " * 2000 + "x"
+    large = "notes.md was " + "now " * 8000 + "x"
+
+    small_s = _fastest_scan(small)
+    large_s = _fastest_scan(large)
+
+    # 4x the input: linear scanning grows ~4x, the old quadratic scan ~16x.
+    assert large_s < 10 * max(
+        small_s, 1e-4
+    ), f"scan took {large_s:.3f}s for 8000 adverbs vs {small_s:.4f}s for 2000"
+    assert large_s < 1.0, f"scan took {large_s:.2f}s"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "The file has been successfully written.",
+        "The file was saved.",
+        "The file has now been just saved.",
+        "The file has been just now already saved.",
+        "The file is already been written.",
+    ],
+)
+def test_adverbs_around_been_are_still_a_claim(answer):
+    assert _claims_file_write(answer) is True
+
+
 def test_a_path_longer_than_the_scan_bound_is_still_detected():
     deep = "/".join(["segment"] * 40) + "/routine.md"
 

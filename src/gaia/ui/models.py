@@ -19,10 +19,11 @@ def _lemonade_web_origin() -> str:
     """Origin (``scheme://host:port``) of the Lemonade server GAIA talks to."""
     from urllib.parse import urlparse
 
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
     parsed = urlparse(resolve_lemonade_base_url())
-    return f"{parsed.scheme}://{parsed.netloc}"
+    return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
 
 
 class DownloadProgress(BaseModel):
@@ -93,6 +94,8 @@ class SystemStatus(BaseModel):
     model_labels: Optional[List[str]] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     # Last inference stats
     tokens_per_second: Optional[float] = None
     time_to_first_token: Optional[float] = None
@@ -158,6 +161,8 @@ class BackendOption(BaseModel):
 
     name: str
     state: str  # installed | installable | update_required
+    # False for one GAIA hasn't tested, offered only with Experimental backends on.
+    tested: bool = True
 
 
 class ModelServerInfo(BaseModel):
@@ -181,6 +186,10 @@ class ModelServerInfo(BaseModel):
     available_backends: List[BackendOption] = Field(default_factory=list)
     # The saved choice; None means Auto (Lemonade decides).
     preferred_backend: Optional[str] = None
+    # False when the saved choice is a backend GAIA hasn't tested.
+    preferred_backend_tested: bool = True
+    # Offer backends GAIA hasn't tested, and their models.
+    experimental_backends: bool = False
     # Set when /system-info could not be read; backends then show as unknown.
     system_info_error: Optional[str] = None
 
@@ -240,6 +249,12 @@ class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
     backend: str
+
+
+class ExperimentalBackendsRequest(BaseModel):
+    """Turn the Experimental backends switch on or off."""
+
+    enabled: bool
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────
@@ -334,6 +349,11 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Summarize a chat's older turns instead of dropping them: the saved
+    # setting, or GAIA_HISTORY_COMPACTION when that is set.
+    history_compaction: bool = True
+    # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
+    history_compaction_locked: bool = False
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -460,6 +480,15 @@ class SettingsUpdateRequest(BaseModel):
             "prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides "
             "this at runtime when set. Omit the field to leave the persisted "
             "value unchanged."
+        ),
+    )
+    history_compaction: Optional[bool] = Field(
+        None,
+        description=(
+            "Summarize a chat's older turns into one note once they outgrow the "
+            "model's context window, instead of dropping them. "
+            "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
+            "leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(
@@ -933,7 +962,8 @@ class DocumentResponse(BaseModel):
     last_error: Optional[str] = None
     # Set with last_error when retrying can't help until the file is fixed:
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
-    # (nothing to index) or "unsupported_workbook" (.xls or password-protected).
+    # (nothing to index), "unsupported_workbook" (.xls or password-protected)
+    # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy": the file is fine; retry later.
     error_kind: Optional[str] = None
 
@@ -1031,7 +1061,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
+    # ``model_server_busy``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 

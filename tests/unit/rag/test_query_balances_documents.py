@@ -51,7 +51,6 @@ class _Host(RAGToolsMixin):
 
 
 def _library(tmp_path, totals):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         rag = RAGSDK(
             RAGConfig(

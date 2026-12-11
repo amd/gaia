@@ -470,3 +470,23 @@
     border-color: var(--accent-yellow) !important;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-yellow) 30%, transparent);
 }
+
+/* Made by GAIA in chat: a quiet chip naming the kind, so it reads apart from a schedule made here. */
+.schedule-card-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-muted);
+}
+
+.schedule-delivery-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+}

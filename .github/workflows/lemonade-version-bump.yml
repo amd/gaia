@@ -326,6 +326,10 @@ jobs:
                names the release a feature first shipped in, not the pin, and moving one
                makes the docs lie. The checker skips those, so if it stayed silent on a
                version, leave that version alone; only change what it flags.
+               Then set the Lemonade version in the docs navbar label in docs/docs.json
+               (the label ending `Lemonade <version>`) to the target, and change
+               nothing else in that file; `python util/release_versions.py --check`
+               fails the PR otherwise.
             5. Validate the target release's Windows installers actually exist (a sanity
                re-check; the workflow already gated on this):
                  `gh api repos/lemonade-sdk/lemonade/releases/tags/v${{ steps.detect.outputs.target_version }} --jq '.assets[].name'`
@@ -340,7 +344,7 @@ jobs:
             Stage version.py, lemonade_embedded.py, lemonade_installer.py, release_tags.txt,
             plus every doc file you updated (`git add -u` picks up all modified tracked files —
             you have only edited version.py, lemonade_embedded.py, lemonade_installer.py,
-            release_tags.txt and flagged docs, so this stays in scope):
+            release_tags.txt, flagged docs and docs/docs.json, so this stays in scope):
             ```
             git add -u
             git commit -m "chore(deps): bump Lemonade Server to v${{ steps.detect.outputs.target_version }}"
@@ -427,7 +431,8 @@ jobs:
               src/gaia/installer/lemonade_installer.py (the INSTALLER_SHA256 and LEGACY_MSI_SHA256
               dicts only), tests/fixtures/lemonade/release_tags.txt (append only), and the .md/.mdx
               files under docs/, cpp/, tui/ or .claude/ that `util/check_doc_versions.py` flags for a Lemonade
-              version update — and in those docs, only the version numbers. If it flags any other
+              version update — and in those docs, only the version numbers — plus the navbar
+              label's Lemonade version in docs/docs.json. If it flags any other
               kind of file (e.g. a .go file under tui/), leave it: the job files an issue for a
               maintainer. No other files, no new or deleted files, no drive-by edits. (Feature
               scouting writes /tmp/proposals/ only — it never edits repo files.)

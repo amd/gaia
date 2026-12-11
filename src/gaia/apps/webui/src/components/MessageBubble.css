@@ -446,6 +446,13 @@
 .md-link:hover {
     border-bottom-color: var(--accent);
 }
+.md-remote-image svg {
+    vertical-align: -2px;
+    margin-inline-end: 4px;
+}
+.md-image {
+    max-width: 100%;
+}
 
 /* ── File Path Links ─────────────────────────────────────────── */
 .file-path-link {
@@ -694,6 +701,14 @@
     transition: all var(--duration) var(--ease);
 }
 .code-copy:hover { background: var(--bg-code-raised); color: var(--text-code); }
+
+/* "Run in terminal" sits beside Copy on a command, in the desktop app. */
+.code-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.code-copy.code-run { color: var(--code-accent); }
 
 /* Copy feedback */
 .code-copy.copied {
