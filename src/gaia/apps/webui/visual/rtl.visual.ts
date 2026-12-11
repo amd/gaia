@@ -4354,7 +4354,10 @@ for (const locale of ['ar', 'en']) {
 
         // Wheel over the pane's own padding, the way a person scrolls, so the rule
         // doesn't name the scroller and no control under the cursor eats the wheel.
-        await page.mouse.move(scrollerBox.x + 8, scrollerBox.y + scrollerBox.height / 2);
+        // The padding is on the inline-start side, where the scrollbar is not.
+        const dir = await scroller.evaluate((el) => getComputedStyle(el).direction);
+        const wheelX = dir === 'rtl' ? scrollerBox.x + scrollerBox.width - 8 : scrollerBox.x + 8;
+        await page.mouse.move(wheelX, scrollerBox.y + scrollerBox.height / 2);
         await page.mouse.wheel(0, 10_000);
         await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
         // The tab title stays in view as a header (#7402).
