@@ -165,6 +165,100 @@ describe('a screen opened from a step', () => {
     });
 });
 
+describe('Back from the Download step', () => {
+    const counter = () => stepNav().getByText(/^Step \d of 5$/).parentElement;
+    const back = () => fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
+    function runGoes() {
+        mockedApi.startSetup.mockResolvedValue(RUNNING);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(RUNNING);
+    }
+    const startLocal = async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ }));
+        await screen.findByRole('button', { name: 'Cancel' });
+        expect(counter()).toHaveTextContent(/^Step 3 of 5$/);
+    };
+
+    it('returns to Your setup after Customize was opened and left', async () => {
+        runGoes();
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        await screen.findByRole('region', { name: 'Recommended setup' });
+        await startLocal();
+        back();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Choose your agent and models' })).toBeNull();
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+        // The rail's Your setup opens the same screen.
+        fireEvent.click(rail().getByRole('button', { name: /Download/ }));
+        await screen.findByRole('button', { name: 'Cancel' });
+        fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+    });
+
+    it('returns to Customize when the download started there', async () => {
+        runGoes();
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+        fireEvent.click(screen.getByRole('button', { name: /^ ?Continue$/ }));
+        await screen.findByRole('button', { name: 'Cancel' });
+        expect(counter()).toHaveTextContent(/^Step 3 of 5$/);
+        back();
+        expect(await screen.findByRole('heading', { name: 'Choose your agent and models' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent('Step 2 of 5 · Choose your agent and models');
+        back();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+    });
+
+    it('returns to Your setup after the cloud was tried and the user went back to this PC', async () => {
+        runGoes();
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('radio', { name: 'Use a cloud model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        await screen.findByRole('region', { name: 'Recommended setup' });
+        fireEvent.click(screen.getByRole('radio', { name: /^Run .* on this PC$/ }));
+        await startLocal();
+        back();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+    });
+
+    it('on a cloud setup, walks back through the key, Your setup and the checks', async () => {
+        await cloudRunGoing();
+        expect(counter()).toHaveTextContent(/^Step 3 of 5$/);
+        back();
+        expect(await screen.findByRole('heading', { name: 'Connect a cloud provider' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent('Step 2 of 5 · Connect a cloud provider');
+        back();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+        back();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent(/^Step 1 of 5$/);
+    });
+
+    it('names the cloud agent picker as part of Your setup', async () => {
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
+        fireEvent.click(cloudCard);
+        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
+        await screen.findByRole('heading', { name: 'Choose your agent' });
+        expect(counter()).toHaveTextContent('Step 2 of 5 · Choose your agent');
+        back();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(counter()).toHaveTextContent(/^Step 2 of 5$/);
+    });
+});
+
 describe('the pieces on this PC failing', () => {
     const PLAN = () => ({ ...COLD_BIG(), components: COMPONENTS });
     const BACKEND_FAILED = runStatus([], {
