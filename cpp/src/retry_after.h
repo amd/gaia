@@ -17,6 +17,8 @@
 #include <sstream>
 #include <string>
 
+#include "text_util.h"
+
 namespace gaia {
 namespace retry {
 
@@ -26,13 +28,6 @@ constexpr int kMaxWaitSec = 60;
 
 //: The most jitter adds, in milliseconds, and the share of the wait it may be.
 constexpr int kMaxJitterMs = 5000;
-
-inline std::string trim(const std::string& s) {
-    const auto first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return {};
-    const auto last = s.find_last_not_of(" \t\r\n");
-    return s.substr(first, last - first + 1);
-}
 
 inline std::time_t timegmUtc(std::tm* t) {
 #ifdef _WIN32
@@ -54,7 +49,7 @@ inline void gmtimeUtc(std::time_t at, std::tm* out) {
 //: it is neither delay-seconds nor a whole, real HTTP-date (RFC 7231 section
 //: 7.1.1.1). A date already past means retry now: 0.
 inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t now) {
-    const std::string value = trim(raw);
+    const std::string value = detail::trim(raw);
     if (value.empty()) return std::nullopt;
     const bool digits = std::all_of(value.begin(), value.end(), [](unsigned char c) {
         return std::isdigit(c) != 0;
