@@ -48,6 +48,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.credential_shapes import redact_credentials, redact_credentials_in
 from gaia.home import make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
@@ -3219,7 +3220,10 @@ class MemoryStore:
         (``erase_count`` as read then).
         """
         now = _now_iso()
-        args_json = _bounded_args_json(args)
+        # Masked before truncation, so a cut can't leave part of a token behind.
+        args_json = _bounded_args_json(redact_credentials_in(args))
+        result_summary = redact_credentials(result_summary)
+        error = redact_credentials(error)
         # Truncate the text columns to MAX_FTS_QUERY_LENGTH chars. Tool args,
         # results, and error messages can all be arbitrarily large (e.g.
         # write_file called with 100 KB content).

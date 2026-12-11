@@ -101,7 +101,7 @@ from gaia.agents.base.tool_outcome import (
 )
 from gaia.agents.base.verification import check_was_executed
 from gaia.chat.sdk import AgentSDK, LLMCallCancelled
-from gaia.credential_shapes import TOKEN_SHAPES
+from gaia.credential_shapes import TOKEN_SHAPES, redact_credentials
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
@@ -5096,11 +5096,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 if getattr(
                     self, "_memory_store", None
                 ) is not None and not memory_writes_refused(self):
+                    summary = redact_credentials(f"EXCEPTION: {error_msg}")
                     self._memory_store.log_tool_call(
                         session_id=self.memory_session_id,
                         tool_name=tool_name,
                         args=tool_args,
-                        result_summary=f"EXCEPTION: {error_msg}"[:500],
+                        result_summary=summary[:500],
                         success=False,
                         error=error_msg,
                         duration_ms=duration_ms,
@@ -5128,7 +5129,8 @@ class MemoryMixin(ProceduralMemoryMixin):
         logged = result
         if isinstance(result, dict) and "tool_docs" in result:
             logged = {k: v for k, v in result.items() if k != "tool_docs"}
-        result_str = str(logged)
+        # Masked before the cut, so the cut can't leave part of a token behind.
+        result_str = redact_credentials(str(logged))
         result_summary = result_str[:500] if len(result_str) > 500 else result_str
 
         # Log to tool_history

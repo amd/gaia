@@ -166,6 +166,11 @@ def _map_strings(value: Any, mask: Callable[[str], str]) -> Any:
     return value
 
 
+def redact_credentials_in(value: Any) -> Any:
+    """*value* with :func:`redact_credentials` applied to every string in it."""
+    return _map_strings(value, redact_credentials)
+
+
 def _mask_command_output(text: str) -> str:
     return redact_credentials(mask_credential_file_lines(text))
 
