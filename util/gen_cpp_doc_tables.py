@@ -217,6 +217,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
     ),
+    "GAIA_RESEND_REASONING": EnvVar(
+        "`1` under `-p`",
+        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+    ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
