@@ -148,6 +148,21 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
 }
 
+TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 3));
+
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "all done");
+    EXPECT_EQ(out["llm_retries"], 1);
+    EXPECT_EQ(out["rate_limited"], 1);
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
 TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
@@ -1491,6 +1506,8 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     EXPECT_EQ(out["helpers"]["input_tokens"], 650);
     EXPECT_EQ(out["helpers"]["cached_tokens"], 200);
     EXPECT_EQ(out["helpers"]["output_tokens"], 25);
+    EXPECT_EQ(out["helpers"]["llm_retries"], 0);
+    EXPECT_EQ(out["helpers"]["rate_limited"], 0);
     EXPECT_EQ(out["input_tokens"], 2850) << "the run's total counts the helper's tokens";
     EXPECT_EQ(out["cached_tokens"], 1100);
     EXPECT_EQ(out["output_tokens"], 85);
@@ -1509,6 +1526,28 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     }
     EXPECT_EQ(helperLines, 1);
     EXPECT_EQ(helperCalls, 3) << "two model calls and one tool call, each tagged with the helper";
+}
+
+TEST_F(GaiacppCli, AHelpersRetriesReachTheTopLevelTotals) {
+    bench::MockLlmServer mock;
+    // One helper at a time, so the replies are taken in order: parent, helper 429, helper answer, parent.
+    mock.pushResponse(withUsage(
+        toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
+    mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 0, 15));
+    mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 0, 20));
+
+    const gaia::ProcessResult r = run(mock, "", " --max-helpers 1");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "It says hello.");
+    EXPECT_EQ(out["llm_retries"], 1) << "the helper's retry counts toward the run";
+    EXPECT_EQ(out["rate_limited"], 1);
+    ASSERT_TRUE(out.contains("helpers")) << out.dump(2);
+    EXPECT_EQ(out["helpers"]["runs"], 1);
+    EXPECT_EQ(out["helpers"]["llm_retries"], 1);
+    EXPECT_EQ(out["helpers"]["rate_limited"], 1);
 }
 
 TEST_F(GaiacppCli, ARunWithoutHelpersHasNoHelpersBlock) {
