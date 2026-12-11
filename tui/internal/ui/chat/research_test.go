@@ -4,6 +4,9 @@
 package chat
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -243,5 +246,57 @@ func TestClearTurnsResearchModeOff(t *testing.T) {
 	m = next.(ChatModel)
 	if m.researchMode {
 		t.Fatal("/clear left research mode on for the new conversation")
+	}
+}
+
+// The cases the Python agent, gaiacpp and the Agent UI read too
+// (tests/fixtures/skill_command_cases.json). The TUI only finds the name, so
+// that is what is checked here: the line it sends names the skill in lowercase.
+func TestSkillCommandsMatchTheSharedCases(t *testing.T) {
+	// Python splits words at any Unicode space; Go's \S splits at ASCII ones only.
+	unicodeSpaces := map[string]bool{
+		"nbsp-after": true, "nbsp-before": true, "nbsp-leading": true, "ideographic-space-after": true,
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "tests", "fixtures", "skill_command_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			ID        string   `json:"id"`
+			Text      string   `json:"text"`
+			Installed []string `json:"installed"`
+			Name      *string  `json:"name"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Cases) < 30 {
+		t.Fatalf("the shared table has %d cases", len(table.Cases))
+	}
+	differed := map[string]bool{}
+	for _, c := range table.Cases {
+		m := flagshipModel(t)
+		m.skillCommands = []event.SkillCommand{}
+		for _, name := range c.Installed {
+			m.skillCommands = append(m.skillCommands, event.SkillCommand{Name: name})
+		}
+		line, ok := m.asSkillCommand(c.Text)
+		agrees := ok == (c.Name != nil)
+		if ok && c.Name != nil {
+			agrees = strings.EqualFold(line, c.Text) && strings.Contains(line, "/"+*c.Name)
+		}
+		switch {
+		case unicodeSpaces[c.ID]:
+			if !agrees {
+				differed[c.ID] = true
+			}
+		case !agrees:
+			t.Errorf("%s: %q was read as %q, %v; Python reads the skill as %v", c.ID, c.Text, line, ok, c.Name)
+		}
+	}
+	if len(differed) != len(unicodeSpaces) {
+		t.Errorf("the TUI now reads a listed case as Python does: take it off the list (still differ: %v)", differed)
 	}
 }
