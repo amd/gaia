@@ -817,6 +817,11 @@ class SSEOutputHandler(OutputHandler):
         # is registered before it contacts the daemon, so counting every
         # handler would make the request that asks for a restart block itself.
         self.in_process_turn_active = False
+        # True from registration until the stream is cleaned up, covering the
+        # pre-query phases (agent construction, model load) where a turn can
+        # park before the query starts. The turn performing a daemon check
+        # excludes itself; every other starting turn counts (#6002).
+        self.turn_starting = False
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None

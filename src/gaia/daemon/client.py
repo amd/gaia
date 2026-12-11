@@ -420,6 +420,24 @@ def remove_local_work(check: Callable[[], Optional[str]]) -> None:
         _LOCAL_WORK.remove(check)
 
 
+def deferred_notice_still_current() -> bool:
+    """Whether the remembered deferral still describes the running daemon.
+
+    Clears it when the daemon has since been replaced (by another process,
+    or by the restart the notice itself suggests), so a long-lived backend
+    does not keep announcing an update that is no longer pending (#6002).
+    """
+    try:
+        inst = attach()
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
+        inst = None
+    if inst is None or runs_replaced_install(inst) is None:
+        _set_deferred_notice(None)
+        return False
+    return True
+
+
 def deferred_restart_notice() -> Optional[str]:
     """Why the daemon still runs the previous release, or None.
 
