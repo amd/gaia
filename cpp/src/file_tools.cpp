@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -1380,12 +1381,56 @@ const std::vector<std::vector<std::string>>& startupFolderMarkers() {
     return markers;
 }
 
-// What sits directly in GAIA's home and decides what GAIA runs or may do.
-const std::set<std::string>& gaiaSettingsEntries() {
-    static const std::set<std::string> entries = {
-        "config.json", "policy.json", "mcp_servers.json", "project_trust.json", "gateway.json", "security",
-        "skills", "connectors", "agents", "mcp", "host", "daemon", "automations", "lemonade", "bin", "hooks"};
-    return entries;
+// gaiapy's GAIA_STATE_USER_CONTENT_SUBDIRS: the user's files inside GAIA's home; all else there is GAIA's own.
+const std::set<std::string>& gaiaContentFolders() {
+    static const std::set<std::string> folders = {"documents", "chat", "screenshots", "eval"};
+    return folders;
+}
+
+// gaiapy's _get_blocked_directories: system and key folders no write may land in.
+std::vector<std::string> systemFolders() {
+    std::vector<std::string> folders;
+    const std::string home = paths::homeDir();
+    const auto inHome = [&](std::initializer_list<const char*> parts) {
+        if (home.empty()) return;
+        fs::path p = fs::u8path(home);
+        for (const char* part : parts) p /= part;
+        folders.push_back(p.u8string());
+    };
+#ifdef _WIN32
+    const std::string windir = paths::trim(getEnvVar("WINDIR"));
+    folders = {windir.empty() ? "C:\\Windows" : windir, "C:\\Program Files", "C:\\Program Files (x86)",
+               "C:\\ProgramData\\Microsoft"};
+    inHome({".ssh"});
+    inHome({"AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"});
+#else
+    folders = {"/bin",  "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/local/bin", "/usr/local/sbin",
+               "/etc",  "/boot", "/sys",     "/proc",     "/dev",     "/var/run",       "/var/log",
+               "/var/lib", "/var/spool", "/opt", "/Library/LaunchDaemons", "/Library/LaunchAgents"};
+    inHome({".ssh"});
+    inHome({".gnupg"});
+    inHome({"Library", "LaunchAgents"});
+#endif
+    return folders;
+}
+
+// pathKey, case-folded where the filesystem opens .SSH as .ssh.
+std::string foldedKey(const fs::path& p) {
+    std::string key = pathKey(p);
+#ifdef __APPLE__
+    key = gaia::detail::lowerAscii(key);
+#endif
+    return key;
+}
+
+// The part of `target` below `root`, "" when it is not below it; `same` when it is `root` itself.
+std::string partBelow(const std::string& target, const std::string& root, bool& same) {
+    same = target == root;
+    const bool rootEndsInSlash = !root.empty() && root.back() == '/';
+    const size_t skip = rootEndsInSlash ? root.size() : root.size() + 1;
+    if (target.size() <= skip || target.compare(0, root.size(), root) != 0) return "";
+    if (!rootEndsInSlash && target[root.size()] != '/') return "";
+    return target.substr(skip);
 }
 
 std::vector<std::string> lowerParts(const fs::path& p) {
@@ -1415,22 +1460,24 @@ std::string writeBlockOf(const fs::path& p) {
             }
         }
     }
-    std::vector<std::string> homes = {paths::gaiaHome(), paths::defaultGaiaHome(),
-                                      paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))};
-    const std::string target = pathKey(p);
-    for (const auto& home : homes) {
+    const std::string target = foldedKey(p);
+    bool same = false;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                    paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
         if (home.empty()) continue;
-        const std::string root = pathKey(fs::u8path(home));
-        if (target.size() <= root.size() + 1 || target.compare(0, root.size(), root) != 0 || target[root.size()] != '/') {
-            continue;
-        }
-        const std::string rest = target.substr(root.size() + 1);
-        if (gaiaSettingsEntries().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) {
-            return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
-        }
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(home)), same);
+        if (rest.empty() && !same) continue;
+        if (gaiaContentFolders().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) continue;
+        return "'" + p.u8string() + "' is inside GAIA's own folder '" + home +
+               "', which holds its settings, permissions, memory and sessions";
+    }
+    for (const std::string& folder : systemFolders()) {
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(folder)), same);
+        if (rest.empty() && !same) continue;
+        return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
     }
     const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
-    if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
+    if (!settings.empty() && foldedKey(fs::u8path(settings)) == target) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
     return "";

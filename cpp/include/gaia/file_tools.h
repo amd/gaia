@@ -41,9 +41,11 @@ GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
 /// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
 /// (a shell or PowerShell profile, .gitconfig, crontab, anything in a .git folder, an autostart,
-/// systemd user, LaunchAgents or Startup folder) or one that decides what GAIA may do (its
-/// config, policy, MCP servers, permissions, skills and connectors, and gaiacpp's settings
-/// file). Judged as written and once links are resolved. No approval or Full access lifts it.
+/// systemd user, LaunchAgents or Startup folder), anything in GAIA's home (~/.gaia, GAIA_HOME,
+/// GAIA_CONFIG_DIR) outside its documents, chat, screenshots and eval folders, gaiacpp's settings
+/// file, or a system folder on the Python agent's list (Windows, Program Files, /etc, /usr/bin,
+/// ~/.ssh and the like). Judged as written and once links are resolved. No approval or Full
+/// access lifts it.
 GAIA_API std::string protectedWriteReason(const std::string& path);
 
 /// Tracks the content hash of every file an agent has read, so a later write

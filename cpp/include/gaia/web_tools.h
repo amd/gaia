@@ -66,8 +66,12 @@ public:
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
-    /// to a loopback, private, link-local or metadata address is refused unless
-    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. A host named in GAIA_WEB_ALLOWED_HOSTS
+    /// to a loopback, private, link-local, metadata, benchmarking or documentation
+    /// address is refused. GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the
+    /// private ranges only, as the Python agent's opt-in does: link-local (cloud
+    /// metadata), multicast and reserved addresses stay refused. Ports 22, 23, 25,
+    /// 445, 3306, 5432, 6379 and 27017 are refused on every hop, with or without
+    /// that setting. A host named in GAIA_WEB_ALLOWED_HOSTS
     /// (comma-separated, matched exactly) may reach loopback only, as on the
     /// Python agent; its other addresses are still screened. Bodies past 8 MB
     /// are cut. The whole fetch, redirects included, gets kTimeLimitSec, and
@@ -102,8 +106,8 @@ public:
 
     /// open_url: open a public http(s) URL in the default web browser, the
     /// Python agent's tool of the same name. The address gets web_fetch's
-    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it, GAIA_WEB_ALLOWED_HOSTS
-    /// lets a named host reach loopback). Policy: CONFIRM: the page opens
+    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and private ranges,
+    /// GAIA_WEB_ALLOWED_HOSTS lets a named host reach loopback). Policy: CONFIRM: the page opens
     /// signed in to the user's sites. A URL that appears whole in `userText()`
     /// (what the user typed this turn) opens without asking. `opener` replaces
     /// the browser launch (tests).
@@ -138,7 +142,7 @@ public:
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {
         bool resolved = false;  ///< false: the name could not be looked up, or is a malformed number
-        std::string blocked;    ///< the loopback, private, link-local or metadata address found, or ""
+        std::string blocked;    ///< the address found that may not be reached, or ""
         std::string address;    ///< the address to connect to
     };
 
@@ -148,8 +152,11 @@ public:
     /// by the IPv4 address inside it. A name lookup stops waiting as soon as
     /// `giveUp` returns true (checked every 50 ms) and then returns unresolved.
     /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
+    /// With `allowPrivate`, loopback and the private ranges pass (10/8, 172.16/12, 192.168/16,
+    /// 100.64/10, fc00::/7, benchmarking and documentation ranges); link-local, multicast,
+    /// reserved and 0.0.0.0/8 never do.
     static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
-                               bool allowLoopback = false);
+                               bool allowLoopback = false, bool allowPrivate = false);
 
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);

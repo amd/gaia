@@ -77,8 +77,6 @@ std::string resolveLocation(const std::string& origin, const std::string& path,
     return origin + base.substr(0, base.rfind('/') + 1) + location;
 }
 
-bool isLoopbackV4(uint32_t a) { return (a >> 24) == 127; }
-
 bool isLoopbackV6(const uint8_t* b) {
     for (int i = 0; i < 15; ++i) {
         if (b[i] != 0) return false;
@@ -86,11 +84,24 @@ bool isLoopbackV6(const uint8_t* b) {
     return b[15] == 1;
 }
 
-bool isPrivateV4(uint32_t a) {  // host byte order
-    const uint8_t b0 = a >> 24, b1 = (a >> 16) & 0xFF;
-    return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) ||
-           (b0 == 172 && (b1 & 0xF0) == 16) || (b0 == 192 && b1 == 168) ||
-           (b0 == 100 && (b1 & 0xC0) == 64) || b0 >= 224;
+// How far an address reaches, least local first, so the larger of two is the stricter verdict.
+enum class Reach {
+    Public,
+    Loopback,  // 127.0.0.0/8 and ::1
+    Private,   // refused unless GAIA_WEB_FETCH_ALLOW_PRIVATE=1: gaiapy's is_private_range_ip
+    Never,     // link-local, multicast, reserved, unspecified and 0.0.0.0/8: no setting opens these
+};
+
+Reach reachV4(uint32_t a) {  // host byte order
+    const uint8_t b0 = a >> 24, b1 = (a >> 16) & 0xFF, b2 = (a >> 8) & 0xFF;
+    if (b0 == 127) return Reach::Loopback;
+    if (b0 == 0 || (b0 == 169 && b1 == 254) || b0 >= 224) return Reach::Never;
+    const bool lan = b0 == 10 || (b0 == 172 && (b1 & 0xF0) == 16) || (b0 == 192 && b1 == 168) ||
+                     (b0 == 100 && (b1 & 0xC0) == 64);
+    // 192.0.0.0/24 protocol assignments, 198.18.0.0/15 benchmarking, and the three documentation ranges.
+    const bool special = (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) || (b0 == 198 && (b1 & 0xFE) == 18) ||
+                         (b0 == 198 && b1 == 51 && b2 == 100) || (b0 == 203 && b1 == 0 && b2 == 113);
+    return lan || special ? Reach::Private : Reach::Public;
 }
 
 uint32_t v4From(const uint8_t* b, int i0, int i1, int i2, int i3) {
@@ -105,25 +116,74 @@ bool prefixIs(const uint8_t* b, std::initializer_list<uint8_t> prefix) {
     return true;
 }
 
+// An IPv4 address carried inside an IPv6 one: loopback written that way is not the named-host exception.
+Reach carried(uint32_t a) {
+    const Reach reach = reachV4(a);
+    return reach == Reach::Loopback ? Reach::Private : reach;
+}
+
 // Local in itself, or carrying a local IPv4 address that a translator or tunnel would reach.
-bool isPrivateV6(const uint8_t* b) {
-    if (b[0] == 0xFE && (b[1] & 0x80) == 0x80) return true;  // link-local and site-local
-    if ((b[0] & 0xFE) == 0xFC || b[0] == 0xFF) return true;   // unique local, multicast
-    // ::a.b.c.d (:: and ::1 too), ::ffff:a.b.c.d, ::ffff:0:a.b.c.d and 64:ff9b::a.b.c.d.
+Reach reachV6(const uint8_t* b) {
+    if (isLoopbackV6(b)) return Reach::Loopback;
+    if (b[0] == 0xFE && (b[1] & 0x80) == 0x80) return Reach::Never;  // link-local and site-local
+    if (b[0] == 0xFF) return Reach::Never;                            // multicast
+    if ((b[0] & 0xFE) == 0xFC) return Reach::Private;                 // unique local
+    // Documentation: 2001:db8::/32 and 3fff::/20.
+    if (prefixIs(b, {0x20, 0x01, 0x0D, 0xB8}) || (b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0)) {
+        return Reach::Private;
+    }
+    if (prefixIs(b, {0x01, 0x00, 0, 0, 0, 0, 0, 0})) return Reach::Never;  // 100::/64, discard-only
+    // ::a.b.c.d (:: too), ::ffff:a.b.c.d, ::ffff:0:a.b.c.d and 64:ff9b::a.b.c.d.
     if (prefixIs(b, {0, 0, 0, 0, 0, 0, 0, 0}) || prefixIs(b, {0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0})) {
         const bool zeroThenV4 = b[8] == 0 && b[9] == 0 &&
                                 ((b[10] == 0 && b[11] == 0) || (b[10] == 0xFF && b[11] == 0xFF));
         const bool translated = b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0;
-        if (zeroThenV4 || translated) return isPrivateV4(v4From(b, 12, 13, 14, 15));
+        if (zeroThenV4 || translated) return carried(v4From(b, 12, 13, 14, 15));
     }
     // 64:ff9b:1::/48: the IPv4 address sits where the operator's prefix length puts it.
     if (prefixIs(b, {0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01})) {
-        return isPrivateV4(v4From(b, 6, 7, 9, 10)) || isPrivateV4(v4From(b, 7, 9, 10, 11)) ||
-               isPrivateV4(v4From(b, 9, 10, 11, 12)) || isPrivateV4(v4From(b, 12, 13, 14, 15));
+        return std::max({carried(v4From(b, 6, 7, 9, 10)), carried(v4From(b, 7, 9, 10, 11)),
+                         carried(v4From(b, 9, 10, 11, 12)), carried(v4From(b, 12, 13, 14, 15))});
     }
-    if (prefixIs(b, {0x20, 0x02})) return isPrivateV4(v4From(b, 2, 3, 4, 5));                   // 6to4
-    if (prefixIs(b, {0x20, 0x01, 0x00, 0x00})) return isPrivateV4(~v4From(b, 12, 13, 14, 15));  // Teredo client
-    return false;
+    if (prefixIs(b, {0x20, 0x02})) return carried(v4From(b, 2, 3, 4, 5));                   // 6to4
+    if (prefixIs(b, {0x20, 0x01, 0x00, 0x00})) return carried(~v4From(b, 12, 13, 14, 15));  // Teredo client
+    return Reach::Public;
+}
+
+// What the host check lets through beyond public addresses.
+struct Admit {
+    bool loopback = false;  // a host named in GAIA_WEB_ALLOWED_HOSTS
+    bool privateRanges = false;  // GAIA_WEB_FETCH_ALLOW_PRIVATE=1: loopback and private ranges, never link-local
+};
+
+bool refused(Reach reach, const Admit& admit) {
+    switch (reach) {
+        case Reach::Public: return false;
+        case Reach::Loopback: return !(admit.loopback || admit.privateRanges);
+        case Reach::Private: return !admit.privateRanges;
+        case Reach::Never: return true;
+    }
+    return true;
+}
+
+// gaiapy's BLOCKED_PORTS: remote login, mail, file sharing and databases.
+constexpr int kBlockedPorts[] = {22, 23, 25, 445, 3306, 5432, 6379, 27017};
+
+// The refusal for an origin (scheme://host[:port]) whose port is one web tools never open, else "".
+std::string blockedPortReason(const std::string& origin) {
+    const size_t hostStart = origin.find("://") + 3;
+    const size_t bracket = origin.find(']', hostStart);
+    const size_t colon = origin.find(':', bracket == std::string::npos ? hostStart : bracket);
+    if (colon == std::string::npos) return "";
+    const std::string digits = origin.substr(colon + 1);
+    if (digits.empty() || digits.size() > 9 ||
+        !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return "";
+    }
+    const int port = std::stoi(digits);
+    if (std::find(std::begin(kBlockedPorts), std::end(kBlockedPorts), port) == std::end(kBlockedPorts)) return "";
+    return "Blocked port: " + std::to_string(port) +
+           ". GAIA's web tools do not open ports used for remote login, mail, file sharing or databases.";
 }
 
 // An IPv4 address in any form the system resolver reads: one to four parts, each decimal,
@@ -232,7 +292,7 @@ void WebTools::setLookupObserverForTests(std::function<void(const std::string& h
 namespace {
 
 // The system resolver's answer for a host name, screened like an address.
-WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
+WebTools::HostCheck resolveName(const std::string& host, const Admit& admit) {
     WebTools::HostCheck check;
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -248,15 +308,11 @@ WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
         char text[INET6_ADDRSTRLEN] = {};
         if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
         if (check.address.empty()) check.address = text;
-        bool local = false;
-        if (ai->ai_family == AF_INET) {
-            const uint32_t a = ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr);
-            local = isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a));
-        } else {
-            const uint8_t* b = reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr;
-            local = isPrivateV6(b) && !(allowLoopback && isLoopbackV6(b));
-        }
-        if (local) check.blocked = text;
+        const Reach reach =
+            ai->ai_family == AF_INET
+                ? reachV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
+                : reachV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
+        if (refused(reach, admit)) check.blocked = text;
     }
     freeaddrinfo(res);
     return check;
@@ -265,7 +321,8 @@ WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
 }  // namespace
 
 WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
-                                         bool allowLoopback) {
+                                         bool allowLoopback, bool allowPrivate) {
+    const Admit admit{allowLoopback, allowPrivate};
     HostCheck check;
     if (host.find(':') != std::string::npos) {
         in6_addr a6{};
@@ -274,7 +331,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         if (inet_ntop(AF_INET6, &a6, text, sizeof text) == nullptr) return check;
         check.resolved = true;
         check.address = host;  // keeps a zone, which the request needs
-        if (isPrivateV6(a6.s6_addr) && !(allowLoopback && isLoopbackV6(a6.s6_addr))) check.blocked = text;
+        if (refused(reachV6(a6.s6_addr), admit)) check.blocked = text;
         return check;
     }
     if (const auto numeric = numericV4(host)) {
@@ -283,7 +340,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         check.resolved = true;
         check.address = std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xFF) + "." +
                         std::to_string((a >> 8) & 0xFF) + "." + std::to_string(a & 0xFF);
-        if (isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a))) check.blocked = check.address;
+        if (refused(reachV4(a), admit)) check.blocked = check.address;
         return check;
     }
 #ifdef _WIN32
@@ -299,7 +356,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     // finish on its own; the resolver's own timeout bounds how long it lives.
     struct Lookup {
         std::string host;
-        bool allowLoopback = false;
+        Admit admit;
         std::function<void(const std::string&)> observer;
         std::mutex mu;
         std::condition_variable cv;
@@ -309,7 +366,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     };
     auto lookup = std::make_shared<Lookup>();
     lookup->host = host;
-    lookup->allowLoopback = allowLoopback;
+    lookup->admit = admit;
     {
         std::lock_guard<std::mutex> lock(lookupObserverMu);
         lookup->observer = lookupObserver;
@@ -319,7 +376,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         std::exception_ptr error;
         try {
             if (lookup->observer) lookup->observer(lookup->host);
-            found = resolveName(lookup->host, lookup->allowLoopback);
+            found = resolveName(lookup->host, lookup->admit);
         } catch (...) {
             error = std::current_exception();
         }
@@ -361,13 +418,23 @@ bool loopbackAllowedFor(const std::string& host) {
     return false;
 }
 
-// The first local/private address `host` resolves to, or "" when all are public.
+bool isLoopbackAddress(const std::string& address) {
+    in6_addr a6{};
+    if (inet_pton(AF_INET6, address.substr(0, address.find('%')).c_str(), &a6) == 1) return isLoopbackV6(a6.s6_addr);
+    in_addr a4{};
+    return inet_pton(AF_INET, address.c_str(), &a4) == 1 && reachV4(ntohl(a4.s_addr)) == Reach::Loopback;
+}
+
+// The first address `host` resolves to that may not be reached, or "" when all may.
 // `resolved` is false when the name could not be looked up, or the clock ran out first.
 // `first` gets the address for the request to connect to.
 std::string privateAddressOf(const std::string& host, const CallClock& clock, bool& resolved, std::string& first) {
-    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check(), loopbackAllowedFor(host));
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
+    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check(), loopbackAllowedFor(host), allowPrivate);
     resolved = c.resolved;
     first = c.address;
+    // localhost often lists ::1 before the 127.0.0.1 a local server listens on: let the request try both.
+    if (allowPrivate && c.blocked.empty() && isLoopbackAddress(c.address)) first.clear();
     return c.blocked;
 }
 
@@ -1055,7 +1122,10 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                 {"url", url},
                 {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
     }
-    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) != "1") {
+    if (const std::string port = blockedPortReason(origin); !port.empty()) {
+        return {{"status", "error"}, {"url", url}, {"error", port}};
+    }
+    {
         const CallClock clock;
         bool resolved = false;
         std::string checkedAddress;
@@ -1225,7 +1295,6 @@ json WebTools::doWebSearch(const json& args) {
         requested = args["max_results"].get<long long>();
     }
     const int numResults = static_cast<int>(std::clamp<long long>(requested, 1, 10));
-    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
     const std::string formBody = "q=" + urlEncode(query) + "&b=";
 
     std::string lastBlockReason;
@@ -1273,8 +1342,11 @@ json WebTools::doWebSearch(const json& args) {
                     {"error", "Invalid web search endpoint: '" + endpoint + "'."}};
         }
         const std::string host = hostOf(origin);
+        if (const std::string port = blockedPortReason(origin); !port.empty()) {
+            return {{"status", "error"}, {"query", query}, {"error", port}};
+        }
         std::string checkedAddress;
-        if (!allowPrivate) {
+        {
             bool resolved = false;
             const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
             if (const std::string ended = clock.whyEnded(endpoint); !resolved && !ended.empty()) {
@@ -1694,7 +1766,6 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         }
     }
     const std::string requested = url;
-    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
 
     HttpResponse resp;
     const CallClock clock;
@@ -1713,8 +1784,11 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
             return {{"status", "error"}, {"url", url},
                     {"error", "Too many redirects (more than " + std::to_string(kMaxRedirects) + ")."}};
         }
+        if (const std::string port = blockedPortReason(origin); !port.empty()) {
+            return {{"status", "error"}, {"url", url}, {"error", port}};
+        }
         std::string checkedAddress;
-        if (!allowPrivate) {
+        {
             bool resolved = false;
             const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
             if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {

@@ -37,7 +37,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::LemonadeEmbedded, "GAIA_LEMONADE_EMBEDDED", "", false,
      "1 when GAIA's own Lemonade exported LEMONADE_* for itself"},
     {Setting::LemonadeBaseUrl, "LEMONADE_BASE_URL", "", false, "Lemonade Server URL"},
-    {Setting::WebFetchAllowPrivate, "GAIA_WEB_FETCH_ALLOW_PRIVATE", "", false, "1 lets web fetch reach private hosts"},
+    {Setting::WebFetchAllowPrivate, "GAIA_WEB_FETCH_ALLOW_PRIVATE", "", false, "1 lets web fetch reach loopback and private ranges, never link-local"},
     {Setting::WebSearchUrl, "GAIA_WEB_SEARCH_URL", "", false, "Web search endpoint override"},
     {Setting::WebAllowedHosts, "GAIA_WEB_ALLOWED_HOSTS", "", false, "Hosts web tools may reach"},
     {Setting::HubUrl, "GAIA_HUB_URL", "https://hub.amd-gaia.ai", false, "Skill hub URL"},
