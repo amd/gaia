@@ -7649,6 +7649,10 @@ for (const locale of ['ar', 'en']) {
         await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
         const notice = page.locator('.app-notice').first();
         await expect(notice.getByRole('button')).toBeVisible();
+        // The marker lands with the app's first module; measure only once it
+        // is on the root, so the overlay margin above is in effect.
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.titlebar)).toBe('overlay');
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--titlebar-controls-w').trim())).toBe('138px');
         const controls = { left: 1400 - WINDOW_CONTROLS_W, bottom: 48 };
         const boxes = await notice.evaluate((el) =>
             [el, ...el.querySelectorAll('button, a')].map((n) => {
