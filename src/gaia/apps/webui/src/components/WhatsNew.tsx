@@ -146,7 +146,7 @@ export function WhatsNew({ ready }: { ready: boolean }) {
                 {list.earlier > 0 && (
                     <p className="whats-new-note">
                         <a className="whats-new-link" href={list.releases_url} target="_blank" rel="noopener noreferrer">
-                            {t.plural('whatsNew.earlier', list.earlier)}
+                            <bdi>{t.plural('whatsNew.earlier', list.earlier)}</bdi>
                         </a>
                     </p>
                 )}
