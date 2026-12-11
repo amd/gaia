@@ -352,6 +352,44 @@ def test_a_projects_settings_turn_plugins_on_and_off_over_the_users(
     assert not any(":" in name for name in names)
 
 
+def test_an_untrusted_project_adds_no_skills_and_no_plugin_settings(
+    claude_home, tmp_path
+):
+    project = tmp_path / "project"
+    write_skill_dir(project / ".claude" / "skills", "demo", _skill_text("demo", "D."))
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"old-tools@market": True}}), encoding="utf-8"
+    )
+    trusted = {"value": False}
+    asked = []
+
+    def project_trusted(folder):
+        asked.append(folder)
+        return trusted["value"]
+
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=project_trusted,
+    )
+    names = {s.name for s in manager.list_skills()}
+    assert "demo" not in names and "old-tools:legacy" not in names
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert asked[0] == project
+    assert manager.withheld_project_folder() == project
+    assert manager.withheld_project_skills() == ["demo"]
+    with pytest.raises(SkillNotFoundError) as exc:
+        manager.load("demo")
+    assert str(project) in str(exc.value) and "gaia trust add" in str(exc.value)
+    with pytest.raises(SkillNotFoundError, match="gaia skill create"):
+        manager.load("nothing-like-it")
+
+    trusted["value"] = True
+    names = {s.name for s in manager.reload().values()}
+    assert {"demo", "old-tools:legacy"} <= names
+    assert manager.withheld_project_skills() == []
+
+
 def test_no_plugin_registry_means_no_plugin_skills(claude_home, tmp_path):
     (claude_home / ".claude" / "plugins" / "installed_plugins.json").unlink()
 
@@ -743,6 +781,7 @@ class _StubAgent:
     _active_skill_filter = None
 
     skill_manager = Agent.skill_manager
+    _project_skills_trusted = Agent._project_skills_trusted
     loaded_skills = Agent.loaded_skills
     granted_binaries = Agent.granted_binaries
     _tools_registry = Agent._tools_registry

@@ -65,7 +65,9 @@ def test_environment_and_stdio_are_explicit_opt_in(monkeypatch):
     assert not GaiaAgentConfig(developer_mode=False).developer_mode
 
 
-def test_normal_mode_cannot_discover_or_load_with_custom_manager():
+def test_normal_mode_cannot_discover_or_load_with_custom_manager(monkeypatch, tmp_path):
+    # Not this repo's root: its .claude/skills would ask a console-less agent about trust.
+    monkeypatch.chdir(tmp_path)
     agent = object.__new__(GaiaAgent)
     agent.config = GaiaAgentConfig(developer_mode=False)
     assert ENGINEERING_SKILL not in agent.skill_manager.discover()
