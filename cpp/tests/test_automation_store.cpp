@@ -541,6 +541,19 @@ TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
         << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
     EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
 }
+
+TEST(AutomationCheckRunTest, OutputPastTheCaptureLimitIsCountedAsAtLeast) {
+    TempDir dir;
+    // 1,400 x 50 = 70,000 characters; a check keeps the first 65,536.
+    writeFakeGh(dir.path,
+                "i=0\nwhile [ \"$i\" -lt 1400 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; "
+                "i=$((i+1)); done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh run list --repo amd/gaia");
+    ASSERT_TRUE(r.ok) << r.output.substr(0, 200);
+    EXPECT_NE(r.output.find("(at least 61536 more chars)"), std::string::npos)
+        << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
+}
 #endif
 
 namespace {
