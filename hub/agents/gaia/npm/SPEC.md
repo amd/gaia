@@ -633,6 +633,8 @@ the counts came from the loaded model's own tokenizer or the shared estimate.
 A caller that sends `turns` gets it measured over those turns plus this turn's
 `model_messages`, tool results included, so `turns_in_view` and `turns_hidden`
 count whole turns; turns the caller left out itself are not in either count.
+Turns a stored chat summary stands in for count in `turns_summarized`, not
+`turns_hidden`, and the history counts the summary in their place.
 A turn that was stopped or ended on a model failure carries no `context`; a
 measurement that failed, or did not finish within 15 s, carries
 `context_error`, one sentence saying why, and the answer still stands. The

@@ -1543,7 +1543,7 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     bench::MockLlmServer mock;
     const std::string spent =
         R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
-    mock.pushResponses(spent, 3);
+    mock.pushResponses(spent, 5);
     AgentConfig cfg = cfgFor(mock);
     cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
     ResilienceAgent agent(cfg);
@@ -1551,7 +1551,31 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     json r = agent.processQuery("go");
     const std::string result = r["result"].get<std::string>();
     EXPECT_NE(result.find("whole reply limit"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "someone is watching: asked again once, then stopped";
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
+}
+
+// A run nobody watches (gaiacpp -p): ten more asks, each firmer, before the turn gives up.
+// From Terminal-Bench 2.1: 6 of 10 tasks ended after 2-3 cut-offs with most of their time left.
+TEST(AgentResilience, AHeadlessRunKeepsAskingAfterCutOffsBeforeGivingUp) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    mock.pushResponses(spent, 13);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 50;
+    cfg.stepBudgetNotices = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_NE(result.find("whole reply limit"), std::string::npos) << result;
+    EXPECT_NE(result.find("11 times in a row"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("times in a row"), std::string::npos);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[2]).find("2 times in a row"), std::string::npos)
+        << "the second ask is firmer";
 }
 
 // What Lemonade's cloud relay returns when the provider's reply has no content.
@@ -2402,6 +2426,491 @@ TEST(AgentHistoryWindow, AMessageCapStillAppliesAndIsSaidToo) {
     }
     EXPECT_EQ(agent.history().size(), 4u);
     EXPECT_EQ(warnings.size(), 1u);
+}
+
+
+// ---- The reasoning budget --------------------------------------------------------------------
+// From Terminal-Bench: DeepSeek V4.1 Flash's first reply on a task sometimes reasoned 32768 and
+// then 131072 tokens (7 minutes) without one tool call. A streamed reply that reasons past the
+// budget before acting is stopped and the model is asked to act.
+
+namespace {
+// A streamed reply that reasons `reasoningBytes` bytes, in 500-byte pieces, then says `answer`.
+std::string reasoningThen(size_t reasoningBytes, const std::string& answer) {
+    std::string out;
+    const std::string piece(500, 'r');
+    for (size_t sent = 0; sent < reasoningBytes; sent += piece.size()) {
+        out += "data: " + delta({{"reasoning_content", piece}}).dump() + "\n\n";
+    }
+    if (!answer.empty()) out += "data: " + delta({{"content", answer}}, "stop").dump() + "\n\n";
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    // 400 KB of reasoning (about 100000 tokens) before an answer the budget must never let through.
+    mock.pushSseStream(reasoningThen(400 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(2000, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;  // about 4000 bytes
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    EXPECT_EQ(r["status"], "success");
+    ASSERT_EQ(mock.requestCount(), 2);
+    const std::string nudge = lastUserText(mock.receivedBodies()[1]);
+    EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
+    EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
+    EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
+}
+
+TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
+    for (const int budget : {0, 100000}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(reasoningThen(40 * 1024, "Answered."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.reasoningBudget = budget;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "Answered.") << budget;
+        EXPECT_EQ(mock.requestCount(), 1) << budget;
+    }
+}
+
+TEST(AgentReasoningBudget, AReplyThatHasBegunToActIsNotStopped) {
+    // Past the budget only after the tool call began: the call stands.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::string stream =
+        "data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                     {"function", {{"name", "add"}, {"arguments", ""}}}}})}}).dump() +
+        "\n\n";
+    for (int i = 0; i < 40; ++i) stream += "data: " + delta({{"reasoning_content", std::string(500, 'r')}}).dump() + "\n\n";
+    stream += "data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"({"a":1})"}}}}})}},
+                               "tool_calls").dump() + "\n\n";
+    mock.pushSseStream(stream + "data: [DONE]\n\n");
+    mock.pushSseStream(reasoningThen(0, "Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("reasoning ran past"), std::string::npos);
+}
+
+TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 13; ++i) mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.maxSteps = 50;
+    cfg.reasoningBudget = 1000;
+    cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"];
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("reasoning ran past its budget of 1000 tokens"), std::string::npos)
+        << "a budget under the 8192 floor is never raised: " << result;
+    EXPECT_NE(result.find("--reasoning-budget"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
+}
+
+// A model that does one small thing between runaway thinks is stopped too: 25 a turn, whatever
+// steps are left (with --max-steps 0 and no time limit nothing else would end it).
+TEST(AgentReasoningBudget, ATurnEndsAfterTwentyFiveStopsEvenWithToolsBetween) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 40; ++i) {
+        // A different call each time, so no loop is seen.
+        const std::string args = json({{"a", i}}).dump();
+        mock.pushSseStream(reasoningThen(20 * 1024, "LEAKED"));
+        mock.pushSseStream("data: " +
+                           delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c" + std::to_string(i)}, {"type", "function"},
+                                                              {"function", {{"name", "add"}, {"arguments", args}}}}})}},
+                                 "tool_calls").dump() +
+                           "\n\ndata: [DONE]\n\n");
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.maxSteps = 1000;
+    cfg.reasoningBudget = 1000;
+    cfg.stepBudgetNotices = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"];
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("26 times this turn"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 51) << "26 stops, 25 tool calls between them";
+}
+
+// From the second runaway think in a row the budget drops to a quarter, at least 4096 tokens.
+TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 40000;  // about 160 KB
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    // Each nudge names the budget its stopped reply ran under: 40000, 40000, then a quarter.
+    EXPECT_NE(lastUserText(bodies[1]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[2]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[2]);
+    EXPECT_NE(lastUserText(bodies[3]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_NE(lastUserText(bodies[4]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[4]);
+    EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
+    // A small budget is never cut further than 4096.
+    bench::MockLlmServer small;
+    small.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) small.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    small.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig smallCfg = cfgFor(small);
+    smallCfg.streaming = true;
+    smallCfg.headless = true;
+    smallCfg.reasoningBudget = 8192;
+    ResilienceAgent smallAgent(smallCfg);
+    smallAgent.initForTest();
+    smallAgent.processQuery("go");
+    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 4096 tokens"), std::string::npos)
+        << lastUserText(small.receivedBodies()[3]);
+}
+
+namespace {
+// The notes in a request that hand on a stopped think.
+std::vector<std::string> handedOnNotes(const std::string& body) {
+    std::vector<std::string> out;
+    const json parsed = json::parse(body);  // kept: a loop over a temporary's member would dangle
+    for (const auto& m : parsed["messages"]) {
+        if (m.value("role", "") == "assistant" && m["content"].is_string() &&
+            m["content"].get<std::string>().rfind("[My reasoning so far", 0) == 0) {
+            out.push_back(m["content"]);
+        }
+    }
+    return out;
+}
+
+// A think of 500-byte lines with `draft` after about `at` bytes, going on to about `bytes`.
+std::string thinkWithDraftAt(size_t at, const std::string& draft, size_t bytes) {
+    std::string out;
+    const std::string piece = std::string(499, 'r') + "\n";
+    bool drafted = false;
+    for (size_t sent = 0; sent < bytes; sent += piece.size()) {
+        if (!drafted && sent >= at) {
+            out += "data: " + delta({{"reasoning_content", draft}}).dump() + "\n\n";
+            drafted = true;
+        }
+        out += "data: " + delta({{"reasoning_content", piece}}).dump() + "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+// The stopped think's last part goes back to the model, so the next ask can write the draft it held
+// instead of working it out again (Terminal-Bench adaptive-rejection-sampler: eight thinks drafted
+// the same R file and threw it away). Only the latest is kept.
+TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    // The budget (4096 tokens, about 16 KB) stops each think soon after its draft.
+    mock.pushSseStream(thinkWithDraftAt(14000, "ars <- function(f) { FIRST_DRAFT }\n", 60 * 1024));
+    mock.pushSseStream(thinkWithDraftAt(14000, "ars <- function(f) { SECOND_DRAFT }\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;  // about 16 KB
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_TRUE(handedOnNotes(bodies[0]).empty());
+    const auto first = handedOnNotes(bodies[1]);
+    ASSERT_EQ(first.size(), 1u);
+    EXPECT_NE(first[0].find("FIRST_DRAFT"), std::string::npos) << "the latest part of the think, with the draft";
+    EXPECT_LE(first[0].size(), 16100u) << "its last part only";
+    EXPECT_NE(lastUserText(bodies[1]).find("its last part is above"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[1]).find("a file you were drafting can be written unfinished"), std::string::npos);
+    const auto second = handedOnNotes(bodies[2]);
+    ASSERT_EQ(second.size(), 1u) << "the earlier note and its ask are replaced, not piled up";
+    EXPECT_NE(second[0].find("SECOND_DRAFT"), std::string::npos);
+    EXPECT_EQ(second[0].find("FIRST_DRAFT"), std::string::npos);
+    // The note starts at a line, never part-way through one.
+    const std::string body = second[0].substr(second[0].find('\n') + 1);
+    EXPECT_TRUE(body.rfind("ars <- ", 0) == 0 || body.front() == 'r') << body.substr(0, 40);
+    EXPECT_TRUE(body.front() != 'r' || body.find('\n') == 499u) << "a whole line of the filler";
+}
+
+namespace {
+// One streamed tool call, whole.
+std::string sseToolCall(const std::string& id, const std::string& name, const std::string& args) {
+    return "data: " +
+           delta({{"tool_calls", json::array({{{"index", 0}, {"id", id}, {"type", "function"},
+                                               {"function", {{"name", name}, {"arguments", args}}}}})}},
+                 "tool_calls")
+               .dump() +
+           "\n\ndata: [DONE]\n\n";
+}
+}  // namespace
+
+// A think stopped inside a multi-byte character hands on valid UTF-8: with no line to start at, the
+// note starts after any continuation bytes. Each offset lands the cut on a different byte of a
+// two-byte letter, so one of them is inside a character; the last variant arrives in one piece
+// that both passes the budget and overflows the buffer.
+TEST(AgentReasoningBudget, AHandedOnThinkNeverStartsInsideACharacter) {
+    std::string greek;
+    for (int i = 0; i < 300; ++i) greek += "\xce\xb1";  // 600 bytes of a two-byte letter, no line breaks
+    for (int variant = 0; variant < 5; ++variant) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        std::string stream;
+        const std::string prefix(static_cast<size_t>(variant % 4), 'x');
+        if (variant < 4) {
+            stream += "data: " + delta({{"reasoning_content", prefix}}).dump() + "\n\n";
+            for (int i = 0; i < 60; ++i) stream += "data: " + delta({{"reasoning_content", greek}}).dump() + "\n\n";
+        } else {
+            std::string big = "x";
+            for (int i = 0; i < 200; ++i) big += greek;  // 120 KB in one piece
+            stream += "data: " + delta({{"reasoning_content", big}}).dump() + "\n\n";
+        }
+        mock.pushSseStream(stream + "data: [DONE]\n\n");
+        mock.pushSseStream(reasoningThen(0, "Acted."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = true;
+        // An odd kept size (a window of 9001 keeps 9001 bytes) puts the cut inside a letter.
+        cfg.contextSize = variant < 4 ? 9001 : 65536;
+        cfg.reasoningBudget = variant < 4 ? 4096 : 16384;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("go");
+        const auto notes = handedOnNotes(mock.receivedBodies().at(1));
+        ASSERT_EQ(notes.size(), 1u) << variant;
+        const std::string body = notes[0].substr(notes[0].find('\n') + 1);
+        ASSERT_FALSE(body.empty()) << variant;
+        EXPECT_NE(static_cast<unsigned char>(body[0]) & 0xC0, 0x80) << "variant " << variant << ": a continuation byte";
+        // The request's JSON replaces a broken character with U+FFFD, so that is what a cut inside a
+        // letter would look like on the wire.
+        EXPECT_NE(body.rfind("\xEF\xBF\xBD", 0), 0u) << "variant " << variant << ": starts with a broken character";
+        EXPECT_LE(body.size(), 16000u) << variant;
+    }
+}
+
+// Anything between two stops (here a reply cut off at its whole limit) still leaves one live note:
+// the earlier one is retired to a line, not left to pile up.
+TEST(AgentReasoningBudget, ANoteIsRetiredWhateverComesBetweenTwoStops) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "FIRST_DRAFT\n", 60 * 1024));
+    mock.pushSseStream("data: " + delta(json::object(), "length").dump() + "\n\ndata: [DONE]\n\n");
+    mock.pushSseStream(thinkWithDraftAt(14000, "SECOND_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    const auto notes = handedOnNotes(bodies[3]);
+    ASSERT_EQ(notes.size(), 1u);
+    EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
+    EXPECT_EQ(bodies[3].find("FIRST_DRAFT"), std::string::npos) << "the first note is retired";
+    EXPECT_NE(bodies[3].find("no longer needed"), std::string::npos);
+}
+
+// A tool that works retires the note: the draft has been acted on, and later steps don't carry it.
+// Nothing of it, or of the asks, is saved for the next turn.
+TEST(AgentReasoningBudget, ANoteIsRetiredOnceAToolWorksAndNeverSaved) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "THE_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(sseToolCall("c1", "add", R"({"a":1})"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    mock.pushSseStream(reasoningThen(0, "Second turn."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    EXPECT_EQ(agent.processQuery("again")["result"], "Second turn.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[1].find("THE_DRAFT"), std::string::npos) << "handed on to the ask after the stop";
+    EXPECT_EQ(bodies[2].find("THE_DRAFT"), std::string::npos) << "retired once the tool worked";
+    EXPECT_EQ(bodies[3].find("[My reasoning"), std::string::npos) << "not saved for the next turn";
+    EXPECT_EQ(bodies[3].find("[Your reasoning ran past"), std::string::npos) << "nor the ask";
+}
+
+// With someone watching, a stopped think is not handed on: the note is for unattended runs.
+TEST(AgentReasoningBudget, AWatchedRunHandsNothingOn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "THE_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_EQ(mock.receivedBodies().at(1).find("THE_DRAFT"), std::string::npos);
+}
+
+TEST(AgentReasoningBudget, AStopLeavesNothingBehindForTheNextRequest) {
+    // The stop flag must not outlive the stopped reply: the next request runs to its end.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(3000, std::string(20000, 'a')));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"].get<std::string>().size(), 20000u) << "the whole second reply";
+}
+
+TEST(AgentReasoningBudget, ABudgetFromTheEnvironmentAndConfigRoundTrip) {
+    AgentConfig c;
+    c.reasoningBudget = 512;
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).reasoningBudget, 512);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"reasoningBudget", -1}}), std::invalid_argument);
+}
+
+
+TEST(AgentResilience, CutOffsSpreadOutBetweenWorkingToolsNeverEndTheTask) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    // Three cut-offs, a tool that works, three more, a tool, then the answer: eight cut-offs in all.
+    for (int round = 0; round < 2; ++round) {
+        mock.pushResponses(spent, 3);
+        mock.pushResponse(call("c" + std::to_string(round), "add", R"({"a":1})"));
+    }
+    mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 50;
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(r["status"], "success");
+}
+
+
+// Unattended, a streamed reply that reasoned to the reply limit is asked again, as a non-streamed
+// one is; with someone watching it ends the turn as before.
+TEST(AgentReasoningBudget, AHeadlessRunAsksAgainAfterAStreamedCutOff) {
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        std::string cut;
+        for (int i = 0; i < 4; ++i) cut += "data: " + delta({{"reasoning_content", std::string(500, 'r')}}).dump() + "\n\n";
+        cut += "data: " + delta(json::object(), "length").dump() + "\n\ndata: [DONE]\n\n";
+        mock.pushSseStream(cut);
+        mock.pushSseStream(reasoningThen(0, "Acted."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = headless;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        if (headless) {
+            EXPECT_EQ(r["result"], "Acted.") << r.dump();
+            EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
+        } else {
+            EXPECT_EQ(r["status"], "error") << r.dump();
+            EXPECT_EQ(mock.requestCount(), 1);
+        }
+    }
+}
+
+// Unattended, a stream that broke off after some text is sent again: nobody saw the text.
+TEST(AgentReasoningBudget, AHeadlessRunRetriesAStreamThatBrokeOff) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "Half an ans"}}).dump() + "\n\ndata: {not json\n\n");
+    mock.pushSseStream(reasoningThen(0, "The whole answer."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "The whole answer.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+// A budget stop counts toward the run's tokens: each one generated about the budget.
+TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
+    // Its prompt was read in full before the stop: it counts too.
+    EXPECT_GT(r["usage"].value("prompt_tokens", 0), 0) << r.dump();
+}
+
+
+// From a stress run: a full context shortens long replies, the handed-on note among them; the
+// note must still be retired when the next stop replaces it, or two pile up.
+TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "FIRST_DRAFT\n", 60 * 1024));
+    mock.pushSseError(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushSseStream(thinkWithDraftAt(14000, "SECOND_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[2].find("middle of this reply removed"), std::string::npos) << "the note was shortened";
+    const auto notes = handedOnNotes(bodies[3]);
+    ASSERT_EQ(notes.size(), 1u) << "the shortened note is retired, not left beside the new one";
+    EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
 }
 
 TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {

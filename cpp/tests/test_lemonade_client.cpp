@@ -427,14 +427,25 @@ struct HealthServer {
     httplib::Server srv;
     std::thread thread;
     std::atomic<int> loads{0};
+    std::atomic<int> unloads{0};
+    std::mutex mu;
+    std::string health;
     int port = 0;
-    explicit HealthServer(std::string health) {
-        srv.Get("/api/v1/health", [health](const httplib::Request&, httplib::Response& res) {
+    explicit HealthServer(std::string initial) : health(std::move(initial)) {
+        srv.Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(mu);
             res.set_content(health, "application/json");
         });
         srv.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
             ++loads;
             res.set_content("{}", "application/json");
+        });
+        // A reload at a larger window unloads the model first and waits for /health to drop it.
+        srv.Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            ++unloads;
+            std::lock_guard<std::mutex> lock(mu);
+            health = R"({"status":"ok","all_models_loaded":[]})";
+            res.set_content(R"({"status":"success"})", "application/json");
         });
         port = srv.bind_to_any_port("127.0.0.1");
         thread = std::thread([this] { srv.listen_after_bind(); });
@@ -471,11 +482,13 @@ TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
         LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 65536});
         c.ensureModelLoaded();
         EXPECT_EQ(server.loads.load(), 1) << "loaded at " << loaded << " on GAIA's server";
+        EXPECT_EQ(server.unloads.load(), 1) << "the small window is unloaded before the reload";
     }
     HealthServer large(loadedAt(262144));
     LemonadeClient c(LemonadeClientConfig{large.url(), "users-model", 65536});
     c.ensureModelLoaded();
     EXPECT_EQ(large.loads.load(), 0);
+    EXPECT_EQ(large.unloads.load(), 0);
 }
 
 TEST(LemonadeClientLoad, AModelMissingFromTheUsersServerIsStillLoaded) {

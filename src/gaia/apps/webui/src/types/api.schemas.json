@@ -1287,6 +1287,19 @@
     "title": "CommitRequest",
     "type": "object"
   },
+  "CompactRequest": {
+    "properties": {
+      "ctx_size": {
+        "title": "Ctx Size",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "ctx_size"
+    ],
+    "title": "CompactRequest",
+    "type": "object"
+  },
   "Component": {
     "additionalProperties": false,
     "properties": {
