@@ -190,6 +190,9 @@ json Message::toJson() const {
     }
     if (name.has_value()) j["name"] = name.value();
     if (toolCallId.has_value()) j["tool_call_id"] = toolCallId.value();
+    if (role == MessageRole::ASSISTANT && reasoning.has_value() && !reasoning->empty()) {
+        j[reasoningField.empty() ? std::string("reasoning_content") : reasoningField] = *reasoning;
+    }
     // tool_calls belong to assistant turns only — emitting them on a tool or
     // user message produces a body OpenAI-compatible servers reject.
     if (role == MessageRole::ASSISTANT && !toolCalls.empty()) {
@@ -317,6 +320,8 @@ void AgentConfig::validate() const {
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
     if (reasoningBudget < 0)
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
+    if (timeLimitSec < 0)
+        throw std::invalid_argument("timeLimitSec must be >= 0 (0 = no limit)");
     if (!validReasoningEffort(reasoningEffort))
         throw std::invalid_argument("reasoningEffort must be a word such as low or high, got \"" +
                                     reasoningEffort + "\"");
@@ -498,6 +503,9 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.temperature           = j.value("temperature",           c.temperature);
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
     c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
+    c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
+    c.finalCheck            = j.value("finalCheck",            c.finalCheck);
+    c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
@@ -596,6 +604,9 @@ json AgentConfig::toJson() const {
         {"temperature",           temperature},
         {"cardSampling",          cardSampling},
         {"reasoningBudget",       reasoningBudget},
+        {"timeLimitSec",          timeLimitSec},
+        {"finalCheck",            finalCheck},
+        {"resendReasoning",       resendReasoning},
         {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},

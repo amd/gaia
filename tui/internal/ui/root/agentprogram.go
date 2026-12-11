@@ -24,24 +24,22 @@ import (
 type programOption struct {
 	choice   string // the saved value, and what the user types
 	label    string
-	beta     bool
 	goodAt   string
 	tradeOff string
 }
 
 var programOptions = []programOption{
 	{
-		choice:   preflight.FlagshipAgentPython,
-		label:    catalog.HarnessLabel(catalog.PythonAgentChoice) + " (" + catalog.PythonAgentBinary + ")",
-		goodAt:   "Every tool and feature, and well tested.",
-		tradeOff: "Heavier: slower to start and uses more memory.",
-	},
-	{
 		choice:   preflight.FlagshipAgentNative,
 		label:    catalog.HarnessLabel(catalog.NativeAgentBinary),
-		beta:     true,
 		goodAt:   "Starts quickly and uses little memory.",
-		tradeOff: "Fewer tools and features so far, and less tested.",
+		tradeOff: "Fewer tools and features so far.",
+	},
+	{
+		choice:   preflight.FlagshipAgentPython,
+		label:    catalog.HarnessLabel(catalog.PythonAgentChoice) + " (" + catalog.PythonAgentBinary + ")",
+		goodAt:   "Every tool and feature.",
+		tradeOff: "Heavier: slower to start and uses more memory.",
 	},
 }
 
@@ -254,9 +252,6 @@ func (m FlagshipModel) programListing() string {
 			marker = "●"
 		}
 		tags := []string{opt.label}
-		if opt.beta {
-			tags = append(tags, "Beta")
-		}
 		if opt.choice == current {
 			tags = append(tags, "running now")
 		}
@@ -280,7 +275,7 @@ func (m FlagshipModel) programListing() string {
 		fmt.Fprintf(&b, "Your saved choice can't run here: %s (%s in %s).\n",
 			preflight.FlagshipAgentUnavailable(saved.Choice), preflight.FlagshipAgentKey, saved.Path)
 	case saved.Choice == "":
-		fmt.Fprintf(&b, "No saved choice yet: GAIA runs %s.\n", preflight.FlagshipAgentPython)
+		fmt.Fprintf(&b, "No saved choice yet: GAIA runs the default, %s.\n", catalog.DefaultFlagshipChoice())
 	}
 	if m.agentPin != "" {
 		fmt.Fprintf(&b, "This session is pinned to %s by %s; a switch here is saved for later launches.\n",

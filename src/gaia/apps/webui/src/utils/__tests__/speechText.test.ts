@@ -3,6 +3,18 @@
 
 import { describe, expect, it } from 'vitest';
 import { FIRST_PIECE_CHARS, PIECE_CHARS, speakableText, speechPieces } from '../speechText';
+import sharedCases from '../../../../../../../tests/fixtures/speech_text_cases.json';
+
+// tests/fixtures/speech_text_cases.json; the TUI's Go test reads the same file.
+describe('shared speech text cases', () => {
+    it.each(sharedCases.cases.map((c) => [c.id, c] as const))('%s', (_id, c) => {
+        expect(speakableText(c.markdown)).toBe(c.speech);
+    });
+
+    it.each(sharedCases.pieces.map((c) => [c.id, c] as const))('pieces: %s', (_id, c) => {
+        expect(speechPieces(c.markdown, c.max)).toEqual(c.pieces);
+    });
+});
 
 describe('speakableText', () => {
     it('reads the words and skips what a voice cannot say', () => {

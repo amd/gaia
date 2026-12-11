@@ -4,7 +4,10 @@
 package speech
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +15,44 @@ import (
 
 // The same cases as the Agent UI's speechText.test.ts, so both read a reply
 // the same way.
+
+// The Agent UI's speechText.test.ts reads the same file.
+func TestSharedSpeechTextCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "fixtures", "speech_text_cases.json"))
+	if err != nil {
+		t.Fatalf("read shared cases: %v", err)
+	}
+	var doc struct {
+		Cases []struct {
+			ID, Markdown, Speech string
+		}
+		Pieces []struct {
+			ID, Markdown string
+			Max          int
+			Pieces       []string
+		}
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse shared cases: %v", err)
+	}
+	if len(doc.Cases) < 30 || len(doc.Pieces) < 5 {
+		t.Fatalf("only %d text and %d piece cases loaded", len(doc.Cases), len(doc.Pieces))
+	}
+	for _, c := range doc.Cases {
+		if got := SpeakableText(c.Markdown); got != c.Speech {
+			t.Errorf("%s: SpeakableText(%q) = %q, want %q", c.ID, c.Markdown, got, c.Speech)
+		}
+	}
+	for _, c := range doc.Pieces {
+		got := Pieces(c.Markdown, c.Max)
+		if len(got) == 0 && len(c.Pieces) == 0 {
+			continue
+		}
+		if !reflect.DeepEqual(got, c.Pieces) {
+			t.Errorf("%s: Pieces(%q, %d) = %q, want %q", c.ID, c.Markdown, c.Max, got, c.Pieces)
+		}
+	}
+}
 
 func TestSpeakableTextSkipsWhatAVoiceCannotSay(t *testing.T) {
 	md := strings.Join([]string{
