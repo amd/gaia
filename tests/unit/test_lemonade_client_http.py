@@ -1101,9 +1101,9 @@ class TestLemonadeClientMock(unittest.TestCase):
             ),
             patch.object(self.client, "list_models", return_value={"data": []}),
             patch.object(self.client, "load_model", return_value={"status": "success"}),
-            # Reading the saved context size takes the config file lock, whose
-            # clock would eat the fake monotonic values below.
-            patch("gaia.llm.lemonade_client._chosen_ctx_size", return_value=None),
+            # Sizing the window reads the config file lock and this PC's memory,
+            # whose clocks would eat the fake monotonic values below.
+            patch("gaia.llm.lemonade_client.resolve_ctx_size", return_value=65536),
             patch("gaia.llm.lemonade_client.full_model_server_on", return_value=True),
             patch(
                 "gaia.llm.lemonade_client.time.monotonic",

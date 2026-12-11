@@ -803,6 +803,37 @@ def check_ci_paths() -> CheckResult:
     return CheckResult("CI Path Coverage", True, False, 0, "")
 
 
+def check_cpp_helpers() -> CheckResult:
+    """Reject C++ copies of text_util.h helpers and setting reads by name."""
+    print("\nChecking the C++ code uses the shared helpers and settings table...")
+    print("-" * 40)
+
+    try:
+        from check_cpp_helpers import run_check
+    except ImportError:
+        util_dir = str(Path(__file__).parent)
+        if util_dir not in sys.path:
+            sys.path.insert(0, util_dir)
+        try:
+            from check_cpp_helpers import run_check
+        except ImportError as exc:
+            print(f"[!] Could not import check_cpp_helpers.py: {exc}")
+            return CheckResult("C++ Shared Helpers", False, False, 1, str(exc))
+
+    exit_code = run_check()
+
+    if exit_code != 0:
+        return CheckResult(
+            "C++ Shared Helpers",
+            False,
+            False,
+            1,
+            "See output above; use cpp/src/text_util.h and cpp/src/settings.h.",
+        )
+
+    return CheckResult("C++ Shared Helpers", True, False, 0, "")
+
+
 def check_tool_descriptions() -> CheckResult:
     """Hold every flagship tool description to the per-call token budget."""
     print("\nChecking tool description budget...")
@@ -843,6 +874,32 @@ def check_tool_descriptions() -> CheckResult:
         )
 
     return CheckResult("Tool Descriptions", True, False, 0, "")
+
+
+def check_cpp_doc_tables() -> CheckResult:
+    """Check the C++ docs' env-var and header tables match the code."""
+    print("\nChecking the C++ docs tables match the code...")
+    print("-" * 40)
+
+    util_dir = str(Path(__file__).parent)
+    if util_dir not in sys.path:
+        sys.path.insert(0, util_dir)
+    try:
+        from gen_cpp_doc_tables import run_check
+    except ImportError as exc:
+        print(f"[!] Could not import gen_cpp_doc_tables.py: {exc}")
+        return CheckResult("C++ Doc Tables", False, False, 1, str(exc))
+
+    if run_check() != 0:
+        return CheckResult(
+            "C++ Doc Tables",
+            False,
+            False,
+            1,
+            "See output above; run `python util/gen_cpp_doc_tables.py` and commit.",
+        )
+
+    return CheckResult("C++ Doc Tables", True, False, 0, "")
 
 
 def check_doc_versions() -> CheckResult:
@@ -1072,9 +1129,19 @@ def main():
         help="Reject CI lanes whose path filter misses a file they depend on",
     )
     parser.add_argument(
+        "--cpp-helpers",
+        action="store_true",
+        help="Check C++ code uses text_util.h helpers and the settings table",
+    )
+    parser.add_argument(
         "--tool-descriptions",
         action="store_true",
         help="Check flagship tool descriptions against the per-call token budget",
+    )
+    parser.add_argument(
+        "--cpp-doc-tables",
+        action="store_true",
+        help="Check the C++ docs' env-var and header tables (util/gen_cpp_doc_tables.py)",
     )
     parser.add_argument(
         "--doc-versions",
@@ -1109,7 +1176,9 @@ def main():
             args.workflow_ancestor_skip,
             args.test_lanes,
             args.ci_paths,
+            args.cpp_helpers,
             args.tool_descriptions,
+            args.cpp_doc_tables,
             args.doc_versions,
             args.release_versions,
             args.all,
@@ -1179,8 +1248,14 @@ def main():
     if args.ci_paths or run_all:
         results.append(check_ci_paths())
 
+    if args.cpp_helpers or run_all:
+        results.append(check_cpp_helpers())
+
     if args.tool_descriptions or run_all:
         results.append(check_tool_descriptions())
+
+    if args.cpp_doc_tables or run_all:
+        results.append(check_cpp_doc_tables())
 
     if args.doc_versions or run_all:
         results.append(check_doc_versions())

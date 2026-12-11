@@ -19,7 +19,8 @@ The policy, in three rules:
    ``gaia llm`` calls does not reload the model every time.
 2. **Nobody here, the server goes.** Once no lease has been held *and* the
    server has served no request for ``lemonade_idle_timeout_minutes``
-   (``gaia config``; 0 turns it off), GAIA's server is stopped outright. The
+   (``gaia config``; 0 turns it off), the idle sidecar agents and GAIA's
+   server are stopped outright. The
    next client starts it again, and a client that finds it stopped mid-request
    restarts it and sends the request once more.
 
@@ -582,6 +583,9 @@ class LemonadeClients:
             # Restart the clock either way, so a failed stop is not retried
             # every sweep.
             self._empty_since = now
+        # An agent a command started would otherwise outlive the server; first,
+        # so it can't load a model back.
+        self._stop_idle_agents(generation)
         try:
             stopped = self._owner.stop(
                 reason=(

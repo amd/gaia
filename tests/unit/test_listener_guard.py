@@ -274,6 +274,16 @@ def test_the_remote_agent_ui_mcp_server_survives_reset_connections(monkeypatch):
     _assert_survives_resets(remote_app(mcp, "0.0.0.0", "tok-" + "k" * 40), "/mcp")
 
 
+def test_the_loopback_agent_ui_mcp_server_survives_reset_connections(monkeypatch):
+    pytest.importorskip("mcp")
+    from gaia.mcp.servers.agent_ui_control import loopback_app
+    from gaia.mcp.servers.agent_ui_mcp import create_agent_ui_mcp
+
+    monkeypatch.setenv("GAIA_MEMORY_MCP_ALWAYS", "1")
+    mcp = create_agent_ui_mcp("http://127.0.0.1:9")
+    _assert_survives_resets(loopback_app(mcp, "127.0.0.1"), "/mcp")
+
+
 def test_the_agent_sidecar_survives_reset_connections(monkeypatch):
     pytest.importorskip("gaiapy")
     from gaiapy import caller_auth

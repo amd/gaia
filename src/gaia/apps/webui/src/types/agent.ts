@@ -46,6 +46,8 @@ export interface GaiaNotification {
   summary?: string;
   /** A path-access prompt backing the call just allowed, so it reads as a follow-up. */
   pathFollowUp?: boolean;
+  /** A re-run of a call the user declined: what the card says, in place of its usual question. */
+  rerunQuestion?: string;
   /** For policy_alert type. */
   decision?: string;
   reason?: string;
@@ -101,6 +103,8 @@ export interface TrayActivity {
   running: TrayChatRef[];
   needsYou: Array<TrayChatRef & { reason: 'approval' | 'answer' }>;
   recent: TrayChatRef[];
+  /** The window shows setup: chats and Settings can't open until it's done. */
+  setupRunning: boolean;
 }
 
 /** A tray menu action for the window to carry out. */

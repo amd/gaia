@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/session.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/security.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <atomic>
@@ -186,21 +188,23 @@ Message SessionStore::messageFromJson(const json& j) {
 // ---------------------------------------------------------------------------
 
 void SessionStore::save(const std::string& id, const std::vector<Message>& history) {
+    save(id, history, "");
+}
+
+void SessionStore::save(const std::string& id, const std::vector<Message>& history,
+                        const std::string& workingDirectory) {
     validateId(id);
 
-    // Ensure directory exists
+    // Owner-only: saved chats are the user's own words.
     std::error_code ec;
-    fs::create_directories(fs::u8path(dir_), ec);
-    if (ec) {
-        throw std::runtime_error(
-            "Failed to create session directory '" + dir_ + "': " + ec.message());
-    }
+    makePrivateDir(dir_);
 
     // Build JSON envelope
     json j;
     j["version"] = 1;
     j["id"] = id;
     j["timestamp"] = nowIso8601();
+    if (!workingDirectory.empty()) j["working_directory"] = workingDirectory;
 
     json messages = json::array();
     for (const auto& msg : history) {
@@ -215,6 +219,7 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     static std::atomic<unsigned long long> saves{0};
     const std::string tmp =
         path + ".tmp-" + std::to_string(processTag) + "-" + std::to_string(saves.fetch_add(1));
+    makePrivateFile(tmp);
     {
         std::ofstream f(fs::u8path(tmp));
         if (!f.is_open()) {
@@ -227,11 +232,8 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
             throw std::runtime_error("Failed to write session file: " + tmp);
         }
     }
-    fs::rename(fs::u8path(tmp), fs::u8path(path), ec);
-    if (ec) {
-        const std::string why = ec.message();
-        std::error_code cleanup;
-        fs::remove(fs::u8path(tmp), cleanup);
+    const std::string why = detail::replaceFile(fs::u8path(tmp), fs::u8path(path));
+    if (!why.empty()) {
         throw std::runtime_error("Failed to move the saved session into place at '" + path + "': " + why);
     }
 }
@@ -251,7 +253,7 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
 
     json j;
     try {
-        f >> j;
+        j = parseBoundedJson(f);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Failed to parse session file '" + path + "': " + e.what());
@@ -308,11 +310,15 @@ std::vector<SessionInfo> SessionStore::list() const {
             std::ifstream f(entry.path());
             if (!f.is_open()) throw std::runtime_error("the file could not be opened");
 
-            json j = json::parse(f);
+            json j = parseBoundedJson(f);
 
             SessionInfo info;
             info.id = j.value("id", entry.path().stem().u8string());
             info.timestamp = j.value("timestamp", "");
+            info.file = entry.path().u8string();
+            if (j.contains("working_directory") && j["working_directory"].is_string()) {
+                info.workingDirectory = j["working_directory"].get<std::string>();
+            }
 
             // Message count
             if (j.contains("messages") && j["messages"].is_array()) {
@@ -340,6 +346,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo broken;
             broken.id = entry.path().stem().u8string();
             broken.problem = e.what();
+            broken.file = entry.path().u8string();
             broken.preview = "[unreadable session file " + entry.path().filename().u8string() + "]";
             sessions.push_back(std::move(broken));
         }

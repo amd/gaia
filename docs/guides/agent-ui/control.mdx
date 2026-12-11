@@ -59,6 +59,20 @@ is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
 first, so a size too large fails to load and says so.
 
+**Context cap** sets the largest window GAIA gives any model, local or cloud. It is
+off by default, so each model gets its full window where memory allows. A cap lowers
+a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
+so it uses less memory and resends less with each message. It never takes a local
+model below its smallest window: the card says so when your cap is below it, and the
+model keeps that smallest window. A **Context size** you pick for one model wins over
+the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
+
+Some models can think more or less before they answer. For those the card also
+has **Thinking level**: a lower level answers sooner, a higher one takes longer
+and can help on hard problems, and **Automatic** is the model's own level. The
+choice is kept for that model and applies from your next message, in the
+terminal UI too. Only levels GAIA has tested on that model are listed.
+
 ### Switching models
 
 The run-mode chip in the composer lists the same models under **Local** and
@@ -131,11 +145,11 @@ including anything read out of files, documents or memory, which themselves stay
 stored on your machine.
 
 For Fireworks, AMD gateway, and other cloud models, earlier turns are kept up to half of the
-model's own context window as Lemonade's catalog lists it, capped at 256K tokens so each
-message doesn't grow too costly to resend. When the catalog lists no window for the model, GAIA
-uses 128K. Local device settings and `GAIA_CTX_SIZE` don't change this. The answer is written
-into the provider's own window, so it takes nothing from that history. Claude uses its provider
-budget.
+model's own context window as Lemonade's catalog lists it, however large, or your **Context
+cap** if that is smaller. Each message resends those turns, so a long chat costs more per message
+as it grows. When the catalog lists no window for the model, GAIA uses 128K. Local device
+settings and `GAIA_CTX_SIZE` don't change this. The answer is written into the provider's own
+window, so it takes nothing from that history. Claude uses its provider budget.
 
 ## Cloud cost and limits
 
@@ -154,7 +168,9 @@ or use a model on this PC. The total is an estimate at list price, with cached
 input at its cached rate; it leaves out turns stopped before any reply, and
 turns that fail before any reply with no usage reported (an answer stopped
 partway still counts, since the provider may bill it), so your provider's bill
-is the final word.
+is the final word. From a phone over mobile access you can only lower the
+limit; raising or removing it, and allowing more for the month, happen on the
+PC running GAIA.
 
 While a chat runs on a priced cloud model, the composer shows what it has cost
 so far and what all your chats have cost today, such as "$0.04 · today $0.31".
@@ -348,5 +364,6 @@ policy version, and receipt ID remain attached to the assistant message.
 - **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
 - **Private chats** aren't saved to memory; see [Private chat](/guides/agent-ui/chat#private-chat).
 - **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
+- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
 - **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
 - **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see [Logs](/guides/agent-ui/settings#logs).

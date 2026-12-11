@@ -56,6 +56,7 @@ from ..utils import (
     doc_to_response,
     document_copies_dir,
     ensure_document_path_allowed,
+    forget_document_cache,
     harden_served_file,
     managed_documents_dir,
     safe_open_document,
@@ -779,6 +780,17 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     filepath = doc.get("filepath")
     if filepath and _is_server_owned(filepath):
         _cleanup_temp(Path(filepath))
+
+    # Its extracted text, chunks and vectors would otherwise outlive it.
+    try:
+        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+    except (OSError, ValueError) as e:
+        logger.error(
+            "Deleted document %s, but its search cache could not be removed: %s. "
+            "Delete GAIA's cache/rag folder to remove it.",
+            doc_id,
+            e,
+        )
 
     return {"deleted": True}
 

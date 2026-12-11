@@ -60,10 +60,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+
+      # Versions pinned by the core lock: the next step holds the signing key.
       - name: Install GAIA
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          uv pip install --system -e .
+        run: uv pip install --system -c installer/core/requirements-freeze.txt -e .
 
       - name: Install the AMD skill signing key
         if: steps.mode.outputs.dry_run == 'false'
@@ -119,10 +124,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+
+      # Versions pinned by the core lock, as in the publish job.
       - name: Install GAIA
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          uv pip install --system -e .
+        run: uv pip install --system -c installer/core/requirements-freeze.txt -e .
 
       - name: Install every skill from the hub
         run: python util/verify_published_skills.py

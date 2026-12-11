@@ -1,6 +1,6 @@
 ---
 name: reviewing-agent-ui
-description: Review the Agent UI by looking at it, in English and Arabic, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in a right-to-left layout, the automated checks, and the false passes that let visible bugs ship.
+description: Review the Agent UI by looking at it, in English first, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in a right-to-left layout, the automated checks, and the false passes that let visible bugs ship.
 ---
 
 # Reviewing the Agent UI
@@ -43,10 +43,10 @@ setting the user can pick is a promise; list only what passed evals on that hard
 and the setup journey, never what the server merely reports it can run. See
 [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven).
 
-## 2. Look at every screen you touched, in both languages
+## 2. Look at every screen you touched, in English
 
-Take a screenshot with real data, then open the image and read it. Switch language
-in Settings → General. Cover the states, not just the happy one:
+**English is the primary language.** Take a screenshot with real data, then open the
+image and read it. Cover the states, not just the happy one:
 
 - empty, loading, running, failed and long content
 - a long filename, a long English model name, a 7-document library
@@ -54,7 +54,13 @@ in Settings → General. Cover the states, not just the happy one:
 - light and dark
 - phone width (390 px)
 
-## 3. What to look for in Arabic
+## 3. Arabic, when the change calls for it
+
+Arabic is lower priority than English. `npm run test:rtl` checks right-to-left layout
+on every scene in CI, so an ordinary fix needs no Arabic screenshots. Switch to Arabic
+in Settings → General and look by hand only when the change adds or reworks
+translations, touches layout direction (`dir`, logical CSS, `<bdi>`), or adds a new
+screen; release testing covers every screen in Arabic. When you do look:
 
 | Check | Wrong looks like |
 |---|---|
@@ -95,7 +101,7 @@ something tested in the real app when the run was a browser preview.**
 
 ## 5. Report what you saw
 
-List the screens and states you looked at, the languages, and whether it was the
-browser preview or the packaged app. Say what you didn't look at. If the person spots
+List the screens and states you looked at, whether you looked at Arabic, and whether
+it was the browser preview or the packaged app. Say what you didn't look at. If the person spots
 a bug you passed, treat it as a gap in this checklist or in `test:rtl` and close it in
 the same change.

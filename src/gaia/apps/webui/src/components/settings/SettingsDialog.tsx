@@ -1,10 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore, type SettingsSection } from '../../stores/chatStore';
-import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import { useChatStore } from '../../stores/chatStore';
+import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { GeneralSettings } from './GeneralSettings';
@@ -24,6 +24,7 @@ import { useT } from '../../i18n/useT';
 import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { searchSettings, SETTINGS_SECTIONS as SECTIONS, type SearchEntry } from './settingsSearch';
 
 // The heaviest panes, and ones most people never open, load on first open.
 const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ default: m.ConnectorsPane })));
@@ -32,10 +33,6 @@ const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => (
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
-const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
-];
-
 /** One settings window with a section list on the left. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
     const t = useT();
@@ -43,10 +40,14 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
+    const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
 
     const isOpen = section !== null;
+    // The next open starts with the section list, not the last search.
+    useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
     useFocusTrap(panel, isOpen);
     // Focus starts on the active section's nav item and returns on close.
@@ -107,7 +108,16 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     if (!section) return null;
     const backTo = jump && jump.section === section ? jump.from : undefined;
 
+    const searching = query.trim() !== '';
+    const hits = searching ? searchSettings(query, t.locale) : [];
+    const pick = (hit: SearchEntry) => {
+        setQuery('');
+        jumpToSetting({ section: hit.section, target: hit.target ?? '.settings-pane-title' }, hit.provider);
+    };
+
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
+        // The arrow keys belong to the search field and its results while they are in use.
+        if (searching || e.target instanceof HTMLInputElement) return;
         const at = SECTIONS.indexOf(section);
         const to = e.key === 'ArrowDown' ? (at + 1) % SECTIONS.length
             : e.key === 'ArrowUp' ? (at - 1 + SECTIONS.length) % SECTIONS.length
@@ -148,7 +158,33 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             <div ref={panel} className="settings-dialog" role="dialog" aria-modal="true" aria-label={t('settings.title')}>
                 <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
                     <h1 className="settings-nav-title">{t('settings.title')}</h1>
-                    {SECTIONS.map((id) => (
+                    <input
+                        className="settings-input settings-nav-search"
+                        type="search"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+                        {...CLAIMS_ESCAPE}
+                        placeholder={t('settings.search.placeholder')}
+                        aria-label={t('settings.search')}
+                    />
+                    {searching && hits.map((hit) => (
+                        <button
+                            key={`${hit.section}:${hit.label}`}
+                            type="button"
+                            className="settings-nav-item settings-nav-hit"
+                            onClick={() => pick(hit)}
+                        >
+                            {t(hit.label, hit.params)}
+                            {hit.label !== `settings.section.${hit.section}` && (
+                                <span className="settings-nav-hit-section">{t(`settings.section.${hit.section}`)}</span>
+                            )}
+                        </button>
+                    ))}
+                    {searching && hits.length === 0 && (
+                        <p className="settings-hint settings-nav-empty" role="status">{t('settings.search.none', { query: query.trim() })}</p>
+                    )}
+                    {!searching && SECTIONS.map((id) => (
                         <button
                             key={id}
                             type="button"

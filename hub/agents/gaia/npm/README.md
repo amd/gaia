@@ -46,7 +46,7 @@ however you arrive at the terminal UI, it behaves identically.
   with `ldd --version`. Speaker labelling in transcripts also needs the system
   ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
   without it the agent still runs and the error names the package.
-- The `gaia` Python CLI **0.27.2 or newer** on `PATH` for the daemon the terminal
+- The `gaia` Python CLI **0.28.0 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -330,8 +330,8 @@ An empty `turns` list clears a retained session's history. Older binaries
 reject `turns` with `422`. To have older turns summarized instead of dropped
 once the chat outgrows the model's window, send every turn with
 `turns_complete: true` and a `session_id` (contract ≥ 2.34). Summaries are
-on by default, off in Light mode, and follow `history_compaction` in
-`~/.gaia/config.json`; `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+on by default, in every harness mode, and follow `history_compaction` in
+`~/.gaia/config.json`; `GAIA_HISTORY_COMPACTION=on|off` overrides it.
 
 An answer ends with one line such as `I haven't confirmed this works — the
 tests didn't pass.` when a check failed or was blocked, or a change went

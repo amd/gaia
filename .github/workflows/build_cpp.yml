@@ -17,6 +17,8 @@ on:
       - '.github/actions/install-lemonade/**'
       - '.github/scripts/**'
       - 'cpp/**'
+      # gaiacpp embeds hub/skills at build time; changes there must run C++ CI.
+      - 'hub/skills/**'
       # test_skill.cpp discovers these corpora from disk, so adding a fixture
       # can break the C++ build. Without them here the breaking PR never runs
       # this workflow and main goes red on the next unrelated push (#2693).
@@ -24,6 +26,15 @@ on:
       - 'tests/fixtures/*_skills/**'
       # test_skill_overlay.cpp is held to this file, which the Python overlay writes.
       - 'tests/fixtures/skill_overlay_cases.json'
+      # Other repo files the C++ tests open; a PR touching only these must still run them.
+      - 'tests/fixtures/security/escape_corpus.json'
+      - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/offline_commands.json'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/gaia/tiers_documents/**'
+      - 'src/gaia/mcp/mcp.json'
+      - 'hub/skills/**'
       # gaiacpp compiles this file into its system prompt.
       - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
@@ -39,9 +50,19 @@ on:
       - '.github/actions/install-lemonade/**'
       - '.github/scripts/**'
       - 'cpp/**'
+      # gaiacpp embeds hub/skills at build time; changes there must run C++ CI.
+      - 'hub/skills/**'
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
       - 'tests/fixtures/skill_overlay_cases.json'
+      - 'tests/fixtures/security/escape_corpus.json'
+      - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/offline_commands.json'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/gaia/tiers_documents/**'
+      - 'src/gaia/mcp/mcp.json'
+      - 'hub/skills/**'
       - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
@@ -185,7 +206,6 @@ jobs:
           cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release \
                 -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF \
                 -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
-                -DGAIA_BUILD_TUI=OFF \
                 -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/gaia_install" | tee cpp-configure.log
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
           cmake --build cpp/build --config Release --parallel
@@ -200,12 +220,16 @@ jobs:
             # The consumer has no vcpkg.json; reuse the OpenSSL gaia_core was built against.
             toolchain_args+=("-DVCPKG_INSTALLED_DIR=$(pwd -W 2>/dev/null || pwd)/cpp/build/vcpkg_installed")
           fi
+          # Require this checkout's minor (0.27 accepts any 0.27.x) and the testing component.
+          minor=$(sed -n 's/^__version__ = "\([0-9]*\.[0-9]*\)\..*/\1/p' src/gaia/version.py)
+          [ -n "${minor}" ] || { echo "::error::could not read __version__ from src/gaia/version.py"; exit 1; }
           cmake -B consumer/build -S cpp/examples/fetch_content_consumer \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_PREFIX_PATH="${{ runner.temp }}/gaia_install" \
-                -DUSE_FIND_PACKAGE=ON \
+                -DUSE_FIND_PACKAGE=ON -DUSE_GAIA_TESTING=ON -DGAIA_CORE_VERSION="${minor}" \
                 "${toolchain_args[@]}"
           cmake --build consumer/build --config Release --parallel
+          ctest --test-dir consumer/build -C Release --output-on-failure
 
   # Verify BUILD_SHARED_LIBS=ON (shared library / DLL) compiles cleanly
   shared-lib-test:
@@ -417,6 +441,7 @@ jobs:
         timeout-minutes: 30
         env:
           GAIA_CPP_TEST_MODEL: Qwen3-4B-Instruct-2507-GGUF
+          GAIA_CPP_TOOL_MODEL: Gemma-4-E4B-it-GGUF
           GAIA_CPP_BASE_URL: http://localhost:13305/api/v1
         run: |
           Set-Content -Path integration-phase.txt -Value "lemonade" -Encoding ascii
@@ -431,6 +456,12 @@ jobs:
               $health = Invoke-RestMethod -Uri "http://localhost:13305/api/v1/health" -Method GET -TimeoutSec 10
               if ($health.status -ne "ok") { throw "Lemonade health check failed" }
               Write-Host "[OK] Lemonade Server ready with Qwen3-4B-Instruct-2507-GGUF"
+
+              # Native tool-call tests need Gemma; keep Qwen loaded for the rest of the suite.
+              $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
+              $pullExit = $LASTEXITCODE
+              if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
+              if ($pullExit -ne 0) { throw "Pull of tool-call model '$env:GAIA_CPP_TOOL_MODEL' failed (exit $pullExit)" }
 
               $env:GAIA_CPP_TEST_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
               $env:GAIA_CPP_BASE_URL   = "http://localhost:13305/api/v1"

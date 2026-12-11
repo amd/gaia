@@ -61,6 +61,13 @@ public:
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
     void setRemedy(std::string remedy);
 
+    /// Folders the tools may read but never write, asked for at each check (a loaded skill's own
+    /// folder). Under GAIA_ALLOWED_PATHS only the part of each inside the setting counts.
+    void setReadOnlyRoots(std::function<std::vector<std::string>()> provider);
+
+    /// This workspace with the read-only roots added as roots, for judging a read and never a write.
+    std::shared_ptr<const Workspace> forReading() const;
+
     /// checkPath(), with the location to ask the user about.
     Outside judgePath(const std::string& path) const;
 
@@ -132,6 +139,10 @@ public:
     static ToolInfo confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                             std::vector<std::string> pathArgs);
 
+    /// confine() for a tool that only reads: the read-only roots count too (forReading()).
+    static ToolInfo confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs);
+
     /// Wrap a shell tool so its command argument must pass checkCommand(), unless
     /// `provenInside` says the call only reads what the roots hold. `shellCwd` names where
     /// the shell stands, for a relative `cd`; unset means the process's folder.
@@ -147,9 +158,10 @@ private:
 
     std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
 
-    mutable std::mutex mu_;  // guards roots_ and remedy_
+    mutable std::mutex mu_;  // guards roots_, remedy_ and readOnly_
     std::vector<std::string> roots_;
     std::string remedy_;
+    std::function<std::vector<std::string>()> readOnly_;
 };
 
 } // namespace gaia

@@ -120,7 +120,7 @@ from gaia.ui.database import ChatDatabase
 db = ChatDatabase()  # Uses default path ~/.gaia/chat/gaia_chat.db
 
 # Create a session
-session = db.create_session(title="My Chat", model="Qwen3.6-35B-A3B-GGUF")
+session = db.create_session(title="My Chat", model="Qwen4-35B-A3B-GGUF")
 print(f"Session ID: {session['id']}")
 
 # Add messages
@@ -181,7 +181,7 @@ db = ChatDatabase()
 # Create session with attached documents
 session = db.create_session(
     title="Project Review",
-    model="Qwen3.6-35B-A3B-GGUF",
+    model="Qwen4-35B-A3B-GGUF",
     system_prompt="You are a code review assistant.",
     document_ids=["doc-abc123"],
 )
@@ -500,7 +500,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "lemonade_running": true,
       "lemonade_error": null,
       "lemonade_probe": "ok",
-      "model_loaded": "Qwen3.6-35B-A3B-GGUF",
+      "model_loaded": "Qwen4-35B-A3B-GGUF",
       "embedding_model_loaded": false,
       "disk_space_gb": 128.5,
       "memory_available_gb": 12.3,
@@ -553,7 +553,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "owner": "gaia",
       "version": "2026.41.1",
       "chat_model": {
-        "name": "Qwen3.6-35B-A3B-GGUF",
+        "name": "Qwen4-35B-A3B-GGUF",
         "model_type": "llm",
         "recipe": "llamacpp",
         "device": "gpu",
@@ -567,9 +567,11 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       ],
       "default_backend": "vulkan",
       "available_backends": [
-        { "name": "vulkan", "state": "installed" }
+        { "name": "vulkan", "state": "installed", "tested": true }
       ],
       "preferred_backend": null,
+      "preferred_backend_tested": true,
+      "experimental_backends": false,
       "system_info_error": null
     }
     ```
@@ -580,10 +582,12 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | `chat_model` / `embedding_model` | The selected loaded chat and embedding model, respectively; each has the loaded-model shape below or is `null` |
     | `loaded_models` | Other loaded models, excluding only the selected chat and embedding entries. This can include additional embedding models, vision, speech, transcription, reranking, image, or 3D models. |
     | `model_type` | Lemonade's type for a loaded model, such as `llm`, `embedding`, `vision`, `tts`, `transcription`, `reranking`, or `3d`; `null` when Lemonade did not report it |
-    | `backend` | What a loaded model actually runs on: `vulkan`, `rocm`, `metal`, `cpu`, `npu`, `remote` (a cloud model), or `null` when Lemonade did not say |
+    | `backend` | What a loaded model actually runs on: a llama.cpp backend (such as `vulkan`, `rocm`, `metal`, `cpu`), `npu`, `remote` (a cloud model), another Lemonade recipe name (such as `loom` or `gufo`), or `null` when Lemonade did not say |
     | `backend_source` | `requested` (named by the load), `launch` (read from the llama-server path), or `lemonade_default` |
-    | `available_backends` | llama.cpp backends GAIA has tested that Lemonade can run here (today only `vulkan`); `unsupported` ones are never listed |
-    | `preferred_backend` | The saved choice, which may be an untested one saved before GAIA stopped offering it; `null` means none was saved and Lemonade picks |
+    | `available_backends` | llama.cpp backends Lemonade can run here: those GAIA has tested (today only `vulkan`), plus any other runnable backend Lemonade reports when `experimental_backends` is on. `tested` is `false` on the untested ones; `unsupported` ones are never listed |
+    | `preferred_backend` | The saved choice, which may be an untested one; `null` means none was saved and Lemonade picks |
+    | `preferred_backend_tested` | `false` when the saved choice is a backend GAIA hasn't tested |
+    | `experimental_backends` | Whether backends and engines GAIA hasn't tested are offered |
   </Accordion>
 
   <Accordion title="GET /api/system/resources">
@@ -627,7 +631,18 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     { "backend": "vulkan" }
     ```
 
-    `backend` is one of the names in `available_backends`, or `auto` to clear the saved choice. Returns the refreshed `GET /api/system/model-server` body. `400` when the backend isn't one GAIA has tested or this machine can't run it, `503` when Lemonade is not answering.
+    `backend` is one of the names in `available_backends`, or `auto` to clear the saved choice. Returns the refreshed `GET /api/system/model-server` body. `400` when the backend isn't offered here (untested while `experimental_backends` is off, or not runnable on this machine), `503` when Lemonade is not answering.
+  </Accordion>
+
+  <Accordion title="PUT /api/system/model-server/experimental">
+    Turn offering backends GAIA hasn't tested on or off, saved as `experimental_backends` in `~/.gaia/config.json`. On, the backend list adds the untested llama.cpp backends, and setup's plan and the model lists add models on Lemonade engines GAIA hasn't tested (such as `gufo` and `loom`), each with `backend_untested: true`. Off, they are hidden again, but a saved backend or chat model still loads.
+
+    **Request:**
+    ```json
+    { "enabled": true }
+    ```
+
+    Returns the refreshed `GET /api/system/model-server` body.
   </Accordion>
 
   <Accordion title="POST /api/system/load-model">
@@ -636,7 +651,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF",
+      "model_name": "Qwen4-35B-A3B-GGUF",
       "ctx_size": 32768
     }
     ```
@@ -655,7 +670,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "loading",
-      "model": "Qwen3.6-35B-A3B-GGUF",
+      "model": "Qwen4-35B-A3B-GGUF",
       "ctx_size": 32768
     }
     ```
@@ -667,7 +682,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF",
+      "model_name": "Qwen4-35B-A3B-GGUF",
       "force": false,
       "load_after": false
     }
@@ -683,7 +698,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "downloading",
-      "model": "Qwen3.6-35B-A3B-GGUF"
+      "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -696,7 +711,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF"
+      "model_name": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -704,7 +719,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "dismissed",
-      "model": "Qwen3.6-35B-A3B-GGUF"
+      "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -856,7 +871,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "title": "Code Review",
-      "model": "Qwen3.6-35B-A3B-GGUF",
+      "model": "Qwen4-35B-A3B-GGUF",
       "system_prompt": "You are a code reviewer.",
       "document_ids": ["doc-abc123"],
       "folders": ["/home/me/projects/site"]
@@ -1116,6 +1131,19 @@ Deleting a chat deletes its copies.
     a remote.
   </Accordion>
 
+  <Accordion title="GET /api/settings/chat-retention">
+    `{"days": 0}`: chats with no activity in this many days are deleted; `0`
+    keeps everything. Stored as `chat_retention_days` in `~/.gaia/config.json`.
+  </Accordion>
+
+  <Accordion title="PUT /api/settings/chat-retention">
+    Set `days` (0–3650), then delete what is already past it:
+    `{"days": 30, "deleted": 4}`. Pinned chats and a chat with a turn running are
+    kept; each chat goes as `DELETE /api/sessions/{id}` would remove it, and the
+    TUI's and messaging adapters' transcripts follow. **422** for a value out of
+    range; **500** when the setting was saved but something could not be deleted.
+  </Accordion>
+
   <Accordion title="GET /api/settings/undo">
     The retention limits and current use:
     `{"retention_days": 7, "max_mb": 500, "used_bytes": 18233, "turns": 3, "path": "..."}`.
@@ -1176,13 +1204,15 @@ Deleting a chat deletes its copies.
     "max_steps": 100, "models": [{"id": "Z-Image-Turbo", "downloaded": true,
     "downloads_on_first_use": false, "default_size": "1024x1024",
     "default_steps": 9, "sizes": ["512x512", "1024x1024", ...]}, ...],
-    "model_available": true, "chat_model": "Qwen3.6-35B-A3B-GGUF",
+    "model_available": true, "chat_model": "Qwen4-35B-A3B-GGUF",
     "chat_model_creates_images": true}`. `null` size or steps is the model's
     own default. Models are the downloaded image models plus the legacy SD
     models that download on first use; sizes stay under each model's
-    `soft_pixel_cap`. Stored as `image_model`, `image_size` and `image_steps`
-    in `~/.gaia/config.json`, which the TUI reads too. **503** when Lemonade's
-    catalog can't be read.
+    `soft_pixel_cap`. A model being downloaded (through
+    `POST /api/system/download-model`) carries `download_progress`, the same
+    shape `GET /api/system/status` reports. Stored as `image_model`,
+    `image_size` and `image_steps` in `~/.gaia/config.json`, which the TUI
+    reads too. **503** when Lemonade's catalog can't be read.
   </Accordion>
 
   <Accordion title="PUT /api/images/settings">
@@ -3076,6 +3106,18 @@ plan and make one set of choices.
     read images.
   </Accordion>
 
+  <Accordion title="POST /api/setup/models-folder">
+    Point GAIA's own Lemonade at models another Lemonade on this PC already
+    downloaded. Body: `{"path": "C:\\Users\\you\\.cache\\huggingface\\hub"}`
+    (the folder holding `models--…` folders, or the one above its `hub`), or
+    `{"path": null}` to go back to Lemonade's default. The running server
+    switches at once and the folder is saved as `lemonade_models_dir`, which GAIA
+    writes into its Lemonade's config on every start. Returns the new plan,
+    whose `lemonade.models_folder` names the folder. **422** with the reason when
+    the folder holds no models, isn't a full path, GAIA uses your own Lemonade,
+    or the server refuses. **403** from another device.
+  </Accordion>
+
   <Accordion title="GET /api/setup/needs/{job}">
     Whether a job needs a model that isn't on this PC. `job` is `chat`, `vision`,
     `embedding`, `speech`, `voice` or `image_creation`. Returns `{"job",
@@ -3428,7 +3470,7 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
   <Accordion title="GET /api/providers/{provider}/models">
     Chat models for a provider (embedding, reranker, speech, and image models
     are left out). `local` lists downloaded models plus the default models
-    (`Qwen3.6-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
+    (`Qwen4-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
     cloud providers list their own. Recommended models come first with a
     `rank`, `note`, and the measured `evidence` behind the pick.
 
@@ -3490,17 +3532,53 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     Remember a context size for a model in `~/.gaia/config.json`
     (`context_sizes`); every load of it uses that size. Body:
     `{"model", "ctx_size"}`, with `ctx_size: null` for Automatic. If the model
-    is loaded, GAIA reloads it in the background through its normal load path
+    is loaded, or still loading (at startup, for a warm-up or for a reply), GAIA
+    reloads it in the background through its normal load path
     (free-memory check included); `reload` says `{"started": true}`, or
     `started: false` with `reason` `already_loaded` (it is loaded at that size
     already), `busy` (a reply is running), `warm_up` (GAIA is preparing a new
-    chat), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
+    chat, or the model is still loading at startup), `restarting`, or `not_gaias_server` (GAIA never reloads a model on a
     server it doesn't run). After `busy` or `warm_up`, GAIA reloads the model
     once the reply or warm-up ends; after the other two the size applies on the
     next load. **422** for a size not offered on this PC, or for a cloud model
     (nothing is saved then). A saved size that stops
     fitting, or that can't be checked because this PC's memory can't be read,
     is refused at load with how to fix it; `GAIA_CTX_SIZE` still overrides it.
+  </Accordion>
+
+  <Accordion title="GET /api/providers/context-cap">
+    The context cap: `max_context_tokens`, the largest window GAIA picks on
+    its own for any model, local or cloud (`null` when there is none), with the
+    `min` and `max` it may be set to and the `options` the card offers. With the
+    `model` query parameter, `note` says when the cap is below that local
+    model's smallest window, which it keeps; it is `null` otherwise. **503**
+    when `~/.gaia/config.json` can't be read.
+  </Accordion>
+
+  <Accordion title="PUT /api/providers/context-cap">
+    Save the cap in `~/.gaia/config.json` (`max_context_tokens`). Body:
+    `{"max_context_tokens", "model"}`, with `null` or `0` for no cap; the reply
+    is the same as the GET for `model`. It applies the next time a model loads,
+    and a size chosen for one model still wins over it. **422** for a value
+    outside 8,192 to 16,777,216 (nothing is saved then).
+  </Accordion>
+
+  <Accordion title="GET /api/providers/local/thinking">
+    The thinking levels a local model (the `model` query parameter) may be set
+    to: `options`, only the levels GAIA tested it at (empty when it offers no
+    choice), and the `chosen` one (or `null` for the model's own default).
+    `stale` is a saved level the model no longer lists: chat with it is
+    refused until a PUT resets it. **422** for a cloud model.
+  </Accordion>
+
+  <Accordion title="PUT /api/providers/local/thinking">
+    Remember a thinking level for a model in `~/.gaia/config.json`
+    (`thinking_levels`). Body: `{"model", "level"}`, with `level: null` for
+    Automatic. Nothing reloads: from the next message on, every chat request
+    to that model carries it as `reasoning_effort`, from either harness and
+    from the terminal UI too. **422**
+    for a level the model doesn't list, or for a cloud model (nothing is saved
+    then).
   </Accordion>
 
   <Accordion title="GET /api/providers/local/status">
@@ -3589,7 +3667,7 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
   <Accordion title="GET /api/harness">
     Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
     (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
-    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    pick now) and `recommended_reason` (why, same values), `notice` (true for an unacknowledged automatic drop from a previous Full launch to Light or Balanced; false on a first launch), `ram_gb`, `chat_model`, `image_reading_available` (the chat
     model has a text-only build), `embedder_mb`, `overrides` (parts switched
     away from the mode), `parts` (every part, effective), `part_ids` (display
     order), `modes` (each mode's parts as shipped), `applies_to` (part ->
@@ -3627,15 +3705,19 @@ routes answer **409** `features_documents_off`.
 
 ### What's new
 
-The list of highlights the app shows once after an update to a final release.
+The highlights the app shows once after an update to a final release, one list per
+final release since the version last run.
 
 <AccordionGroup>
   <Accordion title="GET /api/whats-new">
     `due` (true on the first start after an update to a final release, until the
-    list is shown), `version`, and `highlights` (the list, or `null` when not
-    due). A fresh install, an RC, or a start with no newer version only records
-    the version. **500** `whats_new_failed` when the saved state can't be read
-    or written.
+    list is shown), `version`, `releases` (each final release since the version
+    last run, newest first, as `version`, `url`, `new`, `fixed` and `more`; at
+    most three, each cut to five items when there are several; `null` when not
+    due), `earlier` (how many more releases were left out) and `releases_url`
+    (every release's notes). A fresh install, an RC, or a start with no newer
+    version only records the version. **500** `whats_new_failed` when the saved
+    state or the bundled list can't be read, or the state can't be written.
   </Accordion>
   <Accordion title="POST /api/whats-new/shown">
     Records the list as shown before the UI shows it, and returns
@@ -3693,11 +3775,15 @@ model with no known price reads as unknown, never $0. Cloud models from
     Set the monthly limit: `{"limit_usd": 10}`, or `null` for none. **422**
     for a limit of $0 or less. Once `total_usd` reaches it, a chat turn on a
     cloud model is refused before anything is sent, with how to go on; models
-    on this PC are never stopped.
+    on this PC are never stopped. Over mobile access only a lower limit is
+    accepted (or a first limit where there was none); raising or removing it
+    is **403** there. Every spending response carries `may_raise`, false over
+    mobile access.
   </Accordion>
 
   <Accordion title="POST /api/spending/allow-month">
-    Let cloud chats go on past the limit until the month ends.
+    Let cloud chats go on past the limit until the month ends. **403** over
+    mobile access: only the PC running GAIA can allow more.
   </Accordion>
 </AccordionGroup>
 
@@ -4166,12 +4252,9 @@ python util/release_versions.py --check
 
 # Sync package.json, and every other version field, to version.py
 python util/release_versions.py --stamp
-
-# Full release (sync, commit, tag, push)
-node installer/version/release-ui.mjs
 ```
 
-Tags matching `v*` trigger the automated npm publish workflow.
+Tags matching `v*` trigger the automated npm publish workflow. A tag is pushed only by the release process, after its pre-tag checks.
 
 ---
 

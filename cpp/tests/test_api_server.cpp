@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 #include "../src/masked_or_withheld.h"
 
 using namespace gaia;
@@ -108,10 +109,10 @@ struct Harness {
                 runError = e.what();
             }
         });
-        for (int i = 0; i < 200 && !server->isRunning(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!testsupport::waitUntil([this] { return server->isRunning() || !runError.empty(); }, "the API server to start") ||
+            !server->isRunning()) {
+            throw std::runtime_error("ApiServer did not start: " + runError);
         }
-        if (!server->isRunning()) throw std::runtime_error("ApiServer did not start: " + runError);
     }
 
     ~Harness() {
@@ -178,14 +179,6 @@ std::string checkChunks(const std::vector<json>& chunks) {
     return content;
 }
 
-template <typename Pred>
-bool waitFor(Pred pred, int ms = 5000) {
-    for (int i = 0; i < ms / 10; ++i) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return pred();
-}
 
 } // namespace
 
@@ -408,7 +401,7 @@ TEST(ApiServerTest, ConcurrentCompletionGets409) {
         return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")),
                                "application/json");
     });
-    ASSERT_TRUE(waitFor([&] { return h.mock.requestCount() >= 1; }));
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "the model to be asked"));
 
     auto second = h.client().Post("/v1/chat/completions", chatBody(userOnly("two")),
                                   "application/json");
@@ -434,7 +427,7 @@ TEST(ApiServerTest, AgentBusyOutsideServerMapsTo409) {
     std::promise<void> release;
     h.mock.holdNextResponse(release.get_future().share());
     auto direct = std::async(std::launch::async, [&] { return h.agent->processQuery("direct"); });
-    ASSERT_TRUE(waitFor([&] { return h.mock.requestCount() >= 1; }));
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "the model to be asked"));
 
     auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi")),
                                "application/json");
@@ -708,21 +701,23 @@ TEST(ApiServerTest, ClientDisconnectCancelsTheRun) {
     };
     auto aborted = std::async(std::launch::async, [&] { return cli.send(req); });
 
-    EXPECT_TRUE(waitFor([&] { return h.agent->isCancelled(); }));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); }, "the run to be cancelled"));
     release.set_value();
     aborted.get();
     // The server frees its slot once the cancelled run unwinds.
-    EXPECT_TRUE(waitFor([&] {
-        auto r = h.client().Get("/health");
-        return r && !json::parse(r->body)["busy"].get<bool>();
-    }));
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] {
+            auto r = h.client().Get("/health");
+            return r && !json::parse(r->body)["busy"].get<bool>();
+        },
+        "/health to report the server idle"));
 }
 
 TEST(ApiServerTest, StopEndsRun) {
     auto h = std::make_unique<Harness>();
     EXPECT_TRUE(h->server->isRunning());
     std::thread([&] { h->server->stop(); }).join();
-    EXPECT_TRUE(waitFor([&] { return !h->server->isRunning(); }));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return !h->server->isRunning(); }, "the server to stop"));
     EXPECT_TRUE(h->runError.empty()) << h->runError;
 }
 
@@ -887,14 +882,16 @@ TEST(ApiServerTest, StalledConnectionsWithoutTheKeyDoNotHoldUpOtherCallers) {
     const unsigned stalled = 96;
     std::vector<std::thread> senders;
     std::atomic<bool> release{false};
+    std::atomic<unsigned> sentHead{0};
     for (unsigned i = 0; i < stalled; ++i) {
         // A request whose body never arrives.
-        senders.emplace_back([&h, &release] {
+        senders.emplace_back([&h, &release, &sentHead] {
             httplib::Client c("127.0.0.1", h.server->port());
             c.set_write_timeout(30);
             c.Post(
                 "/v1/chat/completions", 1024,
-                [&release](size_t, size_t, httplib::DataSink&) {
+                [&release, &sentHead](size_t, size_t, httplib::DataSink&) {
+                    ++sentHead;
                     while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     return false;
                 },
@@ -902,7 +899,9 @@ TEST(ApiServerTest, StalledConnectionsWithoutTheKeyDoNotHoldUpOtherCallers) {
         });
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // Every sender is connected and has sent its head before the keyed caller asks.
+    EXPECT_TRUE(testsupport::waitUntil([&] { return sentHead.load() == stalled; }, "every stalled connection to open"))
+        << sentHead.load() << " of " << stalled;
     const auto start = Clock::now();
     const auto r = h.client().Get("/v1/models", httplib::Headers{{"Authorization", "Bearer the-clients-key"}});
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
@@ -925,7 +924,7 @@ TEST(ApiServerTest, ANonStreamingTurnStopsWhenItsClientLeaves) {
         const auto r = cli.Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
         ASSERT_FALSE(r) << "the client was meant to give up before the answer";
     }
-    ASSERT_TRUE(waitFor([&] { return !serverBusy(h); }, 15000));
+    ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); }, "the turn to end"));
     EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
 }
 
@@ -1321,13 +1320,23 @@ TEST(ApiServerTest, MoreStalledConnectionsThanWorkersAreDroppedAndTheServerRecov
 TEST(ApiServerTest, TurnsWhoseClientsLeaveFreeTheServerEveryTime) {
     Harness h;
     for (int i = 0; i < 12; ++i) {
-        h.mock.pushDelayedResponse(kEchoThenAnswer, 200, 400);
+        std::promise<void> release;
+        h.mock.holdNextResponse(release.get_future().share(), kEchoThenAnswer);
         {
-            httplib::Client cli("127.0.0.1", h.server->port());
-            cli.set_read_timeout(0, 100 * 1000);
-            ASSERT_FALSE(cli.Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json"));
+            RawConn cli(h.server->port());
+            const std::string body = chatBody(userOnly("hi"));
+            const std::string request =
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                "\r\n\r\n" + body;
+            ASSERT_TRUE(cli.send(request));
+            ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= i + 1; },
+                                               "turn " + std::to_string(i) + " to reach the model"));
         }
-        ASSERT_TRUE(waitFor([&] { return !serverBusy(h); }, 15000)) << "turn " << i << " never ended";
+        ASSERT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); },
+                                           "turn " + std::to_string(i) + " to see its client leave"));
+        release.set_value();
+        ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); }, "turn " + std::to_string(i) + " to end"));
     }
     EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
 

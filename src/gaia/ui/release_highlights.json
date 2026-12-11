@@ -1,17 +1,170 @@
 {
-  "version": "0.27.2",
-  "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
-  "new": [
-    "Use GAIA's native agent from Claude Code",
-    "A terminal in the desktop app",
-    "Add any OpenAI-compatible cloud provider",
-    "Fast and light and Full-featured share one memory",
-    "Choose the folder a chat works in"
-  ],
-  "fixed": [
-    "Stricter folder and approval checks",
-    "Secrets stay out of view",
-    "Fast and light handles more setups"
-  ],
-  "more": 13
+  "releases": [
+    {
+      "version": "0.28.0",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
+      "new": [
+        "Qwen4-35B-A3B is the large default model",
+        "Thinking follows each model",
+        "Long chats keep their early turns",
+        "Models keep the context window sized for your PC",
+        "Faster replies on Fast and light"
+      ],
+      "fixed": [
+        "Quitting GAIA stops its background service",
+        "A \"no\" to one step no longer ends a folder-scoped task",
+        "Fewer needless approval cards"
+      ],
+      "more": 13
+    },
+    {
+      "version": "0.27.2",
+      "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
+      "new": [
+        "Use GAIA's native agent from Claude Code",
+        "A terminal in the desktop app",
+        "Add any OpenAI-compatible cloud provider",
+        "Fast and light and Full-featured share one memory",
+        "Choose the folder a chat works in"
+      ],
+      "fixed": [
+        "Stricter folder and approval checks",
+        "Secrets stay out of view",
+        "Fast and light handles more setups"
+      ],
+      "more": 13
+    },
+    {
+      "version": "0.27.1",
+      "url": "https://amd-gaia.ai/docs/releases/v0.27.1",
+      "new": [
+        "Light, Balanced and Full modes, chosen for the PC",
+        "Updates download on their own and ask before installing",
+        "Choose Local or Cloud instead of a model",
+        "The resource strip shows the model at work",
+        "A Usage panel"
+      ],
+      "fixed": [
+        "Local only restricts which models answer, and nothing else",
+        "Turning on Local only switches open chats to the Local model",
+        "A model server with no key for the cloud provider says so"
+      ],
+      "more": 36
+    },
+    {
+      "version": "0.27.0",
+      "url": "https://amd-gaia.ai/docs/releases/v0.27.0",
+      "new": [
+        "gaiacpp, \"Fast and light\" (Beta)",
+        "Small PCs get small models",
+        "Encrypted credential vault",
+        "Several accounts per mail provider",
+        "Browser pane in GAIA desktop"
+      ],
+      "fixed": [
+        "gaiacpp answers more honestly",
+        "gaiacpp stays inside the chat's folders",
+        "gaiacpp documents and setup"
+      ],
+      "more": 72
+    },
+    {
+      "version": "0.26.1",
+      "url": "https://amd-gaia.ai/docs/releases/v0.26.1",
+      "new": [
+        "Settings reach open chats"
+      ],
+      "fixed": [
+        "Outlook availability is no longer guessed",
+        "No unwanted local download on a cloud model",
+        "A reply cut short by a crash isn't continued"
+      ],
+      "more": 7
+    },
+    {
+      "version": "0.26.0",
+      "url": "https://amd-gaia.ai/docs/releases/v0.26.0",
+      "new": [
+        "Faster first replies",
+        "Gmail and calendar from the flagship",
+        "Analyze long recordings and video links",
+        "Message GAIA from Discord",
+        "Hear replies read aloud"
+      ],
+      "fixed": [
+        "Open chats keep working after the model server restarts",
+        "Deleting a chat stops its MCP servers, and never starts or restarts the agent",
+        "MCP server processes are no longer left behind on every new chat"
+      ],
+      "more": 106
+    },
+    {
+      "version": "0.25.4",
+      "url": "https://amd-gaia.ai/docs/releases/v0.25.4",
+      "new": [
+        "Use the Agent UI in Arabic, and ask about Arabic, English or mixed documents in either language",
+        "Keep every AI request on this PC",
+        "Run GAIA's Gemma on the Ryzen AI NPU",
+        "Guided first-run setup in the app and terminal UI",
+        "Install skills from the hub with no setup"
+      ],
+      "fixed": [
+        "First-run setup",
+        "Installing and updating",
+        "When the model server fails, the chat says so within seconds"
+      ],
+      "more": 55
+    },
+    {
+      "version": "0.25.3",
+      "url": "https://amd-gaia.ai/docs/releases/v0.25.3",
+      "new": [
+        "Add any GGUF chat model from Hugging Face by pasting its link",
+        "Run the GAIA agent once from a script or CI job",
+        "Search chats by anything said in them",
+        "Run now on a scheduled task",
+        "Index .epub books"
+      ],
+      "fixed": [
+        "Agents on AMD LLM Gateway models run their tool calls",
+        "The GAIA agent in the Agent UI sees the tool calls it made on earlier turns",
+        "A local model keeps its context window after another model evicts it"
+      ],
+      "more": 18
+    },
+    {
+      "version": "0.25.2",
+      "url": "https://amd-gaia.ai/docs/releases/v0.25.2",
+      "new": [
+        "The Agent UI and the terminal UI tell you when an update is out",
+        "The Agent UI streams GAIA's work as a live timeline",
+        "GAIA chats show what fills the context window",
+        "Start a new chat in a folder you pick",
+        "Settings > Skills groups skills by where they came from"
+      ],
+      "fixed": [
+        "gaia init installs the GAIA agent even when Lemonade or model setup fails",
+        "An update replaces a running agent and restarts it",
+        "gaia init replaces a release candidate's agent build with the published one"
+      ],
+      "more": 40
+    },
+    {
+      "version": "0.25.1",
+      "url": "https://amd-gaia.ai/docs/releases/v0.25.1",
+      "new": [
+        "Each chat shows where it runs and what it changed",
+        "Undo a turn's file changes",
+        "A turn's work reads in plain words",
+        "See what fills the context window and where the time goes",
+        "Chats that need you come first"
+      ],
+      "fixed": [
+        "Full access opens the folders you name in the desktop app",
+        "Private and memory-off chats in the desktop app no longer save memories",
+        "A reply cut short by a restart says so"
+      ],
+      "more": 44
+    }
+  ]
 }

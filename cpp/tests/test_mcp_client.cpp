@@ -21,6 +21,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <signal.h>
+#include <unistd.h>
+
+#include "../src/pipe_write.h"
 #endif
 
 using namespace gaia;
@@ -214,6 +221,46 @@ TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
     }
     EXPECT_FALSE(transport.isConnected());
     EXPECT_THROW(transport.sendRequest("tools/list"), std::runtime_error);
+}
+
+#ifndef _WIN32
+namespace {
+/// Puts SIGPIPE back to its default (kill the process) for one test, whatever another test set.
+class DefaultSigpipe {
+public:
+    DefaultSigpipe() : old_(std::signal(SIGPIPE, SIG_DFL)) {}
+    ~DefaultSigpipe() { std::signal(SIGPIPE, old_); }
+
+private:
+    void (*old_)(int);
+};
+
+bool sigpipePending() {
+    sigset_t pending;
+    sigemptyset(&pending);
+    sigpending(&pending);
+    return sigismember(&pending, SIGPIPE) == 1;
+}
+}  // namespace
+#endif
+
+TEST(MCPClientTest, AWriteToAPipeWithNoReaderFailsInsteadOfKillingTheProcess) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no SIGPIPE";
+#else
+    DefaultSigpipe sigpipe;
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    close(fds[0]);
+    const std::string data = "hello\n";
+    for (int i = 0; i < 3; ++i) {
+        errno = 0;
+        EXPECT_FALSE(gaia::writeAllNoSigpipe(fds[1], data.data(), data.size()));
+        EXPECT_EQ(errno, EPIPE);
+    }
+    EXPECT_FALSE(sigpipePending()) << "the SIGPIPE the write raised was left for the next unblock to deliver";
+    close(fds[1]);
+#endif
 }
 
 // ---- MCPClient Tests ----
@@ -723,9 +770,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
     EXPECT_EQ(result["status"], "denied");
 }
 
-TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
-    // security.mdx tells users to pre-approve "mcp_<server>_<tool>" — verify
-    // that is in fact the key the registry checks.
+TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
+    // An MCP call can do something different every time, so a stored grant for its name still asks.
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);
@@ -744,9 +790,9 @@ TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
 
     json result = registry.executeTool("mcp_srv_delete_file", json::object());
 
-    EXPECT_TRUE(executed);
-    EXPECT_EQ(prompts, 0) << "pre-approved MCP tool should not prompt";
-    EXPECT_EQ(result["status"], "success");
+    EXPECT_FALSE(executed);
+    EXPECT_EQ(prompts, 1) << "a saved grant must not skip the MCP tool's approval";
+    EXPECT_NE(result["status"], "success");
 
     std::filesystem::remove_all(dir);
 }

@@ -107,15 +107,33 @@ describe('TurnChanges', () => {
         await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true));
     });
 
-    it('says when undo may be incomplete, and why', async () => {
+    it('says when undo may be incomplete as a quiet chip, with the full why one click away', async () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({
             turns: [turn({ incomplete: true, untracked: [{ kind: 'shell', detail: 'npm run build', paths: [] }] })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        expect(await screen.findByRole('note')).toHaveTextContent(
-            "GAIA also ran 1 command. Undo only restores files GAIA edited itself, so anything it changed or installed stays.",
-        );
+        const full = "GAIA also ran 1 command. Undo only restores files GAIA edited itself, so anything it changed or installed stays.";
+        const chip = await screen.findByRole('button', { name: '1 command outside Undo' });
+        // Collapsed by default: the sentence is on hover, not printed under every turn.
+        expect(chip).toHaveAttribute('aria-expanded', 'false');
+        expect(chip).toHaveAttribute('title', full);
+        expect(screen.queryByRole('note')).not.toBeInTheDocument();
+        expect(screen.queryByText('Command: npm run build')).not.toBeInTheDocument();
+        fireEvent.click(chip);
+        expect(chip).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('note')).toHaveTextContent(full);
         expect(screen.getByText('Command: npm run build')).toBeInTheDocument();
+        fireEvent.click(chip);
+        expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    });
+
+    it('sits in the same row as Review and Undo', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({
+            turns: [turn({ incomplete: true, untracked: Array(107).fill({ kind: 'shell', detail: 'ls', paths: [] }) })],
+        });
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        const chip = await screen.findByRole('button', { name: '107 commands outside Undo' });
+        expect(chip.closest('.turn-changes-row')).toBe(screen.getByRole('button', { name: /Undo this turn/ }).closest('.turn-changes-row'));
     });
 
     it('groups identical snippets into one line', async () => {
@@ -124,13 +142,15 @@ describe('TurnChanges', () => {
             turns: [turn({ files: [], incomplete: true, untracked: Array(7).fill(snippet) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        expect(await screen.findByRole('note')).toHaveTextContent(
+        const chip = await screen.findByRole('button', { name: '7 Python snippets outside Undo' });
+        fireEvent.click(chip);
+        expect(screen.getByRole('note')).toHaveTextContent(
             "GAIA ran 7 Python snippets. Undo only restores files GAIA edited itself, so anything they changed or installed stays.",
         );
         expect(screen.getAllByRole('listitem')).toHaveLength(1);
         expect(screen.getByText('Python: reads incident logs, counts errors by hour ×7')).toBeInTheDocument();
-        // Nothing GAIA tracked, so there is nothing to review or undo.
-        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        // Nothing GAIA tracked, so there is nothing to review or undo: the chip is the only button.
+        expect(screen.getAllByRole('button')).toEqual([chip]);
     });
 
     it('lists different snippets under one expandable line', async () => {
@@ -145,7 +165,8 @@ describe('TurnChanges', () => {
             })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const summary = await screen.findByText('Python snippets ×3');
+        fireEvent.click(await screen.findByRole('button', { name: '3 Python snippets outside Undo' }));
+        const summary = screen.getByText('Python snippets ×3');
         expect(summary.tagName).toBe('SUMMARY');
         expect(screen.getByText('save totals to totals.csv')).toBeInTheDocument();
         expect(screen.getByText('write the chart ×2')).toBeInTheDocument();
@@ -323,7 +344,11 @@ describe('TurnChanges on gaiacpp', () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
         capabilities('gaiacpp');
         render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
-        expect(await screen.findByRole('note')).toHaveTextContent(LINE);
+        const chip = await screen.findByRole('button', { name: 'No undo on Fast and light' });
+        expect(chip).toHaveAttribute('title', LINE);
+        expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+        fireEvent.click(chip);
+        expect(screen.getByRole('note')).toHaveTextContent(LINE);
         expect(screen.queryByRole('button', { name: /Undo this turn/ })).not.toBeInTheDocument();
     });
 
@@ -361,7 +386,7 @@ describe('TurnChanges on gaiacpp', () => {
         const asked = capabilities('gaiacpp');
         render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
         expect(await screen.findByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
-        expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'No undo on Fast and light' })).not.toBeInTheDocument();
         expect(asked).not.toHaveBeenCalled();
     });
 
@@ -396,7 +421,7 @@ describe('TurnChanges on gaiacpp', () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
         const asked = vi.spyOn(api, 'getCapabilities').mockRejectedValue(new Error('409 not running'));
         render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool agentProgram="gaiacpp" />);
-        expect(await screen.findByRole('note')).toHaveTextContent(LINE);
+        expect(await screen.findByRole('button', { name: 'No undo on Fast and light' })).toHaveAttribute('title', LINE);
         expect(asked).not.toHaveBeenCalled();
     });
 

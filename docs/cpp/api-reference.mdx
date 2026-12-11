@@ -20,7 +20,7 @@ The framework handles failures at every layer — LLM connection, JSON parsing, 
 
 ### LLM Connection Failures
 
-A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
+A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
 
 ```
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
@@ -40,6 +40,18 @@ The return value on LLM failure:
 A run also returns `llm_calls` and `tool_calls` (counts), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time.
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
+
+### Run budget
+
+`maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
+
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Seconds** count from the start of the turn, and also end a model call, a shell command or an MCP call in flight, and a wait at a `JsonEventOutputHandler` approval card (refused, never approved).
+- From a config file, `maxTurnTokens` must be a whole number and `maxTurnSeconds` a number; anything else is refused naming the key. A negative token count from a model server counts as zero.
+
+A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
+
+While a turn is being stopped, `isCancelled()` is true whichever it was, and `stopReason()` names it: `cancelled`, `token_limit_reached` or `time_limit_reached`. A tool the limit ended is told the same: an MCP call or shell command stopped by the budget carries `"stop_reason"` and `"stopped_by": "The turn reached its time limit; the user did not stop it."` in its result, and a gaiacpp helper's `reason` is the limit, not `cancelled`.
 
 ## Tool Calling Protocols
 
@@ -91,7 +103,15 @@ cfg.toolChoice = "auto";  // or "required"
 A model that is in neither, or a server with no catalog, keeps the prompt-JSON
 path: an unknown id on an arbitrary OpenAI-compatible server says nothing about
 tool-calling support, and that path works everywhere. Running such a model that
-does take tool calls? Set `NativeToolCalls::Always`.
+does take tool calls? Set `NativeToolCalls::Always`. The agent says which case it hit,
+once for that server and model, through the output handler's `printWarning`:
+
+- The server answered a probe (model details, catalog, a llama.cpp server's `/props`)
+  without advertising tool calls for the model. That answer is kept, so the model is
+  not asked about again; the notice names `nativeToolCalls` as the override.
+- The server answered none of its probes. Nothing is kept, and it is asked again next turn.
+
+A model in the built-in table, or an explicit `Always` / `Never`, is never asked about.
 
 On the prompt-JSON path a reply may say what it is about to do and then end with
 the call (`I'll read the file. {"tool": ...}`); the call runs. An object in the
@@ -151,9 +171,10 @@ If an MCP server disconnects mid-session (process crash, timeout), the agent **r
 ```
 server found disconnected → reconnect → send the tool call
 tool call sent → fails (timeout, unreadable reply) → reconnect → return an error, do not send it again
+tool call sent → Stop → return an error now, reconnect on next use
 ```
 
-A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified.
+A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified. A turn that has already stopped (Stop, or its run budget) doesn't reconnect: the call returns the stop at once, with its `stop_reason`, and the server starts again on next use.
 
 ### Loop Detection
 
@@ -204,6 +225,8 @@ std::thread t2([&] { agent.processQuery("query 2"); });  // race condition
 ```
 
 Similarly, do not call `connectMcpServer()` or `disconnectMcpServer()` while `processQuery()` is running.
+
+`processEvents()` is a turn like any other and follows the same rule. `postEvent()` is the exception: call it from any thread at any time, including from a tool while a turn runs. See [Events from background work](/cpp/custom-agent#events-from-background-work).
 
 The same rule covers the skill-set API: `loadSkillSet()` and `setSkillLoader()` mutate agent state and must be serialized by the caller. They are setup-time calls in practice. A lock inside `loadSkillSet()` would not make them safe — the `SkillLoader` may call back into the agent to register tools or rebuild the prompt, and the agent's config mutex is not recursive. Reading `activeSkillSet()` or `skillSetLoaded()` from another thread **is** safe; both return by value under the lock.
 
@@ -258,6 +281,16 @@ The LLM decides which tool to call based on user input and conversation history.
 - **Use restrictive tool descriptions** — describe exactly what the tool does and what arguments it accepts
 - **Limit tool scope** — register only the tools needed for your use case
 - **Consider confirmation flows** — for destructive operations, require user confirmation before executing
+
+An event payload is untrusted text too. It reaches the model inside a block that names its source and says it is not from the user; `<`, `>` and `&` in the payload are escaped, so a payload can't close its block or open one that claims another source.
+
+### Deeply nested JSON
+
+Copying, printing or comparing a JSON value recurses once per level of nesting, so a value nested tens of thousands of levels deep would overflow the stack. Every text that becomes a JSON value is therefore counted first and refused past `kMaxWireJsonDepth` (256 levels; a settings or MCP config file is held to 64): a model's reply and its tool-call arguments, an MCP server's messages, a request to `ApiServer`, a message to `McpStdioServer`, a session file. Real payloads nest about a dozen levels.
+
+- A tool call whose arguments nest deeper does not run, and the model is told why. An MCP reply that does fails that call with an error naming the server. `ApiServer` answers 400, and `McpStdioServer` a JSON-RPC `-32700`.
+- `ToolRegistry::executeTool()`, `connectMcpServer()` and `MCPClient::callTool()` check a value you pass them the same way, without recursing, before anything copies it.
+- For your own boundaries, `<gaia/json_utils.h>` has `parseBoundedJson(text)` (throws `json::parse_error`), `parseBoundedJsonOrDiscarded(text)` and, for a value you already hold, `jsonDepthWithin(value)`.
 
 ### Conversation History
 
@@ -320,17 +353,21 @@ set LEMONADE_BASE_URL=http://my-server:8080/api/v1
 my_agent.exe
 ```
 
-All other `AgentConfig` fields are set at construction time. For dynamic configuration, read from a config file or registry in your `makeConfig()` function.
+The `Agent` constructor also applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over the config you pass, and `GAIA_STREAMING=1` sets the default for `streaming`. Call `setConfig()` after construction when your own value must win. Other fields are set in code, or loaded with `AgentConfig::fromJson()` / `fromJsonFile()`.
 
-Three fields cover keys, retries and large tool output:
+Four fields cover keys, retries and large tool output:
 
 | Field | Default | What it does |
 |---|---|---|
 | `apiKeyEnv` | empty | Name of the environment variable that holds the endpoint's key, so a config file never carries the secret. A named variable that is unset stops the agent at startup |
+| `apiKeyHeader` | empty | Header the key is sent in. Empty sends `Authorization: Bearer <key>`; a name such as `api-key` sends `api-key: <key>` with no prefix and no `Authorization` header (nor the base URL's `user:password@` as Basic). Naming `Authorization` sends the bare key with no `Bearer` prefix. Don't name a header servers commonly log, such as `User-Agent` or `Cookie`. Must be an HTTP header name that doesn't frame the request (not `Content-Type`, `Host` and the like); the `Agent` constructor, `validate()` and `LemonadeClient::setApiKey(key, header)` throw `std::invalid_argument` otherwise |
 | `llmRetries` | `3` | Extra attempts for a model call that failed transiently. See [LLM Connection Failures](#llm-connection-failures) |
 | `maxToolResultChars` | `16000` | Tool output longer than this is clipped in the conversation. The model reads the full text with the `read_tool_output` tool |
+| `maxTurnTokens`, `maxTurnSeconds` | `0` | A turn's token and wall-clock budget; 0 = no limit. See [Run budget](#run-budget) |
+| `disallowedTools` | empty | Experimental. Tool names or globs the agent may not see or call (JSON: an array of non-empty strings). The host applies it with `toolRegistry().withholdTools(config().disallowedTools)` once every tool is registered, because a glob matching no tool is an error; the base `Agent` does not. `gaiacpp` applies it at start-up |
+| `allowedTools` | empty | Experimental. The only tool names or globs the agent may see or call; empty means no allow-list. The host applies it with `toolRegistry().allowOnlyTools(config().allowedTools)`, as it does `disallowedTools`; the base `Agent` does not. Fails closed: a tool registered later that matches none is dropped, and one `disallowedTools` also names stays withheld. `gaiacpp` applies it at start-up |
 
-The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address. `toJson()` never writes `apiKey`.
+The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address or the server `LEMONADE_BASE_URL` names (same scheme, host and port; `lemonadeKeyGoesTo()`). `toJson()` never writes `apiKey`.
 
 ### HTTPS Support
 
@@ -347,6 +384,10 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 ---
 
 ## API Quick Reference
+
+<Note>
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `allowOnlyTools` / `preApprove`, `AgentConfig::disallowedTools` / `allowedTools`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+</Note>
 
 ### Agent
 
@@ -370,12 +411,42 @@ public:
     // with "status": "cancelled". Safe from any thread. Cleared when the next
     // processQuery() starts.
     void requestCancel();
+    // Why a turn is being stopped: "cancelled", "token_limit_reached" or
+    // "time_limit_reached"; "" while it isn't. Safe from any thread.
+    std::string stopReason() const;
+    // Call on a helper agent that one of `parent`'s tools runs: the helper's
+    // model calls then count toward `parent`'s maxTurnTokens too.
+    void countTokensToward(Agent& parent);
+
+    // Events from the host, not the user: a finished job, a changed file,
+    // fresh state. A running turn appends them at its next step boundary;
+    // an idle agent holds them for processEvents(). Safe from any thread.
+    // Returns false when EventInbox::kMaxPending (64) are already held: those
+    // waiting plus those the running turn took and may put back;
+    // throws std::invalid_argument for a source that isn't 1-64 of [A-Za-z0-9._:/-].
+    bool postEvent(const std::string& source, const std::string& payload);
+    // nullopt when none wait. A turn that throws or ends without an answer puts
+    // its events back, without calling the ready callback; the next post calls it.
+    std::optional<json> processEvents(int maxSteps = 0);
+    void setEventReadyCallback(std::function<void()> cb);  // must only schedule
+    std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent; ->hasPending()
+    // Take over what waits on an agent this one replaces. A turn still running on `from`
+    // hands the events it holds to this agent too if it ends without answering them.
+    void adoptEvents(Agent& from);
 
     // MCP server management
     // Discovered tools are registered with ToolPolicy::CONFIRM unless the
     // server proves them read-only — see /cpp/security.
+    // false (after printing why) when the server can't be started or reached;
+    // throws std::invalid_argument naming the server and the key for a wrong entry,
+    // and for a name that is still connected: call disconnectMcpServer(name) first.
     bool connectMcpServer(const std::string& name, const json& config);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
+    // Each server in the registry that `active` accepts, skipping disabled ones;
+    // returns why each one that failed isn't connected, by id.
+    std::map<std::string, std::string> connectMcpServers(
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+    // Also removes the server's tools, their "alwaysAllow" grants and its config.
     void disconnectMcpServer(const std::string& name);
     void disconnectAllMcp();
 
@@ -506,6 +577,17 @@ agent.loadSkillSet();                // throws on an undeclared name
 agent.activeSkillSet();              // "work"
 ```
 
+Setting `skillManifest` or `skillSet` alone loads nothing in an agent built on the
+library: the base `Agent` never calls `loadSkillSet()`, so call it once your loader is
+installed. `gaiacpp` does (experimental): with either field set in its
+[settings file](/cpp/gaia-agent), it loads the set at start-up in every mode.
+
+`SkillLibrary`, the loader `gaiacpp` installs, takes a set's skills from the bundled
+and installed folders only. A skill that exists only under a `.claude/skills`
+folder is not found, so a project that was merely opened can't supply a role's
+instructions. A `SKILL.md` over 256 KiB (`SkillLibrary::kMaxLoadedSkillBytes`) is
+refused by name with its size: a loaded skill is sent with every request.
+
 Switching sets mid-session is `loadSkillSet("personal")`. The new set is loaded
 **before** the old one is retired, and only the skills the previous set brought
 in are unloaded — an always-on skill, and anything loaded outside a set, both
@@ -542,6 +624,27 @@ public:
     bool removeTool(const std::string& name);
     size_t size() const;
     void clear();
+
+    // Remove the tools these globs match, and drop any registered later under a
+    // matching name. Throws std::invalid_argument if a glob matches nothing
+    // (a tool an earlier call removed still counts as a match), unless
+    // requireMatch is false (a helper taking its parent's globs).
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns,
+                                           bool requireMatch = true);
+
+    // Keep only the tools these globs match: remove the rest, and drop any tool
+    // registered later that matches none, so the list fails closed. Each call
+    // narrows (a tool must match every list); a withheld tool stays withheld.
+    // Throws as withholdTools does, and for an empty list. `unmatched`, when
+    // set, receives the globs that match nothing here.
+    std::vector<std::string> allowOnlyTools(const std::vector<std::string>& patterns,
+                                            bool requireMatch = true,
+                                            std::vector<std::string>* unmatched = nullptr);
+    bool isWithheld(const std::string& name) const;  // by either
+
+    // Run this CONFIRM tool without asking (DENY and disabled still refuse).
+    // Throws for a tool approved per command or folder.
+    bool preApprove(const std::string& name);
 };
 ```
 
@@ -574,6 +677,33 @@ To show a tool's text while the model is still writing the call, set `ToolInfo::
 
 See the [Custom Agent](/cpp/custom-agent) guide for full OutputHandler examples including headless/embedded usage.
 
+### JsonEventOutputHandler
+
+An `OutputHandler` that writes one JSON object per line. By default it writes the older SSE-style events (`step`, `thinking`, `tool_start`, `answer` ...). With `JsonEventSchema::Stdio` it writes the same events as [`gaiacpp --stdio`](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui), approvals included, so an app that drives a library agent reads the same protocol the terminal UI reads.
+
+```cpp
+#include <gaia/json_event_handler.h>
+
+gaia::JsonEventOptions opts;
+opts.schema = gaia::JsonEventSchema::Stdio;
+opts.out = &myStream;  // default: std::cout
+auto events = std::make_unique<gaia::JsonEventOutputHandler>(opts);
+gaia::JsonEventOutputHandler* h = events.get();
+h->attach(agent);  // CONFIRM tools now ask with a needs_confirmation event
+agent.setOutputHandler(std::move(events));
+
+h->emitRunResult(agent.processQuery("Tidy up the notes folder"));  // the run's one final or error
+
+// From any thread, when the person answers the card:
+h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_decision line)
+```
+
+- **Events:** `status`, `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `gaiacpp --stdio` writes its events and waits on its approvals through this class, and the card text, narration and preview (`approvalSummary()`, `toolNarration()`, `toolResultPreview()` in `<gaia/approval_text.h>`) are shared with the sidecar too.
+- **Answers** are `allow`, `deny`, `always` or `timeout`; any other value denies. An answer for an unknown, closed or already answered `confirm_id` returns `false` and changes nothing, so a forged, repeated or late answer can't approve anything. Without an id, `deny` and `timeout` answer every open card, and `allow` and `always` are dropped. Only `deny` is the person's no; a timeout, `cancelConfirmations()` (which also stops the attached agent's run), a stream that fails, or the handler being destroyed refuse the call without recording a no (`UNATTENDED`).
+- An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. The stop is asked once more when an `allow` arrives, so an approval sent after `requestCancel()` returned never runs the tool. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `toolNote` (a function of the tool's name) to add one line under any tool's summary, for something the person should know that the arguments don't show; `gaiacpp` uses it to say a reminder's Discord delivery isn't connected. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
+- `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. A `requestConfirmation()` still waiting when the handler is destroyed returns `UNATTENDED`; every other call must have returned first. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
+- A stopped run ends in an empty `final`; answer text not sent yet is dropped with it.
+
 ### MCPClient
 
 ```cpp
@@ -588,10 +718,41 @@ public:
 
     std::vector<MCPToolSchema> listTools(bool refresh = false);
     json callTool(const std::string& toolName, const json& arguments);
+
+    void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
+    void setProgressCallback(std::function<void(const json&)> onProgress);
+    // The same, as one console line per report: "server: message (3/10)".
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
 };
 ```
 
-A server's `"timeout"` in its config (seconds, at most 600) overrides the `timeout` argument, as it does in the Python client; a value that is not a positive number up to 600 throws `std::invalid_argument`. Reconnects re-read it.
+**How long a call may run.** A server entry may set `"timeout"` in seconds (a number
+above 0 and at most 600, rounded up to whole seconds); anything else is an error naming the
+server. Without it a request waits 30 s, the `timeout` argument. It is a limit on *silence*,
+not on the whole call: on stdio each `notifications/progress` for the call restarts it, and
+over HTTP every SSE event does (httplib's read timeout is per read). However often a server
+reports, one call ends after 10× its timeout (5 minutes at the 30 s
+default), at most an hour. The HTTP connect timeout is the smaller of the timeout and 30 s.
+A stdio line (one message) over 64 MB, its newline not counted, stops the server.
+`command` must be a string, `args` an array of strings and `env` an object; a wrong type is a
+`std::invalid_argument` naming the server and the key.
+
+The agent passes its Stop check (after the handshake, so a Stop left from the last turn
+can't fail a connect) and a progress callback to every server it connects. Stop ends a call
+within about half a second; progress shows through `printToolProgress("mcp", …)`, at most
+one line every 250 ms per server (`setProgressLineCallback()`). The message is the server's
+text, so it is clipped to 200 bytes and its hidden, reordering and control characters are
+written as `[U+XXXX]`, as on an approval card. A progress callback makes `tools/call` carry
+`_meta.progressToken`; without one the request is unchanged.
+
+**When the client gives up**, on a timeout, the total limit or a cancel:
+
+| | stdio | HTTP |
+|---|---|---|
+| The server | Stopped with everything it started, so a late reply can't be taken for a later answer. On Linux and macOS the server runs in its own process group: the group gets SIGTERM and up to 5 s to exit, then SIGKILL, so a wrapper such as `npx` or `uvx` takes the real server down with it. On Windows a job object ends them at once. Sent nothing first: a write to a server that stopped reading could block. It restarts on next use. | Sent `notifications/cancelled` with the request id, then left running: the call may finish unobserved. The session stays open. |
+| The error | Names the method and the JSON-RPC request id. | Names the request id and says the call may still have run, so the model can check before repeating it. |
+
+A cancel throws `MCPCancelledError`; the agent returns it to the model without reconnecting.
 
 ### McpStdioServer
 
@@ -662,17 +823,25 @@ id, the paths searched, and the ids that *are* available: a missing file, malfor
 an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
-<Warning>
-**Servers with secrets are Python-only today.** `gaia connectors configure <id>` stores
-secret env values in the OS keyring and writes a `$keyring` reference into the config.
-The C++ runtime has no keychain support, so those entries (such as `mcp-github`)
-throw rather than launching the server with the reference string as the credential.
-Servers whose env values are literal — or empty — work from both runtimes.
-</Warning>
+An env or header value of `{"$keyring": "<service>:<name>"}`, the reference
+`gaia connectors configure <id>` writes for a secret, is read from the OS keyring and kept
+in memory only. A secret the keyring doesn't hold throws `MCPRegistryError`.
 
 One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
 the config directory, so an id that lives only there is invisible to it. Put anything
 both runtimes need in `mcp_servers.json`.
+
+Which servers an agent gets follows GAIA's per-agent activations, as on the Python
+runtime:
+
+```cpp
+const json ledger = loadMcpActivations(mcpActivationsPath());  // <GAIA home>/connectors/activations.json
+bool on = isMcpServerActive("acme_orders", kFlagshipAgentId, ledger);
+```
+
+An entry in the ledger wins. With none, a server the user added is on for the flagship
+(`installed:gaia`) and off for every other agent, and a connector from GAIA's catalog
+(`connectorCatalogIds()`, such as `mcp-github`) is off until it is turned on.
 
 Unlike the Python runtime, the C++ registry does **not** read an `mcp_servers.json` from
 the current working directory: this config names commands to spawn, and a native binary
@@ -718,7 +887,9 @@ public:
 Every failure — connection refused, timeout, TLS unavailable, or a non-2xx
 status — throws `HttpError` (a `std::runtime_error`) naming the URL and the
 failure mode; the client never returns an empty response instead. `HttpError`
-also exposes `status()` and `body()` for programmatic handling.
+also exposes `status()` and `body()` for programmatic handling, and
+`certificateRejected()`, true when the server's TLS certificate failed
+verification, a failure that sending the request again can't fix.
 
 ```cpp
 gaia::HttpClient http({"https://api.example.com"});
