@@ -344,6 +344,10 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 reaches the IPv4 it carries; older Pythons call all of 2002::/16 global.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return True
     return (
         ip.is_private
         or ip.is_loopback
@@ -368,6 +372,10 @@ def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 of 169.254.169.254 is no LAN address, though 2002::/16 counts as private.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return is_private_range_ip(sixtofour)
     # ::1 sits inside IPv6's reserved ::/8, so loopback is decided first.
     if ip.is_loopback:
         return True

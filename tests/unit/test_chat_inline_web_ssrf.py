@@ -250,3 +250,71 @@ def test_open_url_with_no_browser_to_launch_is_an_error(full_profile_tools):
         result = _tool(registry, "open_url")("https://example.com/")
     assert result["status"] == "error"
     assert "No web browser could be opened" in result["error"]
+
+
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "2002:0a00:0001::1",  # 6to4 of 10.0.0.1
+        "2002:7f00:1::1",  # 6to4 of 127.0.0.1
+        "2002:a9fe:a9fe::1",  # 6to4 of 169.254.169.254
+        "64:ff9b::7f00:1",  # NAT64 of 127.0.0.1
+        "64:ff9b:1:a00:1::",  # local-use NAT64 of 10.0.0.1
+        "::ffff:10.0.0.1",
+    ],
+)
+def test_ipv6_carrying_a_private_ipv4_is_blocked(ip):
+    assert web_client._is_blocked_ip(ipaddress.ip_address(ip))
+
+
+# The IPv6 private table before CPython's 2024 ipaddress fix (gh-113171): no 2002::/16.
+_OLD_IPV6_PRIVATE = [
+    ipaddress.ip_network(n)
+    for n in (
+        "::1/128",
+        "::/128",
+        "::ffff:0:0/96",
+        "100::/64",
+        "2001::/23",
+        "2001:2::/48",
+        "2001:db8::/32",
+        "2001:10::/28",
+        "fc00::/7",
+        "fe80::/10",
+    )
+]
+
+
+@pytest.fixture
+def old_ipv6_private_table(monkeypatch):
+    cached = ipaddress.IPv6Address.is_private.fget
+    cached.cache_clear()
+    monkeypatch.setattr(
+        ipaddress._IPv6Constants, "_private_networks", _OLD_IPV6_PRIVATE
+    )
+    yield
+    cached.cache_clear()
+
+
+@pytest.mark.usefixtures("old_ipv6_private_table")
+@pytest.mark.parametrize("ip", ["2002:0a00:0001::1", "2002:7f00:1::1"])
+def test_6to4_of_a_private_ipv4_is_blocked_on_any_python(ip):
+    assert web_client._is_blocked_ip(ipaddress.ip_address(ip))
+
+
+@pytest.mark.usefixtures("old_ipv6_private_table")
+def test_6to4_of_a_public_ipv4_keeps_the_python_verdict():
+    assert not web_client._is_blocked_ip(ipaddress.ip_address("2002:5db8:d822::1"))
+
+
+@pytest.mark.parametrize(
+    "ip, lan",
+    [
+        ("2002:0a00:0001::1", True),
+        ("2002:7f00:1::1", True),
+        ("2002:a9fe:a9fe::1", False),
+        ("2002:e000:1::1", False),
+    ],
+)
+def test_private_network_opt_in_judges_the_ipv4_6to4_carries(ip, lan):
+    assert web_client.is_private_range_ip(ipaddress.ip_address(ip)) is lan
