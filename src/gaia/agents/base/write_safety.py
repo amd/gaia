@@ -15,9 +15,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from typing import Iterable, List, Optional
-
-from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional
 
 
 def is_too_broad_folder(folder: str) -> bool:
@@ -83,17 +82,22 @@ _STARTUP_FILE_REASONS = {
     },
 }
 
-#: Files a program runs by itself, by name, with why.
-_RUN_BY_NAME = {
-    "conftest.py": "pytest runs it on every test run",
-    "sitecustomize.py": "Python runs it whenever it starts",
-    "usercustomize.py": "Python runs it whenever it starts",
-    ".envrc": "direnv runs it on entering the folder",
-    **{
-        name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
-        for name in STARTUP_EXECUTION_FILE_NAMES
-    },
-}
+@lru_cache(maxsize=1)
+def _run_by_name() -> Dict[str, str]:
+    """Files a program runs by itself, by name, with why."""
+    # Imported here: gaia.security needs a home folder, and importing gaia must not.
+    from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
+    return {
+        "conftest.py": "pytest runs it on every test run",
+        "sitecustomize.py": "Python runs it whenever it starts",
+        "usercustomize.py": "Python runs it whenever it starts",
+        ".envrc": "direnv runs it on entering the folder",
+        **{
+            name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
+            for name in STARTUP_EXECUTION_FILE_NAMES
+        },
+    }
 
 #: Files VS Code acts on when the folder opens, by name inside ``.vscode``.
 _VSCODE_RUNS = frozenset({"tasks.json", "settings.json"})
@@ -110,8 +114,9 @@ def runs_on_its_own(path: str) -> Optional[str]:
     if not parts:
         return None
     name = parts[-1]
-    if name in _RUN_BY_NAME:
-        return f"{name}: {_RUN_BY_NAME[name]}"
+    reason = _run_by_name().get(name)
+    if reason:
+        return f"{name}: {reason}"
     if name.endswith(".pth"):
         return f"{name}: Python runs its import lines whenever it starts"
     folders = parts[:-1]
