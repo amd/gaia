@@ -760,6 +760,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                         agent_.setConfig(cfg);
                     }
                 }
+                // The apps' Summarize long chats switch takes effect on the next message.
+                if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
+                    cfg.historyCompaction = !cfg.historyCompaction;
+                    agent_.setConfig(cfg);
+                }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);
             }

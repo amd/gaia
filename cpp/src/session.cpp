@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/session.h"
+#include "gaia/history_summary.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/security.h"
@@ -329,7 +330,8 @@ std::vector<SessionInfo> SessionStore::list() const {
                     if (msg.value("role", "") == "user") {
                         std::string content;
                         if (msg.contains("content") && msg["content"].is_string()) {
-                            content = msg["content"].get<std::string>();
+                            // The user's words, not a summary banner a fold put in front of them.
+                            content = history_summary::userWords(msg["content"].get<std::string>());
                         }
                         if (content.size() > 100) {
                             content = content.substr(0, 97) + "...";

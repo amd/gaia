@@ -67,6 +67,11 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// Whether a long chat's older turns are summarized instead of dropped, as the Python
+/// agent decides it: GAIA_HISTORY_COMPACTION (on or off) wins, else `history_compaction`
+/// in GAIA's config.json, on by default. Throws on any other value, naming its source.
+bool historyCompactionEnabled();
+
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
