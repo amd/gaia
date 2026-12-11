@@ -1,0 +1,42 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Which Lemonade backends GAIA has tested, and whether to offer the others.
+
+"Untested" means "not on GAIA's proven list", so an engine Lemonade adds later
+is untested with no change here. Every surface that lists backends or models
+asks this module; the TUI mirrors :data:`TESTED_CHAT_RECIPES` under a drift test.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+#: Engines GAIA has evaluated chat models on.
+TESTED_CHAT_RECIPES = frozenset({"llamacpp", "flm"})
+
+
+def recipe_untested(entry: Dict[str, Any]) -> bool:
+    """True for a local Lemonade ``/models`` entry on an engine GAIA hasn't tested."""
+    from gaia.llm.lemonade_client import is_cloud_model_entry
+
+    recipe = str(entry.get("recipe") or "").lower()
+    return (
+        bool(recipe)
+        and recipe not in TESTED_CHAT_RECIPES
+        and not is_cloud_model_entry(entry)
+    )
+
+
+def llamacpp_backend_untested(name: Optional[str]) -> bool:
+    """True for a llama.cpp backend (``rocm``, ``cpu``...) GAIA hasn't tested."""
+    from gaia.config import GaiaConfig
+
+    return bool(name) and name.lower() not in GaiaConfig.TESTED_LLAMACPP_BACKENDS
+
+
+def experimental_backends_on() -> bool:
+    """Whether the user chose to see backends GAIA hasn't tested."""
+    from gaia.config import GaiaConfig
+
+    return GaiaConfig.load().experimental_backends
