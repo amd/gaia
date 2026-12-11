@@ -567,9 +567,11 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       ],
       "default_backend": "vulkan",
       "available_backends": [
-        { "name": "vulkan", "state": "installed" }
+        { "name": "vulkan", "state": "installed", "tested": true }
       ],
       "preferred_backend": null,
+      "preferred_backend_tested": true,
+      "experimental_backends": false,
       "system_info_error": null
     }
     ```
@@ -580,10 +582,12 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | `chat_model` / `embedding_model` | The selected loaded chat and embedding model, respectively; each has the loaded-model shape below or is `null` |
     | `loaded_models` | Other loaded models, excluding only the selected chat and embedding entries. This can include additional embedding models, vision, speech, transcription, reranking, image, or 3D models. |
     | `model_type` | Lemonade's type for a loaded model, such as `llm`, `embedding`, `vision`, `tts`, `transcription`, `reranking`, or `3d`; `null` when Lemonade did not report it |
-    | `backend` | What a loaded model actually runs on: `vulkan`, `rocm`, `metal`, `cpu`, `npu`, `remote` (a cloud model), or `null` when Lemonade did not say |
+    | `backend` | What a loaded model actually runs on: a llama.cpp backend (such as `vulkan`, `rocm`, `metal`, `cpu`), `npu`, `remote` (a cloud model), another Lemonade recipe name (such as `loom` or `gufo`), or `null` when Lemonade did not say |
     | `backend_source` | `requested` (named by the load), `launch` (read from the llama-server path), or `lemonade_default` |
-    | `available_backends` | llama.cpp backends GAIA has tested that Lemonade can run here (today only `vulkan`); `unsupported` ones are never listed |
-    | `preferred_backend` | The saved choice, which may be an untested one saved before GAIA stopped offering it; `null` means none was saved and Lemonade picks |
+    | `available_backends` | llama.cpp backends Lemonade can run here: those GAIA has tested (today only `vulkan`), plus any other runnable backend Lemonade reports when `experimental_backends` is on. `tested` is `false` on the untested ones; `unsupported` ones are never listed |
+    | `preferred_backend` | The saved choice, which may be an untested one; `null` means none was saved and Lemonade picks |
+    | `preferred_backend_tested` | `false` when the saved choice is a backend GAIA hasn't tested |
+    | `experimental_backends` | Whether backends and engines GAIA hasn't tested are offered |
   </Accordion>
 
   <Accordion title="GET /api/system/resources">
@@ -627,7 +631,18 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     { "backend": "vulkan" }
     ```
 
-    `backend` is one of the names in `available_backends`, or `auto` to clear the saved choice. Returns the refreshed `GET /api/system/model-server` body. `400` when the backend isn't one GAIA has tested or this machine can't run it, `503` when Lemonade is not answering.
+    `backend` is one of the names in `available_backends`, or `auto` to clear the saved choice. Returns the refreshed `GET /api/system/model-server` body. `400` when the backend isn't offered here (untested while `experimental_backends` is off, or not runnable on this machine), `503` when Lemonade is not answering.
+  </Accordion>
+
+  <Accordion title="PUT /api/system/model-server/experimental">
+    Turn offering backends GAIA hasn't tested on or off, saved as `experimental_backends` in `~/.gaia/config.json`. On, the backend list adds the untested llama.cpp backends, and setup's plan and the model lists add models on Lemonade engines GAIA hasn't tested (such as `gufo` and `loom`), each with `backend_untested: true`. Off, they are hidden again, but a saved backend or chat model still loads.
+
+    **Request:**
+    ```json
+    { "enabled": true }
+    ```
+
+    Returns the refreshed `GET /api/system/model-server` body.
   </Accordion>
 
   <Accordion title="POST /api/system/load-model">
@@ -3694,15 +3709,19 @@ routes answer **409** `features_documents_off`.
 
 ### What's new
 
-The list of highlights the app shows once after an update to a final release.
+The highlights the app shows once after an update to a final release, one list per
+final release since the version last run.
 
 <AccordionGroup>
   <Accordion title="GET /api/whats-new">
     `due` (true on the first start after an update to a final release, until the
-    list is shown), `version`, and `highlights` (the list, or `null` when not
-    due). A fresh install, an RC, or a start with no newer version only records
-    the version. **500** `whats_new_failed` when the saved state can't be read
-    or written.
+    list is shown), `version`, `releases` (each final release since the version
+    last run, newest first, as `version`, `url`, `new`, `fixed` and `more`; at
+    most three, each cut to five items when there are several; `null` when not
+    due), `earlier` (how many more releases were left out) and `releases_url`
+    (every release's notes). A fresh install, an RC, or a start with no newer
+    version only records the version. **500** `whats_new_failed` when the saved
+    state or the bundled list can't be read, or the state can't be written.
   </Accordion>
   <Accordion title="POST /api/whats-new/shown">
     Records the list as shown before the UI shows it, and returns

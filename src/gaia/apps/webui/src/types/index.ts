@@ -1142,6 +1142,8 @@ export interface ProviderModel {
     tokens_per_second?: number | null;
     /** Setup's tag: covered by GAIA's evals, or not; null for a model with no such tag. Local models only. */
     support?: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
+    backend_untested?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */

@@ -194,9 +194,7 @@ bool isPathInside(const fs::path& candidate, const fs::path& base) {
     for (; bIt != base.end(); ++bIt, ++cIt) {
         if (cIt == candidate.end()) return false;
 #ifdef _WIN32
-        if (gaia::detail::lowerAscii(bIt->u8string()) != gaia::detail::lowerAscii(cIt->u8string())) {
-            return false;
-        }
+        if (gaia::detail::lowerAscii(bIt->u8string()) != gaia::detail::lowerAscii(cIt->u8string())) return false;
 #else
         if (*bIt != *cIt) return false;
 #endif
@@ -354,8 +352,7 @@ std::vector<MatchedToken> findSkillCommandTokens(const std::string& typed) {
         if (masked[start] != '/' || end - start < 2) continue;
         const size_t nameEnd = stripTrailingSkillPunct(masked, start + 1, end);
         if (nameEnd <= start + 1) continue;
-        std::string candidate =
-            gaia::detail::lowerAscii(masked.substr(start + 1, nameEnd - (start + 1)));
+        std::string candidate = gaia::detail::lowerAscii(masked.substr(start + 1, nameEnd - (start + 1)));
         if (!isValidSkillCommandName(candidate)) continue;
         matches.push_back({start, end, std::move(candidate)});
     }
