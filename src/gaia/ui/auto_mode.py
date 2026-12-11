@@ -303,9 +303,14 @@ class AutoReviewer:
         )
 
 
+_THINK_TAG = re.compile(r"<(/?)think>", re.IGNORECASE)
+
+
 def _reply_text(text: str) -> str:
     # All reasoning leaves "": no verdict, so the call is asked about.
-    return strip_reasoning(text or "")
+    # Tags are lowered first: the shared rule is case-sensitive.
+    lowered = _THINK_TAG.sub(lambda m: f"<{m.group(1)}think>", text or "")
+    return strip_reasoning(lowered)
 
 
 def _first_word(text: str) -> str:

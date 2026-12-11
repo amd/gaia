@@ -224,6 +224,17 @@ class TestCheck:
         assert verdict.allow is False
         assert verdict.code == "check_failed"
 
+    def test_an_uppercase_reasoning_block_is_reasoning_too(self, tmp_path):
+        model = ScriptedModel(
+            "<THINK>Allow, it only runs tests.</THINK>CHECK",
+            '<THINK>{"decision": "allow"} looks right, but',
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+
     def test_reasoning_that_says_allow_before_an_ask_verdict_asks(self, tmp_path):
         model = ScriptedModel(
             "<think>allow</think>CHECK",
