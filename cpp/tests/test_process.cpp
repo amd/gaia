@@ -5,6 +5,7 @@
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/process.h>
+#include <gaia/utf8.h>
 
 #include <chrono>
 #include <filesystem>
@@ -29,12 +30,44 @@ static const char* ECHO_HELLO     = "cmd /c echo hello";
 static const char* FAIL_CMD       = "cmd /c exit 1";
 static const char* STDERR_CMD     = "cmd /c echo error_msg 1>&2";
 static const char* LARGE_OUTPUT   = "cmd /c \"for /L %i in (1,1,5000) do @echo line_%i\"";
+// About 70 KB, then one last line.
+static const char* LONG_THEN_LAST = "cmd /c \"(for /L %i in (1,1,6000) do @echo line_%i) & echo FINAL-LINE-TESTS-FAILED\"";
+static const char* LONG_STDERR_THEN_LAST =
+    "cmd /c \"(for /L %i in (1,1,6000) do @echo line_%i 1>&2) & echo FINAL-LINE-TESTS-FAILED 1>&2\"";
 #else
 static const char* ECHO_HELLO     = "echo hello";
 static const char* FAIL_CMD       = "false";
 static const char* STDERR_CMD     = "echo error_msg >&2";
 static const char* LARGE_OUTPUT   = "seq 1 5000 | while read i; do echo \"line_$i\"; done";
+// 108894 bytes, then one last line.
+static const char* LONG_THEN_LAST = "seq 1 20000; echo FINAL-LINE-TESTS-FAILED";
+static const char* LONG_STDERR_THEN_LAST = "{ seq 1 20000; echo FINAL-LINE-TESTS-FAILED; } >&2";
 #endif
+
+namespace {
+constexpr size_t kHead = 32768;
+constexpr size_t kTail = 4096;
+const char* const kLastLine = "FINAL-LINE-TESTS-FAILED";
+
+std::string trimmedEnd(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    return text;
+}
+
+bool endsWith(const std::string& text, const std::string& ending) {
+    return text.size() >= ending.size() && text.compare(text.size() - ending.size(), ending.size(), ending) == 0;
+}
+
+// Windows folds CRLF after the cap is applied, so a full capture there is a little under its cap.
+void expectFull(const std::string& captured, size_t cap) {
+#ifdef _WIN32
+    EXPECT_LE(captured.size(), cap);
+    EXPECT_GT(captured.size(), cap * 3 / 4);
+#else
+    EXPECT_EQ(captured.size(), cap);
+#endif
+}
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // ProcessRunner::run
@@ -74,6 +107,106 @@ TEST(ProcessRunnerTest, OutputCapping) {
     EXPECT_LE(result.stdout_output.size(), capBytes);
     // Should have captured at least something
     EXPECT_FALSE(result.stdout_output.empty());
+}
+
+// A long output's end is where a build or test run says what failed.
+TEST(ProcessRunnerTest, OutputPastTheCapKeepsItsEndAndSaysWhatWasDropped) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 30000, "", {}, kHead, kTail);
+
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, kTail) << "the bytes past the cap are counted";
+    expectFull(result.stdoutTail, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutTail), kLastLine)) << result.stdoutTail;
+    EXPECT_TRUE(result.outputCut());
+
+    const std::string text = result.stdoutText();
+    const size_t head = result.stdout_output.size(), tail = result.stdoutTail.size();
+    const std::string marker = std::to_string(result.stdoutDropped - tail) +
+                               " bytes of output left out here: this is the first " + std::to_string(head) +
+                               " and the last " + std::to_string(tail) + " of " +
+                               std::to_string(head + result.stdoutDropped) + " bytes]";
+    EXPECT_NE(text.find(marker), std::string::npos) << text.substr(head - 200, 600);
+    EXPECT_EQ(text.compare(0, head, result.stdout_output), 0) << "the start is unchanged";
+    EXPECT_TRUE(endsWith(trimmedEnd(text), kLastLine)) << text.substr(text.size() - 200);
+}
+
+TEST(ProcessRunnerTest, StderrPastTheCapKeepsItsEndToo) {
+    const auto result = ProcessRunner::run(LONG_STDERR_THEN_LAST, 30000, "", {}, kHead, kTail);
+
+    expectFull(result.stderr_output, kHead);
+    EXPECT_GT(result.stderrDropped, kTail);
+    EXPECT_NE(result.stderrText().find("bytes of output left out here"), std::string::npos);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stderrText()), kLastLine));
+    EXPECT_EQ(result.stdoutDropped, 0u);
+}
+
+// A caller that asks for no tail still learns that the output went on, and by how much.
+TEST(ProcessRunnerTest, OutputPastTheCapIsCountedWithoutATail) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 30000, "", {}, kHead);
+
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, 0u);
+    EXPECT_TRUE(result.stdoutTail.empty());
+    const std::string text = result.stdoutText();
+    EXPECT_NE(text.find("[output cut here: " + std::to_string(result.stdoutDropped) + " more bytes were not kept"),
+              std::string::npos)
+        << text.substr(text.size() - 200);
+}
+
+TEST(ProcessRunnerTest, OutputTheTailHoldsInFullIsJoinedWithNoMarker) {
+    const auto whole = ProcessRunner::run(LARGE_OUTPUT, 30000, "", {}, 1u << 20);
+    const auto split = ProcessRunner::run(LARGE_OUTPUT, 30000, "", {}, 1000, 1u << 20);
+
+    ASSERT_EQ(whole.stdoutDropped, 0u);
+    EXPECT_EQ(whole.stdoutText(), whole.stdout_output);
+    expectFull(split.stdout_output, 1000);
+    EXPECT_EQ(split.stdoutDropped, split.stdoutTail.size());
+    EXPECT_EQ(split.stdoutText(), whole.stdout_output) << "nothing was left out, so nothing is marked";
+    EXPECT_FALSE(split.outputCut());
+}
+
+#ifndef _WIN32
+// With no timeout and no variables the command runs through popen, a second capture path.
+TEST(ProcessRunnerTest, OutputPastTheCapKeepsItsEndWithNoTimeout) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 0, "", {}, kHead, kTail);
+
+    EXPECT_EQ(result.stdout_output.size(), kHead);
+    EXPECT_GT(result.stdoutDropped, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutText()), kLastLine));
+}
+
+// A character cut in two by either end of the gap is left out, not passed on as broken bytes.
+// POSIX only: cmd.exe writes in the console's code page, not UTF-8.
+TEST(ProcessRunnerTest, TheCutNeverSplitsACharacter) {
+    const char* command = "for i in $(seq 1 400); do printf '\xC3\xA9\xC3\xA9\xC3\xA9\n'; done";
+    for (const size_t head : {100u, 101u}) {
+        for (const size_t tail : {100u, 101u}) {
+            const auto result = ProcessRunner::run(command, 30000, "", {}, head, tail);
+            ASSERT_GT(result.stdoutDropped, tail);
+            const std::string text = result.stdoutText();
+            for (size_t i = 0; i < text.size();) {
+                const size_t len = utf8SequenceLength(text, i);
+                ASSERT_NE(len, 0u) << "broken character at byte " << i << " with head " << head << ", tail " << tail;
+                i += len;
+            }
+        }
+    }
+}
+#endif
+
+TEST(ShellSessionOutputTest, ALongOutputKeepsItsEnd) {
+    ShellSession session;
+#ifdef _WIN32
+    const char* command = "(for /L %%i in (1,1,6000) do @echo line_%%i) & echo FINAL-LINE-TESTS-FAILED";
+#else
+    const char* command = "seq 1 20000; echo FINAL-LINE-TESTS-FAILED";
+#endif
+    const auto result = session.run(command, 30000, kHead, kTail);
+
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutText()), kLastLine));
 }
 
 TEST(ProcessRunnerTest, EmptyCommand) {
@@ -992,6 +1125,51 @@ TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
         EXPECT_EQ(fail.value("exit_code", -1), 1) << fail.dump();
         EXPECT_FALSE(fail.contains("expected_exit")) << fail.dump();
     }
+}
+
+namespace {
+// A command, in the shell bash_execute uses here, that prints `lines` numbered lines and then kLastLine.
+std::string numberedLinesThenLast(int lines) {
+    const std::string n = std::to_string(lines);
+    return BashTools::detectShell().empty()
+               ? "(for /L %%i in (1,1," + n + ") do @echo line_%%i) & echo " + kLastLine
+               : "seq 1 " + n + "; echo " + kLastLine;
+}
+}  // namespace
+
+// `seq 1 20000; echo FINAL-LINE-TESTS-FAILED` once came back cut at 32768 bytes with nothing to say so.
+TEST(BashToolsTest, ALongOutputComesBackWholeWithItsLastLine) {
+    const fs::path dir = freshDir("gaia-long-output");
+    const auto session = BashTools::newSession(dir.string());
+    const nlohmann::json r = BashTools::bashExecute(session).callback({{"command", numberedLinesThenLast(20000)}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    const std::string out = r.value("stdout", "");
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.value("stderr", "");
+    EXPECT_GT(out.size(), 100000u) << "20000 numbered lines are over 100 KB";
+    EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
+    EXPECT_EQ(out.find("left out"), std::string::npos) << "it fits what the tool keeps, so nothing is marked";
+    EXPECT_FALSE(r.contains("output_truncated")) << r.dump().substr(0, 300);
+}
+
+TEST(BashToolsTest, OutputPastWhatTheToolKeepsIsMarkedAndStillEndsWithItsLastLine) {
+    const fs::path dir = freshDir("gaia-huge-output");
+    const auto session = BashTools::newSession(dir.string());
+    // 60000 numbered lines are about 350 KB (700 KB under cmd.exe), past the 256 KB kept.
+    const nlohmann::json r =
+        BashTools::bashExecute(session).callback({{"command", numberedLinesThenLast(60000)}, {"timeout_ms", 120000}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    const std::string out = r.value("stdout", "");
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.value("stderr", "");
+    EXPECT_TRUE(r.value("output_truncated", false)) << r.dump().substr(0, 300);
+    EXPECT_NE(out.find(" bytes of output left out here: this is the first "), std::string::npos)
+        << out.substr(out.size() > 131400 ? out.size() - 131400 : 0, 400);
+    EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
+    EXPECT_LT(out.size(), 300000u);
+    EXPECT_TRUE(r.value("stderr", "x").empty());
 }
 
 #ifndef _WIN32
