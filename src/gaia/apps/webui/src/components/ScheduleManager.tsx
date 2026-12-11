@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useState, useCallback, useRef, useId } from 'react';
-import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil, Bot } from 'lucide-react';
+import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil, Bot, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { log } from '../utils/logger';
@@ -14,10 +14,10 @@ import { dateLocale, translator, useT } from '../i18n/useT';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
-import { ConfirmSheet } from './setup/ConfirmSheet';
 import { everyPhrase, kindLabel } from './settings/AutomationsSettings';
 import { automationRepeatPhrase } from '../utils/automationSchedule';
 import type { Automation } from '../services/automationsApi';
+import { REMOVE_UNDO_MS } from './DocumentLibrary';
 import './ScheduleManager.css';
 
 const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
@@ -61,13 +61,12 @@ export function scheduleInputText(schedule: Schedule): string {
     return schedule.description;
 }
 
-function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (schedule: Schedule) => void }) {
+function ScheduleCard({ schedule, onEdit, onDelete }: { schedule: Schedule; onEdit: (schedule: Schedule) => void; onDelete: (schedule: Schedule) => void }) {
     const t = useT();
-    const { selectedSchedule, selectSchedule, updateScheduleStatus, runScheduleNow, deleteSchedule, results, resultsLoading, loadSchedules, loadResults } = useScheduleStore();
+    const { selectedSchedule, selectSchedule, updateScheduleStatus, runScheduleNow, results, resultsLoading, loadSchedules, loadResults } = useScheduleStore();
     const { setCurrentSession, setShowSchedules } = useChatStore();
     const isSelected = selectedSchedule === schedule.name;
     const described = describeSchedule(schedule.description_parts, t);
-    const [askingDelete, setAskingDelete] = useState(false);
 
     // Live countdown: tick every second when next_run_at is < 60s away
     const [now, setNow] = useState(() => new Date());
@@ -122,14 +121,8 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
 
     const handleDelete = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
-        setAskingDelete(true);
-    }, []);
-
-    const confirmDelete = useCallback(() => {
-        setAskingDelete(false);
-        log.ui.info(`Deleting schedule "${schedule.name}"`);
-        void deleteSchedule(schedule.name);
-    }, [schedule.name, deleteSchedule]);
+        onDelete(schedule);
+    }, [onDelete, schedule]);
 
     const handleEdit = useCallback((e: React.MouseEvent) => {
         e.stopPropagation();
@@ -153,8 +146,7 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
     return (
         <div
             className={`schedule-card ${isSelected ? 'selected' : ''} ${justRan ? 'just-ran' : ''}`}
-            // A click in the delete dialog reaches here through its portal; it isn't a card click.
-            onClick={(e) => { if (e.currentTarget.contains(e.target as Node)) selectSchedule(isSelected ? null : schedule.name); }}
+            onClick={() => selectSchedule(isSelected ? null : schedule.name)}
         >
             <div className="schedule-card-header">
                 <span className="schedule-card-name" dir="auto" title={schedule.name}>{schedule.name}</span>
@@ -200,21 +192,6 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
                     {isSelected ? <ChevronUp size={11} /> : <ChevronDown size={11} />} {t('schedules.card.pastRuns')}
                 </button>
             </div>
-            {askingDelete && (
-                <ConfirmSheet
-                    title={t('schedules.delete.ask', { name: schedule.name })}
-                    confirmLabel={t('schedules.delete.confirm')}
-                    cancelLabel={t('schedules.delete.cancel')}
-                    onConfirm={confirmDelete}
-                    onCancel={() => setAskingDelete(false)}
-                    danger
-                >
-                    <p>{t('schedules.delete.what')}</p>
-                    {schedule.session_id && <p>{t('schedules.delete.chatStays')}</p>}
-                    {schedule.running && <p>{t('schedules.delete.runStops')}</p>}
-                </ConfirmSheet>
-            )}
-
             {isSelected && (
                 <div className="schedule-results">
                     <h4>{t('schedules.history')}</h4>
@@ -248,10 +225,9 @@ function epochIso(seconds: number): string | null {
 }
 
 /** Something GAIA set up when asked in chat: the automations store, shown here so every schedule is in one place. */
-function AutomationCard({ item }: { item: Automation }) {
+function AutomationCard({ item, onDelete }: { item: Automation; onDelete: (item: Automation) => void }) {
     const t = useT();
-    const { setAutomationPaused, removeAutomation } = useScheduleStore();
-    const [askingDelete, setAskingDelete] = useState(false);
+    const { setAutomationPaused } = useScheduleStore();
     const repeat = item.every_seconds > 0
         ? (item.days ? automationRepeatPhrase(item, t) : null) ?? everyPhrase(item.every_seconds, t)
         : null;
@@ -282,22 +258,10 @@ function AutomationCard({ item }: { item: Automation }) {
                         ? <><Play size={11} /> {t('schedules.card.resume')}</>
                         : <><Pause size={11} /> {t('schedules.card.pause')}</>}
                 </button>
-                <button className="btn-sm danger" onClick={() => setAskingDelete(true)} title={t('schedules.card.delete')}>
+                <button className="btn-sm danger" onClick={() => onDelete(item)} title={t('schedules.card.delete')}>
                     <Trash2 size={11} /> {t('schedules.card.delete')}
                 </button>
             </div>
-            {askingDelete && (
-                <ConfirmSheet
-                    title={t('settings.automations.removeTitle', { name: item.name })}
-                    confirmLabel={t('schedules.card.delete')}
-                    cancelLabel={t('schedules.delete.cancel')}
-                    onConfirm={() => { setAskingDelete(false); void removeAutomation(item.id); }}
-                    onCancel={() => setAskingDelete(false)}
-                    danger
-                >
-                    <p>{t('settings.automations.removeBody')}</p>
-                </ConfirmSheet>
-            )}
         </div>
     );
 }
@@ -305,7 +269,7 @@ function AutomationCard({ item }: { item: Automation }) {
 export function ScheduleManager() {
     const t = useT();
     const { setShowSchedules, openSettings } = useChatStore();
-    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
+    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, deleteSchedule, removeAutomation, dismissActionError } = useScheduleStore();
     const close = useCallback(() => setShowSchedules(false), [setShowSchedules]);
     useEscapeToClose(true, close);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -434,6 +398,40 @@ export function ScheduleManager() {
         }
     }, [canCreate, editing, scheduleName, nlInput, schedulePrompt, createSchedule, editSchedule, closeForm, t]);
 
+    // A deleted task stays on the server until its Undo runs out, as in the document library:
+    // the card leaves the list at once, and only the timer (or closing) sends the delete.
+    type PendingDelete = { kind: 'schedule'; name: string } | { kind: 'automation'; id: string; name: string };
+    const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+    const pendingDeleteRef = useRef<PendingDelete | null>(null);
+    const deleteTimer = useRef<number | null>(null);
+    const commitPendingDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        const pending = pendingDeleteRef.current;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+        if (!pending) return;
+        if (pending.kind === 'schedule') void deleteSchedule(pending.name);
+        else void removeAutomation(pending.id);
+    }, [deleteSchedule, removeAutomation]);
+    const flushOnClose = useRef(commitPendingDelete);
+    flushOnClose.current = commitPendingDelete;
+    useEffect(() => () => flushOnClose.current(), []);
+    const askDelete = useCallback((pending: PendingDelete) => {
+        commitPendingDelete();
+        pendingDeleteRef.current = pending;
+        setPendingDelete(pending);
+        deleteTimer.current = window.setTimeout(commitPendingDelete, REMOVE_UNDO_MS);
+    }, [commitPendingDelete]);
+    const undoDelete = useCallback(() => {
+        if (deleteTimer.current !== null) clearTimeout(deleteTimer.current);
+        deleteTimer.current = null;
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+    }, []);
+    const shownSchedules = schedules.filter((sk) => pendingDelete?.kind !== 'schedule' || sk.name !== pendingDelete.name);
+    const shownAutomations = automations.filter((a) => pendingDelete?.kind !== 'automation' || a.id !== pendingDelete.id);
+
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowSchedules(false)} role="dialog" aria-modal="true" aria-label={t('schedules.title')}>
             <div className="modal-panel schedule-modal" onClick={(e) => e.stopPropagation()}>
@@ -445,6 +443,15 @@ export function ScheduleManager() {
                 </div>
 
                 <div className="modal-body">
+                    {pendingDelete && (
+                        <div className="schedule-removed-notice" role="status">
+                            <Trash2 size={14} />
+                            <span>{t.compose((say) => say('schedules.deleted', { name: pendingDelete.name }))}</span>
+                            <button type="button" className="schedule-undo" onClick={undoDelete} autoFocus>
+                                <Undo2 size={12} /> {t('docs.undo')}
+                            </button>
+                        </div>
+                    )}
                     {/* Create new schedule */}
                     <section className="schedule-section">
                         {!showCreate ? (
@@ -602,16 +609,16 @@ export function ScheduleManager() {
                             <p className="schedule-empty">{t('schedules.loading')}</p>
                         ) : error && automations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.loadFailed')}</p>
-                        ) : schedules.length === 0 && automations.length === 0 ? (
+                        ) : shownSchedules.length === 0 && shownAutomations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.empty')}</p>
                         ) : (
                             <div className="schedule-list">
                                 {error && <p className="schedule-form-error">{t('schedules.loadFailed')}</p>}
-                                {schedules.map((s) => (
-                                    <ScheduleCard key={s.id} schedule={s} onEdit={startEdit} />
+                                {shownSchedules.map((sk) => (
+                                    <ScheduleCard key={sk.id} schedule={sk} onEdit={startEdit} onDelete={(one) => askDelete({ kind: 'schedule', name: one.name })} />
                                 ))}
-                                {automations.map((a) => (
-                                    <AutomationCard key={`automation-${a.id}`} item={a} />
+                                {shownAutomations.map((a) => (
+                                    <AutomationCard key={`automation-${a.id}`} item={a} onDelete={(one) => askDelete({ kind: 'automation', id: one.id, name: one.name })} />
                                 ))}
                             </div>
                         )}

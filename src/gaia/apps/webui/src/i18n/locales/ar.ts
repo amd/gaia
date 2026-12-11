@@ -4280,6 +4280,7 @@ const messages: Messages = {
     'schedules.delete.runStops': 'يتوقف التشغيل الجاري الآن.',
     'schedules.delete.confirm': 'حذف المهمة المجدولة',
     'schedules.delete.cancel': 'إلغاء',
+    'schedules.deleted': 'تم حذف "{name}".',
     'schedules.history': 'التشغيلات السابقة',
     'schedules.historyLoading': 'جارٍ التحميل…',
     'schedules.historyEmpty': 'لم تُشغَّل بعد',

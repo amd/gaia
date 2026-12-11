@@ -6333,24 +6333,47 @@ for (const locale of ['ar', 'en']) {
             await check(page, 'form-arabic-input');
         });
 
-        // Delete turned into "Confirm?" in place: a double-click deleted, and Escape closed the panel.
+        // Deleting no longer asks first: the card goes, Undo is offered, and only
+        // when its window runs out does the delete commit.
         for (const theme of ['light', 'dark'] as const) {
-            test(`deleting a schedule asks in a dialog (${theme})`, async ({ page }) => {
+            test(`deleting a schedule offers Undo, and Undo restores it (${theme})`, async ({ page }) => {
                 await openSchedules(page, undefined, theme);
                 await page.locator('.schedule-card').first().locator('.btn-sm.danger').click();
-                const ask = page.getByRole('alertdialog');
-                await expect(ask).toBeVisible();
-                await expect(ask).toContainText('Morning brief');
-                await expect(ask.locator('.btn-secondary')).toBeFocused();
-                await shot(page, `schedules-${locale}-delete-ask-${theme}`);
+                const notice = page.locator('.schedule-removed-notice');
+                await expect(notice).toBeVisible();
+                await expect(page.locator('.schedule-card')).toHaveCount(SCHEDULE_ROWS.length - 1);
+                await expect(page.locator('.schedule-undo')).toBeFocused();
+                await shot(page, `schedules-${locale}-deleted-undo-${theme}`);
                 expect(await audit(page)).toEqual([]);
-                if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
-                await page.keyboard.press('Escape');
-                await expect(ask).toHaveCount(0);
-                await expect(page.locator('.schedule-modal')).toBeVisible();
+                if (locale === 'ar') expect(await untranslated(page, '.schedule-modal', '[dir="auto"], textarea, bdi')).toEqual([]);
+                await page.locator('.schedule-undo').click();
+                await expect(notice).toHaveCount(0);
                 await expect(page.locator('.schedule-card')).toHaveCount(SCHEDULE_ROWS.length);
             });
         }
+
+        test('the dialog keeps its top edge empty, populated, in a new form and editing', async ({ page }) => {
+            const settledTop = async () => {
+                const modal = page.locator('.schedule-modal');
+                await modal.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+                return (await modal.boundingBox())!.y;
+            };
+            await openSchedules(page, []);
+            await expect(page.locator('.schedule-empty')).toBeVisible();
+            const topEmpty = await settledTop();
+            await page.locator('.schedule-modal .btn-primary').click();
+            await expect(page.locator('.schedule-nl-input')).toBeVisible();
+            expect(Math.abs((await settledTop()) - topEmpty)).toBeLessThan(1);
+            await page.keyboard.press('Escape');
+            await expect(page.locator('.schedule-modal')).toHaveCount(0);
+            await openSchedules(page);
+            await expect(page.locator('.schedule-card')).toHaveCount(SCHEDULE_ROWS.length);
+            expect(Math.abs((await settledTop()) - topEmpty)).toBeLessThan(1);
+            await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
+            await expect(page.locator('.schedule-form-title')).toBeVisible();
+            expect(Math.abs((await settledTop()) - topEmpty)).toBeLessThan(1);
+            await check(page, 'pinned');
+        });
     });
 }
 

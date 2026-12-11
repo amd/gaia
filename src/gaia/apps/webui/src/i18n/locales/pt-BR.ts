@@ -4200,6 +4200,7 @@ const messages: Messages = {
     'schedules.delete.runStops': 'A execução em andamento para agora.',
     'schedules.delete.confirm': 'Excluir agendamento',
     'schedules.delete.cancel': 'Cancelar',
+    'schedules.deleted': '"{name}" foi excluído.',
     'schedules.history': 'Execuções anteriores',
     'schedules.historyLoading': 'Carregando...',
     'schedules.historyEmpty': 'Ainda não foi executado',

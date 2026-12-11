@@ -4107,6 +4107,7 @@ const messages: Messages = {
     'schedules.delete.runStops': 'Der laufende Lauf wird jetzt gestoppt.',
     'schedules.delete.confirm': 'Zeitplan löschen',
     'schedules.delete.cancel': 'Abbrechen',
+    'schedules.deleted': '"{name}" gelöscht.',
     'schedules.history': 'Frühere Läufe',
     'schedules.historyLoading': 'Wird geladen...',
     'schedules.historyEmpty': 'Er ist noch nicht gelaufen',

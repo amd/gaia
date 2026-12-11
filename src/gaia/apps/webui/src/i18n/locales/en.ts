@@ -4284,6 +4284,7 @@ export const enMessages = {
     'schedules.delete.runStops': 'The run in progress stops now.',
     'schedules.delete.confirm': 'Delete schedule',
     'schedules.delete.cancel': 'Cancel',
+    'schedules.deleted': 'Deleted "{name}".',
     'schedules.history': 'Past runs',
     'schedules.historyLoading': 'Loading...',
     'schedules.historyEmpty': 'It hasn\'t run yet',

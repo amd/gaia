@@ -4200,6 +4200,7 @@ const messages: Messages = {
     'schedules.delete.runStops': 'La ejecución en curso se detiene ahora.',
     'schedules.delete.confirm': 'Eliminar programación',
     'schedules.delete.cancel': 'Cancelar',
+    'schedules.deleted': 'Se eliminó "{name}".',
     'schedules.history': 'Ejecuciones anteriores',
     'schedules.historyLoading': 'Cargando...',
     'schedules.historyEmpty': 'Todavía no se ejecutó',
