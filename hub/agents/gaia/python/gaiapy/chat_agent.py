@@ -3759,21 +3759,119 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            # platform.processor() is often empty on Linux and is a family/stepping
+            # identifier rather than a model name on Windows.
+            processor = platform.processor()
+            system = platform.system()
+            if system == "Windows":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    ) as cpu_key:
+                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
+                            0
+                        ]
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from Windows registry: %s", exc
+                    )
+                    processor = ""
+            elif system == "Darwin":
+                import subprocess
+
+                try:
+                    processor = subprocess.check_output(
+                        ["sysctl", "-n", "machdep.cpu.brand_string"],
+                        text=True,
+                        timeout=2,
+                    ).strip()
+                except (
+                    OSError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    logger.warning("Could not read CPU model from sysctl: %s", exc)
+                    processor = ""
+            elif system == "Linux":
+                try:
+                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+                        processor = next(
+                            (
+                                line.split(":", 1)[1].strip()
+                                for line in cpuinfo
+                                if line.startswith("model name") and ":" in line
+                            ),
+                            processor,
+                        )
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from /proc/cpuinfo: %s", exc
+                    )
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 
