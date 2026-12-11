@@ -701,24 +701,40 @@ def test_system_info_uses_configured_model_server(agent, lemonade):
     assert client.call_args.kwargs["base_url"] == agent._base_url
 
 
-def test_system_info_reads_windows_cpu_model_from_registry(
+def test_system_info_reports_the_cpu_name_not_the_family_id(
     agent, lemonade, monkeypatch
 ):
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
-    registry = MagicMock()
-    registry.HKEY_LOCAL_MACHINE = object()
-    registry.QueryValueEx.return_value = ("AMD Ryzen AI 9 HX 370", 1)
-    monkeypatch.setitem(sys.modules, "winreg", registry)
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        "gaiapy.chat_agent.get_processor_name", lambda: "AMD Ryzen AI 9 HX 370"
+    )
     monkeypatch.setattr(platform, "processor", lambda: "AMD64 Family 25 Model 116")
     lemonade.get_system_info.return_value = {"devices": {}}
 
     info = _TOOL_REGISTRY["get_system_info"]["function"]()
 
     assert info["cpu_model"] == "AMD Ryzen AI 9 HX 370"
-    registry.QueryValueEx.assert_called_once_with(
-        registry.OpenKey.return_value.__enter__.return_value, "ProcessorNameString"
+
+
+@pytest.mark.parametrize(
+    "system,cpu_model", [("Linux", "aarch64"), ("Windows", None), ("Darwin", None)]
+)
+def test_system_info_with_no_cpu_name_falls_back_only_on_linux(
+    agent, lemonade, monkeypatch, system, cpu_model
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setattr("gaiapy.chat_agent.get_processor_name", lambda: "")
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "processor", lambda: "aarch64")
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info.get("cpu_model") == cpu_model
+    assert ("CPU model could not be read." in info.get("note", "")) == (
+        cpu_model is None
     )
 
 

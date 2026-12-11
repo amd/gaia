@@ -17,6 +17,8 @@ import re
 import shutil
 from typing import Iterable, List, Optional
 
+from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
 
 def is_too_broad_folder(folder: str) -> bool:
     """A home folder or a drive root holds everything the user owns."""
@@ -70,6 +72,17 @@ def name_parts(path: str) -> List[str]:
     return parts
 
 
+#: Why the startup files that are not a shell's run, by name.
+_STARTUP_FILE_REASONS = {
+    ".gitconfig": "git runs the programs it names",
+    "gitconfig": "git runs the programs it names",
+    "crontab": "cron runs the commands it lists",
+    **{
+        name: "your desktop session runs it when you sign in"
+        for name in (".xinitrc", ".xprofile", ".xsession", ".xsessionrc")
+    },
+}
+
 #: Files a program runs by itself, by name, with why.
 _RUN_BY_NAME = {
     "conftest.py": "pytest runs it on every test run",
@@ -77,26 +90,8 @@ _RUN_BY_NAME = {
     "usercustomize.py": "Python runs it whenever it starts",
     ".envrc": "direnv runs it on entering the folder",
     **{
-        name: "your shell runs it when it starts"
-        for name in (
-            ".bashrc",
-            ".bash_profile",
-            ".bash_login",
-            ".bash_logout",
-            ".profile",
-            ".zshrc",
-            ".zshenv",
-            ".zprofile",
-            ".zlogin",
-            ".zlogout",
-            ".kshrc",
-            ".cshrc",
-            ".tcshrc",
-            ".login",
-            "profile.ps1",
-            "microsoft.powershell_profile.ps1",
-            "microsoft.vscode_profile.ps1",
-        )
+        name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
+        for name in STARTUP_EXECUTION_FILE_NAMES
     },
 }
 
@@ -127,8 +122,6 @@ def runs_on_its_own(path: str) -> Optional[str]:
         return "a repository's .git/config can name programs git runs"
     if folders[-1:] == [".vscode"] and name in _VSCODE_RUNS:
         return f".vscode/{name}: VS Code can run what it names when the folder opens"
-    if folders[-1:] == ["fish"] and name == "config.fish":
-        return "config.fish: your shell runs it when it starts"
     if folders[-2:] == [".config", "autostart"]:
         return f"{name}: your desktop runs it when you sign in"
     if "startup" in folders and "start menu" in folders:
