@@ -68,7 +68,7 @@ interface CheckRowProps {
     onChange: (on: boolean) => void;
 }
 
-function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
+export function CheckRow({ label, note, size, checked, disabled, warning, chips, onChange }: CheckRowProps) {
     return (
         <li className={`mc-row${checked ? ' is-ticked' : ''}${disabled ? ' is-off' : ''}`}>
             <label className="mc-row-main">
