@@ -106,6 +106,259 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
 /// .claude/skills of the project or the user: parsed the way Claude Code reads them.
 bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) == 0; }
 
+bool isAsciiSpace(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+bool isSkillNameSegment(const std::string& s) {
+    if (s.empty() || s.size() > MAX_NAME_LENGTH) return false;
+    bool prevDash = true;
+    for (unsigned char c : s) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            prevDash = false;
+        } else if (c == '-') {
+            if (prevDash) return false;
+            prevDash = true;
+        } else {
+            return false;
+        }
+    }
+    return !prevDash;
+}
+
+bool isValidSkillCommandName(const std::string& s) {
+    const size_t colon = s.find(':');
+    if (colon == std::string::npos) return isSkillNameSegment(s);
+    if (s.find(':', colon + 1) != std::string::npos) return false;
+    return isSkillNameSegment(s.substr(0, colon)) && isSkillNameSegment(s.substr(colon + 1));
+}
+
+void warnPluginOnce(const std::string& where, const std::string& message) {
+    static std::mutex mu;
+    static std::set<std::pair<std::string, std::string>> warned;
+    std::lock_guard<std::mutex> lock(mu);
+    if (warned.emplace(where, message).second) {
+        std::cerr << "gaiacpp: " << where << ": " << message << "\n";
+    }
+}
+
+bool readJsonObjectKey(const fs::path& file, const std::string& key, json& out, std::string& error) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) {
+        out = json::object();
+        return true;
+    }
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        error = "could not open file";
+        return false;
+    }
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const json doc = parseBoundedJsonOrDiscarded(buf.str(), kMaxConfigJsonDepth);
+    if (doc.is_discarded()) {
+        error = "invalid JSON";
+        return false;
+    }
+    if (!doc.is_object()) {
+        error = "'" + key + "' is not a JSON object";
+        return false;
+    }
+    const auto it = doc.find(key);
+    if (it == doc.end() || it->is_null()) {
+        out = json::object();
+        return true;
+    }
+    if (!it->is_object()) {
+        error = "'" + key + "' is not a JSON object";
+        return false;
+    }
+    out = *it;
+    return true;
+}
+
+bool jsonTruthy(const json& v) {
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_null()) return false;
+    if (v.is_number_integer()) return v.get<long long>() != 0;
+    if (v.is_number_unsigned()) return v.get<unsigned long long>() != 0;
+    if (v.is_number_float()) return v.get<double>() != 0.0;
+    if (v.is_string()) return !v.get<std::string>().empty();
+    if (v.is_array() || v.is_object()) return !v.empty();
+    return false;
+}
+
+bool isPathInside(const fs::path& candidate, const fs::path& base) {
+    auto bIt = base.begin();
+    auto cIt = candidate.begin();
+    for (; bIt != base.end(); ++bIt, ++cIt) {
+        if (cIt == candidate.end()) return false;
+#ifdef _WIN32
+        if (gaia::detail::lowerAscii(bIt->u8string()) != gaia::detail::lowerAscii(cIt->u8string())) return false;
+#else
+        if (*bIt != *cIt) return false;
+#endif
+    }
+    return true;
+}
+
+std::vector<fs::path> pluginSkillFolders(const fs::path& base, const json& manifest) {
+    std::error_code ec;
+    const fs::path baseCanon = fs::weakly_canonical(fs::absolute(base, ec), ec);
+    if (ec || !fs::is_directory(baseCanon, ec)) return {};
+
+    std::vector<std::string> extra;
+    if (manifest.is_object() && manifest.contains("skills")) {
+        const json& raw = manifest["skills"];
+        if (raw.is_string() && !raw.get<std::string>().empty()) {
+            extra.push_back(raw.get<std::string>());
+        } else if (raw.is_array()) {
+            for (const auto& item : raw) {
+                if (item.is_string() && !item.get<std::string>().empty()) {
+                    extra.push_back(item.get<std::string>());
+                }
+            }
+        }
+    }
+    if (extra.empty() && !fs::is_directory(baseCanon / "skills", ec) &&
+        fs::is_regular_file(baseCanon / SKILL_FILENAME, ec)) {
+        extra.push_back(".");
+    }
+
+    std::vector<fs::path> candidates;
+    candidates.push_back(baseCanon / "skills");
+    for (const auto& rel : extra) {
+        candidates.push_back(baseCanon / fs::u8path(rel));
+    }
+
+    std::vector<fs::path> folders;
+    for (const auto& candidate : candidates) {
+        ec.clear();
+        const fs::path resolved = fs::weakly_canonical(fs::absolute(candidate, ec), ec);
+        if (ec || !isPathInside(resolved, baseCanon) || !fs::is_directory(resolved, ec)) continue;
+        if (std::find(folders.begin(), folders.end(), resolved) == folders.end()) {
+            folders.push_back(resolved);
+        }
+    }
+    return folders;
+}
+
+std::string withoutCode(const std::string& text) {
+    std::string out = text;
+    const size_t n = out.size();
+    size_t i = 0;
+    while (i < n) {
+        // Check for a fenced code block starting at this line.
+        size_t p = i;
+        while (p < n && (out[p] == ' ' || out[p] == '\t')) ++p;
+        if (p < n && (out[p] == '`' || out[p] == '~')) {
+            const char fenceChar = out[p];
+            size_t fLen = 0;
+            while (p + fLen < n && out[p + fLen] == fenceChar) ++fLen;
+            if (fLen >= 3) {
+                const size_t firstNl = out.find('\n', p + fLen);
+                if (firstNl != std::string::npos) {
+                    size_t pos = firstNl + 1;
+                    size_t blockEnd = n;
+                    while (pos < n) {
+                        const size_t lineNl = out.find('\n', pos);
+                        const size_t lineEnd = lineNl == std::string::npos ? n : lineNl;
+                        size_t q = pos;
+                        while (q < lineEnd && (out[q] == ' ' || out[q] == '\t')) ++q;
+                        size_t closeLen = 0;
+                        while (q + closeLen < lineEnd && out[q + closeLen] == fenceChar) ++closeLen;
+                        size_t trail = q + closeLen;
+                        while (trail < lineEnd && (out[trail] == ' ' || out[trail] == '\t' || out[trail] == '\r')) {
+                            ++trail;
+                        }
+                        if (closeLen == fLen && trail == lineEnd) {
+                            blockEnd = lineEnd;
+                            break;
+                        }
+                        if (lineNl == std::string::npos) break;
+                        pos = lineNl + 1;
+                    }
+                    std::fill(out.begin() + static_cast<std::ptrdiff_t>(i),
+                              out.begin() + static_cast<std::ptrdiff_t>(blockEnd), ' ');
+                    i = blockEnd < n ? blockEnd + 1 : n;
+                    continue;
+                }
+            }
+        }
+        // Scan inline code spans on this line.
+        const size_t lineNl = out.find('\n', i);
+        const size_t lineEnd = lineNl == std::string::npos ? n : lineNl;
+        for (size_t j = i; j < lineEnd; ++j) {
+            if (out[j] == '`') {
+                const size_t close = out.find('`', j + 1);
+                if (close != std::string::npos && close < lineEnd && close > j + 1) {
+                    std::fill(out.begin() + static_cast<std::ptrdiff_t>(j),
+                              out.begin() + static_cast<std::ptrdiff_t>(close + 1), ' ');
+                    j = close;
+                }
+            }
+        }
+        i = lineNl == std::string::npos ? n : lineNl + 1;
+    }
+    return out;
+}
+
+size_t stripTrailingSkillPunct(const std::string& text, size_t start, size_t end) {
+    while (end > start) {
+        const unsigned char c = static_cast<unsigned char>(text[end - 1]);
+        if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':') {
+            --end;
+            continue;
+        }
+        // Arabic comma U+060C (D8 8C) and Arabic question mark U+061F (D8 9F).
+        if (end >= start + 2 && static_cast<unsigned char>(text[end - 2]) == 0xD8 &&
+            (c == 0x8C || c == 0x9F)) {
+            end -= 2;
+            continue;
+        }
+        break;
+    }
+    return end;
+}
+
+size_t hostNoteLeadLength(const std::string& text) {
+    size_t pos = 0;
+    while (pos < text.size() && text[pos] == '[') {
+        const size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos || nl <= pos + 1 || text[nl - 1] != ']') break;
+        if (nl + 1 >= text.size() || text[nl + 1] != '\n') break;
+        pos = nl + 2;
+    }
+    return pos;
+}
+
+struct MatchedToken {
+    size_t start;
+    size_t end;
+    std::string name;
+};
+
+std::vector<MatchedToken> findSkillCommandTokens(const std::string& typed) {
+    const std::string masked = withoutCode(typed);
+    std::vector<MatchedToken> matches;
+    const size_t n = masked.size();
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && isAsciiSpace(static_cast<unsigned char>(masked[i]))) ++i;
+        if (i >= n) break;
+        const size_t start = i;
+        while (i < n && !isAsciiSpace(static_cast<unsigned char>(masked[i]))) ++i;
+        const size_t end = i;
+        if (masked[start] != '/' || end - start < 2) continue;
+        const size_t nameEnd = stripTrailingSkillPunct(masked, start + 1, end);
+        if (nameEnd <= start + 1) continue;
+        std::string candidate = gaia::detail::lowerAscii(masked.substr(start + 1, nameEnd - (start + 1)));
+        if (!isValidSkillCommandName(candidate)) continue;
+        matches.push_back({start, end, std::move(candidate)});
+    }
+    return matches;
+}
+
 } // namespace
 
 namespace {
@@ -183,22 +436,125 @@ bool SkillLibrary::projectTrusted(const std::string& folder) {
     return false;
 }
 
+std::vector<SkillRoot> SkillLibrary::claudePluginSkillRoots(const std::string& projectDir) {
+    const std::string home = paths::homeDir();
+    if (home.empty()) return {};
+    const fs::path claude = fs::u8path(home) / ".claude";
+    const fs::path registry = claude / "plugins" / "installed_plugins.json";
+
+    json installs = json::object();
+    std::string err;
+    if (!readJsonObjectKey(registry, "plugins", installs, err)) {
+        warnPluginOnce("Not listing Claude Code plugin skills: " + registry.u8string(), err);
+        return {};
+    }
+    if (installs.empty()) return {};
+
+    json enabled = json::object();
+    std::vector<fs::path> settingsFiles = {claude / "settings.json"};
+    if (!projectDir.empty()) {
+        const fs::path projClaude = fs::u8path(projectDir) / ".claude";
+        settingsFiles.push_back(projClaude / "settings.json");
+        settingsFiles.push_back(projClaude / "settings.local.json");
+    }
+    for (const auto& where : settingsFiles) {
+        json chunk = json::object();
+        if (!readJsonObjectKey(where, "enabledPlugins", chunk, err)) {
+            warnPluginOnce("Not listing Claude Code plugin skills: " + where.u8string(), err);
+            return {};
+        }
+        for (auto it = chunk.begin(); it != chunk.end(); ++it) {
+            enabled[it.key()] = it.value();
+        }
+    }
+
+    std::vector<SkillRoot> roots;
+    for (auto it = installs.begin(); it != installs.end(); ++it) {
+        const std::string& key = it.key();
+        if (!it.value().is_array()) continue;
+        std::string installPath;
+        for (const auto& rec : it.value()) {
+            if (!rec.is_object()) continue;
+            if (rec.contains("scope") && (!rec["scope"].is_string() || rec["scope"].get<std::string>() != "user")) {
+                continue;
+            }
+            if (rec.contains("installPath") && rec["installPath"].is_string() &&
+                !rec["installPath"].get<std::string>().empty()) {
+                installPath = rec["installPath"].get<std::string>();
+                break;
+            }
+        }
+        if (installPath.empty()) continue;
+
+        const fs::path base = fs::u8path(installPath);
+        const fs::path manifestFile = base / ".claude-plugin" / "plugin.json";
+        json manifest = json::object();
+        std::error_code ec;
+        if (fs::is_regular_file(manifestFile, ec)) {
+            std::ifstream in(manifestFile, std::ios::binary);
+            if (!in) {
+                warnPluginOnce("Skipping Claude Code plugin " + key, manifestFile.u8string() + ": could not open file");
+                continue;
+            }
+            std::stringstream buf;
+            buf << in.rdbuf();
+            const json parsed = parseBoundedJsonOrDiscarded(buf.str(), kMaxConfigJsonDepth);
+            if (parsed.is_discarded()) {
+                warnPluginOnce("Skipping Claude Code plugin " + key, manifestFile.u8string() + ": invalid JSON");
+                continue;
+            }
+            if (parsed.is_object()) manifest = parsed;
+        }
+
+        const bool isEnabled = enabled.contains(key)
+                                   ? jsonTruthy(enabled[key])
+                                   : (manifest.contains("defaultEnabled") ? jsonTruthy(manifest["defaultEnabled"]) : true);
+        if (!isEnabled) continue;
+
+        std::string pluginName;
+        const auto nameIt = manifest.find("name");
+        if (nameIt != manifest.end() && !nameIt->is_null()) {
+            if (!nameIt->is_string()) {
+                warnPluginOnce("Skipping Claude Code plugin " + key,
+                               "its name " + nameIt->dump() + " is not lowercase letters, digits and hyphens");
+                continue;
+            }
+            pluginName = nameIt->get<std::string>();
+        }
+        if (pluginName.empty()) {
+            const size_t at = key.find('@');
+            pluginName = at == std::string::npos ? key : key.substr(0, at);
+        }
+        if (!isSkillNameSegment(pluginName)) {
+            warnPluginOnce("Skipping Claude Code plugin " + key,
+                           "its name '" + pluginName + "' is not lowercase letters, digits and hyphens");
+            continue;
+        }
+
+        for (const auto& folder : pluginSkillFolders(base, manifest)) {
+            roots.push_back(SkillRoot{"claude-import", folder.u8string(), false, true, pluginName});
+        }
+    }
+    return roots;
+}
+
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
-    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::u8path(exe) / "skills").u8string(), true, false});
+    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::u8path(exe) / "skills").u8string(), true, false, ""});
     const std::string home = paths::homeDir();
     const std::string userSkills = paths::userSkills();
     if (!userSkills.empty()) {
-        roots.push_back({"user", userSkills, true, false});
+        roots.push_back({"user", userSkills, true, false, ""});
     }
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);
     const fs::path projectSkills = cwd / ".claude" / "skills";
     // A cloned repository's skills are its author's instructions: they load once the user trusts it.
     const std::string project = ec ? "" : projectFolder(cwd.u8string());
-    if (!project.empty() && projectTrusted(project)) {
-        roots.push_back({"claude-project", projectSkills.u8string(), false, true});
+    const bool trustedProject = !project.empty() && projectTrusted(project);
+    if (trustedProject) {
+        roots.push_back({"claude-project", projectSkills.u8string(), false, true, ""});
     } else if (fs::is_directory(projectSkills, ec)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) {
@@ -208,12 +564,20 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
         }
     }
     if (!home.empty()) {
-        roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true});
+        roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true, ""});
+        for (auto& pluginRoot : claudePluginSkillRoots(trustedProject ? cwd.u8string() : "")) {
+            roots.push_back(std::move(pluginRoot));
+        }
     }
     return roots;
 }
 
 SkillLibrary::SkillLibrary(std::vector<SkillRoot> roots) : roots_(std::move(roots)) { refresh(); }
+
+void SkillLibrary::setRoots(std::vector<SkillRoot> roots) {
+    roots_ = std::move(roots);
+    refresh();
+}
 
 void SkillLibrary::refresh() {
     skills_.clear();
@@ -224,18 +588,27 @@ void SkillLibrary::refresh() {
         const fs::path rootPath = fs::u8path(root.path);
         if (!fs::is_directory(rootPath, ec)) continue;
         std::vector<fs::path> dirs;
-        for (const auto& entry : fs::directory_iterator(rootPath, ec)) {
-            if (isInstallLeftover(entry.path().filename().u8string())) continue;
-            if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "SKILL.md", ec)) {
-                dirs.push_back(entry.path());
+        const bool oneSkill = !root.plugin.empty() && fs::is_regular_file(rootPath / SKILL_FILENAME, ec);
+        if (oneSkill) {
+            dirs.push_back(rootPath);
+        } else {
+            for (const auto& entry : fs::directory_iterator(rootPath, ec)) {
+                if (isInstallLeftover(entry.path().filename().u8string())) continue;
+                if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "SKILL.md", ec)) {
+                    dirs.push_back(entry.path());
+                }
             }
+            std::sort(dirs.begin(), dirs.end());
         }
-        std::sort(dirs.begin(), dirs.end());
         for (const auto& dir : dirs) {
             try {
-                Skill s = isClaudeRoot(root.label)
-                              ? parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly)
-                              : parseSkillMetadata(dir.u8string(), root.label, root.readOnly);
+                Skill s = !root.plugin.empty()
+                              ? parseProjectSkillMetadata(dir.u8string(), root.label, /*readOnly=*/true,
+                                                          /*checkDirectoryName=*/false)
+                              : (isClaudeRoot(root.label)
+                                     ? parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly)
+                                     : parseSkillMetadata(dir.u8string(), root.label, root.readOnly));
+                if (!root.plugin.empty()) s.name = root.plugin + ":" + s.name;
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);
@@ -251,6 +624,13 @@ void SkillLibrary::refresh() {
     for (auto it = loaded_.begin(); it != loaded_.end();) {
         if (skills_.find(it->first) == skills_.end()) it = loaded_.erase(it);
         else ++it;
+    }
+    // A folder no installed skill lives in any more is not read without asking.
+    std::set<std::string> installed;
+    for (const auto& [name, skill] : skills_) installed.insert(skill.directory());
+    for (auto it = opened_.begin(); it != opened_.end();) {
+        if (installed.count(*it)) ++it;
+        else it = opened_.erase(it);
     }
 }
 
@@ -287,8 +667,13 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
                          (known.empty() ? "none" : known) + ".");
     }
     const Skill& s = it->second;
-    return isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
-                                : parseSkillFile(s.directory(), s.root, s.readOnly);
+    const bool isPlugin = s.name.find(':') != std::string::npos;
+    Skill full = isPlugin ? parseProjectSkillFile(s.directory(), s.root, /*readOnly=*/true,
+                                                  /*checkDirectoryName=*/false)
+                          : (isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
+                                                  : parseSkillFile(s.directory(), s.root, s.readOnly));
+    if (isPlugin) full.name = s.name;
+    return full;
 }
 
 std::string SkillLibrary::learnedBody(const Skill& authored, size_t* applied) const {
@@ -349,6 +734,10 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
+        }
+        if (!s.directory().empty()) {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            opened_.insert(s.directory());
         }
         json out = {{"status", "success"},
                     {"name", s.name},
@@ -548,21 +937,37 @@ bool SkillLibrary::removeInstalled(const std::string& name, const std::string& r
     return true;
 }
 
-bool SkillLibrary::loadSkill(const std::string& name) {
-    const auto found = skills_.find(name);
-    // A role's skills come from what was installed, never from a folder that was only opened.
-    if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
+Skill SkillLibrary::loadIntoPrompt(const std::string& name, const Skill& meta) {
     std::error_code ec;
-    const fs::path file = fs::path(found->second.directory()) / "SKILL.md";
+    const fs::path file = fs::u8path(meta.directory()) / SKILL_FILENAME;
     const auto bytes = fs::file_size(file, ec);
     if (!ec && bytes > kMaxLoadedSkillBytes) {
-        throw SkillError("Skill '" + name + "' is " + std::to_string(bytes) + " bytes (" + file.string() +
+        throw SkillError("Skill '" + name + "' is " + std::to_string(bytes) + " bytes (" + file.u8string() +
                          "); a skill loaded into every request is at most " + std::to_string(kMaxLoadedSkillBytes) +
                          ". Shorten its SKILL.md and keep reference material in files beside it.");
     }
     Skill s = loadFull(name);
     std::lock_guard<std::mutex> lock(loadedMutex_);
-    loaded_[name] = std::move(s);
+    loaded_[name] = s;
+    return s;
+}
+
+Skill SkillLibrary::activateSkill(const std::string& name) {
+    const auto found = skills_.find(name);
+    if (found == skills_.end()) {
+        std::string known;
+        for (const auto& [n, _] : skills_) known += (known.empty() ? "" : ", ") + n;
+        throw SkillError("No installed skill named '" + name + "'. Installed: " +
+                         (known.empty() ? "none" : known) + ".");
+    }
+    return loadIntoPrompt(name, found->second);
+}
+
+bool SkillLibrary::loadSkill(const std::string& name) {
+    const auto found = skills_.find(name);
+    // A role's skills come from what was installed, never from a folder that was only opened.
+    if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
+    loadIntoPrompt(name, found->second);
     return true;
 }
 
@@ -576,10 +981,79 @@ bool SkillLibrary::isLoaded(const std::string& name) const {
     return loaded_.count(name) > 0;
 }
 
+std::vector<std::string> SkillLibrary::loadedDirectories() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    for (const auto& [name, skill] : loaded_) {
+        const std::string dir = skill.directory();
+        if (!dir.empty() && seen.insert(dir).second) out.push_back(dir);
+    }
+    for (const auto& dir : opened_) {
+        if (seen.insert(dir).second) out.push_back(dir);
+    }
+    return out;
+}
+
 std::string SkillLibrary::loadedVersion(const std::string& name) const {
     std::lock_guard<std::mutex> lock(loadedMutex_);
     auto it = loaded_.find(name);
     return it == loaded_.end() || !it->second.version ? "" : *it->second.version;
+}
+
+bool namesASkill(const std::string& text) {
+    return !findSkillCommandTokens(text).empty();
+}
+
+std::optional<SkillCommand> parseSkillCommand(const std::string& text,
+                                              const std::set<std::string>& installed) {
+    const size_t leadLen = hostNoteLeadLength(text);
+    const std::string lead = text.substr(0, leadLen);
+    const std::string typed = text.substr(leadLen);
+    for (const auto& match : findSkillCommandTokens(typed)) {
+        if (installed.count(match.name) == 0) continue;
+        bool leading = true;
+        for (size_t i = 0; i < match.start; ++i) {
+            if (!isAsciiSpace(static_cast<unsigned char>(typed[i]))) {
+                leading = false;
+                break;
+            }
+        }
+        const std::string request = leading ? gaia::detail::trimAllSpace(typed.substr(match.end)) : gaia::detail::trimAllSpace(typed);
+        return SkillCommand{match.name, request, lead};
+    }
+    return std::nullopt;
+}
+
+std::string skillCommandMessage(const SkillCommand& command, bool ok, const std::string& directory,
+                                const std::string& detail) {
+    const std::string& name = command.name;
+    if (!ok) {
+        const std::string reason = detail.empty() ? "the skill did not load" : detail;
+        const std::string note = "[GAIA: the user typed /" + name + " to run the " + name +
+                                 " skill, but it could not be turned on: " + reason +
+                                 " Tell the user that, with what to do about it. "
+                                 "Do not attempt their request without the skill.]";
+        if (command.request.empty()) return command.lead + note;
+        return command.lead + note + "\n\nTheir request was: " + command.request;
+    }
+
+    std::string note = "[GAIA: the user typed /" + name + " to run the " + name +
+                       " skill. It is loaded and its instructions are in your system prompt. "
+                       "Follow them for this request.";
+    if (!directory.empty()) {
+        note += " Paths in those instructions are relative to " + directory + ".";
+    }
+    if (!detail.empty()) {
+        note += " " + detail;
+    }
+    note += "]";
+
+    const std::string request = command.request.empty()
+                                    ? std::string("No request was typed after the command. Start the skill; if it "
+                                                  "needs something from the user first, ask for it.")
+                                    : command.request;
+    return command.lead + note + "\n\n" + request;
 }
 
 } // namespace gaia

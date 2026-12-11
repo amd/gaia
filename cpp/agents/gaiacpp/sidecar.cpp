@@ -340,6 +340,7 @@ struct Session {
     std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
     std::shared_ptr<ShellSession> shell;  // this chat's folder and exported variables
     std::string shellDir;                 // the working folder the shell was last put in
+    std::string adoptedFolder;            // a folder the user allowed at a card, worked in while the chat has none
     std::chrono::steady_clock::time_point lastUsed = std::chrono::steady_clock::now();
 };
 
@@ -372,6 +373,31 @@ std::string toolCategory(const ToolInfo& t) {
 bool sameOrInside(const std::string& path, const std::string& folder) {
     if (path.rfind(folder, 0) != 0) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || path[folder.size()] == '\\';
+}
+
+bool samePlace(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    std::error_code ec;
+    return fs::equivalent(fs::u8path(a), fs::u8path(b), ec) && !ec;
+}
+
+std::string homeFolder() { return getEnvVar("USERPROFILE", getEnvVar("HOME")); }
+
+// Where a chat with no folder of its own works: GAIA's documents folder, or home.
+bool isDefaultChatFolder(const std::string& dir) {
+    if (dir.empty()) return true;
+    const std::string home = gaiaHome();
+    return samePlace(dir, homeFolder()) ||
+           (!home.empty() && samePlace(dir, (fs::u8path(home) / "documents").u8string()));
+}
+
+// A folder the user allowed that can become where the chat works: not a file, a drive root or home.
+bool adoptableFolder(const std::string& path) {
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    if (!fs::is_directory(p, ec) || ec) return false;
+    if (p.relative_path().empty()) return false;
+    return !samePlace(path, homeFolder());
 }
 
 Message messageFromJson(const json& m) {
@@ -959,6 +985,20 @@ private:
             if (!granted) s.declined.insert(path);
         }
         if (granted) s.approved.insert(path);
+        // A chat with no folder of its own works in the folder the user just allowed, as on the Python agent.
+        // Only one the user was asked about: full access opens places nobody chose to work in.
+        // Not when the model already moved the shell: it stays where it went.
+        if (granted && !s.bypass.load() && s.adoptedFolder.empty() && isDefaultChatFolder(s.shellDir) &&
+            s.shell && samePlace(s.shell->cwd(), s.shellDir) && adoptableFolder(path)) {
+            std::error_code ec;
+            fs::current_path(fs::u8path(path), ec);
+            if (ec) {
+                std::cerr << "chat " << s.id << ": can't work in " << path << ": " << ec.message() << std::endl;
+            } else if (s.shell->setCwd(path)) {
+                s.adoptedFolder = path;
+                s.shellDir = path;
+            }
+        }
         return granted;
     }
 
@@ -1045,7 +1085,9 @@ private:
             ev["always_scope"] = folder.empty() ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
-        if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
+        // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
+        const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
+        if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         if (tool == "web_fetch") {
             const std::string note = forwardingNote(args.value("url", ""));
@@ -2231,6 +2273,15 @@ private:
     // Returns what went wrong, or "".
     static std::string chatFolder(const Session& s, const std::string& requestedWorkdir = "") {
         std::string dir = !requestedWorkdir.empty() ? requestedWorkdir : s.workingDirectory;
+        // A folder the chat was given since still comes first.
+        const bool ownFolder = dir.empty() ? std::any_of(s.folderRoots.begin(), s.folderRoots.end(), [](const std::string& r) {
+            std::error_code ec;
+            return fs::is_directory(fs::u8path(r), ec);
+        }) : !isDefaultChatFolder(dir);
+        if (!s.adoptedFolder.empty() && !ownFolder) {
+            std::error_code ec;
+            if (fs::is_directory(fs::u8path(s.adoptedFolder), ec)) return s.adoptedFolder;
+        }
         if (dir.empty()) {
             for (const auto& r : s.folderRoots) {
                 std::error_code ec;

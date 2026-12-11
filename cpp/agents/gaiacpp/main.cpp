@@ -1824,7 +1824,9 @@ int runPrint(const Cli& cli) {
     } else if (structured) {
         std::cout << structured->dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else if (!resultSchema) {
-        std::cout << result.value("result", "") << std::endl;
+        std::cout << gaia::answerForStdout(result.value("result", ""),
+                                           gaia::ReplRunner::isInteractiveTerminal())
+                  << std::endl;
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     return status == "success" ? 0 : 1;
 }
