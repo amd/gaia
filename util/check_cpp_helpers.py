@@ -56,6 +56,7 @@ HELPER_NAMES = (
     "trimAscii",
     "trimSpace",
     "trimAllSpace",
+    "strip",
     "stripWhitespace",
     "join",
     "joinStrings",

@@ -26,6 +26,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+
+#include "win_utf8.h"
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -1010,10 +1012,8 @@ namespace {
 bool openInBrowser(const std::string& url) {
 #ifdef _WIN32
     // ShellExecute hands the URL to the browser whole: cmd.exe would read & and % in it.
-    const int wide = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    if (wide <= 0) return false;
-    std::wstring w(static_cast<size_t>(wide), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, w.data(), wide);
+    const std::wstring w = detail::widen(url);
+    if (w.empty()) return false;
     const auto started = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return started > 32;
 #elif defined(__APPLE__)

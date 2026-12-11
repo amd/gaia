@@ -1449,24 +1449,21 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
 }  // namespace
 
 std::string stripReasoning(const std::string& text) {
+    static const std::string kOpen = "<think>", kClose = "</think>";
     std::string out = text;
-    // A reasoning model may emit <think>…</think> inline; it is never the answer.
-    for (;;) {
-        const size_t open = out.find("<think>");
-        if (open == std::string::npos) break;
-        const size_t close = out.find("</think>", open);
-        if (close == std::string::npos) {
-            out.erase(open);
-            break;
-        }
-        out.erase(open, close + 8 - open);
+    // Some templates open the block in the prompt, so the reply starts inside it and only the close appears.
+    const size_t loneClose = out.find(kClose);
+    if (loneClose != std::string::npos && out.find(kOpen) > loneClose) out.erase(0, loneClose + kClose.size());
+    // Only a reply that opens with an unclosed block was cut off mid-thought; a later <think> is prose.
+    const size_t lead = out.find_first_not_of(" \t\r\n\f\v");
+    if (lead != std::string::npos && out.compare(lead, kOpen.size(), kOpen) == 0 &&
+        out.find(kClose, lead) == std::string::npos) {
+        return std::string();
     }
-    // Some templates open the block in the prompt, so the reply starts inside it
-    // and only the close appears; text that merely mentions the tag is kept.
-    const size_t strayClose = out.find("</think>");
-    if (strayClose != std::string::npos && text.find("<think>") == std::string::npos &&
-        out.find("</think>", strayClose + 8) == std::string::npos) {
-        out.erase(0, strayClose + 8);
+    for (size_t open = out.find(kOpen); open != std::string::npos; open = out.find(kOpen, open)) {
+        const size_t close = out.find(kClose, open + kOpen.size());
+        if (close == std::string::npos) break;
+        out.erase(open, close + kClose.size() - open);
     }
     const size_t first = out.find_first_not_of(" \t\r\n");
     return first == std::string::npos ? std::string() : out.substr(first);
