@@ -96,3 +96,27 @@ describe('ModelRow support tag', () => {
         expect(screen.queryByText('Untested')).not.toBeInTheDocument();
     });
 });
+
+describe('ModelRow backend tag', () => {
+    const LOOM: ProviderModel = {
+        id: 'Qwen3-8B-Loom', context_length: null, downloaded: true, labels: ['chat'],
+        rank: null, note: null, evidence: null, recipe: 'loom', support: 'untested', backend_untested: true,
+    };
+    const local = (model: ProviderModel) => {
+        const noop = () => {};
+        return render(
+            <ModelRow model={model} label={model.id} current={false} remote={false} busy={null} onUse={noop} onDownload={noop} onAskRemove={noop} />,
+        );
+    };
+
+    it('shows Untested backend beside the Untested tag for a model on an untested backend', () => {
+        local(LOOM);
+        expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
+        expect(screen.getByText('Untested')).toHaveClass('is-untested');
+    });
+
+    it('shows no backend tag on a tested backend', () => {
+        local({ ...LOOM, recipe: 'llamacpp', backend_untested: false });
+        expect(screen.queryByText('Untested backend')).not.toBeInTheDocument();
+    });
+});
