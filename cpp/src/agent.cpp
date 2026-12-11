@@ -723,6 +723,13 @@ struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
+std::string cloudProviderPhrase(const std::string& provider) {
+    if (provider == "amd") return "the AMD LLM Gateway";
+    if (provider == "fireworks") return "Fireworks AI";
+    return provider;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -928,6 +935,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
+                // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
+                // provider: say that, not "no such model" (CloudProviderDisconnectedError).
+                if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
+                                         " (it may have restarted), so `" + cfg.modelId +
+                                         "` isn't available. Reconnect " + where +
+                                         " in the TUI provider settings, then send your message again.");
+                }
                 // Full-featured's words (LemonadeUnknownModelError); the Agent UI swaps the TUI hint.
                 throw ModelNotListed("There is no model called `" + cfg.modelId +
                                      "` to download: the model server doesn't list it. Check the name for a "

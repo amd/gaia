@@ -1925,6 +1925,29 @@ TEST(ModelLoadTest, AModelTheServerDoesNotListIsSaidInFullFeaturedWords) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
+    // A restarted Lemonade forgets its cloud keys, and the provider's models go with them.
+    for (const auto& [model, where] : {std::pair<std::string, std::string>{"amd.DeepSeek-V4.1-Flash",
+                                                                           "the AMD LLM Gateway"},
+                                       {"fireworks.glm-5p3-flash", "Fireworks AI"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // "in the TUI provider settings" is Python's TUI_PROVIDER_SETTINGS; the Agent UI swaps it.
+        EXPECT_EQ(r.value("result", ""), "GAIA's AI engine lost its connection to " + where +
+                                             " (it may have restarted), so `" + model +
+                                             "` isn't available. Reconnect " + where +
+                                             " in the TUI provider settings, then send your message again.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
