@@ -9,9 +9,9 @@
 // with vector ranking when an embedding model is configured. Without one it is
 // keyword-only, and every result says which mode produced it.
 //
-// PDFs are read with `pdftotext -layout` (poppler), or on a Mac without it by the system's
-// PDFKit; form feeds give page
-// numbers; .docx with the zip's document.xml. Other formats go through
+// PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
+// by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
+// page numbers; .docx with the zip's document.xml. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once

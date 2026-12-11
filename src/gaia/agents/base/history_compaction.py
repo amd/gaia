@@ -177,11 +177,22 @@ def _strip_block(content: Any) -> Any:
             content = content[len(HIDDEN_TURNS_NOTE) :].lstrip("\n")
         return content
     if isinstance(content, list) and content:
-        first = content[0]
-        if isinstance(first, dict) and first.get("type") == "text":
-            text = first.get("text", "")
-            if text.startswith(SUMMARY_OPEN) or text == HIDDEN_TURNS_NOTE:
-                return list(content[1:])
+        parts = list(content)
+
+        def opens(match: Callable[[str], bool]) -> bool:
+            first = parts[0] if parts else None
+            return (
+                isinstance(first, dict)
+                and first.get("type") == "text"
+                and match(first.get("text", ""))
+            )
+
+        if opens(lambda text: text.startswith(SUMMARY_OPEN)):
+            parts.pop(0)
+        if opens(lambda text: text == HIDDEN_TURNS_NOTE):
+            parts.pop(0)
+        if len(parts) < len(content):
+            return parts
     return content
 
 
@@ -901,10 +912,11 @@ def compact_turns(
     process holding it may fold. With compaction off, no chat id, or a budget
     under :data:`MIN_BUDGET`, this is ``fit_turns``. A stored summary that
     still matches is reused byte for byte; a new fold runs only when the view
-    would pass *budget*. A failed fold warns, tells the user through *on_cut*
-    and drops the oldest turns instead.
+    would pass *budget*. A failed fold warns and keeps any stored summary that
+    still matches; turns that then still overflow drop, and *on_cut* tells
+    the user.
     """
-    from gaia.agents.base.history import CutReporter, fit_turns
+    from gaia.agents.base.history import fit_turns
 
     _note_state(agent, None)
     if not turns or not compaction_enabled():
@@ -917,6 +929,7 @@ def compact_turns(
         _warn_no_scope(agent)
         return fit_turns(turns, budget, on_cut, reporter)
     turns = [strip_summary(t) for t in turns]
+    record: Optional[SummaryRecord] = None
     try:
         with _holding(scope, cancel):
             store = SummaryStore(scope)
@@ -949,26 +962,67 @@ def compact_turns(
         logger.info("Chat summary for %s stopped with the turn", scope)
         return fit_turns(turns, budget, None, reporter)
     except CompactionError as e:
-        logger.warning(
-            "Chat summary failed for %s: %s. Dropping the oldest turns instead.",
-            scope,
-            e,
-        )
-        _note_state(agent, None)
-        told = CutReporter()
-        told.hidden = 0
-        reason = str(e)
-
-        def failed(cut: Any) -> None:
-            if on_cut is not None:
-                on_cut(SummaryFailed(cut.turns, cut.tokens, reason))
-
-        kept = fit_turns(turns, budget, failed, told)
-        if reporter is not None:
-            reporter.hidden = told.hidden
+        kept, record = _failed_view(turns, record, budget, on_cut, reporter, str(e))
+        if record is None:
+            logger.warning(
+                "Chat summary failed for %s: %s. Dropping the oldest turns instead.",
+                scope,
+                e,
+            )
+        else:
+            logger.warning(
+                "Chat summary failed for %s: %s. Keeping the stored summary of %d "
+                "turn(s) and dropping newer turns only if they still do not fit.",
+                scope,
+                e,
+                record.boundary,
+            )
+        _note_state(agent, record)
         return kept
     _note_state(agent, record)
     return composed
+
+
+def _failed_view(
+    turns: List[List[Dict[str, Any]]],
+    record: Optional[SummaryRecord],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]],
+    reporter: Any,
+    reason: str,
+) -> Tuple[List[List[Dict[str, Any]]], Optional[SummaryRecord]]:
+    """The view after a failed fold, and the stored summary it still carries.
+
+    A stored summary that fits stays first, as it was before the fold; only
+    the turns after it drop if they still overflow. Without one, or with no
+    question left to carry it, the oldest raw turns drop. Any drop is told to
+    the user as a :class:`SummaryFailed`.
+    """
+    from gaia.agents.base.history import CutReporter, fit_turns
+
+    def fit(
+        candidate: List[List[Dict[str, Any]]], room: int
+    ) -> Tuple[List[List[Dict[str, Any]]], List[Any], int]:
+        cuts: List[Any] = []
+        told = CutReporter()
+        told.hidden = 0
+        kept = fit_turns(candidate, room, cuts.append, told)
+        return kept, cuts, told.hidden or 0
+
+    view: Optional[List[List[Dict[str, Any]]]] = None
+    if record is not None and _block_cost(record) <= budget // 4:
+        kept, cuts, hidden = fit(turns[record.boundary :], budget - _block_cost(record))
+        if any(_first_question(t) is not None for t in kept):
+            view = with_summary(kept, record.text)
+    if view is None:
+        record = None
+        view, cuts, hidden = fit(turns, budget)
+    if on_cut is not None:
+        for cut in cuts:
+            on_cut(SummaryFailed(cut.turns, cut.tokens, reason))
+    if reporter is not None:
+        reporter.hidden = hidden
+    return view, record
 
 
 def _view_cost(
