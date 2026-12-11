@@ -74,7 +74,36 @@ def test_skipping_the_embedder_names_documents_and_memory():
     ],
 )
 def test_only_chat_capable_lemonade_models_can_be_the_chat_model(entry, chat):
-    assert mc.is_chat_catalog_entry(entry) is chat
+    assert mc.is_chat_catalog_entry(entry, experimental=False) is chat
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "Whisper-Base", "recipe": "whispercpp", "labels": ["audio"]},
+        {"id": "kokoro-v1", "recipe": "kokoro", "labels": ["tts"]},
+        {"id": "SDXL-Turbo", "recipe": "sd-cpp", "labels": ["image"]},
+        {"id": "omni", "recipe": "collection.omni", "labels": ["chat"]},
+    ],
+)
+def test_experimental_backends_never_make_a_speech_image_or_collection_model_chat(
+    entry,
+):
+    assert mc.is_chat_catalog_entry(entry, experimental=True) is False
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "Qwen3-8B-Loom", "recipe": "loom", "labels": ["chat"]},
+        {"id": "Llama-3.2-3B-gufo", "recipe": "gufo", "labels": []},
+    ],
+)
+def test_untested_engine_models_are_chat_models_only_with_experimental_backends(
+    entry,
+):
+    assert mc.is_chat_catalog_entry(entry, experimental=False) is False
+    assert mc.is_chat_catalog_entry(entry, experimental=True) is True
 
 
 # ── the skip list ──────────────────────────────────────────────────────────
