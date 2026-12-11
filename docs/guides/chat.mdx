@@ -217,6 +217,16 @@ When using `gaia chat` with documents (via `--index` flag or `/index` command), 
 
 Enable debug mode to see detailed retrieval information:
 
+<Note>
+The Python examples below import `ChatAgent` from `gaiapy`, which ships in the flagship `gaia-agent-gaia` package, not in `amd-gaia`. Its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository before running them:
+
+```bash
+uv pip install "gaia-agent-gaia @ git+https://github.com/amd/gaia.git#subdirectory=hub/agents/gaia/python"
+```
+
+Pin it to your `amd-gaia` release by adding the tag (`gaia.git@v<version>#subdirectory=...`). From a source checkout, `uv pip install -e hub/agents/gaia/python` installs the same package.
+</Note>
+
 <CodeGroup>
 ```bash CLI Debug
 # CLI with debug
