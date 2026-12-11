@@ -27,9 +27,9 @@ export function speakableText(markdown: string): string {
         .replace(/^[ \t]*([-*+]|\d+[.)])[ \t]+/gm, '')
         .replace(/^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/gm, '')
         .replace(/^[ \t]*\|(.*?)\|?[ \t]*$/gm, (_, cells: string) => cells.split('|').map((c) => c.trim()).filter(Boolean).join(', '))
-        .replace(/(\*\*|\*|~~)(\S(?:[\s\S]*?\S)?)\1/g, '$2')
+        .replace(/(\*\*|\*|~~)(\S(?:[\s\S]*?\S)??)\1/g, '$2')
         // Underscores mark emphasis only outside a word, never in snake_case.
-        .replace(/(?<!\w)(__|_)(\S(?:[\s\S]*?\S)?)\1(?!\w)/g, '$2')
+        .replace(/(?<!\w)(__|_)(\S(?:[\s\S]*?\S)??)\1(?!\w)/g, '$2')
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean)

@@ -25,6 +25,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
 - **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
   prompt passes half the loaded window, older tool results are archived out of it in one
   batch, each leaving a stub that names the `read_tool_output` call that reads it back;

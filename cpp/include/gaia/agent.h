@@ -58,6 +58,17 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
+/// A result the final answer reports that the turn's record doesn't show.
+struct ClaimGap {
+    enum class Kind {
+        NoTestRun,     // no test run on record: a task with no suite, or none run
+        Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
+        Contradicted,  // a test run after the last change failed, and no later run passed
+    };
+    std::string text;  // for the user: "I couldn't confirm all of this: ..."
+    Kind kind = Kind::Unconfirmed;
+};
+
 class GAIA_API Agent {
 public:
     explicit Agent(const AgentConfig& config = {});
@@ -434,6 +445,15 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The time left before this turn's time limit, if it has one.
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
+        if (!turnDeadline_) return std::nullopt;
+        return *turnDeadline_ - turnClock();
+    }
+
+    /// Tests only: move the clock the time limit is measured on forward, as a long command would.
+    void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -494,9 +514,14 @@ protected:
     /// What the final answer reports that no tool this turn shows, in words for the user,
     /// whether or not the answer was sent back. It is added under the answer and the turn
     /// ends incomplete; nullopt adds nothing.
-    virtual std::optional<std::string> unconfirmedClaims(const std::string& /*answer*/) {
+    virtual std::optional<ClaimGap> unconfirmedClaims(const std::string& /*answer*/) {
         return std::nullopt;
     }
+
+    /// Unattended, before the first answer stands: tests this turn that ran only part of a
+    /// multi-package project (one Cargo package of a workspace), as a note naming the command for
+    /// the whole of it; nullopt when the record shows nothing missing.
+    virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -603,6 +628,10 @@ private:
         /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
         /// start), so the next ask can act on the plan or draft instead of working it out again.
         std::string stoppedReasoning;
+        /// The reply's reasoning as the server returned it (empty when it sent none, or when
+        /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
+        std::string reasoningText;
+        std::string reasoningField;  // the field the server used for it
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -730,6 +759,13 @@ private:
     std::atomic<bool> cancelled_{false};
     /// Set while a streamed reply's reasoning has passed cfg.reasoningBudget: the stream stops.
     std::atomic<bool> reasoningStopped_{false};
+    // When the model call in flight must end, wall clock (turnClock ticks; 0 = no limit). A reply
+    // that keeps streaming never trips a read timeout, so the stream is stopped at this time.
+    std::atomic<std::chrono::steady_clock::rep> callCutoff_{0};
+    bool pastCallCutoff() const {
+        const auto at = callCutoff_.load();
+        return at != 0 && turnClock().time_since_epoch().count() >= at;
+    }
     std::function<bool()> cancelCheck_;
     struct AddedCancelCheck {
         std::function<bool()> check;
@@ -794,6 +830,17 @@ private:
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
+    /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
+    std::string lastReasoning_;
+    std::string lastReasoningField_;  // the field it came in
+    /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
+    bool reasoningRefused_ = false;
+    /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
+    std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
+    /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
+    /// only tests set (to run a 15-minute limit in a second).
+    std::chrono::steady_clock::duration clockSkew_{};
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     // Retries spent after a transient model failure this turn, and how many
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;

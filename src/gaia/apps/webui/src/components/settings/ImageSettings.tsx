@@ -80,6 +80,8 @@ export function ImageSettings() {
         return (
             <div className="settings-pane">
                 {title}
+                {/* gaiacpp reads images with this choice too; only creating them is Full-featured's. */}
+                <VisionSetting />
                 <div className="settings-notice" role="status">
                     <p>{t('images.settings.fastAgentCannot')}</p>
                     <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>

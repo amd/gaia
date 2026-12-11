@@ -55,10 +55,10 @@ from gaiapy.entry import main as _entry_main
 from gaiapy.memory_dump import build_memory_dump
 from gaiapy.session import validate_session_id
 from gaiapy.session_registry import (
-    AGENT_BUILD_LOCK,
     PROVIDER_CLAUDE,
     PROVIDER_LOCAL,
     SessionCapacityError,
+    build_session_agent,
     close_agent,
     pop_skill_reload_warning,
 )
@@ -1479,11 +1479,10 @@ def build_query_agent(**config_kwargs: Any):
     """Construct the flagship agent for one run.
 
     A seam, so tests can inject a scripted agent without a model server.
+    Patching ``session_registry.build_session_agent`` does not reach it: the
+    name below is this module's own import.
     """
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-
-    with AGENT_BUILD_LOCK:
-        return GaiaAgent(config=GaiaAgentConfig(silent_mode=True, **config_kwargs))
+    return build_session_agent(**config_kwargs)
 
 
 def _probe_lemonade() -> Dict[str, Any]:
