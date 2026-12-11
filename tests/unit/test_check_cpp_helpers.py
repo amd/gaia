@@ -24,10 +24,10 @@ def _helpers(src: str) -> list[str]:
     "src",
     [
         "static std::string lower(std::string s) {\n    return s;\n}\n",
+        "std::string programName(std::string word) {\n    return word;\n}\n",
         "inline bool endsWith(const std::string& a, const std::string& b) { return a.size() >= b.size(); }\n",
         "std::vector<std::string> splitLines(const std::string& s)\n{\n    return {};\n}\n",
         "    auto trim = [](std::string s) { return s; };\n",
-        "std::string programName(std::string word) {\n    return word;\n}\n",
         "std::transform(s.begin(), s.end(), s.begin(), ::tolower);\n",
         "std::transform(\n    name.begin(),\n    name.end(),\n    name.begin(),\n"
         "    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });\n",
