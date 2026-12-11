@@ -110,14 +110,6 @@ bool isAsciiSpace(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 
-std::string trimAscii(const std::string& text) {
-    size_t start = 0;
-    while (start < text.size() && isAsciiSpace(static_cast<unsigned char>(text[start]))) ++start;
-    size_t end = text.size();
-    while (end > start && isAsciiSpace(static_cast<unsigned char>(text[end - 1]))) --end;
-    return text.substr(start, end - start);
-}
-
 bool isSkillNameSegment(const std::string& s) {
     if (s.empty() || s.size() > MAX_NAME_LENGTH) return false;
     bool prevDash = true;
@@ -202,11 +194,9 @@ bool isPathInside(const fs::path& candidate, const fs::path& base) {
     for (; bIt != base.end(); ++bIt, ++cIt) {
         if (cIt == candidate.end()) return false;
 #ifdef _WIN32
-        std::string bs = bIt->u8string();
-        std::string cs = cIt->u8string();
-        for (char& ch : bs) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        for (char& ch : cs) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (bs != cs) return false;
+        if (gaia::detail::lowerAscii(bIt->u8string()) != gaia::detail::lowerAscii(cIt->u8string())) {
+            return false;
+        }
 #else
         if (*bIt != *cIt) return false;
 #endif
@@ -364,8 +354,8 @@ std::vector<MatchedToken> findSkillCommandTokens(const std::string& typed) {
         if (masked[start] != '/' || end - start < 2) continue;
         const size_t nameEnd = stripTrailingSkillPunct(masked, start + 1, end);
         if (nameEnd <= start + 1) continue;
-        std::string candidate = masked.substr(start + 1, nameEnd - (start + 1));
-        for (char& ch : candidate) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        std::string candidate =
+            gaia::detail::lowerAscii(masked.substr(start + 1, nameEnd - (start + 1)));
         if (!isValidSkillCommandName(candidate)) continue;
         matches.push_back({start, end, std::move(candidate)});
     }
@@ -1032,7 +1022,7 @@ std::optional<SkillCommand> parseSkillCommand(const std::string& text,
                 break;
             }
         }
-        const std::string request = leading ? trimAscii(typed.substr(match.end)) : trimAscii(typed);
+        const std::string request = leading ? gaia::detail::trimAllSpace(typed.substr(match.end)) : gaia::detail::trimAllSpace(typed);
         return SkillCommand{match.name, request, lead};
     }
     return std::nullopt;
