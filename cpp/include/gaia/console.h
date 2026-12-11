@@ -28,6 +28,10 @@ using json = nlohmann::json;
 /// console's own colour codes.
 GAIA_API std::string sanitizeTerminalText(const std::string& text);
 
+/// A headless answer as written to stdout: cleaned as above for a terminal,
+/// byte for byte for a pipe or file, which scripts read as is.
+GAIA_API std::string answerForStdout(const std::string& answer, bool toTerminal);
+
 /// Streamed text cleaned piece by piece. A character split across two pieces is
 /// held until its last byte arrives, so it is cleaned whole; a start that can
 /// never become a valid character is not held.

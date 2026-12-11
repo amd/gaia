@@ -7,7 +7,7 @@ import { isModalOpen, useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import { ApiError } from '../services/api';
-import { getWhatsNew, markWhatsNewShown, type WhatsNewHighlights } from '../services/whatsNewApi';
+import { getWhatsNew, markWhatsNewShown, type WhatsNewHighlights, type WhatsNewStatus } from '../services/whatsNewApi';
 import { useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
 import './WhatsNew.css';
@@ -29,14 +29,18 @@ export function isWhatsNewPending(): boolean {
     return pending;
 }
 
+/** What a due status shows: each release since the last version run, newest first. */
+type Note = Pick<WhatsNewStatus, 'version' | 'earlier' | 'releases_url'> & { releases: WhatsNewHighlights[] };
+
 /**
- * The few things new and fixed in the release the user just updated to, once,
- * at a quiet moment after the first start on it. Recorded before it is shown,
- * so a failure can only skip it, never show it twice.
+ * The few things new and fixed in the release the user just updated to (and
+ * any releases the update skipped), once, at a quiet moment after the first
+ * start on it. Recorded before it is shown, so a failure can only skip it,
+ * never show it twice.
  */
 export function WhatsNew({ ready }: { ready: boolean }) {
     const t = useT();
-    const [list, setList] = useState<WhatsNewHighlights | null>(null);
+    const [list, setList] = useState<Note | null>(null);
     const panel = useRef<HTMLDivElement>(null);
     const showing = useRef(false);
 
@@ -59,9 +63,9 @@ export function WhatsNew({ ready }: { ready: boolean }) {
                 && Date.now() - lastKey > TYPING_QUIET_MS;
         };
 
-        const show = async (highlights: WhatsNewHighlights): Promise<void> => {
+        const show = async (note: Note): Promise<void> => {
             if (stopped) return;
-            if (!quiet()) return schedule(BUSY_RETRY_MS, () => show(highlights));
+            if (!quiet()) return schedule(BUSY_RETRY_MS, () => show(note));
             try {
                 await markWhatsNewShown();
             } catch (err) {
@@ -76,16 +80,16 @@ export function WhatsNew({ ready }: { ready: boolean }) {
                 return;
             }
             showing.current = true;
-            setList(highlights);
+            setList(note);
         };
 
         const check = async (): Promise<void> => {
             if (stopped) return;
             try {
                 const status = await getWhatsNew();
-                if (stopped || !status.due || !status.highlights) return;
+                if (stopped || !status.due || !status.releases?.length) return;
                 pending = true;
-                await show(status.highlights);
+                await show({ ...status, releases: status.releases });
             } catch (err) {
                 log.ui.warn("Could not check for a What's new list; not showing it this session", err);
             }
@@ -112,31 +116,44 @@ export function WhatsNew({ ready }: { ready: boolean }) {
 
     if (!list) return null;
     const notEnglish = t.locale !== 'en';
+    const grouped = list.releases.length > 1;
+    const more = list.earlier > 0 || list.releases.some((r) => r.more > 0);
+    const section = (Heading: 'h3' | 'h4', heading: string, items: string[]) => items.length > 0 && (
+        <section className="whats-new-section">
+            <Heading className="whats-new-heading">{heading}</Heading>
+            <ul className="whats-new-list">
+                {items.map((item) => <li key={item}><bdi lang="en">{item}</bdi></li>)}
+            </ul>
+        </section>
+    );
     return createPortal(
         <div className="whats-new-overlay">
             <div ref={panel} className="whats-new" role="dialog" aria-modal="true" aria-labelledby="whats-new-title" aria-describedby="whats-new-version">
                 <h2 id="whats-new-title" className="whats-new-title">{t('whatsNew.title')}</h2>
                 <p id="whats-new-version" className="whats-new-version"><bdi dir="ltr">GAIA {list.version}</bdi></p>
-                {list.new.length > 0 && (
-                    <section className="whats-new-section">
-                        <h3 className="whats-new-heading">{t('whatsNew.new')}</h3>
-                        <ul className="whats-new-list">
-                            {list.new.map((item) => <li key={item}><bdi lang="en">{item}</bdi></li>)}
-                        </ul>
-                    </section>
-                )}
-                {list.fixed.length > 0 && (
-                    <section className="whats-new-section">
-                        <h3 className="whats-new-heading">{t('whatsNew.fixed')}</h3>
-                        <ul className="whats-new-list">
-                            {list.fixed.map((item) => <li key={item}><bdi lang="en">{item}</bdi></li>)}
-                        </ul>
-                    </section>
+                {list.releases.map((release) => grouped ? (
+                    <div key={release.version} className="whats-new-release">
+                        <h3 className="whats-new-release-title"><bdi dir="ltr">GAIA {release.version}</bdi></h3>
+                        {section('h4', t('whatsNew.new'), release.new)}
+                        {section('h4', t('whatsNew.fixed'), release.fixed)}
+                    </div>
+                ) : (
+                    <div key={release.version} className="whats-new-release">
+                        {section('h3', t('whatsNew.new'), release.new)}
+                        {section('h3', t('whatsNew.fixed'), release.fixed)}
+                    </div>
+                ))}
+                {list.earlier > 0 && (
+                    <p className="whats-new-note">
+                        <a className="whats-new-link" href={list.releases_url} target="_blank" rel="noopener noreferrer">
+                            <bdi>{t.plural('whatsNew.earlier', list.earlier)}</bdi>
+                        </a>
+                    </p>
                 )}
                 {notEnglish && <p className="whats-new-note">{t('whatsNew.inEnglish')}</p>}
                 <div className="whats-new-actions">
-                    <a className="btn-secondary whats-new-link" href={list.url} target="_blank" rel="noopener noreferrer">
-                        {list.more > 0 ? t('whatsNew.moreNotes') : t('whatsNew.notes')}
+                    <a className="btn-secondary whats-new-link" href={list.releases[0].url} target="_blank" rel="noopener noreferrer">
+                        {more ? t('whatsNew.moreNotes') : t('whatsNew.notes')}
                     </a>
                     <button type="button" className="btn-primary" onClick={close}>{t('whatsNew.close')}</button>
                 </div>
