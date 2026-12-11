@@ -1,0 +1,32 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// Internal: the caps on a tool name and a tool-name glob, shared by the tool
+// registry and the MCP "alwaysAllow" reader. Not part of the public API.
+
+#pragma once
+
+#include <cstddef>
+#include <string>
+
+namespace gaia::detail {
+
+/// The longest tool-name glob withholdTools() and an MCP server's "alwaysAllow" accept.
+inline constexpr size_t kMaxToolGlob = 256;
+
+/// The longest tool name registerTool() accepts: room for an MCP tool name at the
+/// spec's 128 characters plus its `mcp_<server>_` prefix. A native tool call
+/// already refuses past 64, and the cap keeps a glob's cost on a name bounded.
+inline constexpr size_t kMaxToolName = 256;
+
+/// Why @p pattern can't be a tool-name glob ("is empty", too long), "" when it can.
+inline std::string toolGlobProblem(const std::string& pattern) {
+    if (pattern.empty()) return "is empty";
+    if (pattern.size() > kMaxToolGlob) {
+        return "is " + std::to_string(pattern.size()) + " characters long; a tool-name glob is at most " +
+               std::to_string(kMaxToolGlob);
+    }
+    return "";
+}
+
+}  // namespace gaia::detail

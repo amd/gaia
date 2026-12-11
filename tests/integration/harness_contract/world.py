@@ -27,6 +27,8 @@ from typing import Any, Dict, Iterator, List, Optional
 import psutil
 import requests
 
+from gaia.ui._chat_helpers import _TITLE_FORM
+
 REPO = Path(__file__).resolve().parents[3]
 FAKE_SERVER = REPO / "installer" / "headless" / "fake_model_server.py"
 #: Lemonade's standard port: where a harness that never found GAIA's server looks.
@@ -40,6 +42,8 @@ LAST_MODEL = "Qwen3-VL-4B-Instruct-GGUF"
 #: Listed by the fake, never downloaded.
 ABSENT_MODEL = "Qwen3.5-2B-GGUF"
 EMBEDDER = "user.embeddinggemma-300m-GGUF"
+#: How the Agent UI's title request opens; the fake logs a request's opening.
+_TITLE_PROMPT = _TITLE_FORM[:40]
 
 _SCRUBBED = re.compile(
     r"^(GAIA_|LEMONADE_|PYTHONPATH$|VIRTUAL_ENV_DISABLE)|^(all|http|https|no)_proxy$",
@@ -325,10 +329,17 @@ class World:
         return [json.loads(line) for line in lines if line.strip()]
 
     def chats(self, since: int = 0) -> List[Dict[str, Any]]:
+        """Chat requests, less the Agent UI's chat titles.
+
+        The backend titles a chat in the background after its turn, so a title
+        can land after the next test has started counting.
+        """
         return [
             r
             for r in self.requests()[since:]
-            if r["method"] == "POST" and r["path"].endswith("/chat/completions")
+            if r["method"] == "POST"
+            and r["path"].endswith("/chat/completions")
+            and not r.get("opening", "").startswith(_TITLE_PROMPT)
         ]
 
     def pulls(self, since: int = 0) -> List[Dict[str, Any]]:

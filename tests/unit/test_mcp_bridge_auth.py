@@ -37,7 +37,7 @@ TOKEN = "s3cret-token"
 class StubBridge:
     """Minimal stand-in for GAIAMCPBridge.
 
-    The real constructor imports agents (faiss, LLM clients, Jira); the auth
+    The real constructor imports agents (RAG, LLM clients, Jira); the auth
     boundary needs none of that.
     """
 

@@ -323,6 +323,11 @@ class MCPClientMixin:
                 lines.append(f"Config: {fmt_path(g['path'])} (global)")
             else:
                 lines.append("No MCP config files found")
+            if lc.get("untrusted"):
+                lines.append(
+                    f"Skipped {fmt_path(lc['path'])}: this folder is not trusted "
+                    "(gaia project trust add)"
+                )
 
         # Per-server connection results
         configured = list(self._mcp_manager.config.get_servers().keys())

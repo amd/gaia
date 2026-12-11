@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/types.h"
+#include "gaia/http_client.h"
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
+#include "gaia/run_budget.h"
+#include "text_util.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 
 namespace gaia {
@@ -94,7 +101,7 @@ json ToolCall::parsedArgs() const {
     }
     json parsed;
     try {
-        parsed = json::parse(arguments);
+        parsed = parseBoundedJson(arguments);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Model returned tool call '" + name + "' (id " + id +
@@ -252,17 +259,25 @@ int localMaxOutputTokens(int contextSize) {
     return std::max(std::min(8192, window / 2), std::min(32768, window / 4));
 }
 
+int AgentConfig::budgetWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : contextSize;
+}
+
+int AgentConfig::servedWindow() const {
+    return usersServer && loadedContextSize > 0 ? loadedContextSize : std::max(contextSize, loadedContextSize);
+}
+
 int AgentConfig::replyTokenLimit() const {
     // A compact model's real replies stay under ~2K tokens; a longer one is a runaway
     // repetition that would otherwise run for many minutes.
     constexpr int kCompactReplyTokens = 4096;
-    const int limit = std::min(maxTokens, std::max(contextSize, loadedContextSize) / 2);
+    const int limit = std::min(maxTokens, servedWindow() / 2);
     return std::max(1, compactFeatures() ? std::min(limit, kCompactReplyTokens) : limit);
 }
 
 int AgentConfig::toolResultCharLimit() const {
     // About 3 characters a token: one output may take a sixth of the window.
-    return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
+    return std::max(1000, std::min(maxToolResultChars, budgetWindow() / 2));
 }
 
 bool validReasoningEffort(const std::string& effort) {
@@ -303,12 +318,14 @@ void AgentConfig::validate() const {
     if (reasoningBudget < 0)
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
     if (!validReasoningEffort(reasoningEffort))
-        throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
+        throw std::invalid_argument("reasoningEffort must be a word such as low or high, got \"" +
                                     reasoningEffort + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
+    RunBudget::validate(maxTurnTokens, maxTurnSeconds);
+    if (!apiKeyHeader.empty()) (void)apiKeyHeaderFor("", apiKeyHeader);
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
             "toolChoice must be \"auto\" or \"required\", got \"" + toolChoice +
@@ -321,6 +338,8 @@ bool isLoopbackUrl(const std::string& url) {
     if (scheme == std::string::npos) return false;
     std::string host = url.substr(scheme + 3);
     host = host.substr(0, host.find_first_of("/?#"));
+    // A user:password@ part hides the real host from the checks below.
+    if (host.find('@') != std::string::npos) return false;
     if (!host.empty() && host[0] == '[') return host.rfind("[::1]", 0) == 0;
     host = host.substr(0, host.find(':'));
     if (host == "localhost") return true;
@@ -341,6 +360,50 @@ bool isLoopbackUrl(const std::string& url) {
     return octets == 4 && first == 127;
 }
 
+namespace {
+// "scheme://host:port" of an http(s) URL, case folded and the default port filled in;
+// "" for anything else, and for a user@ part that would hide the real host.
+std::string serverOf(std::string url) {
+    const auto blank = [](unsigned char c) { return std::isspace(c) != 0; };
+    url.erase(url.begin(), std::find_if_not(url.begin(), url.end(), blank));
+    url.erase(std::find_if_not(url.rbegin(), url.rend(), blank).base(), url.end());
+    const size_t sep = url.find("://");
+    if (sep == std::string::npos) return "";
+    std::string scheme = url.substr(0, sep);
+    scheme = detail::lowerAscii(std::move(scheme));
+    if (scheme != "http" && scheme != "https") return "";
+    std::string authority = url.substr(sep + 3);
+    authority = authority.substr(0, authority.find_first_of("/?#"));
+    if (authority.empty() || authority.find('@') != std::string::npos) return "";
+    std::string host, port;
+    if (authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos) return "";
+        host = authority.substr(0, close + 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty() && rest[0] != ':') return "";
+        if (!rest.empty()) port = rest.substr(1);
+    } else {
+        const size_t colon = authority.find(':');
+        host = authority.substr(0, colon);
+        if (colon != std::string::npos) port = authority.substr(colon + 1);
+    }
+    if (host.empty() || host == "[]") return "";
+    host = detail::lowerAscii(std::move(host));
+    if (port.empty()) port = scheme == "https" ? "443" : "80";
+    if (port.size() > 5 || !std::all_of(port.begin(), port.end(), [](unsigned char c) { return std::isdigit(c); }))
+        return "";
+    port = std::to_string(std::stoi(port));
+    return scheme + "://" + host + ":" + port;
+}
+}  // namespace
+
+bool lemonadeKeyGoesTo(const std::string& url) {
+    if (isLoopbackUrl(url)) return true;
+    const std::string named = serverOf(gaia::setting(gaia::Setting::LemonadeBaseUrl));
+    return !named.empty() && named == serverOf(url);
+}
+
 std::string resolveApiKey(const AgentConfig& config) {
     if (!config.apiKey.empty()) return config.apiKey;
     if (!config.apiKeyEnv.empty()) {
@@ -348,18 +411,76 @@ std::string resolveApiKey(const AgentConfig& config) {
         if (key.empty()) {
             throw std::invalid_argument(
                 "API key variable " + config.apiKeyEnv +
-                " is not set. Export it with the key for " + config.baseUrl +
+                " is not set. Export it with the key for " + redactUrlCredentials(config.baseUrl) +
                 ", or remove apiKeyEnv for a server without a key.");
         }
         return key;
     }
-    std::string key = getEnvVar("GAIA_API_KEY");
-    // The local Lemonade's key never goes to another host.
-    if (key.empty() && isLoopbackUrl(config.baseUrl)) key = getEnvVar("LEMONADE_API_KEY");
+    std::string key = gaia::setting(gaia::Setting::ApiKey);
+    if (key.empty() && lemonadeKeyGoesTo(config.baseUrl)) key = gaia::setting(gaia::Setting::LemonadeApiKey);
     return key;
 }
 
+namespace {
+std::string wrongType(const json& j, const char* key, const char* expected) {
+    return std::string("config \"") + key + "\" must be " + expected + ", got " +
+           j.at(key).dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200);
+}
+
+// A whole number that fits an int: 2.5, true and "3" would otherwise be converted or refused unnamed.
+void requireInt(const json& j, const char* key) {
+    if (!j.contains(key)) return;
+    const json& v = j.at(key);
+    const bool fits = v.is_number_unsigned()
+                          ? v.get<unsigned long long>() <= static_cast<unsigned long long>((std::numeric_limits<int>::max)())
+                          : v.is_number_integer() && v.get<long long>() >= (std::numeric_limits<int>::min)() &&
+                                v.get<long long>() <= (std::numeric_limits<int>::max)();
+    if (!fits) throw std::invalid_argument(wrongType(j, key, "a whole number"));
+}
+}  // namespace
+bool validApiKeyHeader(const std::string& name) {
+    if (name.empty()) return false;
+    static const std::string kSymbols = "!#$%&'*+-.^_`|~";
+    std::string lower;
+    for (const unsigned char ch : name) {
+        if (!std::isalnum(ch) && kSymbols.find(static_cast<char>(ch)) == std::string::npos) return false;
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    for (const char* framing : {"content-type", "content-length", "content-encoding", "transfer-encoding",
+                                "host", "connection", "accept", "accept-encoding", "te", "upgrade"}) {
+        if (lower == framing) return false;
+    }
+    return true;
+}
+
+std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key, const std::string& headerName) {
+    if (headerName.empty()) return {"Authorization", "Bearer " + key};
+    if (!validApiKeyHeader(headerName)) {
+        throw std::invalid_argument("apiKeyHeader must be an HTTP header name such as api-key, got \"" +
+                                    headerName + "\"");
+    }
+    return {headerName, key};
+}
+
 AgentConfig AgentConfig::fromJson(const json& j) {
+    for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
+                            "maxHistoryMessages", "maxSteps", "contextSize", "maxTokens"}) {
+        requireInt(j, key);
+    }
+    for (const char* key : {"cardSampling", "stepBudgetNotices", "debug", "showPrompts", "streaming", "silentMode",
+                            "structuredEvents"}) {
+        if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
+    }
+    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
+                            "nativeToolCalls"}) {
+        if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+    }
+    if (j.contains("temperature") && !j.at("temperature").is_number()) {
+        throw std::invalid_argument(wrongType(j, "temperature", "a number"));
+    }
+    if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
+        throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
+    }
     AgentConfig c;
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
     c.modelId               = j.value("modelId",               c.modelId);
@@ -380,13 +501,52 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
-    c.skillSet              = j.value("skillSet",              c.skillSet);
-    c.skillManifest         = j.value("skillManifest",         c.skillManifest);
+    for (const auto& [key, field] : {std::pair<const char*, std::string*>{"skillSet", &c.skillSet},
+                                     {"skillManifest", &c.skillManifest}}) {
+        if (!j.contains(key)) continue;
+        if (!j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+        *field = j.at(key).get<std::string>();
+    }
+    for (const auto& [key, field] :
+         {std::pair<const char*, std::vector<std::string>*>{"disallowedTools", &c.disallowedTools},
+          {"allowedTools", &c.allowedTools}}) {
+        if (!j.contains(key)) continue;
+        const json& tools = j.at(key);
+        const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const json& t) {
+            return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
+        });
+        if (!ok) {
+            throw std::invalid_argument(
+                std::string("config \"") + key + "\" must be a list of tool names or globs, such as "
+                "[\"web_*\", \"bash_execute\"], got " +
+                tools.dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200));
+        }
+        *field = tools.get<std::vector<std::string>>();
+    }
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
+    c.apiKeyHeader          = j.value("apiKeyHeader",          c.apiKeyHeader);
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    if (j.contains("maxTurnTokens")) {
+        const json& v = j.at("maxTurnTokens");
+        // A whole number only: 0.9 would read as 0, which means no limit.
+        const bool tooBig = v.is_number_unsigned() &&
+                            v.get<unsigned long long>() >
+                                static_cast<unsigned long long>((std::numeric_limits<long long>::max)());
+        if (!v.is_number_integer() || tooBig) {
+            throw std::invalid_argument(wrongType(j, "maxTurnTokens", "a whole number of tokens (0 = no limit)"));
+        }
+        c.maxTurnTokens = v.get<long long>();
+    }
+    if (j.contains("maxTurnSeconds")) {
+        const json& v = j.at("maxTurnSeconds");
+        if (!v.is_number()) {
+            throw std::invalid_argument(wrongType(j, "maxTurnSeconds", "a number of seconds (0 = no limit)"));
+        }
+        c.maxTurnSeconds = v.get<double>();
+    }
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "
@@ -410,8 +570,8 @@ AgentConfig AgentConfig::fromJsonFile(const std::string& path) {
     }
     json j;
     try {
-        file >> j;
-    } catch (const json::parse_error& e) {
+        j = parseConfigJson(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    } catch (const std::runtime_error& e) {
         throw std::runtime_error(
             std::string("Failed to parse config file '") + path + "': " + e.what());
     }
@@ -443,11 +603,16 @@ json AgentConfig::toJson() const {
         {"toolChoice",            toolChoice},
         {"skillSet",              skillSet},
         {"skillManifest",         skillManifest},
+        {"disallowedTools",       disallowedTools},
+        {"allowedTools",          allowedTools},
         {"apiKeyEnv",             apiKeyEnv},
+        {"apiKeyHeader",          apiKeyHeader},
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier}
+        {"featureTier",           featureTier},
+        {"maxTurnTokens",         maxTurnTokens},
+        {"maxTurnSeconds",        maxTurnSeconds}
     };
 }
 

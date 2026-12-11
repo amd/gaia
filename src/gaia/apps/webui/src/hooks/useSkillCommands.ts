@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SkillInfo } from '../types';
 import { readInstalledSkills, useInstalledSkills } from '../utils/installedSkills';
-import { commandAtCaret, type TypedCommand } from '../utils/skillCommand';
+import { commandAtCaret, filterSkillCommands, type TypedCommand } from '../utils/skillCommand';
 
 type Status = 'loading' | 'ready' | 'error';
 
@@ -13,7 +13,7 @@ export interface SkillCommands {
     open: boolean;
     status: Status;
     error: string | null;
-    /** Installed skills whose /name starts with what is typed. */
+    /** Installed skills matching what is typed after `/`, ranked best-first. */
     matches: SkillInfo[];
     selected: number;
     select: (index: number) => void;
@@ -61,7 +61,9 @@ export function useSkillCommands(value: string, caret: number | null): SkillComm
     useEffect(() => { setSelected(0); }, [typed]);
 
     // An always-on skill (GAIA's voice) shapes every answer; there is nothing to run.
-    const matches = typed === null || !skills ? [] : Array.from(skills.values()).filter((s) => !s.always_on && `/${s.name}`.toLowerCase().startsWith(typed));
+    const matches = typed === null || !skills
+        ? []
+        : filterSkillCommands(Array.from(skills.values()).filter((s) => !s.always_on), typed);
     const open = typing && dismissedAt !== value && (status !== 'ready' || matches.length > 0);
     const select = useCallback((index: number) => setSelected(index), []);
     const dismiss = useCallback(() => setDismissedAt(value), [value]);

@@ -23,7 +23,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
+from gaia.agents.base.call_risk import (
+    NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
+    call_risk,
+)
 from gaia.agents.base.console import (
     Denial,
     OutputHandler,
@@ -2356,6 +2360,15 @@ class SSEOutputHandler(OutputHandler):
                     unattended=True,
                 )
 
+        # A re-run of a call the user declined (#9855). What the card says is
+        # not an argument of the call, so it is lifted off ``args`` here and put
+        # on the request, where the front-end shows it as the card's own text.
+        # ``args`` is the caller's own dict: the agent builds it fresh for this
+        # call, as every other caller does, so taking the key off it is safe.
+        rerun_question: Optional[str] = None
+        if isinstance(tool_args, dict) and RERUN_QUESTION_ARG in tool_args:
+            rerun_question = str(tool_args.pop(RERUN_QUESTION_ARG) or "") or None
+
         # Before auto-approve: the eval runs with it on, and this is its only no.
         if scripted_user.declines(tool_name, tool_args):
             self._emit(
@@ -2473,11 +2486,20 @@ class SSEOutputHandler(OutputHandler):
         }
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
+        if rerun_question is not None:
+            # The card says what was declined and what is stopped, and that the
+            # answer is a person's: a grant or Full access cannot give it.
+            request["rerun_question"] = rerun_question
+            request["needs_person"] = True
         # Present only when an "always" answer would create a grant, and it
         # names exactly what that grant covers. A front-end must not offer the
         # choice without it: an unqualified "always" is read as far broader
-        # than the invocation-scoped grant actually on offer.
-        scope = grant_scope(tool_name, tool_args)
+        # than the invocation-scoped grant actually on offer. A re-run of a
+        # call the user just declined is approved once or not at all, so it
+        # is never on offer there.
+        scope = (
+            None if rerun_question is not None else grant_scope(tool_name, tool_args)
+        )
         if scope is not None:
             request["always_scope"] = scope.label
             # ``always_scope`` is matched as-is by the MCP control; this is its wording.

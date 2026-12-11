@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/lemonade_client.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 
+#include "gaia/local_only.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 
@@ -83,13 +86,18 @@ std::string describeServerError(const json& body) {
 void throwIfErrorBody(const std::string& body) {
     json parsed;
     try {
-        parsed = json::parse(body);
+        parsed = parseBoundedJson(body);
     } catch (const json::parse_error&) {
         return; // not a JSON body -- the caller handles the raw text
     }
     if (parsed.is_object() && parsed.contains("error") && !parsed["error"].is_null()) {
         throw std::runtime_error(describeServerError(parsed));
     }
+}
+
+// The read timeout a request gets: HttpClient takes 0 or less as its own default.
+int effectiveTimeout(int timeoutSec) {
+    return timeoutSec > 0 ? timeoutSec : HttpClientConfig{}.timeoutSec;
 }
 
 } // namespace
@@ -161,13 +169,17 @@ void LemonadeClient::setBaseUrl(const std::string& url) {
     http_.setBaseUrl(baseUrl_);
 }
 
-void LemonadeClient::setApiKey(const std::string& key) {
-    if (key.empty()) {
-        http_.removeDefaultHeader("Authorization");
-        hasApiKey_ = false;
-        return;
-    }
-    http_.setDefaultHeader("Authorization", "Bearer " + key);
+void LemonadeClient::setApiKey(const std::string& key, const std::string& header) {
+    if (!header.empty()) (void)apiKeyHeaderFor("", header);  // throws on a name a key can't travel in
+    if (!apiKeyHeaderName_.empty()) http_.removeDefaultHeader(apiKeyHeaderName_);
+    http_.removeDefaultHeader("Authorization");
+    apiKeyHeaderName_.clear();
+    hasApiKey_ = false;
+    http_.setUrlSignIn(key.empty() || header.empty());
+    if (key.empty()) return;
+    auto [name, value] = apiKeyHeaderFor(key, header);
+    http_.setDefaultHeader(name, value);
+    apiKeyHeaderName_ = name;
     hasApiKey_ = true;
 }
 
@@ -202,7 +214,7 @@ bool LemonadeClient::isServerRunning() {
 bool LemonadeClient::ready() {
     try {
         std::string body = httpGet("/health", 5);
-        json j = json::parse(body);
+        json j = parseBoundedJson(body);
         return j.value("status", "") == "ok";
     } catch (...) {
         return false;
@@ -221,19 +233,29 @@ const json* loadedModel(const json& health, const std::string& model) {
     return nullptr;
 }
 
-int loadedContextSize(const json& entry) {
-    const auto options = entry.find("recipe_options");
-    if (options == entry.end() || !options->is_object()) return 0;
-    const auto ctx = options->find("ctx_size");
-    return ctx != options->end() && ctx->is_number_integer() ? ctx->get<int>() : 0;
-}
 }  // namespace
+
+int loadedContextSize(const json& entry) {
+    if (!entry.is_object()) return 0;
+    const auto positive = [](const json& v) { return v.is_number_integer() && v.get<long long>() > 0; };
+    const auto options = entry.find("recipe_options");
+    if (options != entry.end() && options->is_object()) {
+        const auto ctx = options->find("ctx_size");
+        if (ctx != options->end() && positive(*ctx)) return ctx->get<int>();
+    }
+    // Loom takes no ctx_size: its bundle fixes the window, reported here.
+    const auto window = entry.find("max_context_window");
+    if (entry.value("recipe", "") == "loom" && window != entry.end() && positive(*window)) {
+        return window->get<int>();
+    }
+    return 0;
+}
 
 LemonadeHealth LemonadeClient::healthCheck() {
     LemonadeHealth h;
     try {
         std::string body = httpGet("/health", 10);
-        h.raw = json::parse(body);
+        h.raw = parseBoundedJson(body);
         h.running = true;
 
         // Extract loaded model id and context size from health response.
@@ -289,7 +311,7 @@ json LemonadeClient::serverProps() {
     if (baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1") return json();
     std::string root = baseUrl_;
     if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-    return json::parse(http_.get(root + "/props", {}, 10, 10).body);
+    return parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
 }
 
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
@@ -300,15 +322,15 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
             // A bare llama.cpp server answers /props beside /v1.
             std::string root = baseUrl_;
             if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-            const json props = json::parse(http_.get(root + "/props", {}, 10, 10).body);
+            const json props = parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
             cap.slots = props.value("total_slots", 0);
-            if (cap.slots <= 0) cap.unknown = root + "/props names no total_slots";
+            if (cap.slots <= 0) cap.unknown = redactUrlCredentials(root) + "/props names no total_slots";
             return cap;
         }
-        const json health = json::parse(httpGet("/health", 10));
+        const json health = parseBoundedJson(httpGet("/health", 10));
         const json* entry = loadedModel(health, modelId);
         if (!entry) {
-            cap.unknown = modelId + " is not among the models " + baseUrl_ + "/health reports loaded";
+            cap.unknown = modelId + " is not among the models " + displayUrl() + "/health reports loaded";
             return cap;
         }
         cap.recipe = entry->value("recipe", "");
@@ -337,7 +359,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
 
 LemonadeStatus LemonadeClient::getStatus() {
     LemonadeStatus status;
-    status.url = baseUrl_;
+    status.url = displayUrl();
 
     try {
         LemonadeHealth health = healthCheck();
@@ -373,12 +395,12 @@ json LemonadeClient::listModels(bool showAll) {
     std::string path = "/models";
     if (showAll) path += "?show_all=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getModelDetails(const std::string& modelId) {
     std::string body = httpGet("/models/" + modelId, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 void LemonadeClient::unloadModel() {
@@ -405,19 +427,19 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
 
 json LemonadeClient::getStats() {
     std::string body = httpGet("/stats", 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::setParams(const json& params) {
     std::string body = httpPost("/params", params.dump(), 30);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
@@ -435,7 +457,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string raw = httpPost("/pull", body.dump(), timeoutSec);
     throwIfErrorBody(raw);
     try {
-        return json::parse(raw);
+        return parseBoundedJson(raw);
     } catch (const json::parse_error&) {
         return json{{"status", "success"}, {"raw", raw}};
     }
@@ -455,10 +477,10 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
         const std::string raw = httpPost("/embeddings", body.dump(-1, ' ', false,
                                                                   json::error_handler_t::replace), 120);
         throwIfErrorBody(raw);
-        const json resp = json::parse(raw);
+        const json resp = parseBoundedJson(raw);
         if (!resp.contains("data") || !resp["data"].is_array() ||
             resp["data"].size() != end - start) {
-            throw std::runtime_error("Embeddings from " + baseUrl_ + " with model " + model +
+            throw std::runtime_error("Embeddings from " + displayUrl() + " with model " + model +
                                      " returned " +
                                      (resp.contains("data") ? std::to_string(resp["data"].size())
                                                             : std::string("no")) +
@@ -475,7 +497,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
             const bool inRange = idx >= 0 && static_cast<size_t>(idx) < batch.size();
             if (!inRange || filled[static_cast<size_t>(idx)]) {
                 throw std::runtime_error(
-                    "Embeddings from " + baseUrl_ + " with model " + model + " returned index " +
+                    "Embeddings from " + displayUrl() + " with model " + model + " returned index " +
                     std::to_string(idx) + (inRange ? " twice" : ", outside the batch") + " for " +
                     std::to_string(batch.size()) + " inputs, so the vectors cannot be matched to their "
                     "inputs. Check that the server follows the OpenAI embeddings format.");
@@ -500,7 +522,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     }
 
     std::string body = httpPost("/load", payload.dump(), timeoutSec);
-    json result = json::parse(body);
+    json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
 }
@@ -531,8 +553,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
     for (int attempt = 1; attempt < 3 && !h.error.empty(); ++attempt) h = healthCheck();
     // A load request waits minutes for a model; a server that cannot answer /health gets none.
     if (!h.error.empty()) {
-        throw std::runtime_error("Could not load model " + effectiveModel + ": the model server at " + baseUrl_ +
-                                 " did not answer its health check: " + h.error);
+        throw std::runtime_error("Could not load model " + effectiveModel + ": the model server at " +
+                                 displayUrl() + " did not answer its health check: " + h.error);
     }
 
     if (const json* entry = h.running ? loadedModel(h.raw, effectiveModel) : nullptr) {
@@ -542,7 +564,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
         // A larger loaded window serves the request; reloading would evict another client's model.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx) {
+        // The user's own server keeps whatever window its owner loaded the model at.
+        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -574,10 +597,28 @@ std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {
 // Inference
 // ---------------------------------------------------------------------------
 
+void LemonadeClient::refuseCloudUnderLocalOnly(const json& requestBody) {
+    if (!localOnly()) return;
+    const auto named = requestBody.find("model");
+    const std::string model = named != requestBody.end() && named->is_string() ? named->get<std::string>() : model_;
+    const std::string why = localOnlyRefusal(model, baseUrl_, [this](const std::string& m) {
+        return recipesInCatalog(m, httpGet("/models?show_all=true", 10));
+    });
+    if (!why.empty()) throw CloudDisabledError(why);
+}
+
 std::string LemonadeClient::chatCompletions(const json& requestBody, int timeoutSec) {
+    refuseCloudUnderLocalOnly(requestBody);
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.
-    std::string responseBody = httpPost(
-        "/chat/completions", requestBody.dump(-1, ' ', false, json::error_handler_t::replace), timeoutSec);
+    // The read timeout restarts with every byte, so the whole reply gets the limit too.
+    HttpReplyLimits limits;
+    limits.totalTimeoutSec = effectiveTimeout(timeoutSec);
+    limits.maxBytes = maxReplyBytes_;
+    std::string responseBody =
+        http_.postWithLimits("/chat/completions",
+                             requestBody.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
+                             timeoutSec)
+            .body;
 
     // Lemonade returns HTTP 200 even for server-side errors -- check the body
     // before returning so all callers get a proper exception instead of a
@@ -612,6 +653,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       std::vector<ToolCall>& outToolCalls,
                                                       int timeoutSec) {
     outToolCalls.clear();
+    refuseCloudUnderLocalOnly(requestBody);
 
     json body = requestBody;
     body["stream"] = true;
@@ -623,19 +665,57 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
 
+    // The read timeout restarts with every byte, keep-alive lines included, so the wait
+    // for new output is timed here.
+    const auto patience = std::chrono::seconds(effectiveTimeout(timeoutSec));
+    auto lastOutput = std::chrono::steady_clock::now();
+    size_t outputSeen = 0;
+    bool stalled = false;
+    bool tooLarge = false;
+
     httpPostStreaming(
         "/chat/completions",
         body.dump(-1, ' ', false, json::error_handler_t::replace),
-        [this, &parser, &rawBytes](const char* data, size_t len) -> bool {
+        [&](const char* data, size_t len) -> bool {
             if (abortCheck_ && abortCheck_()) return false;
+            if (len > maxReplyBytes_ - rawBytes.size()) {
+                tooLarge = true;
+                return false;
+            }
             rawBytes.append(data, len);
-            return parser.feed(data, len);
+            const bool more = parser.feed(data, len);
+            const auto now = std::chrono::steady_clock::now();
+            if (parser.progressCount() != outputSeen) {
+                outputSeen = parser.progressCount();
+                lastOutput = now;
+            } else if (more && now - lastOutput >= patience) {
+                stalled = true;
+                return false;
+            }
+            return more;
         },
         timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
         throw std::runtime_error("Stream stopped: the request was cancelled.");
+    }
+    const std::string url = displayUrl() + "/chat/completions";
+    if (stalled) {
+        throw HttpError("POST " + url + " streaming failed: the model server sent no new output for " +
+                            std::to_string(patience.count()) +
+                            "s (only keep-alive lines or empty events), so the reply was given up "
+                            "on. Check that the model server is still running and not stuck, then "
+                            "send the message again.",
+                        url);
+    }
+    if (tooLarge) {
+        throw HttpError("POST " + url + " streaming stopped: the reply is larger than the " +
+                            std::to_string(maxReplyBytes_) +
+                            "-byte limit for one reply, so the rest was not read. Check that the "
+                            "model server is not repeating itself; if replies this large are "
+                            "expected, raise the limit with LemonadeClient::setMaxReplyBytes.",
+                        url);
     }
     parser.finish();
 
@@ -645,7 +725,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(
             std::to_string(parser.malformedEventCount()) +
-            " streamed event(s) from " + baseUrl_ +
+            " streamed event(s) from " + displayUrl() +
             "/chat/completions were not valid chat-completion JSON, so part of the "
             "response was lost. First bad event: " + parser.firstMalformedEvent() +
             "\n  Check that the server speaks the OpenAI streaming format, or "

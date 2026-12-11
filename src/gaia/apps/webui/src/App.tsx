@@ -22,6 +22,7 @@ import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
+import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
@@ -48,6 +49,7 @@ import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
+import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
@@ -57,6 +59,7 @@ import { shouldShowStartupScreen } from './utils/startupGate';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
+import { startAgentTerminal } from './terminal/terminalActions';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
@@ -176,6 +179,11 @@ function App() {
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
     const mainUiShownRef = useRef(false);
     const setShowNotificationPanel = useNotificationStore((s) => s.setShowPanel);
+
+    // Tells the desktop app whether GAIA may run its commands in the terminal (once per window).
+    useEffect(() => {
+        startAgentTerminal();
+    }, []);
 
     // A successful restore is news for a moment; a failed one waits for the user to pick a model.
     useEffect(() => {
@@ -644,14 +652,20 @@ function App() {
         }
         store.clearDraftDocuments();
         store.setDraftPrivate(false);
+        const offline = !store.draftInternet;
+        store.setDraftInternet(true);
         // Not a chat opened from elsewhere (the file browser, a connector).
         store.adoptDraftResearch(session.id, text);
         store.setDraftFolder(null);
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
+        let unset = 'permission mode';
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
+            // Off before the first turn, so not even that one goes online.
+            unset = 'internet setting';
+            if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
         }
@@ -666,7 +680,7 @@ function App() {
         setDraftText('');
         if (modeError) {
             setCreateError(
-                `The chat was created, but its permission mode could not be set, so your message was not sent${
+                `The chat was created, but its ${unset} could not be set, so your message was not sent${
                     session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
             );
             return false;
@@ -737,7 +751,14 @@ function App() {
         useChatStore.getState().closeSettings();
         newChat();
     }, [newChat]);
-    useTrayBridge({ openChat: openChatFromTray, newChat: newChatFromTray, refreshStatus: () => void checkSystemStatus() });
+    // Settings would change what setup is choosing, so it waits with New chat.
+    const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
+    useTrayBridge({
+        openChat: openChatFromTray,
+        newChat: newChatFromTray,
+        refreshStatus: () => void checkSystemStatus(),
+        setupRunning: setupOnScreen,
+    });
 
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
@@ -805,9 +826,12 @@ function App() {
                 if (e.key === '/') { e.preventDefault(); setShowShortcuts(false); }
                 return;
             }
-            if (e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
+            const key = e.key.toLowerCase();
+            // Mod+N only in the desktop app (browsers open a window), and only ⌘ on a Mac, where Ctrl+N moves the caret.
+            const modN = key === 'n' && !e.shiftKey && !e.altKey && isDesktopApp() && (isMacPlatform() ? e.metaKey : e.ctrlKey);
+            if ((e.shiftKey && key === 'o') || modN) { e.preventDefault(); newChat(); }
+            else if (!e.shiftKey && key === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
+            else if (!e.shiftKey && key === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
             else if (!e.shiftKey && e.key === ',') { e.preventDefault(); openSettings(); }
             else if (e.key === '/') { e.preventDefault(); setShowShortcuts((v) => !v); }
         };
@@ -1024,6 +1048,7 @@ function App() {
                 {(!sidebarOpen || sidebarCollapsed) && <DownloadChip placement="main" />}
                 {flagshipMissing && <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />}
                 <HarnessNotice ready={setup.state === 'ready'} />
+                <WhatsNew ready={setup.state === 'ready'} />
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>

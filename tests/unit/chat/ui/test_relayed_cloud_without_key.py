@@ -58,7 +58,7 @@ def test_a_local_model_is_not_checked(monkeypatch):
         raise AssertionError("a local model has no cloud key to check")
 
     monkeypatch.setattr("gaia.llm.cloud_keys.reconnect_provider", unexpected)
-    assert _replay_cloud_key_for_relay(_SSE(), "Qwen3.6-35B-A3B-GGUF") is True
+    assert _replay_cloud_key_for_relay(_SSE(), "Qwen4-35B-A3B-GGUF") is True
 
 
 def test_both_modes_say_the_same_thing(monkeypatch):

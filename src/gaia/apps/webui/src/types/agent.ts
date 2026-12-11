@@ -46,6 +46,8 @@ export interface GaiaNotification {
   summary?: string;
   /** A path-access prompt backing the call just allowed, so it reads as a follow-up. */
   pathFollowUp?: boolean;
+  /** A re-run of a call the user declined: what the card says, in place of its usual question. */
+  rerunQuestion?: string;
   /** For policy_alert type. */
   decision?: string;
   reason?: string;
@@ -101,6 +103,8 @@ export interface TrayActivity {
   running: TrayChatRef[];
   needsYou: Array<TrayChatRef & { reason: 'approval' | 'answer' }>;
   recent: TrayChatRef[];
+  /** The window shows setup: chats and Settings can't open until it's done. */
+  setupRunning: boolean;
 }
 
 /** A tray menu action for the window to carry out. */
@@ -226,8 +230,45 @@ export interface GaiaInstallBridge {
   openLogFile: () => Promise<{ ok: boolean; message: string | null }>;
 }
 
+/** The terminal panel's shells, run by the desktop app (services/terminal-manager.cjs). */
+export interface GaiaTerminalBridge {
+  open: (options: { cwd?: string; cols: number; rows: number }) => Promise<{
+    id: string;
+    shellName: string;
+    cwd: string;
+    /** False when the shell can't report when a command ends. */
+    integrated: boolean;
+  }>;
+  write: (id: string, data: string) => void;
+  resize: (id: string, cols: number, rows: number) => void;
+  close: (id: string) => Promise<void>;
+  onData: (cb: (event: { id: string; data: string }) => void) => () => void;
+  onExit: (cb: (event: { id: string; exitCode: number }) => void) => () => void;
+  /** Say whether GAIA may run its commands here; resolves the ones it already has. */
+  agentRuns: (enabled: boolean) => Promise<AgentTerminalRun[]>;
+  onAgent: (cb: (event: AgentTerminalEvent) => void) => () => void;
+}
+
+/** One of GAIA's commands that the desktop app is running or has just run. */
+export interface AgentTerminalRun {
+  id: string;
+  sessionId: string;
+  display: string;
+  running: boolean;
+  exitCode: number | null;
+  stopped: boolean;
+  /** Its screen so far, for a reloaded window to show again. */
+  screen: string;
+}
+
+export type AgentTerminalEvent =
+  | { kind: 'start'; id: string; sessionId: string; display: string }
+  | { kind: 'end'; id: string; exitCode: number | null; stopped: boolean }
+  | { kind: 'reveal'; id: string | null; sessionId?: string };
+
 declare global {
   interface Window {
+    gaiaTerminal?: GaiaTerminalBridge;
     gaiaAPI?: GaiaElectronAPI;
     gaiaWindow?: GaiaWindowFrame;
     gaiaBrowserPane?: GaiaBrowserPaneAPI;

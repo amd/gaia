@@ -194,11 +194,11 @@ def index_document(file_path: str) -> Dict[str, Any]:
 **File Tools (from FileSearchToolsMixin):**
 ```python
 @tool
-def search_file(file_pattern: str, directory: str = None) -> Dict[str, Any]:
+def search_file(file_pattern: str, directory: str = None, deep_search: bool = False) -> Dict[str, Any]:
     """
-    Search for files matching pattern across drives.
-    Phase 1: Common locations (Documents, Downloads, Desktop)
-    Phase 2: Deep search entire drive if not found
+    Search for files matching pattern in the workspace, returning close_matches on a miss.
+    Phase 1 (when deep_search=True): Common locations (Documents, Downloads, Desktop)
+    Phase 2 (when deep_search=True): Deep search entire drive if not found
     """
     pass
 
@@ -401,7 +401,6 @@ def test_session_persistence(tmp_path):
 ```toml
 [project.optional-dependencies]
 rag = [
-    "faiss-cpu>=1.7.0",
     "pypdf>=3.0.0",
 ]
 

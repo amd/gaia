@@ -52,6 +52,21 @@ struct GAIA_API HttpResponse {
     std::string header(const std::string& name, const std::string& fallback = "") const;
 };
 
+/// Limits on one reply read whole (HttpClient::postWithLimits). 0 leaves a limit off.
+struct GAIA_API HttpReplyLimits {
+    /// Seconds the whole reply may take, counted from when the request starts. The read
+    /// timeout restarts with every byte, so a server that keeps sending needs this to be
+    /// ended. It is checked as data arrives; a silent server is ended by the read timeout.
+    int totalTimeoutSec = 0;
+
+    /// Largest reply body kept, in bytes. A larger one is an error, not a shortened reply.
+    std::size_t maxBytes = 0;
+};
+
+/// `url` with its `user:password@` sign-in part shown as `***@`, for messages and logs.
+/// Requests keep the full address: HttpClient sends that part as Basic authorization.
+GAIA_API std::string redactUrlCredentials(const std::string& url);
+
 // ---- Error ----
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS
@@ -62,7 +77,8 @@ struct GAIA_API HttpResponse {
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", bool certificateRejected = false,
+              std::string retryAfter = "");
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -74,10 +90,21 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// True when the server's TLS certificate failed verification (untrusted,
+    /// expired, self-signed, or for another host name). Sending the request
+    /// again can't change that.
+    bool certificateRejected() const noexcept { return certificateRejected_; }
+
+    /// The Retry-After header of the answer, when the server sent one (429,
+    /// 503); empty otherwise. Unparsed: it is seconds or an HTTP-date.
+    const std::string& retryAfter() const noexcept { return retryAfter_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    bool        certificateRejected_;
+    std::string retryAfter_;
 };
 
 // ---- Config ----
@@ -97,6 +124,11 @@ struct GAIA_API HttpClientConfig {
     /// Sent on every request; per-request headers of the same name win
     /// (matched case-insensitively).
     HttpHeaders defaultHeaders;
+
+    /// Send a base URL's user:password@ as `Authorization: Basic`, unless an
+    /// Authorization header is set. Off when the endpoint key travels in a named
+    /// header, so a request never carries two credentials.
+    bool urlSignIn = true;
 
     /// https only: verify the server certificate.
     bool verifyTls = true;
@@ -185,6 +217,13 @@ public:
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
 
+    /// post() that gives up on a reply past `limits`: one still arriving after
+    /// `limits.totalTimeoutSec`, or larger than `limits.maxBytes`.
+    /// @throws HttpError as post() does, and when a limit is passed (status() is 0)
+    HttpResponse postWithLimits(const std::string& path, const std::string& body,
+                                const HttpReplyLimits& limits, const HttpHeaders& headers = {},
+                                int timeoutSec = 0, int connectTimeoutSec = 0);
+
     /// POST `body` to `path` and hand each response chunk to `onChunk` as it
     /// arrives (SSE and other streamed responses).
     ///
@@ -211,6 +250,8 @@ public:
     /// Add or replace a header sent on every request.
     void setDefaultHeader(const std::string& name, const std::string& value);
     void removeDefaultHeader(const std::string& name);
+    /// See HttpClientConfig::urlSignIn.
+    void setUrlSignIn(bool enabled);
 
     bool debug() const;
     void setDebug(bool enabled);

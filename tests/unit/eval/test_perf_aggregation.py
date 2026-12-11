@@ -11,6 +11,7 @@ dropping the scenario's numbers entirely.
 
 import pytest
 
+from gaia.eval import runner
 from gaia.eval.runner import _aggregate_performance
 from gaia.mcp.servers.agent_ui_mcp import _model_pin
 
@@ -79,6 +80,20 @@ class TestNoStatsBackend:
         _aggregate_performance(result, "s")
         assert result["performance_summary"] is None
         assert "tool_usage" not in result
+
+
+class TestPerformanceFlags:
+    """The fixed prompt alone is past 4,000 tokens, so ``token_explosion`` fired
+    on nearly every turn and said nothing; the prompts must not ask for it."""
+
+    @pytest.mark.parametrize(
+        "load", [runner._load_judge_turn_content, runner._load_simulator_content]
+    )
+    def test_prompts_ask_only_for_flags_that_carry_signal(self, load):
+        text = load()
+        assert "token_explosion" not in text
+        for flag in ("no_stats", "low_throughput", "high_latency"):
+            assert f"`{flag}`" in text
 
 
 class TestEvalModelPin:

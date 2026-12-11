@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -754,6 +755,12 @@ def _machine(info: Dict[str, Any], os_name: str):
             f"This PC's GPU ({capacity.memory_source}) has its own memory, so "
             "there is nothing to split."
         )
+    if capacity.memory_source != "AMD iGPU":
+        gpu = f" ({capacity.gpu_name})" if capacity.gpu_name else ""
+        return None, (
+            f"Models run on this PC's discrete GPU{gpu}, which has its own "
+            "memory, so the integrated GPU's share doesn't change what fits."
+        )
     if os_name not in ("linux", "windows"):
         return None, "GAIA can only show this on Windows and Linux."
     carve_out = split.carve_out_gb * GB_PER_GIB
@@ -877,7 +884,7 @@ def _read_system_info() -> Tuple[Dict[str, Any], str]:
         info = LemonadeClient(base_url=url, verbose=False).get_system_info(timeout=15)
     except LemonadeClientError as e:
         raise Unavailable(
-            f"GPU memory is read from the model server at {url}, which didn't "
+            f"GPU memory is read from the model server at {redact_url_userinfo(url)}, which didn't "
             f"answer: {e}. Finish installing it in setup, then try again."
         ) from e
     return info, url

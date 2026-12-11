@@ -20,6 +20,7 @@ from gaia.agents.base.agent import (
 )
 from gaia.agents.base.completion import (
     CompletionEvidence,
+    destination_paths,
     incomplete_answer,
     save_obligations,
 )
@@ -1958,6 +1959,20 @@ def test_a_real_save_claim_on_a_read_only_question_still_has_a_gap(tmp_path):
     assert "renewal.txt" in " ".join(ledger.gaps(answer, _claims_file_write))
 
 
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I also saved the old list to `todo_old.txt`.",
+        "I then saved the old list to `todo_old.txt`.",
+        "I have also saved the old list to `todo_old.txt`.",
+        "I additionally exported the old list to `todo_old.txt`.",
+    ],
+)
+def test_an_additional_unwritten_file_is_reported(tmp_path, claim):
+    ledger = CompletionEvidence("What changed in todo.txt?", str(tmp_path))
+    assert "todo_old.txt" in " ".join(ledger.gaps(claim, _claims_file_write))
+
+
 # rc18 round 2: a read-only answer that mentions a stored memory.
 _WAREHOUSE_QUERY = (
     "Read the whole file C:/docs/big_8.txt and tell me the warehouse code "
@@ -2247,3 +2262,180 @@ def test_a_cited_file_stays_claimed_beside_an_unwritten_save(tmp_path):
 def test_a_save_into_a_file_the_request_never_named_is_still_a_claim(tmp_path):
     ledger = _ran(tmp_path, _TRIAGE, "report.json")
     assert "notes.md" in " ".join(gaps(ledger, "I saved a copy in notes.md."))
+
+
+def _shell_writes(ledger, folder, name, report_cwd=True):
+    ledger.snapshot("run_shell_command", {"command": f"echo hi > {name}"})
+    (folder / name).write_text("hi\n", encoding="utf-8")
+    result = {"status": "success", "return_code": 0}
+    if report_cwd:
+        result["cwd"] = str(folder)
+    ledger.record("run_shell_command", {"command": f"echo hi > {name}"}, result, True)
+
+
+def test_a_bare_output_a_shell_wrote_in_its_own_folder_counts(tmp_path):
+    """The shell had cd'd into the task folder, not the root (#9852)."""
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == []
+
+
+def test_a_shell_folder_outside_the_root_counts_when_the_validator_allows_it(
+    tmp_path,
+):
+    root, task = tmp_path / "root", tmp_path / "task"
+    root.mkdir()
+    task.mkdir()
+    validator = MagicMock()
+    validator.validate_read.return_value = (True, "")
+    ledger = CompletionEvidence(
+        "Write setup_summary.md with the steps.", str(root), validator=validator
+    )
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == []
+
+
+def test_a_shell_folder_the_validator_refuses_is_not_looked_in(tmp_path):
+    root, task = tmp_path / "root", tmp_path / "task"
+    root.mkdir()
+    task.mkdir()
+    validator = MagicMock()
+    validator.validate_read.return_value = (False, "outside")
+    ledger = CompletionEvidence(
+        "Write setup_summary.md with the steps.", str(root), validator=validator
+    )
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+def test_a_shell_folder_without_the_file_still_leaves_it_unwritten(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "other.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+def test_an_old_file_in_the_shell_folder_is_not_this_turns_write(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    (task / "setup_summary.md").write_text("old\n", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(task / "setup_summary.md", (old, old))
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "other.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+@pytest.mark.parametrize("cwd", ["", "bad\x00path", 42, None])
+def test_a_malformed_shell_folder_is_ignored(tmp_path, cwd):
+    ledger = CompletionEvidence("Write setup_summary.md.", str(tmp_path))
+    ledger.snapshot("run_shell_command", {"command": "true"})
+    ledger.record("run_shell_command", {"command": "true"}, {"cwd": cwd}, True)
+    assert ledger.exec_folders == []
+
+
+def test_without_the_shells_folder_the_write_is_not_found(tmp_path):
+    """The control: the folder the shell reported is what finds the file."""
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "setup_summary.md", report_cwd=False)
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "A relayed turn's `final` carries `performance`, so a trace can be"
+        " rebuilt from what's saved.",
+        "Bob's notes cover `x` and it's saved.",
+        "The users' files are where it's saved.",
+        "Don't worry, the team's report is saved.",
+    ],
+)
+def test_apostrophes_in_words_are_not_quoted_paths(sentence):
+    """An apostrophe inside a word never opens a quoted file name."""
+    assert not any("'" in p or "`" in p for p in destination_paths(sentence))
+
+
+@pytest.mark.parametrize(
+    "sentence, path",
+    [
+        ("I saved it to 'notes.md'.", "notes.md"),
+        ("It's saved to 'out/report.csv', as asked.", "out/report.csv"),
+        ("Saved as 'my file.txt'", "my file.txt"),
+    ],
+)
+def test_single_quoted_paths_are_still_found(sentence, path):
+    assert path in destination_paths(sentence)
+
+
+def test_a_possessive_reply_raises_no_save_gap(tmp_path):
+    """The prose of a reply that saved nothing is not read as a save claim."""
+    answer = (
+        "I also re-saved the issue body locally. A relayed turn's `final`"
+        " carries `performance`, so a trace can be rebuilt from what's saved."
+    )
+    ledger = CompletionEvidence(
+        "file this issue: Title: Allow trace downloads", str(tmp_path)
+    )
+    soft = []
+    ledger.gaps(answer, _claims_file_write, soft=soft)
+    assert not any("`s " in gap for gap in soft), soft
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The write is in a later clause; the backticked name sits in another.
+        "The `final` event carries data, so a trace can be rebuilt from what's"
+        " saved — but the sidecar's file is written on its disk.",
+        # The name after ", which" describes something else.
+        "The sidecar's file is written on its disk, which needs a `profiles.py`"
+        " capability floor.",
+        # A command-line flag is not a file name.
+        "The sidecar's own `--trace` file is written on its disk.",
+    ],
+)
+def test_a_name_outside_the_save_clause_is_not_claimed_saved(tmp_path, answer):
+    ledger = CompletionEvidence("file this issue", str(tmp_path))
+    soft = []
+    gaps = ledger.gaps(answer, _claims_file_write, soft=soft)
+    named = [g for g in gaps + soft if "`" in g]
+    assert named == [], named
+
+
+@pytest.mark.parametrize(
+    "answer, path",
+    [
+        ("I saved the report to out/report.md.", "out/report.md"),
+        ("I saved the report to out/report.md, which has the totals.", "out/report.md"),
+        ("The run finished; I wrote the results to results.csv.", "results.csv"),
+        ("I saved it as `notes.md` — the `final` section is short.", "notes.md"),
+        ("I wrote `--trace` output to trace.json.", "trace.json"),
+    ],
+)
+def test_a_real_save_claim_is_still_checked(tmp_path, answer, path):
+    """The control: a save the turn never made is still reported."""
+    ledger = CompletionEvidence("summarize this", str(tmp_path))
+    gaps = ledger.gaps(answer, _claims_file_write, soft=[])
+    assert any(f"`{path}`" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "answer, saved, other",
+    [
+        ("I saved `notes.md`; read it to `check.txt` later.", "notes.md", "check.txt"),
+        ("I saved it to `a.txt` - copy it to `b.txt` if needed.", "a.txt", "b.txt"),
+        ("I saved it to `a.txt` and then send it to `out.md`.", "a.txt", "out.md"),
+    ],
+)
+def test_the_save_clause_still_ends_at_the_next_action(tmp_path, answer, saved, other):
+    """A name after a ';', a dash or 'and then <verb>' is not the save's target."""
+    ledger = CompletionEvidence("summarize this", str(tmp_path))
+    gaps = ledger.gaps(answer, _claims_file_write, soft=[])
+    assert any(f"`{saved}`" in gap for gap in gaps), gaps
+    assert not any(f"`{other}`" in gap for gap in gaps), gaps

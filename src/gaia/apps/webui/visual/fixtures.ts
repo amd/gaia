@@ -231,7 +231,7 @@ export const SYSTEM_STATUS = {
     lemonade_running: true, lemonade_error: null, model_loaded: 'Gemma-4-E4B-it-GGUF', embedding_model_loaded: true,
     disk_space_gb: 1293.2, memory_available_gb: 38.5, initialized: true, version: '0.25.0',
     start_instruction: null, start_command: null, lemonade_version: '10.9.1', model_size_gb: 4.9, model_device: 'gpu',
-    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon 8060S', gpu_vram_gb: 96,
+    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24, gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 8060S'],
     tokens_per_second: 41.2, time_to_first_token: 0.9, processor_name: 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S',
     context_size_sufficient: true, model_downloaded: true, default_model_name: 'Gemma-4-E4B-it-GGUF',
     default_model_is_cloud: false, default_model_size_gb: 4.9, lemonade_url: 'http://127.0.0.1:13305',
@@ -249,6 +249,7 @@ export const SYSTEM_STATUS = {
 /** Settings on a PC where both agents are installed and the Python one runs. */
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
+    history_compaction: true, history_compaction_locked: false,
     network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
     developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash', developer_coder_models: ['fireworks.deepseek-v4p1-flash'], developer_coder_claude_code_installed: true,
 };
@@ -355,7 +356,20 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+const VISION_PLAN = {
+    profile: 'gaia',
+    lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
+    chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: true },
+    vision_model: 'Qwen3-VL-4B-Instruct-GGUF',
+    catalog: [
+        { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
+        { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
+    ],
+};
+
 const ROUTES: Record<string, unknown> = {
+    'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
@@ -415,6 +429,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
+    'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
     'GET /documents': DOCUMENTS,
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
@@ -423,6 +438,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /memory/settings': { memory_enabled: true },
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
+    // No update since the last start, so no What's new list.
+    'GET /whats-new': { due: false, version: '0.28.0', releases: null, earlier: 0, releases_url: 'https://amd-gaia.ai/docs/releases' },
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [
@@ -557,6 +574,15 @@ export const MODEL_CONTEXT = {
     max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
+};
+
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
     checks: [
@@ -609,6 +635,8 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
     const answers: Record<string, unknown> = {
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
+        'GET /providers/local/thinking': MODEL_THINKING,
+        'GET /providers/context-cap': CONTEXT_CAP,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,
@@ -622,7 +650,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/fireworks/models': localOnly
             ? { provider: 'fireworks', models: [], blocked: true, blocked_reason: 'Local only is on; turn it off in Settings to use cloud models.' }
             : { provider: 'fireworks', models: FIREWORKS_MODELS },
-        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());
@@ -675,6 +703,8 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         },
         'GET /mcp/status': { servers: [{ name: 'github', connected: true, tool_count: 12, error: null }, { name: 'calendar', connected: false, tool_count: 0, error: 'Connection refused' }] },
         'GET /settings/undo': { retention_days: 30, max_mb: 500, used_bytes: 12_400_000, turns: 8, path: 'C:\\Users\\you\\.gaia\\undo' },
+        'GET /settings/chat-retention': { days: 30 },
+        'PUT /settings/chat-retention': { days: 90, deleted: 4 },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());
@@ -930,31 +960,18 @@ export interface MemoryState {
     failed?: boolean;
     /** More memories than the first page holds. */
     more?: boolean;
-    /** Whose memory the page shows; gaiacpp's store keeps the text and little else. */
+    /** The chosen agent; both share one memory, and only Full-featured runs goals. */
     agent?: 'gaiapy' | 'gaiacpp';
-    /** The other agent has a memory of its own, so the page says which one this is. */
-    otherAvailable?: boolean;
     /** The backend cannot say whose memory this is. */
     storeFailed?: boolean;
 }
 
-/** What gaiacpp's store serves: the text of each memory, null where it keeps nothing. */
-const NATIVE_MEMORY_ITEMS = [
-    { ...memoryItem('n1', 'fact', 'Sister Odalys lives in Trondheim'), source: null, confidence: null, use_count: null },
-    { ...memoryItem('n2', 'preference', 'Prefers short answers with the numbers first'), source: null, confidence: null, use_count: null },
-    { ...memoryItem('n3', 'note', 'يفضّل الاجتماعات الصباحية'), source: null, confidence: null, use_count: null },
-];
-
 /** The Memory dashboard's endpoints: a few memories, goals and tools, or empty, off or failing. */
-export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, agent = 'gaiapy', otherAvailable = agent === 'gaiacpp', storeFailed = false }: MemoryState = {}): Promise<void> {
+export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, agent = 'gaiapy', storeFailed = false }: MemoryState = {}): Promise<void> {
     const native = agent === 'gaiacpp';
-    const items = empty ? [] : native ? NATIVE_MEMORY_ITEMS : MEMORY_ITEMS;
-    const can = !native;
+    const items = empty ? [] : MEMORY_ITEMS;
     const answers: Record<string, unknown> = {
-        'GET /memory/store': {
-            agent, other_available: otherAvailable,
-            supports: { due_dates: can, sources: can, sensitive_toggle: can, recategorize: can, goals: can, profile: can, advanced: can },
-        },
+        'GET /memory/store': { agent, supports: { goals: !native } },
         'GET /memory/settings': { memory_enabled: enabled, mcp_memory_enabled: false, system_discovery_consent: false },
         'GET /memory/stats': {
             knowledge: {
@@ -1001,8 +1018,8 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
             await route.fulfill({ status: 503, json: { detail: 'gaiacpp is not running, so its memory cannot be read.' } });
         } else if (failed && key.startsWith('GET /memory/') && key !== 'GET /memory/settings' && key !== 'GET /memory/store') {
             await route.fulfill({ status: 500, json: { detail: 'Memory store is locked by another process' } });
-        } else if (native && (['GET /goals', 'GET /goals/stats'].includes(key) || (key.startsWith('GET /memory/') && !['GET /memory/store', 'GET /memory/settings', 'GET /memory/knowledge', 'GET /memory/stats'].includes(key)))) {
-            // gaiacpp's store has none of these; a page that asks anyway shows this.
+        } else if (native && ['GET /goals', 'GET /goals/stats'].includes(key)) {
+            // Goals run on Full-featured only; the page must not ask for them on gaiacpp.
             await route.fulfill({ status: 409, json: { detail: 'Not available while gaiacpp is the agent.' } });
         } else if (key in answers) {
             await route.fulfill({ json: answers[key] });

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
@@ -143,10 +144,12 @@ func SetWordWrap(width int) {
 	built = false
 }
 
-// RenderMarkdown renders content, returning the raw text when the renderer
+// RenderMarkdown renders content, returning the plain text when the renderer
 // could not be built (PrimeRenderer reported that at startup) or when this one
-// document cannot be rendered.
+// document cannot be rendered. Terminal controls in content are stripped
+// either way; only the renderer's own styling reaches the terminal.
 func RenderMarkdown(content string) string {
+	content = textutil.SanitizeTerminal(content)
 	mu.Lock()
 	defer mu.Unlock()
 	if err := buildLocked(); err != nil || renderer == nil || content == "" {

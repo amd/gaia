@@ -36,6 +36,19 @@ describe('a refused memory save', () => {
         expect(container.textContent).not.toContain("Don't tell the user");
     });
 
+    it('beside a save that went through, counts the refused one on it', () => {
+        const kept: AgentStep = { ...refused, id: 2, skipped: undefined, result: 'stored' };
+        expect(stepsSummary([refused, kept])).toBe('Saved to memory (1 not saved)');
+        expect(stepsSummary([refused, refused, kept, kept])).toBe('Saved to memory ×2 (2 not saved)');
+    });
+
+    it('never folds a refused save into a kept one as one row saved twice', () => {
+        const kept: AgentStep = { ...refused, id: 2, skipped: undefined, result: 'stored', narration: 'Saving to memory: Flight TP 1351' };
+        const { container } = render(<AgentActivity steps={[refused, kept]} isActive={false} running={false} />);
+        expect(container.textContent).not.toContain('×2');
+        expect(container.querySelector('.flow-steps-text')?.textContent).toBe('Saved to memory (1 not saved)');
+    });
+
     it('leaves a save that went through as saved', () => {
         expect(stepsSummary([{ ...refused, skipped: undefined }])).toBe('Saved to memory');
     });

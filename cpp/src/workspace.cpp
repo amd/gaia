@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/workspace.h"
-#include "lower_ascii.h"
+#include "gaia/ignore.h"
+#include "gaia/secrets.h"
+#include "gaia/security.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +17,16 @@
 #include <set>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace gaia {
@@ -24,8 +37,7 @@ namespace {
 std::string spelled(const fs::path& abs) {
     std::string s = abs.generic_u8string();
 #ifdef _WIN32
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
 #endif
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return s;
@@ -78,8 +90,7 @@ bool outsideNetworkPath(const std::string& path, const std::vector<std::string>&
     const auto slash = [](char c) { return c == '\\' || c == '/'; };
     if (path.size() < 2 || !slash(path[0]) || !slash(path[1])) return false;
     std::string s = fs::u8path(path).lexically_normal().generic_u8string();
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return std::none_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(s, r); });
 #else
@@ -113,9 +124,7 @@ const std::vector<std::string>& systemDirs() {
 std::string expandHome(const std::string& p) {
     if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
 #ifdef _WIN32
-        // Read wide: the narrow environment is in the code page, not UTF-8.
-        const wchar_t* profile = _wgetenv(L"USERPROFILE");
-        const std::string home = profile ? fs::path(profile).u8string() : std::string();
+        const std::string home = getEnvVar("USERPROFILE");
 #else
         const std::string home = getEnvVar("HOME");
 #endif
@@ -134,6 +143,222 @@ std::string fromShellPath(std::string p) {
     }
 #endif
     return p;
+}
+
+#ifdef _WIN32
+// The line cmd.exe runs: each %NAME% this process has a value for, replaced by it. A name with no
+// value, or a form such as %NAME:~0,2%, stays as written.
+std::string expandCmdVariables(const std::string& command) {
+    std::string out;
+    size_t at = 0;
+    for (size_t open; (open = command.find('%', at)) != std::string::npos;) {
+        const size_t close = command.find('%', open + 1);
+        if (close == std::string::npos) break;
+        const std::string name = command.substr(open + 1, close - open - 1);
+        const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+            return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
+        });
+        std::string value;
+        out.append(command, at, open - at);
+        if (plain && readEnvVar(name.c_str(), value)) {
+            out += value;
+            at = close + 1;
+        } else {
+            out += '%';
+            at = open + 1;
+        }
+    }
+    out.append(command, at, std::string::npos);
+    return out;
+}
+
+// Where cmd.exe finds \x or /x (the current drive's root) or D:x (drive D's current folder) for a shell
+// standing in `cwd`. Another drive's current folder is the one cmd.exe inherits in =D:, else its
+// root. "" when that drive does not exist, so the word names nothing.
+std::string cmdDrivePlace(const std::string& word, const std::string& cwd) {
+    std::error_code ec;
+    const fs::path here = cwd.empty() ? fs::current_path(ec) : fs::u8path(fromShellPath(cwd));
+    const std::string drive = here.root_name().u8string();
+    if (word[0] == '\\' || word[0] == '/') return drive + word;
+    const std::string rest = word.substr(2);
+    if (drive.size() == 2 && std::tolower(static_cast<unsigned char>(drive[0])) ==
+                                 std::tolower(static_cast<unsigned char>(word[0]))) {
+        return rest.empty() ? here.u8string() : (here / fs::u8path(rest)).u8string();
+    }
+    const std::wstring name = {L'=', static_cast<wchar_t>(std::toupper(static_cast<unsigned char>(word[0]))), L':'};
+    std::wstring current(GetEnvironmentVariableW(name.c_str(), nullptr, 0), L'\0');
+    const DWORD got = current.empty() ? 0 : GetEnvironmentVariableW(name.c_str(), current.data(),
+                                                                    static_cast<DWORD>(current.size()));
+    current.resize(got < current.size() ? got : 0);
+    const fs::path folder =
+        current.empty() ? fs::path(std::wstring(name.begin() + 1, name.end()) + L"\\") : fs::path(current);
+    if (!fs::exists(folder.root_path(), ec)) return "";
+    return rest.empty() ? folder.u8string() : (folder / fs::u8path(rest)).u8string();
+}
+#endif
+
+// One argument as cmd.exe reads it: its text without the quotes, and where each character sits in the line.
+struct CmdWord {
+    std::string text;
+    std::vector<size_t> at;
+    std::vector<bool> quoted;
+    std::string program;  // of its command, lowercased, without a leading @
+    size_t index = 0;     // 0 for the program itself
+    bool cdPath = false;  // everything a cd or chdir names
+};
+
+bool isCmdCd(const std::string& program) { return program == "cd" || program == "chdir"; }
+
+std::string cmdProgramName(const std::string& word) {
+    const std::string lower = detail::lowerAscii(word);
+    return lower.empty() || lower[0] != '@' ? lower : lower.substr(1);
+}
+
+// The words of a cmd.exe line. A " runs to the closing quote and is dropped, so D:"\x" is D:\x, and an
+// unquoted ^ is dropped. cd and chdir, after an optional /d, take the rest of their command up to
+// & | < or > as one path, spaces and all.
+std::vector<CmdWord> cmdWords(const std::string& line) {
+    std::vector<CmdWord> words;
+    CmdWord w;
+    // cmd.exe ends a command at & | ) outside its own quotes, which ^" neither opens nor closes; the
+    // program then groups its words by every quote it sees, ^" included.
+    bool lineQuote = false, quote = false, begun = false, cd = false;
+    size_t index = 0;
+    int depth = 0;
+    std::string program;
+    const auto erase = [&w](size_t from, size_t to) {
+        w.text.erase(from, to - from);
+        w.at.erase(w.at.begin() + static_cast<std::ptrdiff_t>(from), w.at.begin() + static_cast<std::ptrdiff_t>(to));
+        w.quoted.erase(w.quoted.begin() + static_cast<std::ptrdiff_t>(from),
+                       w.quoted.begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    const auto blankAt = [&w](size_t k) {
+        return !w.quoted[k] && std::string(" \t\v\f,;=").find(w.text[k]) != std::string::npos;
+    };
+    const auto flush = [&] {
+        if (cd && index > 0) {
+            size_t lead = 0;
+            while (lead < w.text.size() && blankAt(lead)) ++lead;
+            erase(0, lead);
+            if (w.text.size() >= 2 && !w.quoted[0] && w.text[0] == '/' && (w.text[1] == 'd' || w.text[1] == 'D')) {
+                erase(0, 2);
+                lead = 0;
+                while (lead < w.text.size() && blankAt(lead)) ++lead;
+                erase(0, lead);
+            }
+            size_t tail = w.text.size();
+            while (tail > 0 && !w.quoted[tail - 1] && (w.text[tail - 1] == ' ' || w.text[tail - 1] == '\t')) --tail;
+            erase(tail, w.text.size());
+            w.cdPath = true;
+        }
+        if (begun) {
+            if (index == 0) {
+                program = cmdProgramName(w.text);
+                cd = isCmdCd(program);
+            }
+            w.program = program;
+            w.index = index++;
+            if (!w.text.empty()) words.push_back(std::move(w));
+        }
+        w = CmdWord{};
+        begun = false;
+    };
+    const auto endCommand = [&] {
+        flush();
+        quote = false;
+        index = 0;
+        program.clear();
+        cd = false;
+    };
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        bool escaped = false;
+        if (!lineQuote && c == '^' && i + 1 < line.size()) {
+            c = line[++i];
+            escaped = true;
+        }
+        // cd"x", cd..\x, cd\x and cd/d x are cd with an argument.
+        if (!quote && index == 0 && begun && std::string(".\\/\"").find(c) != std::string::npos &&
+            isCmdCd(cmdProgramName(w.text))) {
+            flush();
+        }
+        if (c == '"') {
+            if (!escaped) lineQuote = !lineQuote;
+            quote = !quote;
+            begun = true;
+            continue;
+        }
+        if (!lineQuote && !escaped) {
+            if (c == '&' || c == '|' || c == '\n' || c == '\r' || (c == ')' && depth > 0)) {
+                if (c == ')') --depth;
+                endCommand();
+                continue;
+            }
+            if (c == '(' && index == 0 && !begun) {
+                ++depth;
+                continue;
+            }
+            if (c == '<' || c == '>') {
+                // cmd.exe takes a redirect out of the command: a cd's path runs on around it.
+                const bool inCd = cd && index > 0;
+                if (!inCd) {
+                    flush();
+                } else if (!w.text.empty() && std::isdigit(static_cast<unsigned char>(w.text.back())) &&
+                           (w.text.size() == 1 || w.text[w.text.size() - 2] == ' ' ||
+                            w.text[w.text.size() - 2] == '\t')) {
+                    erase(w.text.size() - 1, w.text.size());  // the 2 of 2>nul
+                }
+                size_t j = i + 1;
+                if (j < line.size() && line[j] == c) ++j;
+                if (j < line.size() && line[j] == '&') ++j;
+                while (j < line.size() && (line[j] == ' ' || line[j] == '\t')) ++j;
+                CmdWord target;
+                for (bool q = false; j < line.size(); ++j) {
+                    char t = line[j];
+                    if (!q && t == '^' && j + 1 < line.size()) {
+                        t = line[++j];
+                        if (t != '"') {
+                            target.text += t;
+                            target.at.push_back(j);
+                            target.quoted.push_back(true);
+                        }
+                        continue;
+                    }
+                    if (t == '"') {
+                        q = !q;
+                        continue;
+                    }
+                    const bool ends = std::string(" \t\v\f&|<>\r\n").find(t) != std::string::npos;
+                    if (!q && (ends || (t == ')' && depth > 0))) break;
+                    target.text += t;
+                    target.at.push_back(j);
+                    target.quoted.push_back(q);
+                }
+                target.program = program;
+                target.index = index > 0 ? index++ : 1;  // never taken for the program
+                if (!target.text.empty()) words.push_back(std::move(target));
+                i = j - 1;
+                continue;
+            }
+        }
+        if (!quote && (c == ' ' || c == '\t' || c == '\v' || c == '\f' ||
+                       (index == 0 && (c == ',' || c == ';' || c == '=')))) {
+            if (cd && index > 0 && begun) {
+                w.text += c;
+                w.at.push_back(i);
+                w.quoted.push_back(false);
+                continue;
+            }
+            flush();
+            continue;
+        }
+        w.text += c;
+        w.at.push_back(i);
+        w.quoted.push_back(quote);
+        begun = true;
+    }
+    flush();
+    return words;
 }
 
 bool inSystemDir(const std::string& abs) {
@@ -167,8 +392,7 @@ bool isVenvScriptsFolder(const std::string& name) {
     if (name == "bin") return true;
 #ifdef _WIN32
     std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    lower = gaia::detail::lowerAscii(std::move(lower));
     return lower == "scripts";
 #else
     return false;
@@ -248,7 +472,25 @@ Workspace::Workspace(std::vector<std::string> roots) {
         std::error_code ec;
         roots.push_back(fs::current_path(ec).u8string());
     }
-    for (const auto& r : roots) roots_.push_back(normalized(fs::u8path(expandHome(r))));
+    if (const auto env = envAllowedPaths()) {
+        ceiling_.emplace();
+        for (const auto& e : *env) ceiling_->push_back(normalized(fs::u8path(e)));
+    }
+    for (const auto& r : roots) {
+        for (auto& kept : withinCeiling(normalized(fs::u8path(expandHome(r))))) {
+            if (std::find(roots_.begin(), roots_.end(), kept) == roots_.end()) roots_.push_back(std::move(kept));
+        }
+    }
+}
+
+std::vector<std::string> Workspace::withinCeiling(const std::string& root) const {
+    if (!ceiling_) return {root};
+    std::vector<std::string> kept;
+    for (const auto& limit : *ceiling_) {
+        if (under(root, limit)) kept.push_back(root);
+        else if (under(limit, root)) kept.push_back(limit);
+    }
+    return kept;
 }
 
 std::vector<std::string> Workspace::roots() const {
@@ -257,14 +499,42 @@ std::vector<std::string> Workspace::roots() const {
 }
 
 void Workspace::addRoot(const std::string& path) {
-    const std::string root = normalized(fs::u8path(expandHome(path)));
+    const std::vector<std::string> kept = withinCeiling(normalized(fs::u8path(expandHome(path))));
     std::lock_guard<std::mutex> lock(mu_);
-    if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    for (const auto& root : kept) {
+        if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    }
 }
 
 void Workspace::setRemedy(std::string remedy) {
     std::lock_guard<std::mutex> lock(mu_);
     remedy_ = std::move(remedy);
+}
+
+void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provider) {
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnly_ = std::move(provider);
+}
+
+std::shared_ptr<const Workspace> Workspace::forReading() const {
+    std::vector<std::string> roots;
+    std::function<std::vector<std::string>()> provider;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        provider = readOnly_;
+        remedy = remedy_;
+    }
+    if (provider) {
+        for (const auto& extra : provider()) {
+            if (!extra.empty()) roots.push_back(extra);
+        }
+    }
+    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    return view;
 }
 
 bool Workspace::contains(const std::string& path) const {
@@ -288,6 +558,11 @@ std::string Workspace::refusal(const std::string& path) const {
     }
     if (remedy.empty()) {
         remedy = "If the user needs another folder, say so: they can start the agent with --allow-dir <folder>.";
+    }
+    if (ceiling_) {
+        std::string limits;
+        for (const auto& c : *ceiling_) limits += (limits.empty() ? "" : ", ") + c;
+        remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     return "Refused: " + path + " is outside the folders this agent may use (" + list +
            "). Work inside them. " + remedy;
@@ -335,6 +610,8 @@ Workspace::Outside Workspace::judgePath(const std::string& path) const {
     const std::string expanded = expandHome(path);
     if (outsideNetworkPath(expanded, roots())) return out;
     const std::string target = resolveWriteTarget(expanded);
+    // Approving a place outside GAIA_ALLOWED_PATHS could not let it through, so don't ask.
+    if (!target.empty() && withinCeiling(spelled(fs::u8path(target))).empty()) return out;
     out.askPath = target;  // as the system spells it: the user reads this on the card
     return out;
 }
@@ -387,30 +664,79 @@ std::string Workspace::checkCommand(const std::string& command, bool posixShell)
     return judgeCommand(command, posixShell).refusal;
 }
 
-Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posixShell,
+Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posixShell,
                                            const std::string& cwd) const {
     const auto refused = [](std::string why) { return Outside{std::move(why), ""}; };
     const std::vector<std::string> roots = this->roots();
-    if (command.size() > kMaxCommandBytes) {
-        return refused("Refused: the command is " + std::to_string(command.size()) + " bytes long and the limit is " +
+    const auto tooLong = [&](size_t size) {
+        return refused("Refused: the command is " + std::to_string(size) + " bytes long and the limit is " +
                        std::to_string(kMaxCommandBytes) + ". Write long input to a file and have the command read it.");
-    }
+    };
+    if (written.size() > kMaxCommandBytes) return tooLong(written.size());
+#ifdef _WIN32
+    // cmd.exe expands %NAME% before any program sees the line.
+    const std::string command = posixShell ? written : expandCmdVariables(written);
+    if (command.size() > kMaxCommandBytes) return tooLong(command.size());
+#else
+    const std::string& command = written;
+#endif
     // Absolute POSIX paths, ~/ paths and Windows drive paths, as standalone words. Found by hand:
     // std::regex recurses once per character, and a 60,000-character word overflows the stack.
     std::vector<std::pair<size_t, std::string>> pathWords;
-    for (size_t i = 0; i < command.size(); ++i) {
-        static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
-        if (i > 0 && kBefore.find(command[i - 1]) == std::string::npos) continue;
-        const char c = command[i];
-        const char next = i + 1 < command.size() ? command[i + 1] : '\0';
-        const char third = i + 2 < command.size() ? command[i + 2] : '\0';
+    std::set<size_t> cmdRelativeAt;
+    const std::vector<CmdWord> cmdLine = posixShell ? std::vector<CmdWord>{} : cmdWords(command);
+    // A path word starting at `k` of `text`, whose character before it is `before` (0 at its start).
+    const auto pathStart = [&](const std::string& text, size_t k, char before, bool& cmdRelative) {
+        const char c = text[k];
+        const char next = k + 1 < text.size() ? text[k + 1] : '\0';
+        const char third = k + 2 < text.size() ? text[k + 2] : '\0';
         const bool starts = c == '/' || (c == '~' && next == '/') ||
                             (std::isalpha(static_cast<unsigned char>(c)) && next == ':' &&
                              (third == '\\' || third == '/'));
-        if (!starts) continue;
-        const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
-        pathWords.emplace_back(i, command.substr(i, end - i));
-        i = end;  // the character that ended this word may open the next
+        // cmd.exe: \x on the current drive's root, D:x in drive D's current folder.
+        cmdRelative = false;
+#ifdef _WIN32
+        cmdRelative = !posixShell && !starts && before != ':' &&
+                      ((c == '\\' && next != '\\') || (std::isalpha(static_cast<unsigned char>(c)) && next == ':'));
+        // ...and /x is \x there, not Git Bash's spelling of a drive.
+        if (!posixShell && c == '/' && next != '/') cmdRelative = true;
+#else
+        (void)before;
+#endif
+        return starts || cmdRelative;
+    };
+    if (posixShell) {
+        for (size_t i = 0; i < command.size(); ++i) {
+            static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
+            if (i > 0 && kBefore.find(command[i - 1]) == std::string::npos) continue;
+            bool cmdRelative = false;
+            if (!pathStart(command, i, i > 0 ? command[i - 1] : '\0', cmdRelative)) continue;
+            const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
+            pathWords.emplace_back(i, command.substr(i, end - i));
+            i = end;  // the character that ended this word may open the next
+        }
+    } else {
+        // cmd.exe's own words, quotes taken out; within one, a path may also start after = : , ; and the like.
+        static const std::string kBefore = "'=(:,`;", kEnds = "'`;()<>,";
+        for (const CmdWord& w : cmdLine) {
+            const std::string& t = w.text;
+            for (size_t k = 0; k < t.size(); ++k) {
+                if (k > 0 && (w.cdPath || w.quoted[k - 1] || kBefore.find(t[k - 1]) == std::string::npos)) continue;
+                bool cmdRelative = false;
+                if (!pathStart(t, k, k > 0 ? t[k - 1] : '\0', cmdRelative)) continue;
+                size_t end = k;
+                while (end < t.size() && (w.cdPath || w.quoted[end] || kEnds.find(t[end]) == std::string::npos)) ++end;
+                pathWords.emplace_back(w.at[k], t.substr(k, end - k));
+                if (cmdRelative) cmdRelativeAt.insert(w.at[k]);
+                // As for a relative cd below: the part before a , ; or = is judged too.
+                for (size_t cut = 0; w.cdPath && cut < t.size(); ++cut) {
+                    if (w.quoted[cut] || std::string(",;=").find(t[cut]) == std::string::npos) continue;
+                    if (cut > 0) pathWords.emplace_back(w.at[0], t.substr(0, cut));
+                    break;
+                }
+                k = end;
+            }
+        }
     }
     static const std::set<std::string> fsCommands = {
         "find", "ls", "du", "cd", "rm", "cp", "mv", "tar", "chmod", "chown", "grep", "cat", "head", "tail",
@@ -513,7 +839,22 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         // Not files: no folder check can place them, and they reach the clipboard and the registry.
         if (posixShell && isGitBashDevicePath(token)) return refused(refusal(token));
 #endif
-        const std::string expanded = expandHome(fromShellPath(token));
+        std::string expanded = expandHome(fromShellPath(token));
+#ifdef _WIN32
+        if (cmdRelativeAt.count(tokenAt)) {
+            // A lone \ is the root only as a whole argument, and echo only prints it.
+            const size_t after = tokenAt + token.size();
+            const bool whole =
+                after == command.size() || std::string(" \t\r\n\";|&").find(command[after]) != std::string::npos;
+            const size_t lead = tokenAt == 0 ? std::string::npos : command.find_last_not_of(" \t\"", tokenAt - 1);
+            const bool redirected = lead != std::string::npos && (command[lead] == '>' || command[lead] == '<');
+            if ((!redirected && detail::lowerAscii(programBefore(tokenAt)) == "echo") || (token == "\\" && !whole)) {
+                continue;
+            }
+            expanded = cmdDrivePlace(token, cwd);
+            if (expanded.empty()) continue;
+        }
+#endif
         if (contains(expanded)) continue;
         // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
         const std::string program = programBefore(tokenAt);
@@ -530,7 +871,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         const bool globbedTop = unquoted && !rel.empty() &&
                                 rel.begin()->u8string().find_first_of("*?[{") != std::string::npos &&
                                 fsCommands.count(programBefore(tokenAt));
-        if (inSystemDir(abs) || (!globbedTop && looksLikePattern(abs))) continue;
+        // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
+        const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
+        if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
         if (looksLikeCmdSwitch(token)) {
             return refused(refusal(token) + " Commands here run in bash, where " + token +
                            " is a path, not a switch: use bash commands such as ls -R or find "
@@ -559,27 +902,48 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
     {
+        std::vector<std::string> cdTo;
+        std::set<size_t> probeOnly;  // judged from where the shell stands, without moving it
+        if (posixShell) {
+            for (size_t from = 0; from < command.size();) {
+                const size_t to = (std::min)(command.find_first_of(";|&\n()", from), command.size());
+                std::istringstream segment(command.substr(from, to - from));
+                from = to + 1;
+                std::string program, word;
+                if (!(segment >> program >> word)) continue;
+                program = detail::lowerAscii(program);
+                if (program != "cd" && program != "chdir" && program != "pushd") continue;
+                if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) {
+                    word = word.substr(1, word.size() - 2);
+                }
+                cdTo.push_back(word);
+            }
+        } else {
+            for (const CmdWord& w : cmdLine) {
+                if (!w.cdPath && !(w.program == "pushd" && w.index == 1)) continue;
+                // Whether cd stops at a , ; or = is not settled here, so the part before one is judged too.
+                for (size_t k = 0; w.cdPath && k < w.text.size(); ++k) {
+                    if (w.quoted[k] || std::string(",;=").find(w.text[k]) == std::string::npos) continue;
+                    probeOnly.insert(cdTo.size());
+                    cdTo.push_back(w.text.substr(0, k));
+                    break;
+                }
+                cdTo.push_back(w.text);
+            }
+        }
         std::error_code startError;
         fs::path at = cwd.empty() ? fs::current_path(startError) : fs::u8path(fromShellPath(cwd));
-        for (size_t from = 0; !startError && from < command.size();) {
-            const size_t to = (std::min)(command.find_first_of(";|&\n()", from), command.size());
-            std::istringstream segment(command.substr(from, to - from));
-            from = to + 1;
-            std::string program, word;
-            if (!(segment >> program >> word)) continue;
-            program = detail::lowerAscii(program);
-            if (program != "cd" && program != "chdir" && program != "pushd") continue;
-            if (!posixShell && detail::lowerAscii(word) == "/d" && !(segment >> word)) continue;
-            if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) {
-                word = word.substr(1, word.size() - 2);
-            }
+        for (size_t n = 0; n < cdTo.size(); ++n) {
+            const std::string& word = cdTo[n];
+            if (startError) break;
             const fs::path dest = fs::u8path(fromShellPath(word));
             // An absolute or ~ destination is judged above as a path word.
             if (word.empty() || word[0] == '-' || word[0] == '~' || dest.has_root_directory() || dest.has_root_name()) {
                 continue;
             }
-            at /= dest;
-            const std::string abs = normalized(at);
+            const fs::path next = at / dest;
+            if (!probeOnly.count(n)) at = next;
+            const std::string abs = normalized(next);
             if (abs.empty() || contains(abs) || inSystemDir(abs) || !attachedFileFolder(abs).empty()) continue;
             return Outside{outsideRefusal(word, "Changing folder there would leave them, and every later command "
                                                 "would run outside."),
@@ -587,21 +951,44 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         }
     }
     // A relative name that exists here but resolves elsewhere is a link out of the folder.
-    static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,";
+    std::vector<std::string> names;
+    if (posixShell) {
+        static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,";
+        for (size_t start = command.find_first_not_of(kBreaks); start != std::string::npos;) {
+            const size_t end = command.find_first_of(kBreaks, start);
+            const std::string word = command.substr(start, end == std::string::npos ? end : end - start);
+            start = end == std::string::npos ? end : command.find_first_not_of(kBreaks, end);
+            // The program being run: a virtual environment's python is a link to the real one.
+            const size_t wordAt = end == std::string::npos ? command.size() - word.size() : end - word.size();
+            const size_t before = wordAt == 0 ? std::string::npos : command.find_last_not_of(" \t'\"", wordAt - 1);
+            if (before == std::string::npos || std::string(";|&\n").find(command[before]) != std::string::npos) {
+                continue;
+            }
+            names.push_back(word);
+        }
+    } else {
+        // cmd.exe's own words; an argument also ends at an unquoted , ; or =.
+        static const std::string kBreaks = "'`;=,()";
+        for (const CmdWord& w : cmdLine) {
+            if (w.index == 0) continue;
+            std::string piece;
+            for (size_t k = 0; k <= w.text.size(); ++k) {
+                if (k < w.text.size() && (w.cdPath || w.quoted[k] || kBreaks.find(w.text[k]) == std::string::npos)) {
+                    piece += w.text[k];
+                    continue;
+                }
+                names.push_back(piece);
+                piece.clear();
+            }
+        }
+    }
     std::error_code cwdError;
     const fs::path here = fs::current_path(cwdError);
     const std::string hereResolved = cwdError ? "" : normalized(here);
     size_t checked = 0;
-    for (size_t start = command.find_first_not_of(kBreaks);
-         start != std::string::npos && checked < 256 && !hereResolved.empty();) {
-        const size_t end = command.find_first_of(kBreaks, start);
-        const std::string word = command.substr(start, end == std::string::npos ? end : end - start);
-        start = end == std::string::npos ? end : command.find_first_not_of(kBreaks, end);
+    for (const std::string& word : names) {
+        if (checked >= 256 || hereResolved.empty()) break;
         if (word.empty() || word.size() > 1024 || word[0] == '-' || word[0] == '~') continue;
-        // The program being run: a virtual environment's python is a link to the real one.
-        const size_t wordAt = end == std::string::npos ? command.size() - word.size() : end - word.size();
-        const size_t before = wordAt == 0 ? std::string::npos : command.find_last_not_of(" \t'\"", wordAt - 1);
-        if (before == std::string::npos || std::string(";|&\n").find(command[before]) != std::string::npos) continue;
         const fs::path rel = fs::u8path(fromShellPath(word));
         if (rel.has_root_directory() || rel.has_root_name()) continue;
         ++checked;
@@ -670,12 +1057,54 @@ bool readsItsFolder(const std::vector<std::string>& words) {
     static const std::set<std::string> listers = {"ls", "dir", "find", "du"};
     if (listers.count(words[0])) return true;
     if (words[0] != "grep") return false;
+    // GNU grep takes any unambiguous prefix of a long option (--recur) and of a -d value (-d rec), so
+    // a long option counts as recursive unless it is spelled in full and known not to be.
+    static const std::set<std::string> plainLong = {
+        "--ignore-case", "--no-ignore-case", "--line-number", "--with-filename", "--no-filename",
+        "--files-with-matches", "--files-without-match", "--count", "--only-matching", "--quiet", "--silent",
+        "--invert-match", "--word-regexp", "--line-regexp", "--extended-regexp", "--fixed-strings",
+        "--basic-regexp", "--perl-regexp", "--text", "--null", "--null-data", "--no-messages", "--byte-offset",
+        "--initial-tab", "--binary", "--line-buffered", "--color", "--colour"};
+    static const std::set<std::string> valued = {
+        "--regexp", "--file", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--max-count",
+        "--context", "--after-context", "--before-context", "--label", "--binary-files", "--devices",
+        "--color", "--colour", "--group-separator"};
+    const auto recursiveValue = [](const std::string& v) { return v != "read" && v != "skip"; };
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w == "--recursive" || w == "--dereference-recursive" || w == "--directories=recurse" || w == "recurse") {
+        if (w == "--") break;
+        if (w.size() < 2 || w[0] != '-') continue;
+        if (w[1] == '-') {
+            const size_t eq = w.find('=');
+            const std::string name = w.substr(0, eq);
+            if (name == "--directories") {
+                if (eq != std::string::npos ? recursiveValue(w.substr(eq + 1))
+                                            : i + 1 >= words.size() || recursiveValue(words[++i])) {
+                    return true;
+                }
+                continue;
+            }
+            if (eq == std::string::npos && plainLong.count(name)) continue;
+            if (valued.count(name)) {
+                if (eq == std::string::npos) ++i;  // its value is the next word
+                continue;
+            }
             return true;
         }
-        if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find_first_of("rR") != std::string::npos) return true;
+        for (size_t c = 1; c < w.size(); ++c) {
+            if (w[c] == 'r' || w[c] == 'R') return true;
+            if (w[c] == 'd') {
+                if (c + 1 < w.size() ? recursiveValue(w.substr(c + 1))
+                                     : i + 1 >= words.size() || recursiveValue(words[++i])) {
+                    return true;
+                }
+                break;
+            }
+            if (std::string("ABCDefm").find(w[c]) != std::string::npos) {
+                if (c + 1 == w.size()) ++i;  // its value is the next word
+                break;
+            }
+        }
     }
     return false;
 }
@@ -696,6 +1125,186 @@ bool followsLinks(const std::vector<std::string>& words) {
         }
     }
     return false;
+}
+
+#ifdef _WIN32
+// The word grep takes as its pattern, or 0 when an option gives it (-e, -f) or may have taken a word.
+// GNU grep reads options after plain words too, so every word is checked before the first plain one counts.
+size_t grepPatternIndex(const std::vector<std::string>& words) {
+    size_t first = 0;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.size() < 2 || w[0] != '-') {
+            if (first == 0) first = i;
+            continue;
+        }
+        if (w == "--") {
+            if (first != 0) return first;
+            return i + 1 < words.size() ? i + 1 : 0;
+        }
+        if (w[1] == '-') {
+            const size_t eq = w.find('=');
+            const std::string name = w.substr(0, eq);
+            // Without = it may take the next word; --file and --regexp (--reg, --rege...) give the pattern.
+            if (eq == std::string::npos || name == "--file") return 0;
+            if (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0) return 0;
+            continue;
+        }
+        if (w.find_first_of("ef") != std::string::npos) return 0;
+        if (std::string("ABCmdD").find(w.back()) != std::string::npos) ++i;  // its value is the next word
+    }
+    return first;
+}
+
+// True when word `i` is text the program prints or searches for, never a file it opens.
+bool namesNoFile(const std::vector<std::string>& words, size_t i) {
+    const std::string& program = words[0];
+    if (program == "echo" || program == "basename" || program == "dirname") return true;
+    // The shell fills an unquoted wildcard in with file names before grep sees it.
+    if (program != "grep" || words[i].find_first_of("*?[") != std::string::npos) return false;
+    return i == grepPatternIndex(words);
+}
+#endif
+// Entries one command's credential check may look at; past that the command is asked about.
+constexpr size_t kMaxCredentialScan = 20000;
+
+// Programs that print what is in the files they are given.
+bool printsFileContents(const std::string& program) {
+    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type"};
+    return printers.count(program) != 0;
+}
+
+// Judged by the name the system holds: a link, a Windows short name (SERVER~1.KEY) or a trailing
+// dot opens a file whose own name the word never spells.
+bool isCredentialFile(const fs::path& file) {
+    if (isCredentialFileName(file.filename().u8string())) return true;
+    std::error_code ec;
+    const fs::path real = fs::canonical(file, ec);
+    return !ec && isCredentialFileName(real.filename().u8string());
+}
+
+bool namesCredentialFile(const fs::directory_entry& entry) {
+    if (isCredentialFileName(entry.path().filename().u8string())) return true;
+    std::error_code ec;
+    return entry.is_symlink(ec) && isCredentialFile(entry.path());
+}
+
+// Whether a shell could fill the wildcard `pattern` in with `entry`. Errs towards yes: case is
+// ignored and a leading dot matched, as a shell option or cmd.exe would have it.
+bool wildcardMayMatch(const std::string& pattern, const fs::path& entry) {
+    if (pattern.find("[:") != std::string::npos) return true;
+    GlobOptions loose;
+    loose.caseInsensitive = true;
+    const std::string name = entry.filename().u8string();
+    if (globMatch(pattern, name, loose)) return true;
+#ifdef _WIN32
+    // cmd.exe: ? may match nothing, *.* and a trailing dot match a name with no dot, and the 8.3 name counts.
+    std::string dos = pattern;
+    std::replace(dos.begin(), dos.end(), '?', '*');
+    while (!dos.empty() && dos.back() == '.') dos.pop_back();
+    if (dos.size() >= 2 && dos.compare(dos.size() - 2, 2, ".*") == 0) dos.erase(dos.size() - 2, 1);
+    if (globMatch(dos, name, loose)) return true;
+    wchar_t shortName[MAX_PATH];
+    const DWORD got = GetShortPathNameW(entry.c_str(), shortName, MAX_PATH);
+    if (got > 0 && got < MAX_PATH) {
+        const std::string alias = fs::path(shortName).filename().u8string();
+        return globMatch(pattern, alias, loose) || globMatch(dos, alias, loose);
+    }
+#endif
+    return false;
+}
+
+// True when a search down `root` would read a credential file, or the tree can't be walked to its end.
+// With --include patterns grep reads only the files they match.
+bool treeHoldsCredentialFile(const fs::path& root, const std::vector<std::string>& includes, bool followLinks,
+                             size_t& scanned) {
+    auto options = fs::directory_options::skip_permission_denied;
+    if (followLinks) options |= fs::directory_options::follow_directory_symlink;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, options, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++scanned > kMaxCredentialScan) return true;
+        std::error_code entryError;
+        if (it->is_directory(entryError) || !namesCredentialFile(*it)) continue;
+        if (includes.empty()) return true;
+        for (const std::string& include : includes) {
+            if (wildcardMayMatch(include, it->path())) return true;
+        }
+    }
+    return static_cast<bool>(ec);
+}
+
+// True when a program that prints file contents, given the word that resolves to `at`, would print
+// a credential file: the file itself, one its wildcard matches, or one under a folder it searches.
+bool readsCredentialFile(const fs::path& at, bool wildcard, bool searchesDown, const std::vector<std::string>& includes,
+                         bool followLinks, size_t& scanned) {
+    std::error_code ec;
+    if (!wildcard) {
+        const fs::file_status st = fs::status(at, ec);
+        if (ec || !fs::exists(st)) return false;
+        if (fs::is_directory(st)) return searchesDown && treeHoldsCredentialFile(at, includes, followLinks, scanned);
+        return isCredentialFile(at);
+    }
+    const std::string pattern = at.filename().u8string();
+    // With globstar set, ** reaches every folder below.
+    if (pattern.empty() || pattern.find("**") != std::string::npos) return true;
+    const fs::path parent = at.parent_path();
+    if (!fs::is_directory(parent, ec)) {
+        // A wildcard in a folder part can match folders this check does not walk.
+        if (parent.u8string().find_first_of("*?[") != std::string::npos) return true;
+        return ec && ec != std::errc::no_such_file_or_directory;
+    }
+    for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++scanned > kMaxCredentialScan) return true;
+        std::error_code entryError;
+        const bool dir = it->is_directory(entryError);
+        if (dir ? !searchesDown : !namesCredentialFile(*it)) continue;
+        if (!wildcardMayMatch(pattern, it->path())) continue;
+        if (!dir || treeHoldsCredentialFile(it->path(), includes, followLinks, scanned)) return true;
+    }
+    return static_cast<bool>(ec);
+}
+
+constexpr size_t kPatternUnknown = std::string::npos;
+
+// Which word grep takes as its pattern: 0 when an option gives it (-e, -f), kPatternUnknown when
+// an option GAIA has no rule for may have taken a word.
+size_t grepSearchTextIndex(const std::vector<std::string>& words) {
+    static const std::set<std::string> flags = {
+        "--recursive", "--dereference-recursive", "--ignore-case", "--no-ignore-case", "--line-number",
+        "--with-filename", "--no-filename", "--files-with-matches", "--files-without-match", "--count",
+        "--only-matching", "--quiet", "--silent", "--invert-match", "--word-regexp", "--line-regexp",
+        "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--text", "--null",
+        "--null-data", "--no-messages", "--byte-offset", "--initial-tab", "--binary", "--line-buffered",
+        "--color", "--colour"};
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.size() < 2 || w[0] != '-') return i;
+        if (w == "--") return i + 1 < words.size() ? i + 1 : 0;
+        if (w[1] != '-') {
+            // As getopt reads it: a letter that takes a value takes the rest of the word, else the next word.
+            for (size_t k = 1; k < w.size(); ++k) {
+                if (std::string("ABCDXdefm").find(w[k]) == std::string::npos) continue;
+                if (w[k] == 'e' || w[k] == 'f') return 0;
+                if (k + 1 == w.size()) ++i;
+                break;
+            }
+            continue;
+        }
+        const std::string name = w.substr(0, w.find('='));
+        if (name == "--file" || (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0)) return 0;
+        if (w.find('=') == std::string::npos && !flags.count(w)) return kPatternUnknown;
+    }
+    return 0;
+}
+
+std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
+    static const std::string option = "--include=";
+    std::vector<std::string> includes;
+    for (const std::string& w : words) {
+        if (w.rfind(option, 0) == 0) includes.push_back(w.substr(option.size()));
+    }
+    return includes;
 }
 }  // namespace
 
@@ -727,7 +1336,10 @@ bool Workspace::holdsLinks(const std::string& path) {
 }
 
 bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& segments,
-                                const std::string& cwd) const {
+                                const std::string& cwd, bool posixShell) const {
+#ifndef _WIN32
+    (void)posixShell;
+#endif
     const std::vector<std::string> roots = this->roots();
     const Inside inside = [&roots](const std::string& abs) {
         return std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); });
@@ -741,14 +1353,22 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     const std::string start = normalized(fs::u8path(cwd.empty() ? roots.front() : fromShellPath(cwd)));
     if (start.empty()) return false;
     std::vector<Folder> folders = {{start, inside(start)}};
+    size_t scanned = 0;
     for (const auto& words : segments) {
         if (words.empty()) return false;
         const bool cd = words[0] == "cd";
+        const std::string program = detail::lowerAscii(words[0]);
+        const bool prints = printsFileContents(program);
+        const bool follows = followsLinks(words);
+        // grep -r reads every file under the folders it is given, or under its own.
+        const bool searchesDown = program == "grep" && readsItsFolder(words);
+        const std::vector<std::string> includes = searchesDown ? grepIncludes(words) : std::vector<std::string>{};
+        const size_t pattern = program == "grep" ? grepSearchTextIndex(words) : 0;
+        bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
-        const char* cdPath = std::getenv("CDPATH");
-        if (cd && cdPath != nullptr && *cdPath != '\0') return false;
-        if (followsLinks(words)) {
+        if (cd && !getEnvVar("CDPATH").empty()) return false;
+        if (follows) {
             bool named = false;
             for (size_t i = 1; i < words.size(); ++i) {
                 if (words[i].empty() || words[i][0] == '-') continue;
@@ -777,6 +1397,14 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
             }
             if (w[0] == '~' && w != "~" && w.rfind("~/", 0) != 0) return false;  // ~other-user
             if (outsideNetworkPath(w, roots)) return false;
+#ifdef _WIN32
+            // Git Bash serves these from the clipboard, the registry and its own folders, where no folder check reaches.
+            if (posixShell && isGitBashDevicePath(w)) return false;
+            if (posixShell && w[0] == '/' && fromShellPath(w)[0] == '/' && !namesNoFile(words, i)) return false;
+#endif
+            const bool wildcard = w.find_first_of("*?[") != std::string::npos;
+            // What grep searches for is no file, unless the shell fills a wildcard in with file names.
+            const bool searchText = i == pattern && !wildcard;
             // A component such as .* can match the parent folder.
             for (size_t at = 0; at < w.size(); ++at) {
                 if (w[at] != '.' || (at > 0 && w[at - 1] != '/' && w[at - 1] != '\\')) continue;
@@ -785,11 +1413,18 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
             }
             const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
             const bool relative = !p.has_root_directory() && !p.has_root_name();
-            if (w.find_first_of("*?[") != std::string::npos) {
+            if (wildcard) {
                 for (const auto& folder : folders) {
                     if (relative && !folder.inside) return false;  // it could match any file there
                     if (!wildcardStaysInside(fs::u8path(folder.path), w, inside)) return false;
                 }
+            }
+            // file_read refuses a credential file, so a command that would print one asks first.
+            for (size_t f = 0; prints && !searchText && f < folders.size(); ++f) {
+                const fs::path at = relative ? fs::u8path(folders[f].path) / p : p;
+                if (readsCredentialFile(at, wildcard, searchesDown, includes, follows, scanned)) return false;
+                std::error_code ec;
+                namedPlace = namedPlace || (i != pattern && words[i][0] != '-' && (wildcard || fs::exists(at, ec)));
             }
             const size_t known = folders.size();
             for (size_t f = 0; f < known; ++f) {
@@ -812,6 +1447,12 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     continue;
                 }
                 return false;
+            }
+        }
+        // A recursive search given no place reads the folder the shell is in.
+        if (searchesDown && (!namedPlace || pattern == kPatternUnknown)) {
+            for (const auto& folder : folders) {
+                if (treeHoldsCredentialFile(fs::u8path(folder.path), includes, follows, scanned)) return false;
             }
         }
         // From an attached file's folder, a lister or recursive search reads every other upload there,
@@ -858,6 +1499,21 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
             return target(written);
         };
     }
+    return tool;
+}
+
+ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs) {
+    ToolCallback inner = std::move(tool.callback);
+    tool.callback = [inner, ws, pathArgs](const json& args) -> json {
+        const std::shared_ptr<const Workspace> view = ws->forReading();
+        for (const auto& name : pathArgs) {
+            if (!args.contains(name) || !args[name].is_string()) continue;
+            const std::string why = view->checkPath(args[name].get<std::string>());
+            if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+        }
+        return inner(args);
+    };
     return tool;
 }
 

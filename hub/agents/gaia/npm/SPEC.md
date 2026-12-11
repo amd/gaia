@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.8**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.10**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.8",
+  "agentVersion": "0.3.10",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.8",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.8",
+      "componentVersion": "0.3.10",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.10",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -265,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.33"`                  |
+| Contract version   | `API_VERSION = "2.34"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -431,7 +431,9 @@ the turn as untracked. Omit the field to record nothing. Pre-2.19 binaries
 
 `surface` (contract ≥ 2.20) is the front-end the turn comes from: `"agent_ui"`,
 `"tui"` or `"cli"`. With `"agent_ui"` the agent points recurring requests at the
-Agent UI's **Scheduled tasks** page instead of saying it cannot schedule. It is
+Agent UI's **Scheduled tasks** page instead of saying it cannot schedule; that
+instruction travels with the session's first user message, so every `surface`
+shares one system prompt and one cached read of it. It is
 read when a session is built and kept for that session. It also picks where a
 model-provider error tells the user to fix it: each front-end gets its own
 settings screen, and a headless caller, which omits it, is pointed at the model
@@ -484,6 +486,8 @@ sealed as the agent prints the answer, so a run still storing memory when
 `performance` is the one part that needs the loop to return, so it is absent
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
+
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default, in every harness mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides it. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
 
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):
@@ -659,6 +663,13 @@ A one-shot run's `final` carries `time_limit_reached: true` when its
 `time_limit` stopped the turn (treat the answer as incomplete), and
 `withheld_tools` when `disallowed_tools`, `no_web` or `no_skills` withheld any
 (contract ≥ 2.32).
+
+A `surface: "cli"` run nobody can answer denies a gated tool call and goes on.
+When a later tool call succeeds, `final` keeps the answer, with a note naming
+the skipped step, and `skipped_tools` lists the gated tools that were denied;
+show the answer as a result that left those steps undone. When none succeeds,
+`final` is `failed: true` with the refusal and has no `skipped_tools`. Older
+binaries never send it, so read it only when present.
 
 #### The "not confirmed" note on `final.answer`
 
@@ -886,7 +897,8 @@ the HTTP surface above instead (§6.1).
 It emits the identical canonical event vocabulary, but its input channel accepts
 a JSON line carrying a `gaia_control` key: a back-channel that answers a
 confirmation prompt *while* a turn is in flight, toggles full access or
-"accept edits" (file edits inside the starting folder run unasked; commands still
+"accept edits" (file edits inside the starting folder run unasked, except `.py`
+and pytest config files while a skill grants `python` or `pytest`; commands still
 ask), and stops a turn (`cancel`) without ending the process — so loaded skills,
 "always" grants, history and the permission mode survive a cancel. Clearing the
 conversation (the `clear_conversation` query or the `clear_history` control) drops

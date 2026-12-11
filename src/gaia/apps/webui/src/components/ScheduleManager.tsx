@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useState, useCallback, useRef, useId } from 'react';
-import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil } from 'lucide-react';
+import { X, Plus, Clock, Play, Pause, Trash2, ChevronDown, ChevronUp, MessageSquare, Zap, Pencil, Bot } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useScheduleStore } from '../stores/scheduleStore';
 import { log } from '../utils/logger';
@@ -15,6 +15,9 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { ConfirmSheet } from './setup/ConfirmSheet';
+import { everyPhrase, kindLabel } from './settings/AutomationsSettings';
+import { automationRepeatPhrase } from '../utils/automationSchedule';
+import type { Automation } from '../services/automationsApi';
 import './ScheduleManager.css';
 
 const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
@@ -239,10 +242,70 @@ function ScheduleCard({ schedule, onEdit }: { schedule: Schedule; onEdit: (sched
     );
 }
 
+/** The store's epoch seconds as the ISO string the schedule formatters read; null for never. */
+function epochIso(seconds: number): string | null {
+    return seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
+}
+
+/** Something GAIA set up when asked in chat: the automations store, shown here so every schedule is in one place. */
+function AutomationCard({ item }: { item: Automation }) {
+    const t = useT();
+    const { setAutomationPaused, removeAutomation } = useScheduleStore();
+    const [askingDelete, setAskingDelete] = useState(false);
+    const repeat = item.every_seconds > 0
+        ? (item.days ? automationRepeatPhrase(item, t) : null) ?? everyPhrase(item.every_seconds, t)
+        : null;
+    const detail = item.say || item.prompt;
+    const status = item.paused ? 'paused' : 'active';
+    return (
+        <div className="schedule-card automation" data-automation={item.id}>
+            <div className="schedule-card-header">
+                <span className="schedule-card-name" dir="auto" title={item.name}>{item.name}</span>
+                <span className="schedule-card-origin" title={t.bare('schedules.fromChat')}>
+                    <Bot size={11} aria-hidden="true" /> {kindLabel(item, t)}
+                </span>
+                <span className={`schedule-card-status ${status}`}>{t(STATUS_LABEL[status])}</span>
+            </div>
+            {detail && <div className="schedule-card-prompt" dir="auto" title={detail}>{detail}</div>}
+            <div className="schedule-card-meta">
+                {repeat && <span title={repeat}><Clock size={11} /> {repeat}</span>}
+                <span>{t('schedules.card.runs', { n: item.runs })}</span>
+                <span>{t.compose((say, code) => say('schedules.card.last', { when: formatTime(epochIso(item.last_run_at), say, undefined, dateLocale(translator(code))) }))}</span>
+                <span>{t.compose((say, code) => say('schedules.card.next', { when: item.paused ? say('schedules.status.paused') : formatNextRun(epochIso(item.next_at), undefined, say, dateLocale(translator(code))) }))}</span>
+            </div>
+            {item.failures > 0 && (
+                <div className="schedule-card-error">{t.plural('settings.automations.failing', item.failures)}</div>
+            )}
+            <div className="schedule-card-actions">
+                <button className="btn-sm" onClick={() => void setAutomationPaused(item.id, !item.paused)} title={t(item.paused ? 'schedules.card.resume' : 'schedules.card.pause')}>
+                    {item.paused
+                        ? <><Play size={11} /> {t('schedules.card.resume')}</>
+                        : <><Pause size={11} /> {t('schedules.card.pause')}</>}
+                </button>
+                <button className="btn-sm danger" onClick={() => setAskingDelete(true)} title={t('schedules.card.delete')}>
+                    <Trash2 size={11} /> {t('schedules.card.delete')}
+                </button>
+            </div>
+            {askingDelete && (
+                <ConfirmSheet
+                    title={t('settings.automations.removeTitle', { name: item.name })}
+                    confirmLabel={t('schedules.card.delete')}
+                    cancelLabel={t('schedules.delete.cancel')}
+                    onConfirm={() => { setAskingDelete(false); void removeAutomation(item.id); }}
+                    onCancel={() => setAskingDelete(false)}
+                    danger
+                >
+                    <p>{t('settings.automations.removeBody')}</p>
+                </ConfirmSheet>
+            )}
+        </div>
+    );
+}
+
 export function ScheduleManager() {
     const t = useT();
-    const { setShowSchedules } = useChatStore();
-    const { schedules, loading, error, actionError, loadSchedules, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
+    const { setShowSchedules, openSettings } = useChatStore();
+    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, dismissActionError } = useScheduleStore();
     const close = useCallback(() => setShowSchedules(false), [setShowSchedules]);
     useEscapeToClose(true, close);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -307,13 +370,14 @@ export function ScheduleManager() {
     // Load on mount + poll every 5s so we see updates when tasks fire
     useEffect(() => {
         log.ui.info('Schedule Manager opened');
-        loadSchedules();
-        const stop = setVisibleInterval(() => loadSchedules(), 5000);
+        const load = () => { void loadSchedules(); void loadAutomations(); };
+        load();
+        const stop = setVisibleInterval(load, 5000);
         return () => {
             stop();
             dismissActionError();
         };
-    }, [loadSchedules, dismissActionError]);
+    }, [loadSchedules, loadAutomations, dismissActionError]);
 
     // Allow creation if all 3 fields are filled. parsed?.valid is a bonus
     // (shows preview) but not a hard gate — the backend validates on create.
@@ -525,16 +589,29 @@ export function ScheduleManager() {
                                 </button>
                             </div>
                         )}
+                        {automations.length > 0 && automationsDeliver === false && (
+                            <div className="schedule-delivery-note">
+                                <span>{t('settings.automations.noDelivery')}</span>
+                                <button className="btn-sm" onClick={() => { setShowSchedules(false); openSettings('messaging'); }}>
+                                    {t('settings.automations.openMessaging')}
+                                </button>
+                            </div>
+                        )}
+                        {automationsError && <p className="schedule-form-error" role="alert">{t('settings.automations.loadFailed', { error: automationsError })}</p>}
                         {loading ? (
                             <p className="schedule-empty">{t('schedules.loading')}</p>
-                        ) : error ? (
+                        ) : error && automations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.loadFailed')}</p>
-                        ) : schedules.length === 0 ? (
+                        ) : schedules.length === 0 && automations.length === 0 ? (
                             <p className="schedule-empty">{t('schedules.empty')}</p>
                         ) : (
                             <div className="schedule-list">
+                                {error && <p className="schedule-form-error">{t('schedules.loadFailed')}</p>}
                                 {schedules.map((s) => (
                                     <ScheduleCard key={s.id} schedule={s} onEdit={startEdit} />
+                                ))}
+                                {automations.map((a) => (
+                                    <AutomationCard key={`automation-${a.id}`} item={a} />
                                 ))}
                             </div>
                         )}

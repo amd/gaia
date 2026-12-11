@@ -391,6 +391,9 @@ describe('commands', () => {
         expect(only('command: git clone x\nworking_directory: C:\\Users\\me\\Work\ntimeout: 60')).toBe('git clone x');
         expect(only('command: echo a, b\ntimeout: 60')).toBe('echo a, b');
         expect(only('command: npm test, timeout: 120')).toBe('npm test');
+        // Fast and light names its timeout in milliseconds.
+        expect(only('command: ping -c 8 127.0.0.1, timeout_ms: 15000')).toBe('ping -c 8 127.0.0.1');
+        expect(only('command: make\nworking_directory: /src\ntimeout_ms: 600000')).toBe('make');
         // A command that merely mentions an argument name keeps its text.
         expect(only('command: echo "timeout: 5 seconds"')).toBe('echo "timeout: 5 seconds"');
     });

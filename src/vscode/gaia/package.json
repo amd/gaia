@@ -51,5 +51,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/amd/gaia"
+  },
+  "overrides": {
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.10"
   }
 }
