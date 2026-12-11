@@ -1814,7 +1814,7 @@ const messages: Messages = {
     'prompt.emptyFile': 'Um arquivo vazio.',
     'prompt.unseenChars': 'Este texto contém caracteres que não aparecem. Os que ocultam ou reordenam o texto aparecem como [U+XXXX]; eles são salvos como foram escritos.',
     'prompt.in': 'em',
-    'prompt.autoReason': 'O modo automático parou para perguntar:',
+    'prompt.autoReason': 'O modo automático parou para perguntar:',
     'prompt.autoWhy.alwaysAsked': 'O modo automático sempre pergunta antes disto.',
     'prompt.autoWhy.tooLong': 'O modo automático não consegue verificar uma ação tão longa.',
     'prompt.autoWhy.noModel': 'O modo automático não tem um modelo que possa usar para verificar as ações deste chat.',

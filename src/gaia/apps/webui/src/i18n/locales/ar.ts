@@ -1856,7 +1856,7 @@ const messages: Messages = {
     'prompt.emptyFile': 'ملف فارغ.',
     'prompt.unseenChars': 'يحتوي هذا النص على أحرف لا تظهر. تظهر الأحرف التي تُخفي النص أو تعيد ترتيبه بالشكل [U+XXXX]، وتُحفظ كما كُتبت.',
     'prompt.in': 'في',
-    'prompt.autoReason': 'توقف الوضع التلقائي ليسألك:',
+    'prompt.autoReason': 'توقف الوضع التلقائي ليسألك:',
     'prompt.autoWhy.alwaysAsked': 'يسأل الوضع التلقائي دائمًا قبل هذا.',
     'prompt.autoWhy.tooLong': 'لا يستطيع الوضع التلقائي فحص إجراء بهذا الطول.',
     'prompt.autoWhy.noModel': 'لا يملك الوضع التلقائي نموذجًا يمكنه استخدامه لفحص إجراءات هذه المحادثة.',
