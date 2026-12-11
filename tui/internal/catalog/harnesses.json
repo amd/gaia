@@ -1,8 +1,13 @@
 {
-  "_source": "Mirrors HARNESSES in src/gaia/harnesses.py; tests/unit/test_harnesses.py fails if they drift.",
+  "_source": "Mirrors HARNESSES, DEFAULT_HARNESS, PYTHON_HARNESS and NATIVE_DEFAULT_PLATFORMS in src/gaia/harnesses.py; tests/unit/test_harnesses.py fails if they drift.",
   "harnesses": [
-    {"name": "gaiapy", "native": false, "label": "Full-featured", "status": "recommended", "runnable": true},
-    {"name": "gaiacpp", "native": true, "label": "Fast and light", "status": "beta", "runnable": true},
+    {"name": "gaiapy", "native": false, "label": "Full-featured", "status": "available", "runnable": true},
+    {"name": "gaiacpp", "native": true, "label": "Fast and light", "status": "recommended", "runnable": true},
     {"name": "gaiacode", "native": true, "label": "Coding", "status": "beta", "runnable": false}
-  ]
+  ],
+  "default": {
+    "harness": "gaiacpp",
+    "native_platforms": ["win32-x64", "linux-x64", "darwin-arm64"],
+    "elsewhere": "gaiapy"
+  }
 }

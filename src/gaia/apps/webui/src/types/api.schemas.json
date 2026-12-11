@@ -5993,7 +5993,7 @@
         "type": "boolean"
       },
       "flagship_agent": {
-        "default": "gaiapy",
+        "default": "gaiacpp",
         "title": "Flagship Agent",
         "type": "string"
       },
@@ -6159,7 +6159,7 @@
             "type": "null"
           }
         ],
-        "description": "Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "description": "Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
         "title": "Flagship Agent"
       },
       "history_compaction": {
@@ -6677,6 +6677,15 @@
           }
         ],
         "title": "Gpu Vram Gb"
+      },
+      "host_os": {
+        "enum": [
+          "windows",
+          "macos",
+          "linux"
+        ],
+        "title": "Host Os",
+        "type": "string"
       },
       "init_state": {
         "default": "ready",

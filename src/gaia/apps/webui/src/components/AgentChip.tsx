@@ -14,11 +14,11 @@ import { busyChats, saveErrorParam, type BusyChat } from './setup/AgentChoice';
 import { BusyChatLinks } from './BusyChatLinks';
 
 const AGENTS: { id: FlagshipAgent; label: MessageKey; note: MessageKey }[] = [
-    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
     { id: 'gaiacpp', label: 'setup.agent.gaiacpp', note: 'agentMenu.gaiacppNote' },
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
 ];
 
-/** Says so while the Fast and light agent answers, with a menu to switch back; the default agent shows nothing. */
+/** Says so while the Fast and light agent answers, with a menu to switch to Full-featured; Full-featured shows nothing. */
 export function AgentChip() {
     const t = useT();
     const current = useActiveAgentStore((s) => s.current);

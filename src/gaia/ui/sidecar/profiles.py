@@ -33,7 +33,7 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
-from gaia.harnesses import DEFAULT_HARNESS, Harness, harness
+from gaia.harnesses import PYTHON_HARNESS, Harness, harness
 from gaia.llm.failure_record import RECORD_ID_RE, record_note
 
 #: The last output the agent left before it died: the log tail a daemon start
@@ -76,13 +76,13 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship program the user chose, when it isn't the default; else ``None``."""
+    """The flagship's program when it isn't the full-featured Python one; else ``None``."""
     from gaia.daemon.sidecars import fetch
 
     if agent_id != fetch.FLAGSHIP_AGENT_ID:
         return None
     name = fetch.saved_flagship()
-    return None if name == DEFAULT_HARNESS else harness(name)
+    return None if name == PYTHON_HARNESS else harness(name)
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
@@ -260,8 +260,8 @@ class RelayProfile:
     #: Shown when the agent itself fails to start (it crashed or never got
     #: healthy). Shown through :meth:`start_failed_text`, which adds the log folder.
     start_failed_message: str = ""
-    #: :attr:`start_failed_message` when the user chose an agent program other
-    #: than the default; ``{program}`` is its name, ``{default}`` the default's.
+    #: :attr:`start_failed_message` when the agent program is not the Python
+    #: one; ``{program}`` is its name, ``{alternative}`` the Python agent's.
     program_start_failed_message: str = ""
 
     def stream_ended_text(self) -> str:
@@ -307,11 +307,11 @@ class RelayProfile:
         program = _chosen_program(self.agent_id)
         if program is None or not self.program_start_failed_message:
             return self.start_failed_message
-        default = harness(DEFAULT_HARNESS)
-        if default is None:
-            raise RuntimeError(f"{DEFAULT_HARNESS!r} is missing from gaia.harnesses")
+        python = harness(PYTHON_HARNESS)
+        if python is None:
+            raise RuntimeError(f"{PYTHON_HARNESS!r} is missing from gaia.harnesses")
         return self.program_start_failed_message.format(
-            program=program.label, default=default.label
+            program=program.label, alternative=python.label
         )
 
     def _with_log_folder(self, message: str, always: bool = False) -> str:
@@ -512,7 +512,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {default} in Settings › Agent & model."
+        "it still fails, switch to {alternative} in Settings › Agent & model."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

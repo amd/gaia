@@ -2577,11 +2577,11 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     }
     EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
     // A small budget stays as set too.
-    bench::MockLlmServer small;
-    small.enableSseStreaming(true);
-    for (int i = 0; i < 3; ++i) small.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
-    small.pushSseStream(reasoningThen(0, "Acted."));
-    AgentConfig smallCfg = cfgFor(small);
+    bench::MockLlmServer smallMock;
+    smallMock.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) smallMock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    smallMock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig smallCfg = cfgFor(smallMock);
     smallCfg.streaming = true;
     smallCfg.headless = true;
     smallCfg.reasoningBudget = 8192;
@@ -2591,8 +2591,8 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     ResilienceAgent smallAgent(smallCfg);
     smallAgent.initForTest();
     smallAgent.processQuery("go");
-    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 8192 tokens"), std::string::npos)
-        << lastUserText(small.receivedBodies()[3]);
+    EXPECT_NE(lastUserText(smallMock.receivedBodies()[3]).find("ran past 8192 tokens"), std::string::npos)
+        << lastUserText(smallMock.receivedBodies()[3]);
 }
 
 namespace {
