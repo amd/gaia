@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -134,6 +135,12 @@ public:
     void pushSseStream(const std::string& rawSse) {
         std::lock_guard<std::mutex> lk(mu_);
         sseQueue_.push_back(rawSse);
+    }
+
+    /// Answer each request the queue leaves unanswered with `fn(requestBody)`: a scripted model.
+    void setResponder(std::function<std::string(const std::string&)> fn) {
+        std::lock_guard<std::mutex> lk(mu_);
+        responder_ = std::move(fn);
     }
 
     void clearQueue() {
@@ -301,6 +308,7 @@ private:
                           }
 
                           QueuedResponse qr;
+                          std::function<std::string(const std::string&)> responder;
                           {
                               std::lock_guard<std::mutex> lk(mu_);
                               if (!responseQueue_.empty()) {
@@ -309,8 +317,10 @@ private:
                               } else {
                                   qr.body = kDefaultAnswer;
                                   qr.status = 200;
+                                  responder = responder_;
                               }
                           }
+                          if (responder) qr.body = responder(req.body);
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }
@@ -451,6 +461,7 @@ private:
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
+    std::function<std::string(const std::string&)> responder_;
     std::vector<std::string> receivedLoadBodies_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
