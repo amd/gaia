@@ -217,6 +217,18 @@ TEST_F(GaiacppCli, TurnLogAppendsAcrossRuns) {
     EXPECT_EQ(lines, 2);
 }
 
+TEST_F(GaiacppCli, AHeadlessRunSpeaksWithGaiasVoice) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
+
 TEST_F(GaiacppCli, CountersAreZeroWhenTheServerReportsNoUsage) {
     bench::MockLlmServer mock;
     mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
