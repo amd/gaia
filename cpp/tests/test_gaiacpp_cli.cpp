@@ -2493,7 +2493,31 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
 }
 
 
-// A headless run always streams, with a 16384-token reasoning budget unless told otherwise.
+// The core sends no reasoning back by default; -p does, unless told not to.
+TEST_F(GaiacppCli, APrintRunSendsReasoningBackUnlessToldNot) {
+    const auto resent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(
+            "data: " + json({{"choices", json::array({{{"delta", {{"reasoning_content", "THOUGHT_ONE"}}}}})}}).dump() +
+            "\n\ndata: " +
+            json({{"choices", json::array({{{"delta", {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"},
+                {"type", "function"}, {"function", {{"name", "file_read"}, {"arguments", R"({"path":"note.txt"})"}}}}})}}},
+                {"finish_reason", "tool_calls"}}})}}).dump() +
+            "\n\ndata: [DONE]\n\n");
+        mock.pushSseStream("data: " + json({{"choices", json::array({{{"delta", {{"content", "done"}}}, {"finish_reason", "stop"}}})}}).dump() +
+                           "\n\ndata: [DONE]\n\n");
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.size() >= 2 && bodies[1].find("THOUGHT_ONE") != std::string::npos;
+    };
+    EXPECT_TRUE(resent("", {}));
+    EXPECT_FALSE(resent(" --no-resend-reasoning", {}));
+    EXPECT_FALSE(resent("", {{"GAIA_RESEND_REASONING", "0"}}));
+}
+
+// A headless run always streams, with a 32768-token reasoning budget unless told otherwise.
 TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
     const auto sent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;

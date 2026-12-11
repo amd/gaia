@@ -628,6 +628,10 @@ private:
         /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
         /// start), so the next ask can act on the plan or draft instead of working it out again.
         std::string stoppedReasoning;
+        /// The reply's reasoning as the server returned it (empty when it sent none, or when
+        /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
+        std::string reasoningText;
+        std::string reasoningField;  // the field the server used for it
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -826,6 +830,11 @@ private:
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
+    /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
+    std::string lastReasoning_;
+    std::string lastReasoningField_;  // the field it came in
+    /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
+    bool reasoningRefused_ = false;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
