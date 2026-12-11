@@ -1858,10 +1858,16 @@ std::string GaiaAgent::systemContext() const {
                "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
                "files to save it another way.\n";
     }
-    if (pythonCommand().empty()) {
-        out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
-    } else {
-        out << "- Python: run it as `" << pythonCommand() << "`.\n";
+    {
+        std::string python = pythonCommand();
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // Looked for again while none was found: the model may have installed it since.
+        if (python.empty() && !onPath("python3").empty()) python = "python3";
+        const bool mayInstall = config().headless && options_.fullAccess;
+#else
+        const bool mayInstall = false;  // the apt advice is for Linux task images
+#endif
+        out << pythonLine(python, mayInstall);
     }
 #ifdef _WIN32
     if (BashTools::detectShell().empty()) {
@@ -1901,6 +1907,18 @@ std::string GaiaAgent::systemContext() const {
             << options_.answerSchema << "\n";
     }
     return out.str();
+}
+
+std::string GaiaAgent::pythonLine(const std::string& command, bool mayInstall) {
+    if (!command.empty()) return "- Python: run it as `" + command + "`.\n";
+    // Unattended with full access, in a bare task image: "don't plan around it" sent the model to
+    // work out by hand what a short program would compute, in an image where python3 is missing.
+    if (mayInstall) {
+        return "- Python: not installed. When a computation needs it, install it with the system package "
+               "manager (for example `apt-get install -y python3`) rather than working it out by hand; the "
+               "same for any other missing tool.\n";
+    }
+    return "- Python: none found on PATH. Say so if a task needs it.\n";
 }
 
 bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,

@@ -183,6 +183,13 @@ struct Message {
     /// existing aggregate initialization continues to work.
     std::optional<std::vector<ContentPart>> parts;
 
+    /// An ASSISTANT message's reasoning, as the server returned it (reasoning_content), sent back
+    /// as reasoning_content within the turn: a model that thinks before tool calls (DeepSeek) is
+    /// meant to see its earlier steps' reasoning, or it works the whole derivation out again.
+    std::optional<std::string> reasoning;
+    /// The field the server sent `reasoning` in ("reasoning_content" or "reasoning"), echoed back.
+    std::string reasoningField = "reasoning_content";
+
     /// Serialize to OpenAI-compatible chat message JSON.
     /// Defined out-of-line in types.cpp to avoid ODR hazards for consumers
     /// linked against a prebuilt gaia_core.
@@ -497,6 +504,11 @@ struct AgentConfig {
     /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
     /// be checked against every requirement the task states before it stands.
     bool finalCheck = true;
+    /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
+    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// context is full. Off by default: it costs prompt tokens on every later step and some servers
+    /// refuse the field. gaiacpp -p turns it on.
+    bool resendReasoning = false;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops

@@ -262,6 +262,9 @@ public:
     static bool asksForNoAction(const std::string& request);
     /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
     /// a Docker Desktop container runs on one too, with no Windows drives in reach.
+    /// The Environment section's Python line: the command when there is one; with none, an
+    /// unattended run with full access is told to install it rather than compute by hand.
+    static std::string pythonLine(const std::string& command, bool mayInstall);
     /// `wslDistroNamed`: WSL's own sign (WSL_DISTRO_NAME, WSL_INTEROP or the WSLInterop handler).
     static bool looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
                              bool windowsDriveMounted);

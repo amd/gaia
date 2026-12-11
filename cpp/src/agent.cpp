@@ -945,6 +945,8 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride) {
+    lastReasoning_.clear();
+    lastReasoningField_.clear();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1101,6 +1103,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
+            // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
+            if (cfg.resendReasoning) {
+                lastReasoning_ += piece;
+                if (lastReasoning_.size() > 320 * 1024) lastReasoning_.erase(0, lastReasoning_.size() - 256 * 1024);
+            }
             if (budgetBytes > 0) {
                 reasonedText += piece;
                 // Cut with room to spare, so the tail taken from it still starts at a line or a character.
@@ -1198,6 +1205,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                        stoppedUsage(summarizeStream(rawResponse).usage));
         }
 
+        if (!lastReasoning_.empty()) {
+            lastReasoningField_ = rawResponse.find("\"reasoning_content\"") != std::string::npos ? "reasoning_content"
+                                  : rawResponse.find("\"reasoning\"") != std::string::npos   ? "reasoning"
+                                                                                           : "reasoning_content";
+        }
+
         // Never consume tool_calls we did not ask for. Some servers volunteer
         // them (llama.cpp --jinja) even with no `tools` in the request; acting
         // on that would send an assistant tool_calls turn back with no `tools`
@@ -1293,6 +1306,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
+        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+            choice["message"].is_object()) {
+            for (const char* key : {"reasoning_content", "reasoning"}) {
+                const auto r = choice["message"].find(key);
+                if (r != choice["message"].end() && r->is_string() && !r->get_ref<const std::string&>().empty()) {
+                    lastReasoning_ = r->get<std::string>();
+                    lastReasoningField_ = key;
+                    break;
+                }
+            }
+        }
         std::string finish;
         if (choice.is_object() && choice.contains("finish_reason") &&
             choice["finish_reason"].is_string()) {
@@ -1488,6 +1512,7 @@ size_t historyBytes(const std::vector<Message>& messages) {
     size_t bytes = 0;
     for (const auto& m : messages) {
         bytes += m.content.size() + 16;
+        if (m.reasoning) bytes += m.reasoning->size();
         for (const auto& call : m.toolCalls) bytes += call.name.size() + call.arguments.size();
     }
     return bytes;
@@ -1524,6 +1549,19 @@ int dropOldestTurns(std::vector<Message>& messages, size_t keepBytes) {
 long historyRoom(int window, int maxTokens) {
     const int reply = std::min(maxTokens > 0 ? maxTokens : window / 4, window / 4);
     return static_cast<long>(window - reply) * 9 / 10;
+}
+
+// Drop the reasoning sent back with earlier replies, all but the newest `keep` that carry one.
+size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
+    size_t seen = 0, freed = 0;
+    for (size_t i = messages.size(); i-- > 0;) {
+        Message& m = messages[i];
+        if (!m.reasoning) continue;
+        if (seen++ < keep) continue;
+        freed += m.reasoning->size();
+        m.reasoning.reset();
+    }
+    return freed;
 }
 
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
@@ -1634,10 +1672,26 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     int shrinkStage = 0;
     int attempt = 0;
+    // The reasoning taken out of the history to see whether it was what the server refused.
+    std::vector<std::pair<size_t, std::string>> withheld;
+    bool triedWithout = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
+            if (!withheld.empty()) {
+                // Answered without it: the reasoning was what the server refused.
+                withheld.clear();
+                reasoningRefused_ = true;
+                console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
+                                       "sending none from now on.");
+            }
+            if (cfg.resendReasoning && !reasoningRefused_ &&
+                lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
+                r.reasoningText = std::move(lastReasoning_);
+                r.reasoningField = lastReasoningField_.empty() ? "reasoning_content" : lastReasoningField_;
+            }
+            lastReasoning_.clear();
             r.content = stripReasoning(r.content);
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
@@ -1693,18 +1747,42 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
+            // A request carrying reasoning that the server rejects as malformed (400 or 422, not a full
+            // context; a body may name only the message) is sent again without it, once. Only if that
+            // one is answered is none sent from then on; refused too, the reasoning goes back and the
+            // error stands. An auth, not-found or other 4xx is never the reasoning's doing.
+            if (const auto* http = dynamic_cast<const HttpError*>(&e);
+                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
+                !reasoningRefused_ && !triedWithout &&
+                std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); })) {
+                triedWithout = true;
+                for (size_t i = 0; i < messages.size(); ++i) {
+                    if (messages[i].reasoning) withheld.emplace_back(i, *messages[i].reasoning);
+                }
+                dropOldReasoning(messages, 0);
+                continue;
+            }
+            for (auto& [i, reasoning] : withheld) {
+                if (i < messages.size()) messages[i].reasoning = std::move(reasoning);
+            }
+            withheld.clear();
             if (isContextOverflow(e)) {
                 // Free more each time: older tool output, then all of it, then long replies.
                 bool freed = false;
-                while (!freed && shrinkStage < 4) {
-                    const int stage = shrinkStage++;
-                    freed = (stage < 3 ? elideOldToolOutputs(messages, static_cast<size_t>(2 - stage), originals)
-                                       : trimLongReplies(messages)) > 0;
+                // First the reasoning sent back with earlier replies (the newest kept, then none):
+                // the model can work it out again; then tool output and long replies, as before.
+                int stage = -1;
+                while (!freed && shrinkStage < 6) {
+                    stage = shrinkStage++;
+                    freed = (stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
+                             : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage), originals)
+                                         : trimLongReplies(messages)) > 0;
                 }
                 if (freed) {
-                    console_->printWarning(
-                        "Context window full; shortened earlier tool output and replies, "
-                        "retrying.");
+                    console_->printWarning(stage < 2 ? "Context window full; dropped the reasoning sent back with "
+                                                       "earlier replies, retrying."
+                                                     : "Context window full; shortened earlier tool output and "
+                                                       "replies, retrying.");
                     continue;
                 }
                 throw std::runtime_error(
@@ -3570,6 +3648,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
     static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
     size_t noteAt = std::string::npos;
+    constexpr int kAfterHandBackBudget = 8192;  // the reasoning budget while a stopped think is handed back
+    constexpr int kAfterTwoStopsBudget = 16384;  // the reasoning budget from a turn's second budget stop on
+    int budgetStopsThisTurn = 0;
     std::string noteText;
     auto retireNote = [&] {
         if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
@@ -3839,7 +3920,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool wholeSuiteAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
     auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
-        if (std::optional<Message> m = reviewCore(answer)) return m;
+        // An answer sent back for review has acted on any handed-back think: it is retired, and the
+        // reply to the review gets the whole budget.
+        if (std::optional<Message> m = reviewCore(answer)) {
+            retireNote();
+            return m;
+        }
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
         if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
@@ -3867,6 +3953,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         checkAsked = true;
         answerBeforeCheck = answer;
+        retireNote();
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
         Message m;
@@ -4113,12 +4200,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
-            // Unattended, from the second runaway think in a row the budget drops to a quarter (at
-            // least 4096) until a tool works again: by then thinking longer has not helped, and the
-            // stopped reasoning is handed on, so the next think starts from its plan (eight thinks of
-            // 8-16K tokens each have drafted the same file).
-            if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
-                stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(4096, cfg.reasoningBudget / 4));
+            // The budget stays as set after stops: a derivation that needs 24K tokens can't finish in
+            // less, and the stopped reasoning is handed back. But one at or past the reply limit could
+            // never fire (the limit ends the reply first, and nothing is handed back): three quarters of it.
+            if (stepCfg.reasoningBudget > 0 && stepCfg.reasoningBudget >= stepCfg.replyTokenLimit()) {
+                stepCfg.reasoningBudget = (std::max)(1024, stepCfg.replyTokenLimit() / 4 * 3);
+            }
+            // With a stopped think handed back, the plan is there to act on: a reply that acts does so
+            // at once, and one that doesn't won't with more. In 10 runs, 12 of 20 replies
+            // after a hand-back acted within 4K tokens; the other 8 ran the whole 32K budget and acted
+            // in none. So until a tool works again, 8192 at most.
+            if (cfg.headless && noteAt != std::string::npos && stepCfg.reasoningBudget > kAfterHandBackBudget) {
+                stepCfg.reasoningBudget = kAfterHandBackBudget;
+            }
+            // From a turn's second budget stop on, every think gets 16384 at most, a working tool or
+            // not: in 17 runs that reached two stops, the 181
+            // replies after it that acted used 9K tokens at most, and 17 more ran the whole 32K and acted
+            // in none, each after a small step had given the whole budget back.
+            if (cfg.headless && budgetStopsThisTurn >= 2 && stepCfg.reasoningBudget > kAfterTwoStopsBudget) {
+                stepCfg.reasoningBudget = kAfterTwoStopsBudget;
             }
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
@@ -4258,6 +4358,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             nativeAssistantMsg.role = MessageRole::ASSISTANT;
             nativeAssistantMsg.content = response;
             nativeAssistantMsg.toolCalls = llmResult.toolCalls;
+            if (!llmResult.reasoningText.empty()) {
+                nativeAssistantMsg.reasoning = llmResult.reasoningText;
+                nativeAssistantMsg.reasoningField = llmResult.reasoningField;
+            }
             // Never replay arguments the server's chat template may fail to parse.
             if (!decodeError.empty()) {
                 for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
@@ -4357,6 +4461,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastError = *err;
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
+                    retireNote();  // it acted: the hand-back has served
                 } else {
                     toolSucceeded(tc.name, toolArgs);
                     if (tc.name == "update_plan") {
@@ -4403,6 +4508,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // An empty reply is usually a cut-off reasoning block; ask once more.
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool capped = llmResult.reasoningCapped;  // stopped at the reasoning budget
+            if (capped) ++budgetStopsThisTurn;
             const bool atLimit = llmResult.finishReason == "length" && !capped;
             if (atLimit) thinkingCutOff = true;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
@@ -4485,6 +4591,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        if (!llmResult.reasoningText.empty()) {
+            assistantMsg.reasoning = llmResult.reasoningText;
+            assistantMsg.reasoningField = llmResult.reasoningField;
+        }
         const size_t assistantMessageIndex = messages.size();
         messages.push_back(assistantMsg);
 
@@ -4660,6 +4770,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 lastError = *err;
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
+                retireNote();  // it acted: the hand-back has served
             } else {
                 toolSucceeded(toolName, toolArgs);
             }
@@ -4782,7 +4893,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
-                                           std::to_string(lastBudget) + " tokens with no tool call or answer, " +
+                                           std::to_string(lastBudget) + " tokens" +
+                                           (lastBudget == kAfterHandBackBudget && cfg.reasoningBudget > kAfterHandBackBudget
+                                                ? " (the budget after a stopped think is handed back; a first think "
+                                                  "gets " + std::to_string(cfg.reasoningBudget) + ")"
+                                                : std::string()) +
+                                           " with no tool call or answer, " +
                                            (cutOffsInARow > 10 ? std::to_string(cutOffsInARow) + " times in a row"
                                                                : std::to_string(cutOffsThisTurn) + " times this turn") +
                                            ". Raise "
@@ -4870,7 +4986,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // matching assistant turn carrying tool_calls is in history alongside them.
     // Strip image parts (base64 data URIs) so they don't accumulate in
     // history across turns — text-only retention by contract.
+    const size_t bytesWithReasoning = historyBytes(messages);
     for (auto& msg : messages) {
+        msg.reasoning.reset();  // this turn's reasoning: a later turn starts from the answers
         if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
             std::string toolName = msg.name.value_or("tool");
             msg.role = MessageRole::USER;
@@ -4896,12 +5014,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmCallLog.empty()) {
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            if (counted > 0) tokens = counted + restoredTokens;
+            // Counted with this turn's reasoning, which is no longer kept: scaled to what is.
+            if (counted > 0) {
+                tokens = (bytesWithReasoning > bytes
+                              ? static_cast<long>(static_cast<double>(counted) * bytes / bytesWithReasoning)
+                              : counted) +
+                         restoredTokens;
+            }
             if (counted > 0 && foldsHistory) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
-                tokensPerByte_ = std::clamp(static_cast<double>(counted + restoredTokens) /
-                                                static_cast<double>(bytes + promptOverheadBytes),
-                                            0.05, 1.0);
+                tokensPerByte_ = std::clamp(
+                    static_cast<double>(counted + restoredTokens) /
+                        static_cast<double>((std::max)(bytes, bytesWithReasoning) + promptOverheadBytes),
+                    0.05, 1.0);
             }
         }
         // Asked again: the first model call can reveal a hosted provider.
