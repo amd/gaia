@@ -83,3 +83,25 @@ it('recognises only the two permission-mode notices', () => {
     expect(autoApprovalMode(status('Full access is on'))).toBeNull();
     expect(autoApprovalMode({ ...status(`${NOTICE} x`), type: 'tool' })).toBeNull();
 });
+
+const AUTO_NOTICE = "Auto mode is on, so GAIA didn't ask first.";
+
+it('folds the calls Auto ran into their own chip, apart from Full access', () => {
+    const steps: AgentStep[] = [
+        { id: 1, type: 'status', label: `${AUTO_NOTICE} Running command: pytest -q`, active: false, success: true, timestamp: 1 },
+        { id: 2, type: 'tool', label: 'Using tool', tool: 'run_shell_command', active: false, success: true, timestamp: 2 },
+        { id: 3, type: 'status', label: `${AUTO_NOTICE} Running command: git status`, active: false, success: true, timestamp: 3 },
+        { id: 4, type: 'tool', label: 'Using tool', tool: 'run_shell_command', active: false, success: true, timestamp: 4 },
+    ];
+    render(<AgentActivity steps={steps} isActive={false} />);
+    expect(screen.queryByText(/didn't ask first/)).toBeNull();
+    const chip = screen.getByRole('button', { name: 'Auto: 2 actions ran without asking' });
+    expect(chip).toHaveAttribute('title', AUTO_NOTICE);
+    expect(screen.queryByRole('button', { name: /Full access:/ })).toBeNull();
+    fireEvent.click(chip);
+    expect(screen.getByRole('note')).toHaveTextContent('pytest -q');
+});
+
+it('reads the Auto notice as its mode', () => {
+    expect(autoApprovalMode({ id: 1, type: 'status', label: `${AUTO_NOTICE} Running command: ls`, active: false, success: true, timestamp: 1 })).toBe('auto');
+});
