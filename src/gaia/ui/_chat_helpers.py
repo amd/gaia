@@ -1040,20 +1040,12 @@ async def _generate_session_title(
     wait, and :class:`_NoTopicYet` when the user
     has asked for nothing yet. The request itself times out at 30 s.
     """
-    from contextlib import nullcontext
-
-    from gaia.daemon.broker_client import lease_wait_limit, model_lease
     from gaia.llm.lemonade_client import (
         OWN_KEY_REFUSED,
-        SIDE_SLOT,
         LemonadeAuthError,
-        LemonadeClient,
         LemonadeClientError,
-        _model_ids_match,
-        no_thinking_kwargs,
-        reasoning_headroom,
     )
-    from gaia.llm.retry import RetryPolicy
+    from gaia.ui.side_call import ask_resident_model
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -1082,47 +1074,20 @@ async def _generate_session_title(
     )
 
     def _ask() -> Optional[dict]:
-        client = LemonadeClient(
-            base_url=base_url, verbose=False, model_lease_priority="background"
+        # A failed title just keeps the current one: one attempt, never loads.
+        return ask_resident_model(
+            model_id,
+            prompt,
+            base_url=base_url,
+            local=not _ui_cloud_provider(model_id),
+            max_tokens=24,
+            cloud_max_tokens=_CLOUD_TITLE_MAX_TOKENS,
+            # Low temperature: titles should be deterministic-ish.
+            temperature=0.3,
+            # Give up rather than hold a default-pool thread behind a long queue.
+            timeout=30,
+            priority="background",
         )
-        # A failed title just keeps the current one: never retry it.
-        client.retry_policy = RetryPolicy(max_attempts=1)
-        # A thinking model would spend all 24 tokens reasoning and title nothing.
-        kwargs = dict(no_thinking_kwargs(model_id))
-        local = not _ui_cloud_provider(model_id)
-        if local and not kwargs and model_id.upper().endswith("GGUF"):
-            # Gemma 4 registers no switch, yet reasons on a short question ("hi");
-            # llama.cpp ignores the field in a template that has no such switch.
-            kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
-        if not local:
-            max_tokens = _CLOUD_TITLE_MAX_TOKENS
-        else:
-            # A model that reasons even at its least needs room for the title after it.
-            max_tokens = 24 + reasoning_headroom(model_id)
-        # One lease over the residency check and the call, so the model can't
-        # be swapped out between them; the call's own lease folds into it.
-        lease = model_lease(model_id, priority="background") if local else nullcontext()
-        # Give up rather than hold a default-pool thread behind a long queue.
-        with lease_wait_limit(30), lease:
-            if local:
-                loaded = client.health_check().get("all_models_loaded", [])
-                if not any(
-                    _model_ids_match(m.get("model_name"), model_id) for m in loaded
-                ):
-                    return None
-                if client.slot_count(model_id) > SIDE_SLOT:
-                    kwargs["id_slot"] = SIDE_SLOT
-            return client.chat_completions(
-                model_id,
-                [{"role": "user", "content": prompt}],
-                max_tokens=max_tokens,
-                # Low temperature: titles should be deterministic-ish
-                # for the same conversation.
-                temperature=0.3,
-                timeout=30,
-                auto_download=False,
-                **kwargs,
-            )
 
     try:
         try:
