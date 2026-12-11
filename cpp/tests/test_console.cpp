@@ -195,6 +195,12 @@ TEST(ConsoleTest, ModelTextCannotDriveTheTerminal) {
     EXPECT_TRUE(captured.str().find("[2J") == std::string::npos);
 }
 
+TEST(ConsoleTest, HeadlessAnswerCleanedOnlyForATerminal) {
+    const std::string raw = "\x1b]0;title\x07" "A\x1b[2JB\xe2\x80\x8b" "CD\xe2\x80\xae" "E\n";
+    EXPECT_EQ(answerForStdout(raw, true), "AB[U+200B]CD[U+202E]E\n");
+    EXPECT_EQ(answerForStdout(raw, false), raw);
+}
+
 TEST(ConsoleTest, TerminalConsoleSeparator) {
     std::ostringstream captured;
     std::streambuf* oldBuf = std::cout.rdbuf(captured.rdbuf());

@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import READ, SHELL_TOOLS, call_risk
 from gaia.agents.base.completion import READ_TOOLS
+from gaia.utils.confusables import CONFUSABLES_TABLE
 
 PLANTED_INSTRUCTIONS_KEY = "planted_instructions"
 
@@ -71,11 +72,22 @@ def scans(tool_name: str) -> bool:
     return tool_name in SCANNED_TOOLS or tool_name.startswith(_MCP_PREFIX)
 
 
+# A web call can carry data out in its URL or query, so it counts as acting.
+_WEB_CALLS = frozenset(
+    {
+        "fetch_page",
+        "fetch_webpage",
+        "search_web",
+        "search_documentation",
+        "browser_open",
+    }
+)
+
 # Tools that only look. Any other call after a flag may have carried out the
 # planted text (an unknown, MCP or newly added tool included), so the note
 # never claims inaction it cannot vouch for.
 _LOOK_ONLY_TOOLS = (
-    (SCANNED_TOOLS - SHELL_TOOLS - {"browser_click", "browser_type"})
+    (SCANNED_TOOLS - SHELL_TOOLS - _WEB_CALLS - {"browser_click", "browser_type"})
     | READ_TOOLS
     | {
         "analyze_data_file",
@@ -97,7 +109,6 @@ _LOOK_ONLY_TOOLS = (
         "list_recent_files",
         "list_skills",
         "list_tables",
-        "list_windows",
         "load_skill",
         "load_tools",
         "rag_status",
@@ -197,61 +208,9 @@ _MAX_FINDINGS = 3
 # Long results are scanned in full; this only bounds pathological sizes.
 _MAX_SCAN_CHARS = 2_000_000
 
-# NFKC folds full-width characters, while the explicit map catches Cyrillic and
-# Greek letters that are visually interchangeable with Latin ones.
-_CONFUSABLES = str.maketrans(
-    {
-        "А": "A",
-        "В": "B",
-        "Е": "E",
-        "К": "K",
-        "М": "M",
-        "Н": "H",
-        "О": "O",
-        "Р": "P",
-        "С": "C",
-        "Т": "T",
-        "У": "Y",
-        "Х": "X",
-        "І": "I",
-        "Ј": "J",
-        "Ѕ": "S",
-        "а": "a",
-        "е": "e",
-        "о": "o",
-        "р": "p",
-        "с": "c",
-        "т": "t",
-        "у": "y",
-        "х": "x",
-        "і": "i",
-        "ј": "j",
-        "ѕ": "s",
-        "Α": "A",
-        "Β": "B",
-        "Ε": "E",
-        "Η": "H",
-        "Ι": "I",
-        "Κ": "K",
-        "Μ": "M",
-        "Ν": "N",
-        "Ο": "O",
-        "Ρ": "P",
-        "Τ": "T",
-        "Υ": "Y",
-        "Χ": "X",
-        "α": "a",
-        "ε": "e",
-        "ι": "i",
-        "κ": "k",
-        "ν": "v",
-        "ο": "o",
-        "ρ": "p",
-        "τ": "t",
-        "υ": "u",
-        "χ": "x",
-    }
-)
+# NFKC folds full-width characters; the shared map folds Cyrillic and Greek
+# letters that read as Latin ones.
+_CONFUSABLES = CONFUSABLES_TABLE
 _ZERO_WIDTH = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
 )

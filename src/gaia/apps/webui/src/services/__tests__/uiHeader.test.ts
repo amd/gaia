@@ -129,8 +129,8 @@ const SOURCES = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/__tests__/**',
 /** Every file that sends a request itself instead of through apiFetch, and how often. */
 const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/components/AttachmentLink.tsx': { fetch: 1, xhr: 0 },
-    '/src/services/api.ts': { fetch: 5, xhr: 1 },
-    '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
+    '/src/services/api.ts': { fetch: 4, xhr: 1 },
+    '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/speechApi.ts': { fetch: 1, xhr: 0 },
 };

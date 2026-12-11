@@ -39,12 +39,14 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Tuple,
     Union,
 )
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.env import child_env, load_env
 from gaia.harness_modes import (
     COMPACT_CONTEXT,
@@ -64,7 +66,12 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
-from gaia.llm.model_server_info import EMBEDDER_ON_CPU_WITH_ROCM, embedder_avoids_rocm
+from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
+from gaia.llm.model_server_info import (
+    EMBEDDER_ON_CPU_WITH_ROCM,
+    embedder_avoids_rocm,
+    entry_ctx_size,
+)
 from gaia.llm.retry import (
     HOSTED_REPLY_TIMEOUT_ENV,
     LOAD_WAIT_ENV,
@@ -108,6 +115,7 @@ from gaia.ports import (
     terminate_pid,
 )
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
 
@@ -465,13 +473,19 @@ def lemonade_auth_headers(api_key: Optional[str]) -> Dict[str, str]:
 # ui/routers/system.py.
 DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 
-# The default on any PC whose GPU holds it — 23.3 GB of weights and vision
-# projector plus a ~1.3 GB KV cache at its 64K floor (~27 GB), so a 64 GB+
-# Strix Halo or a 32 GB GPU. Its window then grows with memory, to 256K. A CPU-only PC keeps Gemma: it could fit in RAM but decodes too
-# slowly to be the default. A Lemonade built-in MoE (3B active), so it decodes
-# far faster than Flash on Strix Halo. ``gaia init`` picks it only when
+# The default on a 64 GB+ Strix Halo, or any GPU that holds it — 37.1 GB of
+# weights and vision projector plus a ~1.7 GB KV cache at its 64K floor
+# (~42 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to its native 1M. A
+# CPU-only PC keeps Gemma: it could fit in RAM but decodes too slowly to be the
+# default. A Lemonade built-in MoE (3B active) since Lemonade 2026.50.3, whose
+# llama.cpp (b12969+) is the first to load it. ``gaia init`` picks it only when
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
-LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
+LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
+
+# The large default before Qwen4: out of the ladder, still offered as an
+# option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
+# Qwen4 is the pick (``gaia.installer.init_command._retired_default_upgrade``).
+RETIRED_LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
 
 # The default where Gemma does not fit the memory left once other apps get
 # theirs (``model_fit.with_app_headroom``), such as a GPU with 8 GB of its own:
@@ -502,8 +516,8 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
 
-# Meta's agent-tuned 30B: dense, so it decodes slower than Qwen3.6's 3B-active
-# MoE on Strix Halo, but needs ~24 GB where Qwen needs ~27. A Lemonade built-in
+# Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
+# as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
 # (pulled by name). Opt-in only — choose it with `gaia config set default_model`.
 MUSE_GLIMMER_MODEL_NAME = "Muse-Glimmer-30B-GGUF"
 
@@ -560,6 +574,7 @@ VISION_CHAT_MODELS = frozenset(
     {
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
@@ -694,6 +709,7 @@ def downloaded_vision_model(
         for name in (
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
+            RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
             SMALL_DEFAULT_MODEL_NAME,
@@ -720,6 +736,55 @@ def downloaded_vision_model(
                 if _model_ids_match(entry.get("model_name"), name):
                     return name
     return candidates[0]
+
+
+def vision_reader(
+    chat_model: Optional[str], client: "LemonadeClient"
+) -> Tuple[Optional[str], Optional[str]]:
+    """The model to read images with while *chat_model* chats, for a harness
+    that can't pick one itself (gaiacpp behind the Agent UI).
+
+    Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
+    Same rule as the image tools: :func:`resolve_default_vision_model`, a loaded
+    tested model first (:func:`resident_vision_model`), and a downloaded one
+    when the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry
+    that says ``downloaded: false`` refuses, as in the VLM client; a catalog
+    that can't be read leaves the request to report what fails.
+    """
+    from gaia.llm.surface_hints import AGENT_UI_VISION_DOWNLOAD_STEP
+
+    picked = resolve_default_vision_model(chat_model)
+    if picked is None:
+        return None, vision_off_reason(client.base_url)
+    picked = resident_vision_model(picked, client=client)
+    try:
+        catalog = client.list_models(show_all=True)
+    except LemonadeClientError as e:
+        log.warning("Could not check that %s is downloaded: %s", picked, e)
+        return picked, None
+    entries = catalog.get("data", []) if isinstance(catalog, dict) else []
+    entry = next(
+        (
+            m
+            for m in entries
+            if isinstance(m, dict) and _model_ids_match(m.get("id"), picked)
+        ),
+        None,
+    )
+    if (
+        entry is None
+        or entry.get("downloaded") is not False
+        or cloud_model_provider(picked, entry)
+    ):
+        return picked, None
+    substitute = downloaded_vision_model(picked, entries, client)
+    if substitute:
+        return substitute, None
+    return None, (
+        f"GAIA can't read this image yet: it reads images with {picked}, which "
+        f"isn't downloaded, and it won't send them to this chat model. "
+        f"{AGENT_UI_VISION_DOWNLOAD_STEP}"
+    )
 
 
 # Default embedding model: EmbeddingGemma 300M (768-dim). Not a Lemonade
@@ -904,24 +969,22 @@ def loaded_ctx_size(
                 continue
         elif not is_llm_model_entry(entry):
             continue
-        ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-        if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        ctx = entry_ctx_size(entry)
+        if ctx is not None:
             return ctx
         if model is not None:
             return None
     return None
 
 
-# Minimum context window (in tokens) that GAIA agents assume is loaded. The
-# bundled ChatAgent system prompt alone runs >7000 tokens before any user
-# message; running below this silently truncates prompts and yields empty
-# responses from llama.cpp. Consumed by:
+# Minimum context window (in tokens) that GAIA agents assume is loaded: the
+# same floor ``resolve_ctx_size`` shrinks a window to (model_fit says why).
+# Below it llama.cpp silently truncates the prompt and answers empty.
+# Consumed by:
 #   - ``gaia.llm.lemonade_manager`` — re-exported as ``DEFAULT_CONTEXT_SIZE``.
 #   - ``gaia.ui.routers.system`` — drives the "context window too small"
 #     banner and the pre-flight load ctx requirement.
-# This is the *single* source of truth; the other module-level names are
-# thin re-exports so there's nothing to keep in sync.
-DEFAULT_CONTEXT_SIZE = 32768
+DEFAULT_CONTEXT_SIZE = MIN_CONTEXT_TOKENS
 
 # Context window per device profile, for callers that size a window without
 # naming a model. With a model, ``resolve_ctx_size`` reads its MODELS entry.
@@ -942,10 +1005,14 @@ NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 # llama.cpp keeps up to 32 context checkpoints per slot in host RAM (63 MB each
 # for Qwen3.6-35B); 16 halves that and re-reads no more tokens on a new chat,
 # an edit or a regenerate.
+# llama.cpp's warm-up run at load leaves ~250 MB of GPU memory allocated and
+# makes the first reply no faster.
+# An 8-bit KV cache takes half the GPU memory of the 16-bit default (0.5 GB at
+# 64K for Gemma-4-E4B, 2.5 GB at 262K for Qwen3.6-35B).
 # Args the user saved for the model in Lemonade win (users_llamacpp_args).
 CHAT_LLAMACPP_ARGS = (
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-    "--ctx-checkpoints 16"
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0"
 )
 #: Slots requests are pinned to (llama.cpp ``id_slot``). Left to LRU, a memory
 #: extraction landed on the conversation's slot and overwrote it, and the next
@@ -967,6 +1034,9 @@ def full_model_server_on() -> bool:
 #: llama.cpp also holds token-embedding tables in host RAM (2.2 GB for Gemma-4-E4B);
 #: on Vulkan they live on the GPU alone, which the fit check already charges.
 GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
+#: Models whose per-layer token table is a single tensor larger than one Vulkan
+#: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
+CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
 
 
 def with_gpu_token_embd(args: str) -> str:
@@ -996,6 +1066,12 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         COMPACT_LLAMACPP_ARGS,
         with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
         with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        "--ctx-checkpoints 16",
+        with_gpu_token_embd(
+            "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+            "--ctx-checkpoints 16"
+        ),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1074,10 +1150,10 @@ def _recent_crash(key: tuple) -> Optional[Tuple[float, str]]:
 
 def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     """Which llama.cpp args the failed load used, and how the user changes them."""
-    if sent_args == CHAT_LLAMACPP_ARGS:
+    if sent_args and without_gpu_token_embd(sent_args) == CHAT_LLAMACPP_ARGS:
         return (
             f" GAIA started it with its chat flags (llamacpp_args "
-            f"'{CHAT_LLAMACPP_ARGS}'), which some models and llama.cpp builds "
+            f"'{sent_args}'), which some models and llama.cpp builds "
             "cannot start with. To use your own llama.cpp arguments instead, "
             "save them for the model in Lemonade (its model settings, or a "
             "load with save_options); GAIA then loads it with those. See "
@@ -1351,6 +1427,8 @@ FREE_MEMORY_HELP_URL = (
 )
 #: (base_url, model_id, requested ctx) -> the window free memory allowed.
 _FITTED_CTX_CACHE: Dict[Tuple[str, str, int], int] = {}
+#: The :data:`_FITTED_CTX_CACHE` keys whose window is a loaded one that was kept.
+_KEPT_RESIDENT_KEYS: Set[Tuple[str, str, int]] = set()
 
 
 def _is_local_url(url: str) -> bool:
@@ -1403,8 +1481,7 @@ def _free_memory_snapshot(url: str):
     for entry in health.get("all_models_loaded") or []:
         name = entry.get("model_name") or entry.get("id")
         if name:
-            options = entry.get("recipe_options") or {}
-            resident[name] = int(options.get("ctx_size") or 0)
+            resident[name] = entry_ctx_size(entry) or 0
             if entry.get("type") in ("llm", "vlm") and entry.get("recipe") != "cloud":
                 chat.append(name)
     if (health.get("max_models") or {}).get("llm") == 1:
@@ -1495,10 +1572,31 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
 
 def _forget_fitted_ctx(url: str, model_id: str) -> None:
     """Drop the windows decided for *model_id* at *url*, so they are re-measured."""
+    requirement = find_model_requirement(model_id)
+    if requirement is not None:
+        model_id = requirement.model_id
     url = url.rstrip("/")
     with _CAPACITY_LOCK:
         for key in [k for k in _FITTED_CTX_CACHE if k[:2] == (url, model_id)]:
             del _FITTED_CTX_CACHE[key]
+            _KEPT_RESIDENT_KEYS.discard(key)
+
+
+def _forget_outgrown_kept_ctx(url: str, model: str) -> bool:
+    """Forget a kept loaded window for *model* at *url*; True when there was one.
+
+    Called once the server reports a larger window than that, so another
+    process (the Agent UI's Settings reload) has since grown the load.
+    """
+    requirement = find_model_requirement(model)
+    if requirement is None:
+        return False
+    url = url.rstrip("/")
+    with _CAPACITY_LOCK:
+        kept = any(k[:2] == (url, requirement.model_id) for k in _KEPT_RESIDENT_KEYS)
+    if kept:
+        _forget_fitted_ctx(url, requirement.model_id)
+    return kept
 
 
 def _abort_stream(response: Optional["requests.Response"]) -> None:
@@ -1562,19 +1660,26 @@ def _lines_unless_stopped(
 
 
 def fit_ctx_to_free_memory(
-    model: Optional[str], ctx: int, base_url: Optional[str] = None
+    model: Optional[str],
+    ctx: int,
+    base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """*ctx*, shrunk to the largest window the memory free right now holds.
 
     Only for a model GAIA knows the size of, on a Lemonade on this machine, and
     never when ``GAIA_CTX_SIZE`` pins the window. The answer is kept for the
     process, so a loaded model is not reloaded as free memory moves; a load
-    refused for memory forgets it, so the next try measures again. When not
+    refused for memory forgets it, so the next try measures again. A model
+    already loaded at or above its floor keeps its window in a new process too. When not
     even ``MIN_CONTEXT_TOKENS`` fits, that floor is returned and the load
     decides (``LemonadeClient._check_free_memory``).
+
+    *keep_resident* False is for a reload the user asked for: it measures
+    again and grows a loaded window rather than keeping it.
     """
     from gaia.llm.model_fit import (
-        MIN_CONTEXT_TOKENS,
         ModelFitError,
         context_for_free_memory,
         required_memory_gb,
@@ -1591,6 +1696,8 @@ def fit_ctx_to_free_memory(
     if not _is_local_url(url):
         return ctx
     key = (url, requirement.model_id, ctx)
+    if not keep_resident:
+        _forget_fitted_ctx(url, requirement.model_id)
     with _CAPACITY_LOCK:
         if key in _FITTED_CTX_CACHE:
             return _FITTED_CTX_CACHE[key]
@@ -1631,17 +1738,55 @@ def fit_ctx_to_free_memory(
         elif fitted < ctx:
             log.warning(
                 "Only %.1f GB of memory is free, so %s loads with a %d-token "
-                "window instead of %d. Close other apps and restart GAIA for "
-                "the full window.",
+                "window instead of %d. Close other apps for a larger window "
+                "the next time it loads.",
                 free.free_gb,
                 requirement.model_id,
                 fitted,
                 ctx,
             )
         ctx = fitted
+    kept = None
+    if keep_resident:
+        kept = _resident_window_to_keep(resident, requirement, ctx)
+    if kept is not None:
+        log.info(
+            "%s is already loaded with a %d-token window; keeping it rather than "
+            "reloading for %d because more memory is free now.",
+            requirement.model_id,
+            kept,
+            ctx,
+        )
+        ctx = kept
     with _CAPACITY_LOCK:
         _FITTED_CTX_CACHE[key] = ctx
+        if kept is not None:
+            _KEPT_RESIDENT_KEYS.add(key)
     return ctx
+
+
+def _resident_window_to_keep(
+    resident, requirement: "ModelRequirement", ctx: int
+) -> Optional[int]:
+    """The window *requirement*'s model is loaded with, when a reload would only grow it.
+
+    A loaded window at or above the model's guaranteed floor already serves
+    every turn; reloading only because memory freed up since it loaded (setup
+    sized it with other models still resident) costs a full reload and re-read
+    of the prompt. None when it is not loaded, below the floor, or not smaller.
+    """
+    floor = min(requirement.min_ctx_size, ctx)
+    loaded = [
+        window
+        for name, window in resident.items()
+        if window and _model_ids_match(name, requirement.model_id)
+    ]
+    if not loaded:
+        return None
+    window = max(loaded)
+    if floor <= window < ctx:
+        return window
+    return None
 
 
 #: Models GAIA keeps loaded beside the chat model in a normal session, so a
@@ -1686,9 +1831,11 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
     models, from ``min_ctx_size`` up to its native maximum, in the memory it
     loads into. Any other model loads at ``min_ctx_size``. The default-model fit
     check and the load both call this, so they charge the same KV cache.
+    The user's ``max_context_tokens`` lowers that maximum, never the floor.
     """
     if not requirement.scales_with_memory:
         return requirement.min_ctx_size
+    from gaia.llm.context_choice import capped
     from gaia.llm.model_fit import largest_context, npu_capacity, with_app_headroom
 
     if runs_on_npu(requirement.model_id):
@@ -1702,7 +1849,7 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
         size_gb=requirement.size_gb,
         kv_bytes_per_token=requirement.kv_bytes_per_token,
         min_ctx=requirement.min_ctx_size,
-        max_ctx=requirement.max_ctx_size,
+        max_ctx=capped(requirement.max_ctx_size, requirement.min_ctx_size),
         capacity=capacity,
         reserve_gb=co_resident_reserve_gb(capacity),
     )
@@ -1783,23 +1930,32 @@ def _noted_stream(stream: Generator, noted: Dict[str, Any]) -> Generator:
     call_ledger.end(noted)
 
 
+#: (model, cap) pairs already warned about a cap below the model's floor.
+_CAP_BELOW_FLOOR_WARNED: set = set()
+
+
 def resolve_ctx_size(
     model: Optional[str] = None,
     device: Optional[str] = None,
     base_url: Optional[str] = None,
+    *,
+    keep_resident: bool = True,
 ) -> int:
     """Resolve the requested local window for startup and subsequent reloads.
 
     With *model*: its MODELS entry decides, sized to this machine's memory when
     the entry opts in (``context_for_capacity``) and shrunk to the memory free
     now (``fit_ctx_to_free_memory``); an unregistered model gets
-    ``NPU_CTX_SIZE`` on the NPU and ``GPU_CTX_SIZE`` elsewhere. *device* is not
+    ``NPU_CTX_SIZE`` on the NPU and ``GPU_CTX_SIZE`` elsewhere, lowered to
+    ``max_context_tokens`` but not below 32K. *device* is not
     consulted then: where a model runs is a property of the model, and a GGUF
     model on an NPU-profile machine still runs on llama.cpp. Without a model,
     the *device* profile (default: ``GaiaConfig.default_device``) decides.
 
     ``GAIA_CTX_SIZE`` overrides either, on any device.
     *base_url* is the Lemonade asked for this machine's memory.
+    *keep_resident* False grows a window already loaded instead of keeping it
+    (``fit_ctx_to_free_memory``), for a reload the user asked for in Settings.
     An explicit client ``ctx_size_override`` remains a separate exact pin.
     """
     if model:
@@ -1812,18 +1968,30 @@ def resolve_ctx_size(
             # The user's pick is not shrunk to free memory; the load refuses instead.
             ctx, how = chosen, "chosen in Settings"
         elif requirement is not None:
+            from gaia.llm.context_choice import cap_below_floor, context_cap
+
             sized = _model_ctx_size(requirement, base_url)
-            ctx = fit_ctx_to_free_memory(model, sized, base_url)
+            ctx = fit_ctx_to_free_memory(
+                model, sized, base_url, keep_resident=keep_resident
+            )
             how = "sized to this PC's memory, then to memory free now"
+            cap = context_cap()
             inputs = {
                 "for_capacity": sized,
                 "after_free_memory": ctx,
                 "min_ctx_size": requirement.min_ctx_size,
                 "scales_with_memory": requirement.scales_with_memory,
+                "max_context_tokens": cap,
             }
+            below = cap_below_floor(cap, requirement.min_ctx_size, model)
+            if below and (model, cap) not in _CAP_BELOW_FLOOR_WARNED:
+                _CAP_BELOW_FLOOR_WARNED.add((model, cap))
+                get_logger(__name__).warning("%s", below)
         else:
+            from gaia.llm.context_choice import UNREGISTERED_MIN_CTX, capped
+
             on_npu = runs_on_npu(model)
-            ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
+            ctx = capped(NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE, UNREGISTERED_MIN_CTX)
             how = "NPU default" if on_npu else "GPU default"
         # The compact server is llama.cpp's; an NPU model keeps its own window.
         compact = not runs_on_npu(model) and not full_model_server_on()
@@ -2121,9 +2289,16 @@ class ModelRequirement:
     # mode is GAIA's choice rather than the chat template's default. None sends
     # nothing, for models whose template has no such switch.
     thinking: Optional[bool] = None
+    # With thinking off, still think on a turn's first reply, where the model
+    # decides which call the request needs.
+    think_first_reply: bool = False
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
+    # Levels the user may choose in Settings (``gaia.llm.thinking_choice``),
+    # sent as the request's top-level ``reasoning_effort``. Only levels the
+    # model was tested at; empty offers no choice.
+    thinking_levels: Tuple[str, ...] = ()
     # ``chat_template_kwargs`` for the least reasoning the template allows, for
     # a model that cannot switch reasoning off and grades it under another name.
     least_reasoning: Optional[Dict[str, str]] = None
@@ -2170,6 +2345,10 @@ class AgentProfile:
     description: str = ""
 
 
+#: How long a window read from the user's server is trusted before re-reading.
+_USERS_WINDOW_TTL_S = 5.0
+
+
 @dataclass
 class LemonadeStatus:
     """Status of Lemonade Server"""
@@ -2195,12 +2374,9 @@ MODELS = {
         display_name="Kokoro TTS",
     ),
     # --- Primary model: Gemma 4 E4B (default for all roles) ---
-    # ctx_size = 65536 (64K): doubles the prior 32K default. Doc-Q&A flows
-    # (RAG retrieval results + history + tool result + system prompt)
-    # routinely cross 32K — `summarize_document` was hitting context
-    # overflow on 1–2 MB PDFs (#1030 follow-up). Gemma 4 E4B supports up
-    # to 128K natively; 64K is where the eval baseline was captured, so it
-    # never grows past it. With too little free memory the window shrinks
+    # Floor 64K: doc-Q&A (RAG results + history + tool result + system prompt)
+    # routinely crosses 32K (#1030). It grows toward its native 128K as memory
+    # allows; with too little free memory the window shrinks
     # (``fit_ctx_to_free_memory``); ``GAIA_CTX_SIZE`` pins it.
     "gemma-4-e4b": ModelRequirement(
         model_type=ModelType.LLM,
@@ -2212,7 +2388,9 @@ MODELS = {
         size_gb=5.97,
         # 24 of 42 layers keep their own KV (the last 18 reuse it); 4 of those
         # are full attention: 2 KV heads x 512 dims x K+V x f16 = 16 KiB/token,
-        # 1.1 GB at 64K. The sliding-window layers hold 512 tokens each.
+        # 1.1 GB at 64K, 2.1 GB at 128K. The sliding-window layers hold 512
+        # tokens each.
+        max_ctx_size=131072,
         kv_bytes_per_token=16384,
         feature_tier="compact",
     ),
@@ -2231,8 +2409,8 @@ MODELS = {
         # Weights 2.91 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=3.58,
         # 8 of 32 layers: 4 KV heads x 256 dims x K+V x f16 = 32 KiB/token,
-        # 2.1 GB at 64K. No max_ctx_size: it stays at the 64K its evals ran at
-        # rather than growing into the memory a small PC needs elsewhere.
+        # 2.1 GB at 64K, 8.6 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=32768,
         feature_tier="compact",
     ),
@@ -2243,10 +2421,13 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
-        # 0.8 GB at 64K. Stays at 64K, like the 4B.
+        # 0.8 GB at 64K, 3.2 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2261,6 +2442,7 @@ MODELS = {
         checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=2.91,
+        max_ctx_size=262144,
         kv_bytes_per_token=32768,
         feature_tier="compact",
     ),
@@ -2271,9 +2453,12 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
         checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=1.34,
+        max_ctx_size=262144,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2300,16 +2485,45 @@ MODELS = {
         size_gb=82.86,
         # 12 of 48 layers are Sparse Attention; the rest are Gated DeltaNet, whose
         # state does not grow: 2 KV heads x 256 dims x K+V x f16 = 24 KiB/token,
-        # 1.6 GB at 64K. No max_ctx_size, so the window stays at the floor.
+        # 1.6 GB at 64K, 6.4 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=24576,
     ),
-    # --- Qwen3.6 35B A3B: the default wherever a GPU holds it ---
+    # --- Qwen4 35B A3B: the default on a 64 GB+ Strix Halo ---
+    # 35B MoE (3B active), a Lemonade built-in on llama.cpp's qwen4exp
+    # (UD-Q4_K_XL in two shards + F16 vision projector), so it is pulled by
+    # name. Its built-in MTP head is not used: speculative decoding is
+    # unmeasured on Lemonade's Vulkan build.
+    "qwen4-35b-a3b": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=LARGE_DEFAULT_MODEL_NAME,
+        display_name="Qwen4 35B A3B (Multimodal)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        # Sends enable_thinking only, never reasoning_effort: its template
+        # raises on "medium" and on an effort that contradicts the switch.
+        # On is the template's "high"; off is its "off".
+        thinking=True,
+        # As the request's own reasoning_effort it takes these and refuses "medium".
+        thinking_levels=("low", "high", "xhigh"),
+        # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
+        size_gb=37.1,
+        # Its native 1M window, taken where memory holds the cache (26.8 GB at 1M).
+        max_ctx_size=1048576,
+        # 10 of its 40 layers are sparse attention; the 30 Gated DeltaNet layers
+        # keep a fixed-size state. Per token, llama.cpp caches on each sparse
+        # layer 2 KV heads x 256 dims x K+V x f16 (2 KiB) plus one 128-dim
+        # indexer key stored raw and pooled at f16 (0.5 KiB): 25 KiB/token,
+        # 1.7 GB at 64K, 6.7 GB at 256K.
+        kv_bytes_per_token=25600,
+    ),
+    # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
     # vision projector), so it is pulled by name. The "-MTP" variant is left
     # out until its speculative decoding is measured on Lemonade's Vulkan build.
     "qwen3.6-35b-a3b": ModelRequirement(
         model_type=ModelType.LLM,
-        model_id=LARGE_DEFAULT_MODEL_NAME,
+        model_id=RETIRED_LARGE_DEFAULT_MODEL_NAME,
         display_name="Qwen3.6 35B A3B (Multimodal)",
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
@@ -2596,6 +2810,29 @@ _QWEN3_6_35B_A3B = CardSampling(
     },
 )
 
+# https://huggingface.co/Qwen/Qwen4-35B-A3B "Best Practices". Thinking is on
+# unless the request sends chat_template_kwargs {"enable_thinking": false},
+# which its template reads as reasoning_effort "off".
+_QWEN4_35B_A3B = CardSampling(
+    thinks_by_default=True,
+    thinking={
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0,
+    },
+    non_thinking={
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 1.5,
+        "repeat_penalty": 1.0,
+    },
+)
+
 # A model's own published sampling, keyed by Lemonade model id. A profile here
 # REPLACES ``LOCAL_SAMPLING_DEFAULTS``: penalties the card does not name are not
 # sent. Kept apart from ``MODELS`` because an entry there also pins ctx size.
@@ -2673,6 +2910,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
             "repeat_penalty": 1.0,
         },
     ),
+    LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -2726,15 +2964,27 @@ def requested_thinking(
 ) -> Optional[bool]:
     """The thinking mode a request to a local *model_id* runs in.
 
-    The caller's ``enable_thinking`` when it set one, else GAIA's choice for the
-    model (``ModelRequirement.thinking``), else None: the template's default.
-    Sampling and the request both read this, so they cannot disagree.
+    The caller's ``enable_thinking`` when it set one; else, for a model with that
+    switch, the caller's ``reasoning_effort`` ("off" is off, any other level on);
+    else GAIA's choice for the model (``ModelRequirement.thinking``); else None:
+    the template's default. Sampling and the request both read this, so they
+    cannot disagree.
     """
     explicit = (chat_template_kwargs or {}).get("enable_thinking")
     if isinstance(explicit, bool):
         return explicit
     mr = find_model_requirement(model_id)
-    return mr.thinking if mr else None
+    if mr is None or mr.thinking is None:
+        return None
+    effort = (chat_template_kwargs or {}).get("reasoning_effort")
+    if isinstance(effort, str) and effort.strip():
+        # Qwen4's template raises when the switch contradicts the effort.
+        return effort.strip().lower() != "off"
+    return mr.thinking
+
+
+#: Cloud providers known to accept ``chat_template_kwargs.enable_thinking``.
+_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks", "amd"})
 
 
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
@@ -2745,13 +2995,17 @@ def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     returns nothing. Empty for local models whose template has no thinking switch
     (``requested_thinking`` is None). A cloud model gets ``reasoning_effort=None``
     so no configured effort is added and it runs in its provider's own mode;
-    DeepSeek also gets the thinking switch off, since it reasons hard by default
-    (7,274 of 8,192 tokens on one reply) and accepts the switch.
+    DeepSeek on Fireworks or the AMD gateway also gets the thinking switch off,
+    since it reasons hard by default (7,274 of 8,192 tokens on one reply) and
+    both accept the switch. Other providers, such as an added OpenAI-compatible one, may
+    reject the unknown ``chat_template_kwargs`` field (HTTP 400), so they never
+    get it.
     """
     if not isinstance(model_id, str):
         return {}
-    if cloud_model_provider(model_id):
-        if "deepseek" in model_id.lower():
+    provider = cloud_model_provider(model_id)
+    if provider:
+        if provider in _THINKING_SWITCH_PROVIDERS and "deepseek" in model_id.lower():
             return {
                 "chat_template_kwargs": {"enable_thinking": False},
                 "reasoning_effort": None,
@@ -3012,6 +3266,33 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
     return str(version) if version else None
 
 
+#: The oldest Lemonade that can download and load each ladder model it names.
+#: An older server is not offered it, so setup never fails at the download.
+MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+
+
+def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
+    """Why *client*'s server is too old for *model_id*, or None when it is not."""
+    needed = next(
+        (v for m, v in MIN_LEMONADE_FOR_MODEL.items() if _model_ids_match(m, model_id)),
+        None,
+    )
+    if needed is None or client is None:
+        return None
+    found = lemonade_server_version(client)
+    parsed = parse_version(found)
+    if parsed is not None and parsed >= parse_version(needed):
+        return None
+    running = (
+        f"this PC's Lemonade is {found}"
+        if found
+        else "this PC's Lemonade reports no version"
+    )
+    return (
+        f"it needs Lemonade {needed} or newer, and {running}. Update Lemonade to get it"
+    )
+
+
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
     LARGE_DEFAULT_MODEL_NAME,
@@ -3026,7 +3307,12 @@ NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
-    {*DEFAULT_MODEL_LADDER, *NPU_MODEL_LADDER, DEFAULT_EMBEDDING_MODEL}
+    {
+        *DEFAULT_MODEL_LADDER,
+        *NPU_MODEL_LADDER,
+        DEFAULT_EMBEDDING_MODEL,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    }
 )
 
 #: A GPU default's NPU twin: the same model, built for FastFlowLM.
@@ -3035,6 +3321,7 @@ NPU_TWINS = {DEFAULT_MODEL_NAME: NPU_DEFAULT_MODEL_NAME}
 #: Supported chat models the pickers offer for download beside the defaults,
 #: on machines they fit. Never picked as a default.
 OPTIONAL_CHAT_MODELS = (
+    RETIRED_LARGE_DEFAULT_MODEL_NAME,
     GPT_OSS_20B_MODEL_NAME,
     MUSE_GLIMMER_MODEL_NAME,
     "gpt-oss-120b-mxfp-GGUF",
@@ -3042,6 +3329,43 @@ OPTIONAL_CHAT_MODELS = (
 
 
 NPU_BACKEND_SPEC = "flm:npu"
+
+#: Backend states Lemonade fixes itself through ``/install``.
+_BACKEND_FIXABLE_STATES = frozenset(
+    {"installable", "update_required", "update_available"}
+)
+
+
+def _backend_entry(system_info: Any, recipe: str, backend: str) -> Dict[str, Any]:
+    """``recipes.<recipe>.backends.<backend>`` from ``/system-info``, or ``{}``."""
+    recipes = system_info.get("recipes") if isinstance(system_info, dict) else None
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    found = backends.get(backend) if isinstance(backends, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
+    """Why Lemonade's FLM backend *backend* can't run NPU models, and what to do."""
+    version = str(backend.get("version") or "").strip()
+    runtime = f"FastFlowLM {version}" if version else "FastFlowLM"
+    state = str(backend.get("state") or "not reported")
+    detail = str(backend.get("message") or "").strip().rstrip(".")
+    said = f"{state}: {detail}" if detail else state
+    release = str(backend.get("release_url") or "").strip()
+    if state in _BACKEND_FIXABLE_STATES:
+        todo = (
+            "GAIA couldn't update it to the release Lemonade needs"
+            + (f" ({release})" if release else "")
+            + ". Check that this PC can reach github.com, then try again"
+        )
+    else:
+        todo = "Restart Lemonade and try again"
+    return (
+        f"Lemonade's NPU runtime ({runtime}) isn't ready ({said}). {todo}; if it "
+        "still fails, Lemonade's log names the reason, and "
+        "https://amd-gaia.ai/docs/guides/npu has the setup steps."
+    )
 
 
 def optional_chat_models_that_fit(capacity: Any) -> List[str]:
@@ -3143,8 +3467,6 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     Raises ``ModelFitError`` or ``LemonadeClientError`` when the free memory
     cannot be read, so the caller decides what to show.
     """
-    from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
-
     url = getattr(client, "base_url", None)
     if not _is_local_url(url):
         return None
@@ -3185,7 +3507,10 @@ def ladder_verdict(
     if not size:
         # A size of 0 would fit every PC; never guess a larger model in.
         return False, "GAIA does not know its download size"
-    if model_id == LARGE_DEFAULT_MODEL_NAME and not capacity.on_gpu:
+    too_old = lemonade_too_old_for(client, model_id)
+    if too_old:
+        return False, too_old
+    if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
         return False, (
@@ -3198,6 +3523,12 @@ def ladder_verdict(
     if not above:
         judged = replace(judged, disk_free_gb=None)
     verdict = check_fit(size, judged, kv_cache_for(mr, judged))
+    if not verdict.fits and judged.disk_free_gb is not None and client is not None:
+        # A model already on disk needs no room to download.
+        no_disk = replace(judged, disk_free_gb=None)
+        no_disk_verdict = check_fit(size, no_disk, kv_cache_for(mr, no_disk))
+        if no_disk_verdict.fits and client.check_model_available(model_id):
+            judged, verdict = no_disk, no_disk_verdict
     if not verdict.fits:
         return False, verdict.reason
     if not (above and judge_free_memory):
@@ -4198,10 +4529,47 @@ def _chosen_backend_hint(backend: Optional[str]) -> str:
             "Model, or update your graphics driver."
         )
     return (
-        f" GAIA asked for llama.cpp's {backend} backend, as set in Settings → "
-        "Advanced → Model server (llamacpp_backend in ~/.gaia/config.json). "
-        "Choose Vulkan there, the GPU backend GAIA has tested."
+        f" GAIA asked for llama.cpp's {backend} backend, which GAIA hasn't "
+        "tested, as set in Settings → Advanced → Model server (llamacpp_backend "
+        "in ~/.gaia/config.json). Choose Vulkan there, the GPU backend GAIA has "
+        "tested."
     )
+
+
+def _untested_engine_hint(recipe: Optional[str]) -> str:
+    """Names an engine GAIA hasn't tested, appended to a failed load on it."""
+    from gaia.llm.backend_support import TESTED_CHAT_RECIPES
+
+    if not recipe or recipe.lower() in TESTED_CHAT_RECIPES or recipe == CLOUD_RECIPE:
+        return ""
+    return (
+        f" This model runs on Lemonade's {recipe} backend, which GAIA hasn't "
+        "tested (it is offered under Settings → Advanced → Model server → "
+        "Experimental backends). Choose a model on llama.cpp or FastFlowLM, "
+        "the backends GAIA has tested."
+    )
+
+
+def _untested_tool_call_hint(
+    recipe: Optional[str], llamacpp_backend: Optional[str] = None
+) -> str:
+    """Names an untested engine or llama.cpp backend when a tool-call request fails."""
+    from gaia.llm.backend_support import (
+        TESTED_CHAT_RECIPES,
+        llamacpp_backend_untested,
+    )
+
+    if recipe and recipe.lower() not in TESTED_CHAT_RECIPES and recipe != CLOUD_RECIPE:
+        return (
+            f" (running on Lemonade's {recipe} backend, which GAIA hasn't tested "
+            "for tool calling)"
+        )
+    if llamacpp_backend and llamacpp_backend_untested(llamacpp_backend):
+        return (
+            f" (running on llama.cpp's {llamacpp_backend} backend, which GAIA hasn't "
+            "tested for tool calling)"
+        )
+    return ""
 
 
 class LemonadeClientError(Exception):
@@ -4219,7 +4587,12 @@ ToolCallingProbeStopped = CloudProbeStopped
 
 
 class LemonadeAuthError(LemonadeClientError):
-    """Raised when Lemonade returns 401 Unauthorized (wrong or missing API key)."""
+    """Lemonade refused GAIA's API key: 401 (wrong or missing), or a 403
+    ``admin_required`` (the request needs the server's admin key)."""
+
+
+class AdminKeyRequiredError(LemonadeAuthError):
+    """Lemonade's 403 ``admin_required``: only its admin key may send these load options."""
 
 
 class ModelListShapeError(LemonadeClientError):
@@ -4331,6 +4704,26 @@ class CloudContextOverflowError(LemonadeClientError):
         self.status = status
 
 
+class CloudContentFilteredError(LemonadeClientError):
+    """A cloud provider's content filter refused the request.
+
+    Gateways in front of Azure OpenAI answer this with a 403, the same status
+    as a denied key, so it must not be reported as an access problem.
+    """
+
+    def __init__(self, status: Optional[int], provider_label: str, jailbreak: bool):
+        verdict = " as a possible jailbreak" if jailbreak else ""
+        super().__init__(
+            f"{provider_label}'s content filter blocked this request{verdict} "
+            f"(HTTP {status}), so the model never saw it. Your key and model "
+            "access are fine; reconnecting won't help. Reword the message, "
+            "especially any part that tells the model exactly how to reply, "
+            "or switch to another model."
+        )
+        self.status = status
+        self.jailbreak = jailbreak
+
+
 class CloudProviderDisconnectedError(LemonadeClientError):
     """GAIA's Lemonade lost a cloud provider (a restart) and could not get it back.
 
@@ -4372,7 +4765,9 @@ def describe_version_refusal(
     found_version: Optional[str], min_version: str, url: Optional[str] = None
 ) -> str:
     """Why a Lemonade reporting *found_version* is refused, naming what it said."""
-    server = f"Lemonade Server at {url}" if url else "Lemonade Server"
+    server = (
+        f"Lemonade Server at {redact_url_userinfo(url)}" if url else "Lemonade Server"
+    )
     if not found_version:
         return (
             f"{server} reports no version, so GAIA cannot confirm it is "
@@ -4585,6 +4980,34 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+#: Wording of a content-filter refusal (Azure OpenAI and gateways that relay it).
+_CONTENT_FILTER_PHRASES = (
+    "content_filter",
+    "content filtering",
+    "content management policy",
+    "responsibleaipolicyviolation",
+)
+
+
+def provider_content_filter_verdict(body: Any) -> Optional[str]:
+    """``"jailbreak"`` or ``"filtered"`` when *body* is a content-filter refusal.
+
+    Only the error's code, type and message are read (:func:`_error_body_fields`).
+    """
+    if body is None:
+        return None
+    if isinstance(body, bytes):
+        body = body[:_MAX_ERROR_BODY_CHARS].decode("utf-8", errors="replace")
+    filtered = False
+    for _kind, value in _error_body_fields(body):
+        lowered = value.lower()
+        if any(phrase in lowered for phrase in _CONTENT_FILTER_PHRASES):
+            if "jailbreak" in lowered:
+                return "jailbreak"
+            filtered = True
+    return "filtered" if filtered else None
+
+
 def _provider_key_missing(body: Any) -> bool:
     """The model server says it holds no key for the cloud provider."""
     return any(
@@ -4600,6 +5023,25 @@ OWN_KEY_REFUSED = (
     "with a new key: restart GAIA so it picks the new one up. If you set "
     "LEMONADE_API_KEY yourself, update it to the server's current key."
 )
+
+
+#: Said when a server with its own admin key refuses GAIA's llama.cpp flags.
+ADMIN_KEY_REQUIRED = (
+    "Lemonade Server refused the llama.cpp settings GAIA starts models with "
+    "(HTTP 403, admin_required). The server has a separate admin key "
+    "(LEMONADE_ADMIN_API_KEY), and only that key may set them. Set GAIA's "
+    "LEMONADE_API_KEY to the server's admin key, which also works for every "
+    "other request. See https://lemonade-server.ai/docs/guide/configuration/"
+    "#admin-api-key"
+)
+
+
+def _admin_key_required(status: int, body: str) -> bool:
+    """Lemonade 2026.49+ answers backend args without its admin key this way."""
+    return status == 403 and any(
+        kind == "code" and value == "admin_required"
+        for kind, value in _error_body_fields(body)
+    )
 
 
 def _own_key_refused(body: Any) -> bool:
@@ -4633,6 +5075,14 @@ def _cloud_request_error(
     if provider and _provider_key_missing(body):
         return CloudProviderDisconnectedError(
             provider, model, "it holds no key for it now"
+        )
+    filtered = provider_content_filter_verdict(body) if status in {400, 403} else None
+    if filtered:
+        label = _CLOUD_BILLING.get(provider or "", (None,))[0]
+        if provider == "amd":
+            label = "The AMD LLM Gateway"
+        return CloudContentFilteredError(
+            status, label or "The cloud provider", filtered == "jailbreak"
         )
     if status in {401, 403}:
         return LemonadeAuthError(
@@ -5133,7 +5583,7 @@ class OwnedServerProcess:
             return
         if sys.platform.startswith("win"):
             subprocess.run(
-                ["taskkill", "/F", "/PID", str(self.pid), "/T"],
+                [taskkill_exe(), "/F", "/PID", str(self.pid), "/T"],
                 shell=False,
                 check=False,
                 **windows_hidden_popen_kwargs(),
@@ -5235,6 +5685,10 @@ class LemonadeClient:
     #: retried only on a transient failure; see :mod:`gaia.llm.retry`.
     last_request_retries: int = 0
     total_request_retries: int = 0
+
+    #: Retry budget for this client's completions; ``None`` reads
+    #: ``GAIA_LLM_RETRY_*`` per request (:meth:`RetryPolicy.from_env`).
+    retry_policy: Optional[RetryPolicy] = None
 
     #: Injection points for tests; ``None`` means the real clock and sleep.
     _retry_sleep: Optional[Callable[[float], None]] = None
@@ -5488,7 +5942,7 @@ class LemonadeClient:
                 f"again in a moment. {APP_RESTART_HINT}"
             )
         raise LemonadeClientError(
-            f"{base_url} is not GAIA's Lemonade Server (that runs at {own}), so "
+            f"{redact_url_userinfo(base_url)} is not GAIA's Lemonade Server (that runs at {redact_url_userinfo(own)}), so "
             "GAIA did not send it a cloud key. To use that server instead, set "
             "LEMONADE_BASE_URL to it."
         )
@@ -5631,7 +6085,7 @@ class LemonadeClient:
         sleep = self._reconnect_sleep or time.sleep
         deadline = clock() + timeout
         self.log.warning(
-            f"GAIA's Lemonade Server at {self.base_url} is not answering; waiting "
+            f"GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)} is not answering; waiting "
             f"up to {timeout:.0f}s for the GAIA daemon to bring it back."
         )
         if on_status is not None:
@@ -5646,7 +6100,9 @@ class LemonadeClient:
                     self._start_gaia_lemonade()
                     self._replay_cloud_key(model)
                 if not self._gaia_lemonade_gone():
-                    self.log.info(f"GAIA's Lemonade Server is back at {self.base_url}")
+                    self.log.info(
+                        f"GAIA's Lemonade Server is back at {redact_url_userinfo(self.base_url)}"
+                    )
                     return True
             except GaiaLemonadeNotAnsweringError as e:
                 last = e
@@ -5659,7 +6115,7 @@ class LemonadeClient:
         reason = f" The daemon reports: {str(last).rstrip('.')}." if last else ""
         raise LemonadeServerDownError(
             _endpoint_label(self.base_url),
-            message=f"GAIA's Lemonade Server at {self.base_url} stopped answering and "
+            message=f"GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)} stopped answering and "
             f"was not back within {timeout:.0f}s.{reason} {APP_RESTART_HINT} "
             f"The daemon log at {log_path()} says why it stopped.",
         ) from last
@@ -5783,13 +6239,15 @@ class LemonadeClient:
             # while no server was recorded has no other address to hold.
             self.log.warning(
                 "No GAIA Lemonade Server is running (this client last used "
-                f"{self.base_url}); asking the GAIA daemon for the one it runs now."
+                f"{redact_url_userinfo(self.base_url)}); asking the GAIA daemon for the one it runs now."
             )
             # The daemon's start can take minutes; say so before it begins.
             if self.model_load_listener is not None:
                 self.model_load_listener(model or self.model or "", "starting_server")
             self._start_gaia_lemonade()
-            self.log.info(f"Now using GAIA's Lemonade Server at {self.base_url}")
+            self.log.info(
+                f"Now using GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)}"
+            )
             self._replay_cloud_key(model)
             return
         recorded_key = state.get("api_key")
@@ -5800,9 +6258,9 @@ class LemonadeClient:
         previous = self.base_url
         self._point_at_gaia_lemonade(f"http://{DEFAULT_HOST}:{state['port']}")
         where = (
-            f"came back at {self.base_url}"
+            f"came back at {redact_url_userinfo(self.base_url)}"
             if previous == self.base_url
-            else f"moved from {previous} to {self.base_url}"
+            else f"moved from {redact_url_userinfo(previous)} to {redact_url_userinfo(self.base_url)}"
         )
         self.log.warning(
             f"GAIA's Lemonade Server {where} (the daemon restarted it); following it."
@@ -5882,7 +6340,7 @@ class LemonadeClient:
         if not self._targets_this_machine():
             raise LemonadeClientError(
                 f"Refusing to start a local Lemonade server: this client is "
-                f"configured for {self.base_url}, which is not on this machine. "
+                f"configured for {redact_url_userinfo(self.base_url)}, which is not on this machine. "
                 f"Launching would free local port {self.port} and start a "
                 "server the client would not talk to. Start Lemonade on that "
                 "host, or unset LEMONADE_BASE_URL to use a local one."
@@ -6104,11 +6562,18 @@ class LemonadeClient:
     def __exit__(self, *exc_info) -> None:
         self.close()
 
-    def _model_recipe(self, model_name: str) -> Optional[str]:
-        """The catalog's recipe for *model_name* (``llamacpp``, ``flm``, ``cloud``…)."""
+    def _known_recipe(self, model_name: str) -> Optional[str]:
+        """The recipe this client already read for *model_name*, without asking."""
         for model_id, entry in self._model_metadata.items():
             if entry.get("recipe") and _model_ids_match(model_id, model_name):
                 return entry["recipe"]
+        return None
+
+    def _model_recipe(self, model_name: str) -> Optional[str]:
+        """The catalog's recipe for *model_name* (``llamacpp``, ``flm``, ``cloud``…)."""
+        known = self._known_recipe(model_name)
+        if known:
+            return known
         for model in self.list_models(show_all=True).get("data", []):
             if _model_ids_match(model.get("id"), model_name):
                 return model.get("recipe")
@@ -6130,7 +6595,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Could not read the model catalog at {self.base_url}/models to "
+                f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models to "
                 f"check for llama.cpp arguments saved for {model_name}, so it "
                 f"was not loaded: {e} Try again in a moment. {APP_RESTART_HINT}"
             ) from e
@@ -6216,7 +6681,7 @@ class LemonadeClient:
         free_bytes = storage.get("free_bytes")
         if not isinstance(free_bytes, (int, float)):
             raise LemonadeClientError(
-                f"Lemonade at {self.base_url} did not report "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} did not report "
                 f"model_storage.free_bytes in /system-info, so GAIA can't check "
                 f"that the model cache has room for a download. Update Lemonade "
                 f"Server (run `gaia init`) and retry."
@@ -6600,7 +7065,7 @@ class LemonadeClient:
             return True
 
         return ModelCallRetrier(
-            RetryPolicy.from_env(),
+            self.retry_policy or RetryPolicy.from_env(),
             sleep=self._retry_sleep or time.sleep,
             # A request the PC slept through still has its retry budget.
             clock=self._retry_clock or awake_clock.monotonic,
@@ -6633,7 +7098,7 @@ class LemonadeClient:
                 return True
         except OSError as e:
             self.log.warning(
-                f"Lemonade at {self.base_url} accepts no connection ({e}); "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} accepts no connection ({e}); "
                 "not retrying the request."
             )
             return False
@@ -6664,7 +7129,9 @@ class LemonadeClient:
         except LemonadeUnresponsiveError:
             return "Lemonade is busy and not answering status checks"
         except LemonadeClientError as e:
-            self.log.debug(f"No load-state probe at {self.base_url}: {e}")
+            self.log.debug(
+                f"No load-state probe at {redact_url_userinfo(self.base_url)}: {e}"
+            )
             return None
         entries = health.get("all_models_loaded") if isinstance(health, dict) else None
         for entry in entries if isinstance(entries, list) else []:
@@ -6709,7 +7176,7 @@ class LemonadeClient:
             waited = clock() - started
             if waited >= limit:
                 raise LemonadeUnresponsiveError(
-                    f"Lemonade at {self.base_url} has not answered for "
+                    f"Lemonade at {redact_url_userinfo(self.base_url)} has not answered for "
                     f"{waited:.0f}s, so '{model}' was not loaded. It may be "
                     "stuck: check the Lemonade server log, or set "
                     f"{LOAD_WAIT_ENV} (seconds) to wait longer for a slow load."
@@ -6798,7 +7265,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Could not read the model catalog at {self.base_url}/models to "
+                f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models to "
                 f"check whether {model_name} runs on llama.cpp, so GAIA cannot "
                 f"apply your llama.cpp backend choice ({backend}): {e}"
             ) from e
@@ -6816,7 +7283,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info to pick the embedding "
+                f"Could not read {redact_url_userinfo(self.base_url)}/system-info to pick the embedding "
                 f"model's llama.cpp backend ({e}); letting Lemonade choose it."
             )
             return None
@@ -6827,25 +7294,28 @@ class LemonadeClient:
     def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
         """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
 
-        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
-        ``Vulkan0`` stops llama-server from starting.
+        ``Vulkan0`` must name the one GPU there is, or llama-server won't start:
+        so not with no GPU, not with several, and not on a server GAIA doesn't
+        run here, whose devices and driver limits it can't vouch for.
         """
-        from gaia.llm.model_fit import gpu_available
+        from gaia.llm.model_fit import gpu_count
 
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return False
         try:
             info = self.get_system_info(timeout=15)
         except LemonadeAuthError:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info ({e}); loading with "
+                f"Could not read {redact_url_userinfo(self.base_url)}/system-info ({e}); loading with "
                 "llama.cpp's own placement of the token-embedding tables, in RAM."
             )
             return False
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_available(info.get("devices") or {})
+        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
     def _post_embedder_load(
         self,
@@ -7212,6 +7682,19 @@ class LemonadeClient:
                 template_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
                 template_kwargs["reasoning_effort"] = effort
                 kwargs["chat_template_kwargs"] = template_kwargs
+            # A call that turns thinking off has no level to think at.
+            if "reasoning_effort" not in kwargs and thinking is not False:
+                from gaia.llm.thinking_choice import (
+                    ThinkingChoiceError,
+                    saved_thinking_level,
+                )
+
+                try:
+                    level = saved_thinking_level(model)
+                except ThinkingChoiceError as e:
+                    raise LemonadeClientError(str(e)) from e
+                if level is not None:
+                    kwargs["reasoning_effort"] = level
 
         if tool_choice is not None:
             if not tools:
@@ -7334,9 +7817,16 @@ class LemonadeClient:
                     )
                 # The body stays last: the overflow classifier parses JSON from
                 # its first brace to the end of the text.
+                tool_hint = (
+                    _untested_tool_call_hint(
+                        self._known_recipe(model), preferred_llamacpp_backend()
+                    )
+                    if tools
+                    else ""
+                )
                 error_msg = (
                     f"Error in chat completions "
-                    f"(status {response.status_code}){self._from_server()}: "
+                    f"(status {response.status_code}){self._from_server()}{tool_hint}: "
                     f"{body}"
                 )
                 self.log.error(error_msg)
@@ -7848,18 +8338,31 @@ class LemonadeClient:
             if down is not None:
                 raise down from e
             if self.cloud_model_provider(model):
+                status = _cloud_error_status(e)
+                body = getattr(e, "body", None)
+                if status == 403 and not provider_content_filter_verdict(body):
+                    # A stream's error frame drops the provider's reason, and a
+                    # content filter answers 403 just like a denied key.
+                    body = self._cloud_refusal_body(request_params) or body
                 raise attach_retry_state(
                     self._cloud_failure(
-                        _cloud_error_status(e),
+                        status,
                         model,
                         classify_exception(e),
                         reasoning_effort=extra_body.get("reasoning_effort"),
-                        body=getattr(e, "body", None),
+                        body=body,
                     ),
                     state,
                 ) from None
             error_type = e.__class__.__name__
-            error_msg = f"OpenAI {error_type}{self._from_server()}: {e}"
+            tool_hint = (
+                _untested_tool_call_hint(
+                    self._known_recipe(model), preferred_llamacpp_backend()
+                )
+                if tools
+                else ""
+            )
+            error_msg = f"OpenAI {error_type}{self._from_server()}{tool_hint}: {e}"
             self.log.error(error_msg)
             raise attach_retry_state(LemonadeClientError(error_msg), state)
         except Exception as e:
@@ -8212,9 +8715,26 @@ class LemonadeClient:
             payload = {"model": embedding_model, "input": input_texts}
 
             url = f"{self.base_url}/embeddings"
-            response = self._send_request("POST", url, data=payload, timeout=timeout)
-
-            return response
+            try:
+                return self._send_request("POST", url, data=payload, timeout=timeout)
+            except Exception as e:
+                if embedding_model not in EMBEDDER_MODELS or not self._is_model_error(
+                    e
+                ):
+                    raise
+                # Another GAIA process reloads the embedder around an indexing
+                # job; a request landing in that gap finds no model loaded.
+                self.log.warning(
+                    f"Embedding model '{embedding_model}' was not loaded when the "
+                    f"request arrived ({e}); loading it and sending the request "
+                    "once more."
+                )
+            active_model = self.model
+            try:
+                self.load_model(embedding_model, prompt=False)
+            finally:
+                self.model = active_model
+            return self._send_request("POST", url, data=payload, timeout=timeout)
 
         except Exception as e:
             self.log.error(f"Error generating embeddings: {str(e)}")
@@ -8855,6 +9375,43 @@ class LemonadeClient:
         label = _endpoint_label(self.base_url)
         return f" from the model server at {label}" if label else ""
 
+    def _cloud_refusal_body(self, request_params: Dict[str, Any]) -> Optional[str]:
+        """The provider's error body for a streamed request it refused with 403.
+
+        Sends the same request once without streaming, capped at one output
+        token, only to read why; its answer is never used. ``None`` when it
+        does not come back as a 403 with a body.
+        """
+        payload = {
+            k: v
+            for k, v in request_params.items()
+            if k not in ("stream", "stream_options", "extra_body")
+        }
+        payload.update(request_params.get("extra_body") or {})
+        payload.update(stream=False, max_completion_tokens=1)
+        try:
+            response = requests.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers={"Content-Type": "application/json", **self._auth_headers()},
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as e:
+            self.log.warning(
+                "Could not ask the cloud provider why it refused the stream "
+                "(HTTP 403): %s",
+                type(e).__name__,
+            )
+            return None
+        if response.status_code != 403:
+            self.log.warning(
+                "The cloud provider refused a stream with HTTP 403 but answered "
+                "the same request with HTTP %s.",
+                response.status_code,
+            )
+            return None
+        return http_body_text(response)
+
     def _cloud_failure(
         self,
         status: Optional[int],
@@ -8880,7 +9437,9 @@ class LemonadeClient:
         if (
             status == 400
             and reasoning_effort is not None
-            and not isinstance(error, CloudContextOverflowError)
+            and not isinstance(
+                error, (CloudContextOverflowError, CloudContentFilteredError)
+            )
         ):
             error = LemonadeClientError(
                 f"{error} The request asked {model} to reason "
@@ -8932,7 +9491,7 @@ class LemonadeClient:
             # sent gateway models down the local download path, which fails
             # with an unrelated message.
             raise LemonadeClientError(
-                f"Could not read Lemonade's model catalog at {self.base_url} to "
+                f"Could not read Lemonade's model catalog at {redact_url_userinfo(self.base_url)} to "
                 f"determine whether '{model}' is gateway-hosted: {e}. "
                 f"Try again in a moment. {APP_RESTART_HINT}"
             ) from e
@@ -9124,7 +9683,8 @@ class LemonadeClient:
         Args:
             spec: Backend specification in recipe:backend format
                 (e.g. 'flm:npu', 'llamacpp:vulkan')
-            force: Bypass hardware filtering checks
+            force: Bypass hardware filtering checks, and download even when
+                Lemonade would keep an installed older version
             timeout: Request timeout in seconds (backend installation can be slow)
 
         Returns:
@@ -9154,12 +9714,36 @@ class LemonadeClient:
                 explain_tls_failure(f"Failed to install backend {spec}: {e}")
             ) from e
 
-    def ensure_npu_backend(self, model_name: str) -> None:
-        """Install the FLM backend *model_name* needs, if it is an FLM model.
+    def install_backend_current(self, spec: str, timeout: int = 300) -> Dict[str, Any]:
+        """Install or update *spec*, and return its ``/system-info`` status after.
 
-        Lemonade knows no FLM model until the backend is in, and answers a pull
-        for one with a misleading ``user`` namespace error. Raises
-        :class:`LemonadeClientError` on a PC that cannot run the backend.
+        Lemonade can report success yet keep an older backend, so one still
+        short of ``installed`` is installed once more with ``force``.
+        """
+        recipe, backend = split_backend_spec(spec)
+        self.install_backend(spec, timeout=timeout)
+        status = _backend_entry(self.get_system_info(), recipe, backend)
+        if status.get("state") in _BACKEND_FIXABLE_STATES:
+            self.log.warning(
+                "Lemonade kept %s at %s (%s) after installing it; installing "
+                "again with force",
+                spec,
+                status.get("version") or "no version",
+                status.get("state"),
+            )
+            self.install_backend(spec, force=True, timeout=timeout)
+            status = _backend_entry(self.get_system_info(), recipe, backend)
+        return status
+
+    def ensure_npu_backend(self, model_name: str) -> None:
+        """Make the FLM backend *model_name* needs ready, if it is an FLM model.
+
+        Lemonade lists FLM models only while its backend state is exactly
+        ``installed``, and answers a pull for an unlisted one with a misleading
+        ``user`` namespace error. So the backend is installed or updated
+        (:meth:`install_backend_current`) and checked again. Raises
+        :class:`LemonadeClientError` on a PC that cannot run the backend, or
+        when it is still not ready.
         """
         from gaia.llm.model_device import recipe_unavailable_reason
 
@@ -9169,10 +9753,15 @@ class LemonadeClient:
         reason = recipe_unavailable_reason("flm", info)
         if reason:
             raise LemonadeClientError(f"{model_name} {reason}.")
-        recipe = (info.get("recipes") or {}).get("flm") or {}
-        backend = (recipe.get("backends") or {}).get("npu") or {}
-        if backend.get("state") in ("installable", "update_required"):
-            self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
+        backend = _backend_entry(info, "flm", "npu")
+        if backend.get("state") in _BACKEND_FIXABLE_STATES:
+            backend = self.install_backend_current(
+                NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+            )
+        if backend.get("state") != "installed":
+            raise LemonadeClientError(
+                f"{model_name} can't download: {npu_runtime_not_ready(backend)}"
+            )
 
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
@@ -9889,14 +10478,14 @@ class LemonadeClient:
                 observed = [
                     {
                         "model": _m.get("model_name") or _m.get("id"),
-                        "ctx_size": _m.get("recipe_options", {}).get("ctx_size"),
+                        "ctx_size": entry_ctx_size(_m),
                     }
                     for _m in status.loaded_models
                 ]
                 raise LemonadeClientError(
                     f"Timed out after {deadline_s:.0f}s waiting for model "
                     f"'{model}' to become {'loaded' if present else 'unloaded'} "
-                    f"on {self.base_url}. /health currently reports loaded "
+                    f"on {redact_url_userinfo(self.base_url)}. /health currently reports loaded "
                     f"models: {observed or '[]'}. Lemonade's /load and /unload "
                     f"are asynchronous — the server may be stuck mid-reload; "
                     f"check the Lemonade server logs or restart it, then retry."
@@ -9923,7 +10512,7 @@ class LemonadeClient:
         status = self.get_status()
         entry = self._find_loaded_entry(status, model)
         if entry is not None:
-            loaded_ctx = entry.get("recipe_options", {}).get("ctx_size", 0) or 0
+            loaded_ctx = entry_ctx_size(entry) or 0
             if loaded_ctx == pin:
                 self.log.debug(
                     f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -9949,7 +10538,7 @@ class LemonadeClient:
         settled = self._wait_model_state(
             model, present=True, deadline_s=PIN_LOAD_SETTLE_DEADLINE_S
         )
-        settled_ctx = settled.get("recipe_options", {}).get("ctx_size", 0) or 0
+        settled_ctx = entry_ctx_size(settled) or 0
         if settled_ctx != pin:
             raise LemonadeClientError(
                 f"ctx pin failed for '{model}': requested ctx_size={pin} but "
@@ -10031,7 +10620,12 @@ class LemonadeClient:
         return _held()
 
     def _ensure_model_loaded(
-        self, model: str, auto_download: bool = True, *, force: bool = False
+        self,
+        model: str,
+        auto_download: bool = True,
+        *,
+        force: bool = False,
+        resize: bool = False,
     ) -> None:
         """Ensure a model is loaded on the server before making requests.
 
@@ -10050,6 +10644,8 @@ class LemonadeClient:
             force: Load even when the server reports the model already resident
                 at a sufficient ctx. Only for error-recovery callers, where that
                 report has just been contradicted by a failed request.
+            resize: Load at the size Settings shows, growing a loaded window
+                GAIA would otherwise keep. Only for a reload the user asked for.
 
         Note:
             This method is called at the start of streaming methods to ensure
@@ -10070,7 +10666,7 @@ class LemonadeClient:
         with self._model_slot_lease(model):
             t0 = time.perf_counter()
             try:
-                self._ensure_model_loaded_locked(model, force=force)
+                self._ensure_model_loaded_locked(model, force=force, resize=resize)
             finally:
                 perf_trace.note_wait("ensure_loaded_s", time.perf_counter() - t0)
 
@@ -10088,7 +10684,9 @@ class LemonadeClient:
             return
         self._start_gaia_lemonade()
 
-    def _ensure_model_loaded_locked(self, model: str, *, force: bool = False) -> None:
+    def _ensure_model_loaded_locked(
+        self, model: str, *, force: bool = False, resize: bool = False
+    ) -> None:
         """The check-and-load body of :meth:`_ensure_model_loaded`, run while
         holding the broker lease (when configured)."""
         # Reset every call: only set below when THIS call actually performs a
@@ -10106,12 +10704,17 @@ class LemonadeClient:
         # failures PROPAGATE — never the best-effort debug-swallow below (a
         # silently unpinned eval run would measure the wrong window).
         if self.ctx_size_override is not None:
+            if self._users_server_entry(model) is not None:
+                self.log.debug(f"'{model}' is loaded on your server; left as it is")
+                return
             _pin_load_start = time.monotonic()
             self._ensure_pinned_load(model)
             self._last_model_load_seconds = time.monotonic() - _pin_load_start
             return
 
-        expected_ctx = resolve_ctx_size(model=model, base_url=self.base_url)
+        expected_ctx = resolve_ctx_size(
+            model=model, base_url=self.base_url, keep_resident=not resize
+        )
 
         # Pre-flight probe (#2053): skip a redundant /load when the model is
         # already loaded at a sufficient ctx. An unanswered probe is "unknown",
@@ -10182,9 +10785,24 @@ class LemonadeClient:
                 loaded_entry = self._find_loaded_entry(status, model)
 
                 if loaded_entry is not None:
-                    loaded_ctx = (
-                        loaded_entry.get("recipe_options", {}).get("ctx_size", 0) or 0
-                    )
+                    loaded_ctx = entry_ctx_size(loaded_entry) or 0
+                    # The user's server keeps the window its owner loaded the
+                    # model at; even a forced recovery never reloads it there.
+                    if self.is_users_server():
+                        self.log.debug(
+                            f"Model '{model}' is loaded on your server at "
+                            f"ctx={loaded_ctx}; not reloading it."
+                        )
+                        return
+                    if (
+                        loaded_ctx > expected_ctx
+                        and not resize
+                        and _forget_outgrown_kept_ctx(self.base_url, model)
+                    ):
+                        # Another process grew the load; history sizes from this window.
+                        expected_ctx = resolve_ctx_size(
+                            model=model, base_url=self.base_url
+                        )
                     if loaded_ctx >= expected_ctx and not force:
                         self.log.debug(
                             f"Model '{model}' already loaded at ctx={loaded_ctx} "
@@ -10273,7 +10891,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Failed to load model '{model}' on {self.base_url}: {e} "
+                f"Failed to load model '{model}' on {redact_url_userinfo(self.base_url)}: {e} "
                 f"Check that the model is available and the Lemonade server "
                 f"has enough memory. {lemonade_log_hint(self.base_url)} "
                 f"{TUI_SETUP_HINT}"
@@ -10384,7 +11002,7 @@ class LemonadeClient:
             ):
                 raise LemonadeServerDownError(_endpoint_label(self.base_url)) from e
             raise LemonadeClientError(
-                f"Cannot read free memory from Lemonade at {self.base_url} before "
+                f"Cannot read free memory from Lemonade at {redact_url_userinfo(self.base_url)} before "
                 f"loading {model_name}: {e} Try again in a moment. "
                 f"{APP_RESTART_HINT}"
             ) from e
@@ -10539,6 +11157,7 @@ class LemonadeClient:
 
         managed_embedder = manages_embedder_backend(model_name)
         users_args: Optional[str] = None
+        recipe: Optional[str] = None
         gaia_chat_args = False
         # An embedder load saves its options; never save the chat flags.
         if (
@@ -10555,7 +11174,7 @@ class LemonadeClient:
             except LemonadeClientError as e:
                 recipe = None
                 self.log.warning(
-                    f"Could not read the model catalog at {self.base_url}/models "
+                    f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models "
                     f"to check {model_name}'s recipe ({e}); loading it without "
                     "the multi-slot chat flags, so side requests will evict the "
                     "conversation cache."
@@ -10620,8 +11239,11 @@ class LemonadeClient:
             gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
         ):
             backend = request_data.get("llamacpp_backend")
-            if (backend is None or backend == "vulkan") and (
-                self._token_tables_go_on_gpu(backend)
+            if (
+                (backend is None or backend == "vulkan")
+                and model_name.lower().removeprefix("user.")
+                not in CPU_TOKEN_EMBD_MODELS
+                and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
@@ -10793,11 +11415,15 @@ class LemonadeClient:
                     ) from e
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
+                    engine_hint = _untested_engine_hint(
+                        recipe or self._known_recipe(model_name)
+                    )
                     message = (
                         f"Failed to load {model_name}: {original_error}. "
                         f"{backend_crash_remedy(model_name)}"
                         f"{_load_args_hint(llamacpp_args, users_args)}"
                         f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{engine_hint}"
                     )
                     # Re-keyed: an embedder's CPU fallback changes the backend.
                     _remember_crashed_load(
@@ -10809,6 +11435,18 @@ class LemonadeClient:
                     raise LemonadeClientError(
                         f"Failed to load {model_name}: {original_error}."
                         f"{_chosen_backend_hint(chosen_backend)}"
+                    ) from e
+                engine_hint = (
+                    ""
+                    if isinstance(e, LemonadeAuthError)
+                    else _untested_engine_hint(recipe or self._known_recipe(model_name))
+                )
+                if engine_hint and (
+                    e.__class__ is LemonadeClientError
+                    or not isinstance(e, LemonadeClientError)
+                ):
+                    raise LemonadeClientError(
+                        f"Failed to load {model_name}: {original_error}.{engine_hint}"
                     ) from e
                 if isinstance(e, LemonadeClientError):
                     raise
@@ -11660,6 +12298,36 @@ class LemonadeClient:
 
         return is_users_server(self.base_url)
 
+    def _users_server_entry(self, model: str) -> Optional[dict]:
+        """*model*'s /health entry when it is loaded on the user's own server."""
+        if not self.is_users_server():
+            return None
+        status = self.get_status(include_catalog=False)
+        return self._find_loaded_entry(status, model) if status.running else None
+
+    def users_server_window(self, model: str) -> Optional[int]:
+        """The window *model* is loaded at on the user's own server, else None.
+
+        GAIA never reloads a model there, so that window is the one in force.
+        None on GAIA's own server, when the model isn't loaded, or when its
+        entry reports no window.
+        """
+        if not self.is_users_server():
+            return None
+        # History reads this several times a step; one /health per few seconds.
+        cache = self.__dict__.setdefault("_users_window_cache", {})
+        hit = cache.get(model)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < _USERS_WINDOW_TTL_S:
+            return hit[1]
+        status = self.get_status(include_catalog=False)
+        if not status.running:
+            return None
+        entry = self._find_loaded_entry(status, model)
+        window = entry_ctx_size(entry) if entry is not None else None
+        cache[model] = (now, window)
+        return window
+
     def _auth_headers(self) -> Dict[str, str]:
         """Authorization headers for this client's configured API key."""
         return lemonade_auth_headers(self.api_key)
@@ -11718,19 +12386,33 @@ class LemonadeClient:
                 )
 
             if response.status_code >= 400:
+                body = http_body_text(response)
+                if _admin_key_required(response.status_code, body):
+                    raise AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
                 raise LemonadeClientError(
                     f"Request failed with status {response.status_code}: "
-                    f"{http_body_text(response)}"
+                    f"{_brief_body(body, self.base_url)}"
                 )
 
             return response.json()
+
+        except (
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.MissingSchema,
+        ) as e:
+            raise LemonadeClientError(
+                f"The Lemonade address {redact_url_userinfo(self.base_url)} has no "
+                "http:// or https://. Give the full address, for example "
+                "http://localhost:13305, wherever it was set (for example "
+                "LEMONADE_BASE_URL or --lemonade-url)."
+            ) from e
 
         except requests.exceptions.ReadTimeout as e:
             if method.lower() != "get":
                 raise LemonadeClientError(f"Request failed: {str(e)}") from e
             read = timeout[1] if isinstance(timeout, tuple) else timeout
             raise LemonadeUnresponsiveError(
-                f"Request failed: {e}. Lemonade at {self.base_url} accepted the "
+                f"Request failed: {e}. Lemonade at {redact_url_userinfo(self.base_url)} accepted the "
                 f"connection but did not answer within {read:g}s: it is busy (for "
                 "example loading a model) or stuck. If it persists, check the "
                 "Lemonade server log."
@@ -11739,8 +12421,22 @@ class LemonadeClient:
             raise LemonadeClientError(f"Request failed: {str(e)}") from e
         except json.JSONDecodeError as e:
             raise LemonadeClientError(
-                f"Failed to parse response as JSON: {http_body_text(response)}"
+                "Failed to parse response as JSON: "
+                f"{_brief_body(http_body_text(response), self.base_url)}"
             ) from e
+
+
+_HTML_BODY_RE = re.compile(r"^\s*<(!doctype\s+html|html)\b", re.IGNORECASE)
+
+
+def _brief_body(body: str, base_url: str) -> str:
+    """*body* for an error message; a web page is named, not dumped."""
+    if _HTML_BODY_RE.match(body or ""):
+        return (
+            f"{redact_url_userinfo(base_url)} answered with a web page, not "
+            "Lemonade's API. Check that the address points at a Lemonade Server."
+        )
+    return body
 
 
 def create_lemonade_client(
@@ -11841,7 +12537,9 @@ def create_lemonade_client(
                 client.log.warning(f"Lemonade server is running but busy: {e}")
             except LemonadeClientError:
                 # Server not running, start it
-                client.log.info(f"Starting Lemonade server at {client.base_url}")
+                client.log.info(
+                    f"Starting Lemonade server at {redact_url_userinfo(client.base_url)}"
+                )
                 client.launch_server(background=background)
 
                 # Perform a health check to verify the server is running
@@ -11888,13 +12586,13 @@ def create_lemonade_client(
                     except LemonadeClientError as pull_error:
                         raise LemonadeClientError(
                             f"Failed to load {model_name}: could not download it "
-                            f"from {client.base_url} ({pull_error}). Check the "
+                            f"from {redact_url_userinfo(client.base_url)} ({pull_error}). Check the "
                             "model name and your connection, then try again."
                         ) from pull_error
                     if not finished:
                         raise LemonadeClientError(
                             f"Failed to load {model_name}: the download from "
-                            f"{client.base_url} did not finish (the server ended "
+                            f"{redact_url_userinfo(client.base_url)} did not finish (the server ended "
                             "it without reporting completion). Run the command "
                             "again to resume it, or check the Lemonade server log."
                         )

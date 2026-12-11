@@ -36,7 +36,7 @@ import ipaddress
 import json
 import logging
 import os
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -171,6 +171,16 @@ def is_allowed_host(host_header: str, app) -> bool:
     return hostname in allowed or host_header.strip().lower() in allowed
 
 
+def cors_origins(port: int) -> List[str]:
+    """Origins granted credentialed CORS: this server's own, plus ``GAIA_UI_ALLOWED_ORIGINS``.
+
+    A Vite dev server reaches the backend through its proxy, same-origin, so
+    no other local port is trusted by default.
+    """
+    own = [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
+    return list(dict.fromkeys([*own, *_env_values(ENV_ALLOWED_ORIGINS)]))
+
+
 def is_allowed_origin(origin: str, host_header: str, app) -> bool:
     """Whether a mutating request's ``Origin`` is first-party.
 
@@ -211,14 +221,19 @@ def via_tunnel(request: Request) -> bool:
     return any(h in request.headers for h in _FORWARDED_HEADERS)
 
 
-def require_local_pc(request: Request) -> None:
-    """Refuse a request that did not come from the PC running GAIA.
+def from_local_pc(request: Request) -> bool:
+    """Whether the request came from the PC running GAIA.
 
     The tunnel connects from loopback, so the peer address alone can't tell a
     paired phone from the desktop; the forwarded headers ngrok adds can.
     """
     host = request.client.host if request.client else ""
-    if not _is_loopback_name(host) or via_tunnel(request):
+    return _is_loopback_name(host) and not via_tunnel(request)
+
+
+def require_local_pc(request: Request) -> None:
+    """Refuse a request that did not come from the PC running GAIA."""
+    if not from_local_pc(request):
         raise HTTPException(
             status_code=403,
             detail="Change this on the PC running GAIA. It can't be changed "

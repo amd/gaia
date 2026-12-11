@@ -4,11 +4,16 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
+#include <gaia/history_summary.h>
 #include <gaia/session.h>
 #include <gaia/types.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -108,6 +113,22 @@ TEST_F(SessionStoreTest, SaveAndLoadRoundTrip) {
     for (size_t i = 0; i < history.size(); ++i) {
         EXPECT_EQ(roleToString(loaded[i].role), roleToString(history[i].role));
         EXPECT_EQ(loaded[i].content, history[i].content);
+    }
+}
+
+TEST_F(SessionStoreTest, TheWorkingFolderIsRecordedOnlyWhenGiven) {
+    const std::string folder = "C:/work/\xC3\xA9t\xC3\xA9";  // UTF-8, as callers pass it
+    store->save("with-folder", makeSampleHistory(), folder);
+    store->save("without-folder", makeSampleHistory());
+    std::map<std::string, std::string> folders;
+    for (const auto& info : store->list()) folders[info.id] = info.workingDirectory;
+    EXPECT_EQ(folders.at("with-folder"), folder);
+    EXPECT_EQ(folders.at("without-folder"), "");
+    EXPECT_EQ(store->load("with-folder").size(), makeSampleHistory().size());
+    // Saving again without a folder drops it, as the newest save describes the session.
+    store->save("with-folder", makeSampleHistory());
+    for (const auto& info : store->list()) {
+        if (info.id == "with-folder") EXPECT_EQ(info.workingDirectory, "");
     }
 }
 
@@ -224,6 +245,22 @@ TEST_F(SessionStoreTest, ListMultipleSessions) {
         EXPECT_EQ(info.messageCount, 3u);
         EXPECT_EQ(info.preview, "What is the capital of France?");
     }
+}
+
+// A summarized chat's preview is the user's words, not the summary banner in front of them.
+TEST_F(SessionStoreTest, ListPreviewSkipsSummaryBlock) {
+    auto summarized = makeSampleHistory();
+    summarized[1].content = history_summary::renderBlock("The user asked about France.") + "Plan my trip to Lyon";
+    store->save("summarized", summarized);
+
+    auto dropped = makeSampleHistory();
+    dropped[1].content = std::string(history_summary::kHiddenTurnsNote) + "\n\nWhat about Nice?";
+    store->save("dropped", dropped);
+
+    std::map<std::string, std::string> previews;
+    for (const auto& info : store->list()) previews[info.id] = info.preview;
+    EXPECT_EQ(previews["summarized"], "Plan my trip to Lyon");
+    EXPECT_EQ(previews["dropped"], "What about Nice?");
 }
 
 // ---------------------------------------------------------------------------
@@ -481,3 +518,78 @@ TEST_F(SessionStoreTest, SaveLeavesOnlyTheSessionFileBehind) {
     EXPECT_EQ(names[0], "atomic.json");
     EXPECT_EQ(store->load("atomic").size(), makeSampleHistory().size());
 }
+
+// Another gaiacpp listing or loading sessions holds the file open for a moment.
+TEST_F(SessionStoreTest, ASaveLandsWhileAnotherReaderBrieflyHoldsTheSessionOpen) {
+    auto history = makeSampleHistory();
+    store->save("held", history);
+    const fs::path file = storeDir / "held.json";
+    for (const int holdMs : {0, 50, 400, 1500}) {
+        auto reader = std::make_unique<std::ifstream>(file, std::ios::binary);
+        ASSERT_TRUE(reader->is_open());
+        std::thread release([&reader, holdMs] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
+            reader.reset();
+        });
+        Message m;
+        m.role = MessageRole::USER;
+        m.content = "turn " + std::to_string(holdMs);
+        history.push_back(m);
+        EXPECT_NO_THROW(store->save("held", history)) << "held " << holdMs << " ms";
+        release.join();
+        EXPECT_EQ(store->load("held").size(), history.size());
+    }
+    size_t files = 0;
+    for (const auto& entry : fs::directory_iterator(storeDir)) files += entry.is_regular_file() ? 1 : 0;
+    EXPECT_EQ(files, 1u);
+}
+
+TEST_F(SessionStoreTest, ManySavesWhileReadersComeAndGoAllLand) {
+    auto history = makeSampleHistory();
+    store->save("busy", history);
+    std::atomic<bool> stop{false};
+    std::thread reader([&] {
+        while (!stop) {
+            {
+                std::ifstream f(storeDir / "busy.json", std::ios::binary);
+                std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+    for (int i = 0; i < 60; ++i) {
+        Message m;
+        m.role = MessageRole::USER;
+        m.content = "turn " + std::to_string(i);
+        history.push_back(m);
+        EXPECT_NO_THROW(store->save("busy", history)) << "save " << i;
+    }
+    stop = true;
+    reader.join();
+    EXPECT_EQ(store->load("busy").size(), history.size());
+}
+
+#ifdef _WIN32
+TEST_F(SessionStoreTest, ASaveBlockedPastTheRetryWindowNamesTheFileAndKeepsTheLastSave) {
+    const auto history = makeSampleHistory();
+    store->save("stuck", history);
+    const fs::path file = storeDir / "stuck.json";
+    std::ifstream reader(file, std::ios::binary);
+    ASSERT_TRUE(reader.is_open());
+    auto longer = history;
+    longer.push_back(history.back());
+    try {
+        store->save("stuck", longer);
+        FAIL() << "the save reported success while the file was held open";
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("stuck.json"), std::string::npos) << what;
+        EXPECT_NE(what.find("open"), std::string::npos) << what;
+    }
+    reader.close();
+    EXPECT_EQ(store->load("stuck").size(), history.size());
+    size_t files = 0;
+    for (const auto& entry : fs::directory_iterator(storeDir)) files += entry.is_regular_file() ? 1 : 0;
+    EXPECT_EQ(files, 1u);
+}
+#endif

@@ -169,6 +169,23 @@ def check_read_aloud_voice(value: Any) -> Optional[str]:
     return voice
 
 
+#: ``max_context_tokens`` bounds: 0 is no cap; anything else lies between these.
+MAX_CONTEXT_TOKENS_MIN = 8192
+MAX_CONTEXT_TOKENS_MAX = 16_777_216
+
+
+def check_max_context_tokens(value: int, where: str = "gaia config") -> int:
+    """*value* when it is a context cap GAIA accepts (0 = no cap); raises otherwise."""
+    if value != 0 and not MAX_CONTEXT_TOKENS_MIN <= value <= MAX_CONTEXT_TOKENS_MAX:
+        raise GaiaConfigError(
+            f"{where}: max_context_tokens is a number of tokens from "
+            f"{MAX_CONTEXT_TOKENS_MIN:,} to {MAX_CONTEXT_TOKENS_MAX:,}, or 0 for no "
+            f"cap, but it is {value:,}. Run `gaia config set max_context_tokens 0` "
+            "to use each model's full window."
+        )
+    return value
+
+
 def check_read_aloud_speed(value: int) -> int:
     """*value* when it is a read-aloud speed GAIA accepts; raises otherwise."""
     if not READ_ALOUD_MIN_SPEED <= value <= READ_ALOUD_MAX_SPEED:
@@ -217,6 +234,9 @@ def unsafe_gaia_home_reason(resolved: Path, user_home: Path) -> Optional[str]:
 
 
 #: Config keys naming a model for the ``hybrid`` router (see gaia.llm.hybrid).
+#: The longest chat retention a person can choose: about ten years.
+CHAT_RETENTION_MAX_DAYS = 3650
+
 HYBRID_MODEL_KEYS = (
     "hybrid_cheap_model",
     "hybrid_strong_model",
@@ -252,6 +272,10 @@ class GaiaConfig:
             project-local ``.env`` or a checked-in config must never be able to
             switch off another person's confirmation prompts. The TUI still
             shows its banner on every frame while it is on.
+        auto_mode: Start every new Agent UI chat in Auto, where GAIA decides
+            which gated calls need asking (``gaia.ui.auto_mode``). Off by
+            default; ``full_access`` wins when both are set. The terminal UI
+            has no Auto yet and starts in ask.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -265,6 +289,9 @@ class GaiaConfig:
         lemonade_base_url: The user's Lemonade Server, for ``external`` mode.
         lemonade_api_key_stored: Its API key is in the OS credential store.
             The key itself is never written here.
+        lemonade_models_dir: The Hugging Face hub folder GAIA's own Lemonade
+            keeps models in, chosen in setup to reuse models already on the PC.
+            ``None`` is Lemonade's default. See :mod:`gaia.llm.models_folder`.
         lemonade_env_url_ignored: The ``LEMONADE_BASE_URL`` value the person
             chose GAIA's own server over in the Agent UI. While the variable
             still holds it, GAIA ignores the variable (and ``LEMONADE_API_KEY``
@@ -274,12 +301,23 @@ class GaiaConfig:
             many minutes, so its memory goes back to the system. 0 keeps it
             running until ``gaia daemon stop``. Never applies to a server
             ``LEMONADE_BASE_URL`` names.
+        hidden_idle_unload_minutes: Unload every model from GAIA's own Lemonade
+            Server once every open GAIA app has had its window hidden (in the
+            tray or minimised) and the server has served no request for this
+            many minutes, so a GAIA left in the tray gives its memory back.
+            The next message loads the model again. 0 keeps models loaded for
+            as long as an app is open.
         llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
             loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
-            (``vulkan``) can be set; a value saved before a backend was
+            (``vulkan``) can be set, or any backend while
+            ``experimental_backends`` is on; a value saved before a backend was
             withdrawn still loads. ``None`` (set it to ``auto``) leaves the
             choice to Lemonade. Takes effect on the next load; the embedding
             model keeps its own.
+        experimental_backends: Offer Lemonade backends GAIA hasn't tested
+            (engines such as gufo and Loom, llama.cpp on ROCm, CPU or Metal)
+            and their models, tagged "Untested backend". Off shows only the
+            tested ones; a backend or model already chosen keeps loading.
         flagship_agent: which program is the GAIA agent in the Agent UI and
             the terminal UI: ``gaiapy`` (the Python agent) or ``gaiacpp`` (the
             native C++ agent, beta). ``None`` means the user has not chosen,
@@ -293,10 +331,22 @@ class GaiaConfig:
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
+        max_context_tokens: The largest window GAIA gives any model on its
+            own: the automatic size of a local model and the window a cloud
+            turn's history is fitted to. 0 (the default) is no cap, so each
+            model gets its full window where memory allows. Never takes a
+            local model below its smallest window; a size chosen for one model
+            in ``context_sizes`` and ``GAIA_CTX_SIZE`` win over it.
+        thinking_levels: How hard a local model thinks before it answers, as
+            the user chose per model in the Agent UI (model id -> level). A
+            model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
             oldest turns go first. The size limit never removes the newest turn.
+        chat_retention_days: Delete chats, TUI sessions and messaging
+            transcripts once they are older than this many days. 0, the
+            default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
         vision_model: Model that reads scans and images, when the user chose
@@ -323,6 +373,11 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        history_compaction: Summarize a chat's older turns into one note once
+            they outgrow the model's context window, instead of dropping them
+            from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
+            (``on`` or ``off``) overrides it. See
+            :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -368,18 +423,25 @@ class GaiaConfig:
     default_model: Optional[str] = None
     vision_model: Optional[str] = None
     full_access: bool = False
+    auto_mode: bool = False
     last_provider: Optional[str] = None
     last_model: Optional[str] = None
     lemonade_mode: Optional[str] = None
     lemonade_base_url: Optional[str] = None
     lemonade_api_key_stored: bool = False
+    lemonade_models_dir: Optional[str] = None
     lemonade_env_url_ignored: Optional[str] = None
     lemonade_idle_timeout_minutes: int = 15
+    hidden_idle_unload_minutes: int = 15
     llamacpp_backend: Optional[str] = None
+    experimental_backends: bool = False
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
+    max_context_tokens: int = 0
+    thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
+    chat_retention_days: int = 0
     skipped_models: List[str] = field(default_factory=list)
     project_context: Optional[str] = None
     image_model: Optional[str] = None
@@ -389,6 +451,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
@@ -461,6 +524,8 @@ class GaiaConfig:
             return check_read_aloud_voice(value)
         if key == "read_aloud_speed":
             return check_read_aloud_speed(cls._whole_number(key, value))
+        if key == "max_context_tokens":
+            return check_max_context_tokens(cls._whole_number(key, value))
         if key in HYBRID_MODEL_KEYS:
             return cls._check_hybrid_model(key, value, "gaia config")
         if key == "hybrid_classifier_timeout":
@@ -544,24 +609,34 @@ class GaiaConfig:
             )
         return number
 
-    #: Values ``llamacpp_backend`` accepts; ``auto`` (or empty) is stored as None.
+    #: Built-in llama.cpp backend names; ``auto`` (or empty) is stored as None.
     LLAMACPP_BACKEND_CHOICES = ("auto", "vulkan", "rocm", "metal", "cpu")
-    #: The ones GAIA's evals cover, and so the only ones a user may newly choose.
-    #: A file saved with another still loads, so no install stops starting.
+    #: Any safe backend name Lemonade reports when ``experimental_backends`` is on.
+    _LLAMACPP_BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+    #: The ones GAIA's evals cover, and so the only ones a user may newly choose
+    #: unless ``experimental_backends`` is on. A file saved with another still
+    #: loads, so no install stops starting.
     TESTED_LLAMACPP_BACKENDS = ("vulkan",)
     #: ``sys.platform`` values where the Kokoro voice is proven to speak whole
     #: replies; elsewhere read-aloud, dictation and its setup offer are withheld.
     TESTED_SPEECH_OUTPUT_PLATFORMS = ("win32", "linux")
 
     @classmethod
-    def _check_llamacpp_backend(cls, value: Any, where: str) -> Optional[str]:
+    def _check_llamacpp_backend(
+        cls, value: Any, where: str, *, allow_any_name: bool = False
+    ) -> Optional[str]:
         """Normalise a ``llamacpp_backend`` value, raising on anything else."""
         if value is None:
             return None
         word = str(value).strip().lower()
         if word in ("", "auto"):
             return None
-        if word not in cls.LLAMACPP_BACKEND_CHOICES:
+        valid = (
+            bool(cls._LLAMACPP_BACKEND_NAME_RE.fullmatch(word))
+            if allow_any_name
+            else word in cls.LLAMACPP_BACKEND_CHOICES
+        )
+        if not valid:
             raise GaiaConfigError(
                 f"{where}: 'llamacpp_backend' must be one of "
                 f"{', '.join((*cls.TESTED_LLAMACPP_BACKENDS, 'auto'))}, "
@@ -736,6 +811,18 @@ class GaiaConfig:
                 "hand, or delete the key to go back to automatic sizes."
             )
 
+    @staticmethod
+    def _check_thinking_levels(value: Any, config_file: Path) -> None:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'thinking_levels' must map model ids "
+                f'to a level such as "low" or "high", but it is {value!r}. Fix it '
+                "by hand, or delete the key to go back to each model's default."
+            )
+
     @classmethod
     def field_names(cls) -> List[str]:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
@@ -846,6 +933,8 @@ class GaiaConfig:
             )
         if "context_sizes" in data:
             cls._check_context_sizes(data["context_sizes"], config_file)
+        if "thinking_levels" in data:
+            cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -868,7 +957,9 @@ class GaiaConfig:
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
-                kwargs["llamacpp_backend"], f"GAIA config at {config_file}"
+                kwargs["llamacpp_backend"],
+                f"GAIA config at {config_file}",
+                allow_any_name=True,
             )
         if "cloud_reasoning_effort" in kwargs:
             kwargs["cloud_reasoning_effort"] = cls._check_cloud_reasoning_effort(
@@ -890,6 +981,8 @@ class GaiaConfig:
             kwargs["hybrid_classifier_timeout"] = cls._check_hybrid_timeout(
                 kwargs["hybrid_classifier_timeout"], where
             )
+        if "max_context_tokens" in kwargs:
+            check_max_context_tokens(kwargs["max_context_tokens"], where)
         if "hybrid_policy" in kwargs:
             kwargs["hybrid_policy"] = cls._check_hybrid_policy(
                 kwargs["hybrid_policy"], where
@@ -1080,12 +1173,19 @@ class GaiaConfig:
                 f"Valid keys: {', '.join(self.field_names())}."
             )
         if key == "llamacpp_backend":
-            backend = self._check_llamacpp_backend(value, "gaia config")
-            if backend is not None and backend not in self.TESTED_LLAMACPP_BACKENDS:
+            backend = self._check_llamacpp_backend(
+                value, "gaia config", allow_any_name=self.experimental_backends
+            )
+            if (
+                backend is not None
+                and backend not in self.TESTED_LLAMACPP_BACKENDS
+                and not self.experimental_backends
+            ):
                 raise GaiaConfigError(
                     f"gaia config: llama.cpp's '{backend}' backend isn't one GAIA has "
                     f"tested. Choose {', '.join(self.TESTED_LLAMACPP_BACKENDS)}, or "
-                    "auto to let Lemonade pick."
+                    "auto to let Lemonade pick. To try it anyway, run `gaia config "
+                    "set experimental_backends true` first."
                 )
             setattr(self, key, backend)
             return
@@ -1130,9 +1230,23 @@ class GaiaConfig:
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
+        if key == "chat_retention_days":
+            days = self._whole_number(key, value)
+            if days > CHAT_RETENTION_MAX_DAYS:
+                raise GaiaConfigError(
+                    "gaia config: chat_retention_days takes 0 (keep everything) "
+                    f"or 1-{CHAT_RETENTION_MAX_DAYS} days, not {days}."
+                )
+            setattr(self, key, days)
+            return
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
+                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+            )
+        if key == "thinking_levels":
+            raise GaiaConfigError(
+                "thinking_levels is set per model: choose a thinking level in the "
                 "Agent UI under Settings › Agent & model, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))

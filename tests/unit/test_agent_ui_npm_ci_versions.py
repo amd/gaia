@@ -36,7 +36,7 @@ CASES = [
         ".github/workflows/build-installers.yml",
         "build",
         "22",
-        "npx -y npm@11 ci",
+        "npx -y npm@11.21.3 ci",
         CACHE_PATH,
     ),
     (
@@ -46,8 +46,22 @@ CASES = [
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
+    # Re-runs a failed Vitest test on its own commit; no cache, like a release build.
+    (
+        ".github/workflows/flaky_rerun.yml",
+        "rerun-vitest",
+        "22",
+        "npx -y npm@11 ci",
+        None,
+    ),
     (".github/workflows/publish.yml", "build-npm", "22", "npx -y npm@11 ci", None),
-    (".github/workflows/publish.yml", "publish-npm", "24", "npm ci --omit=dev", None),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",
@@ -75,6 +89,13 @@ CASES = [
         "22",
         "npx -y npm@11 ci",
         CACHE_PATH,
+    ),
+    (
+        ".github/workflows/test_agent_ui_setup_hw.yml",
+        "setup",
+        "22",
+        "npx -y npm@11 ci --ignore-scripts",
+        None,
     ),
     (
         ".github/workflows/test_setup_journey.yml",
