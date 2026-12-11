@@ -49,6 +49,8 @@ interface ComposerProps {
 }
 
 const MAX_INPUT_HEIGHT = 240;
+/** `field-sizing: content` (Composer.css) grows the box; measuring by hand forces a layout of the whole page per key. */
+const sizesItself = () => typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
 /** The most a message may carry; the backend refuses more (`ChatRequest.message` in ui/models.py). */
 export const MAX_MESSAGE_CHARS = 100_000;
@@ -112,7 +114,7 @@ export function Composer({
     // wraps it, so re-measure on placeholder and width changes too.
     useLayoutEffect(() => {
         const el = textareaRef.current;
-        if (!el) return;
+        if (!el || sizesItself()) return;
         const fit = () => {
             el.style.height = 'auto';
             el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT)}px`;

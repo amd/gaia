@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
@@ -81,7 +81,8 @@ function readShowAutomated(): boolean {
 
 const resultRowId = (id: string) => `sb-result-${id}`;
 
-function SessionRow({ session, active, phone, moved, focusPin, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+/** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
@@ -336,7 +337,7 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
             )}
         </li>
     );
-}
+});
 
 export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
     const t = useT();
@@ -546,18 +547,26 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         if (window.innerWidth <= MOBILE_MAX_PX) setSidebarOpen(false);
     }, [setSidebarOpen]);
 
+    // Reads the open chat when called, so every row keeps the same handler across switches.
     const select = useCallback((id: string) => {
-        if (id === currentSessionId) {
+        const openId = useChatStore.getState().currentSessionId;
+        if (id === openId) {
             // Still leaves Memory / Scheduled tasks for the open chat.
             setCurrentSession(id);
             closeOnMobile();
             return;
         }
-        void cleanupAbandonedDraft(currentSessionId);
+        void cleanupAbandonedDraft(openId);
         setCurrentSession(id);
         setMessages([]);
         closeOnMobile();
-    }, [currentSessionId, setCurrentSession, setMessages, closeOnMobile]);
+    }, [setCurrentSession, setMessages, closeOnMobile]);
+    const pinRow = useCallback((id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => {
+        if (follow) setMovedId(id);
+        if (byKeyboard) setPinFocusId(id);
+        void pin(id, pinned);
+    }, [pin]);
+    const renameRow = useCallback((id: string, title: string) => void rename(id, title), [rename]);
 
     const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Escape') {
@@ -604,6 +613,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const openContextMenu = useCallback((sessionId: string, x: number, y: number, returnFocusTo: HTMLElement | null) => {
         setContextMenu({ sessionId, x, y, returnFocusTo });
     }, []);
+    const copyId = useCallback((id: string) => void copyToClipboard(id, 'row.sessionIdCopied'), [copyToClipboard]);
+    const copyTitle = useCallback((title: string) => void copyToClipboard(title, 'row.titleCopied'), [copyToClipboard]);
 
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -742,14 +753,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
                                         onSelect={select}
                                         onDelete={remove}
-                                        onPin={(id, pinned, follow, byKeyboard) => {
-                                            if (follow) setMovedId(id);
-                                            if (byKeyboard) setPinFocusId(id);
-                                            void pin(id, pinned);
-                                        }}
-                                        onRename={(id, title) => void rename(id, title)}
-                                        onCopyId={(id) => void copyToClipboard(id, 'row.sessionIdCopied')}
-                                        onCopyTitle={(title) => void copyToClipboard(title, 'row.titleCopied')}
+                                        onPin={pinRow}
+                                        onRename={renameRow}
+                                        onCopyId={copyId}
+                                        onCopyTitle={copyTitle}
                                         onContextMenu={openContextMenu}
                                         rowId={q ? resultRowId(s.id) : undefined}
                                         kbdActive={picked?.id === s.id}

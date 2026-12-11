@@ -139,8 +139,9 @@
     opacity: 1;
 }
 
-/* A sent message opened for editing takes the column's width. */
-.msg-user:has(.msg-edit) .msg-inner { width: min(80%, 620px); }
+/* A sent message opened for editing takes the column's width.
+   :has() sits on the bubble itself: on an ancestor it restyles every bubble on each keystroke anywhere. */
+.msg-user .msg-inner:has(.msg-edit) { width: min(80%, 620px); }
 .msg-edit {
     display: flex;
     flex-direction: column;
@@ -156,7 +157,7 @@
     font-size: inherit;
 }
 .msg-edit-input:focus-visible { outline: none; }
-.msg-user:has(.msg-edit-input:focus-visible) .msg-inner { box-shadow: 0 0 0 2px var(--accent); }
+.msg-user .msg-inner:has(.msg-edit-input:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
 .msg-edit-actions {
     display: flex;
     justify-content: flex-end;

@@ -82,7 +82,12 @@ const audit = async (page: Page): Promise<string[]> => {
     // Bounded by time, not frames: a page still loading on a busy CI runner starts a few in a row.
     await page.evaluate(async () => {
         const deadline = performance.now() + 3_000;
-        const running = () => document.getAnimations().filter((a) => a instanceof CSSTransition);
+        // A transition in an off-screen content-visibility row waits until it scrolls into view.
+        const shown = (a: Animation) => {
+            const el = (a.effect as KeyframeEffect | null)?.target;
+            return !el || el.checkVisibility({ contentVisibilityAuto: true });
+        };
+        const running = () => document.getAnimations().filter((a) => a instanceof CSSTransition && shown(a));
         while (performance.now() < deadline) {
             const moving = running();
             if (!moving.length) return;
@@ -580,6 +585,8 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `new-chat-typed-${locale}`);
         const after = (await box.boundingBox())!;
         expect(Math.abs(after.y - before.y), 'the box jumped on the first keystroke').toBeLessThan(2);
+        // The box grows with its text; an empty one must not size itself from the placeholder.
+        expect(Math.abs(after.height - before.height), 'the box changed height on the first keystroke').toBeLessThan(0.5);
         await expect(page.locator('.new-chat-greeting')).toBeVisible();
     });
 }

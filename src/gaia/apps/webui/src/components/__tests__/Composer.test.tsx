@@ -319,7 +319,17 @@ describe('Composer paste', () => {
 });
 
 describe('Composer height', () => {
+    it('leaves growing to the browser where it sizes the box itself', () => {
+        const spy = vi.spyOn(CSS, 'supports').mockImplementation((p: string) => p === 'field-sizing');
+        render(<Harness initial={'a long line '.repeat(40)} />);
+        // Measuring by hand would force a layout of the whole page on every key.
+        expect((screen.getByLabelText('Message') as HTMLTextAreaElement).style.height).toBe('');
+        spy.mockRestore();
+    });
+
     it('shrinks back when a long disabled-reason placeholder clears', () => {
+        // An engine without field-sizing: the box is measured by hand.
+        const supports = vi.spyOn(CSS, 'supports').mockReturnValue(false);
         // Chrome counts the placeholder in scrollHeight; jsdom has no layout.
         const spy = vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get')
             .mockImplementation(function (this: HTMLTextAreaElement) {
@@ -332,6 +342,7 @@ describe('Composer height', () => {
         rerender(<Harness disabledReason={null} />);
         expect(box.style.height).toBe('24px');
         spy.mockRestore();
+        supports.mockRestore();
     });
 });
 
