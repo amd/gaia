@@ -344,7 +344,7 @@ installs the package. That lane must name the file and run the check too.
 <Note>
 A pull request, and its group in the merge queue, can run part of the unit
 suite. It does when every file it changes is a unit test, modified Python code
-under `src/gaia` or a hub agent package that the nightly coverage map records, or
+under `src/gaia` or a hub agent package, or
 a file tests only read: a docs page (`.md`/`.mdx` outside `src/`, `eval/` and
 `installer/`), an Agent UI source under
 `src/gaia/apps/webui/`, a file under `tui/`, or hub data outside `hub/skills/`
@@ -358,10 +358,11 @@ the test files that change can reach, from that map plus imports and
 patch-target strings. Any other change runs the full suite: other data files,
 lockfiles and manifests (`package.json`, `go.mod`, `binaries.lock.json`,
 `pyproject.toml`), skills, `util/` scripts, test helpers and fixtures, `eval/`,
-configs, workflows, any `conftest.py`, a source file the map has no entry for
-(such as a new one), a deleted or renamed file, or a missing or stale map. Tests
-load those by path, and neither imports nor coverage can follow what such a
-script reads. Linux runs the selection; Windows runs the part of it that touches
+configs, workflows, any `conftest.py`, a deleted or renamed file, or a missing
+or stale map. Tests load those by path, and neither imports nor coverage can
+follow what such a script reads. A source file the map has no entry for yet
+(such as a new one) selects the tests that import it, directly or inside
+functions. Linux runs the selection; Windows runs the part of it that touches
 the OS (processes, paths, locks, permissions). On a pull request macOS runs that
 part too, but only when a changed file is OS-touching code (the daemon,
 sidecars, installer, shell and file tools, connectors and keyring, process and
