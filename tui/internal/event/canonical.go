@@ -114,30 +114,49 @@ type SkillCommand struct {
 	Description string `json:"description"`
 }
 
-// CanonicalContextUsageEvent is how full the model's context will be for the
-// next message, by kind, in estimated tokens (contract 2.28). Not terminal.
-// HistoryBudget is how much history is replayed before older turns drop, and
-// AtRisk previews the turns the next ones will push out of view.
+// ContextMeasured is the model server's own count of the latest request:
+// its prompt, what it wrote back, and the window one request gets there.
+type ContextMeasured struct {
+	Source           string `json:"source"`
+	Model            string `json:"model,omitempty"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	Window           int    `json:"window,omitempty"`
+	CachedTokens     *int   `json:"cached_tokens,omitempty"`
+	Slot             *int   `json:"slot,omitempty"`
+}
+
+// CanonicalContextUsageEvent is how full the model's context is, by kind
+// (contract 2.28). Not terminal. Sent before the answer and after every model
+// call. With Measured, Used is the server's count of the latest request and the
+// parts are estimates fitted to it (Other is what they could not itemize);
+// without it every number is an estimate. HistoryBudget is how much history is
+// replayed before older turns drop, and AtRisk previews the turns the next ones
+// will push out of view.
 type CanonicalContextUsageEvent struct {
-	Type            string   `json:"type"`
-	Window          int      `json:"window"`
-	ReplyReserve    int      `json:"reply_reserve"`
-	System          int      `json:"system"`
-	Skills          int      `json:"skills"`
-	Memory          int      `json:"memory"`
-	Tools           int      `json:"tools"`
-	ToolDefinitions int      `json:"tool_definitions"`
-	Documents       int      `json:"documents"`
-	History         int      `json:"history"`
-	Query           int      `json:"query"`
-	HistoryBudget   int      `json:"history_budget"`
-	HistoryUsed     int      `json:"history_used"`
-	TurnsInView     int      `json:"turns_in_view"`
-	TurnsHidden     int      `json:"turns_hidden"`
-	TurnsSummarized int      `json:"turns_summarized"`
-	AtRisk          []string `json:"at_risk"`
-	AtRiskTokens    int      `json:"at_risk_tokens"`
-	Used            int      `json:"used"`
+	Type            string           `json:"type"`
+	Window          int              `json:"window"`
+	ReplyReserve    int              `json:"reply_reserve"`
+	System          int              `json:"system"`
+	Skills          int              `json:"skills"`
+	Memory          int              `json:"memory"`
+	Tools           int              `json:"tools"`
+	ToolDefinitions int              `json:"tool_definitions"`
+	Documents       int              `json:"documents"`
+	History         int              `json:"history"`
+	Query           int              `json:"query"`
+	Thinking        int              `json:"thinking"`
+	HistoryBudget   int              `json:"history_budget"`
+	HistoryUsed     int              `json:"history_used"`
+	TurnsInView     int              `json:"turns_in_view"`
+	TurnsHidden     int              `json:"turns_hidden"`
+	TurnsSummarized int              `json:"turns_summarized"`
+	AtRisk          []string         `json:"at_risk"`
+	AtRiskTokens    int              `json:"at_risk_tokens"`
+	Used            int              `json:"used"`
+	EstimatedUsed   int              `json:"estimated_used"`
+	Other           int              `json:"other"`
+	Measured        *ContextMeasured `json:"measured"`
 }
 
 // CanonicalDraftEvent is the text a tool call is being written with so far,

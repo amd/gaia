@@ -1447,7 +1447,14 @@ Deleting a chat deletes its copies.
     answered in the chat. `reason_code` (`not_answered_yet`,
     `remeasure_next_turn`, `agent_too_old`) is set when GAIA wrote the reason,
     so the UI can translate it; an agent's own error has none. A streaming
-    turn sends estimates of the same numbers as a `context_usage` event.
+    turn sends estimates of the same numbers as a `context_usage` event, and
+    one more after every model call. When Lemonade counted the chat's latest
+    request (`x_lemonade_context`), `measured` carries its count and `used` is
+    that total, prompt plus reply with any thinking sent back, against the
+    `window` one request gets on the server; the parts are estimates fitted to
+    it, with `thinking` and `other` (what the estimate cannot itemize) beside
+    them. It stays until the next request, or until the chat's model or window
+    changes.
   </Accordion>
 
   <Accordion title="GET /api/chat/context-fit/{session_id}">

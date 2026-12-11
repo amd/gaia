@@ -1563,6 +1563,38 @@ TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
 
 // ---- 4. a tool turn ----
 
+TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
+    // Lemonade's own count of each request: streamed as it comes, and the last one is final.context.
+    const fs::path note = work_ / "note.txt";
+    const auto counted = [](std::string body, int prompt) {
+        json r = json::parse(body);
+        r["x_lemonade_context"] = {{"last_prompt_tokens", prompt}, {"capacity_tokens", 262144}, {"slot_id", 0}};
+        return r.dump();
+    };
+    mock().pushResponse(counted(toolReply("file_read", {{"path", note.string()}}), 1200));
+    mock().pushResponse(counted(answerReply("The note says hello."), 1500));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-context", "What does note.txt say?",
+                            {{"session_id", "chat-context"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    std::vector<int> used;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "context_usage") used.push_back(e["used"].get<int>());
+    }
+    EXPECT_EQ(used, (std::vector<int>{1208, 1508})) << t.describe();
+    const json& final = events.back();
+    ASSERT_TRUE(final.contains("context")) << final.dump();
+    EXPECT_FALSE(final.contains("context_error")) << final.dump();
+    EXPECT_EQ(final["context"]["used"], 1508);
+    EXPECT_EQ(final["context"]["window"], 262144);
+    EXPECT_EQ(final["context"]["measured"]["prompt_tokens"], 1500);
+    EXPECT_TRUE(final["context"]["categories"].is_array()) << "the Context & performance panel's rows";
+}
+
 TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
     const fs::path note = work_ / "note.txt";
     mock().pushResponse(toolReply("file_read", {{"path", note.string()}}));

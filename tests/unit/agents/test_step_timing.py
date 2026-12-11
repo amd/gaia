@@ -331,6 +331,7 @@ def _provider(backend):
     provider._last_model = "test-model"
     provider._system_prompt = None
     provider._last_usage = None
+    provider._last_context = None
     provider._last_finish_reason = None
     provider._last_ttft_seconds = None
     provider._last_streamed = False
@@ -394,7 +395,11 @@ class TestLemonadeProviderMeasures:
         backend = MagicMock()
         backend.chat_completions.return_value = iter(stream)
         backend.cloud_model_provider.return_value = None
-        backend.get_stats.return_value = {"time_to_first_token": 0.4}
+        backend.get_stats.return_value = {
+            "time_to_first_token": 0.4,
+            "prompt_tokens": 5,
+            "output_tokens": 9,
+        }
         provider = _provider(backend)
 
         out = list(
@@ -407,8 +412,119 @@ class TestLemonadeProviderMeasures:
         assert provider.get_last_finish_reason() == "tool_calls"
         assert provider.get_last_usage()["completion_tokens"] == 9
         assert provider.get_last_usage()["reasoning_tokens"] == 3
-        # A local stream keeps /stats, which carries the ttft the UI shows.
-        assert provider.get_performance_stats() == {"time_to_first_token": 0.4}
+        # The stream's own counts, with the server's ttft for this same request.
+        stats = provider.get_performance_stats()
+        assert stats["prompt_tokens"] == 5 and stats["completion_tokens"] == 9
+        assert stats["time_to_first_token"] == 0.4
+
+    def test_stream_keeps_lemonades_count_of_the_request(self):
+        """``x_lemonade_context`` rides the final choice chunk, before the usage one."""
+        context = {
+            "last_prompt_tokens": 410000,
+            "cached_prompt_tokens": 409000,
+            "capacity_tokens": 1000000,
+            "slot_id": 2,
+            "retained_context_tokens": 410012,
+        }
+        stream = [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": None}]},
+            {
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "x_lemonade_context": context,
+            },
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 410000,
+                    "completion_tokens": 12,
+                    "total_tokens": 410012,
+                },
+            },
+        ]
+        backend = MagicMock()
+        backend.chat_completions.return_value = iter(stream)
+        backend.cloud_model_provider.return_value = None
+        backend.get_stats.return_value = {}
+        provider = _provider(backend)
+
+        list(provider.chat([{"role": "user", "content": "x"}], stream=True))
+
+        stats = provider.get_performance_stats()
+        assert stats["context"] == context
+        assert stats["cached_tokens"] == 409000
+
+    def test_non_streamed_reply_keeps_lemonades_count(self):
+        backend = MagicMock()
+        backend.chat_completions.return_value = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 2, "total_tokens": 13},
+            "x_lemonade_context": {
+                "last_prompt_tokens": 11,
+                "capacity_tokens": 4096,
+                "slot_id": True,
+                "evaluated_prompt_tokens": -1,
+            },
+        }
+        provider = _provider(backend)
+
+        provider.chat([{"role": "user", "content": "x"}])
+
+        # Only whole, non-negative counts are kept.
+        assert provider.get_performance_stats()["context"] == {
+            "last_prompt_tokens": 11,
+            "capacity_tokens": 4096,
+        }
+
+    def test_a_new_call_forgets_the_last_calls_count(self):
+        backend = MagicMock()
+        backend.cloud_model_provider.return_value = None
+        backend.chat_completions.side_effect = [
+            {
+                "choices": [{"message": {"content": "a"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+                "x_lemonade_context": {"last_prompt_tokens": 5},
+            },
+            {
+                "choices": [{"message": {"content": "b"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+            },
+        ]
+        provider = _provider(backend)
+
+        provider.chat([{"role": "user", "content": "x"}])
+        provider.chat([{"role": "user", "content": "y"}])
+
+        assert "context" not in provider.get_performance_stats()
+
+    def test_stream_never_takes_another_requests_stats(self):
+        """With parallel requests /stats can describe another client's request."""
+        stream = [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]},
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 410000,
+                    "completion_tokens": 12,
+                    "total_tokens": 410012,
+                },
+            },
+        ]
+        backend = MagicMock()
+        backend.chat_completions.return_value = iter(stream)
+        backend.cloud_model_provider.return_value = None
+        backend.get_stats.return_value = {
+            "time_to_first_token": 0.1,
+            "prompt_tokens": 900,
+            "output_tokens": 40,
+            "input_tokens": 900,
+        }
+        provider = _provider(backend)
+
+        list(provider.chat([{"role": "user", "content": "x"}], stream=True))
+
+        stats = provider.get_performance_stats()
+        assert stats["prompt_tokens"] == 410000
+        assert "time_to_first_token" not in stats and "input_tokens" not in stats
 
 
 class TestLemonadeClientStreamUsage:
@@ -433,6 +549,35 @@ class TestLemonadeClientStreamUsage:
         chunks, sent = self._stream(monkeypatch, "fireworks.some-model")
         assert sent["stream_options"] == {"include_usage": True}
         assert chunks[-1]["usage"] == {"completion_tokens": 7}
+
+    def test_lemonades_context_passes_through_on_the_final_chunk(self, monkeypatch):
+        client = LemonadeClient(verbose=False, ctx_size_override=1024)
+        monkeypatch.setattr(client, "_ensure_model_loaded", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "gaia.daemon.broker_client.model_lease",
+            lambda *a, **k: MagicMock(),
+        )
+        context = {"last_prompt_tokens": 40, "capacity_tokens": 1024}
+        delta = SimpleNamespace(
+            role=None, content="hi", reasoning_content=None, tool_calls=None
+        )
+        choice = SimpleNamespace(index=0, delta=delta, finish_reason="stop")
+        sdk = MagicMock()
+        sdk.chat.completions.create.return_value = [
+            SimpleNamespace(
+                id="u",
+                created=0,
+                model="m",
+                choices=[choice],
+                usage=None,
+                x_lemonade_context=context,
+            )
+        ]
+        monkeypatch.setattr("gaia.llm.lemonade_client.OpenAI", lambda **kw: sdk)
+
+        chunks = list(client.chat_completions("Gemma-4-E4B-it-GGUF", [], stream=True))
+
+        assert chunks[-1]["x_lemonade_context"] == context
 
     def test_local_stream_also_asks_for_usage(self, monkeypatch):
         """#3739 made the ask unconditional: a local stream's /stats is the

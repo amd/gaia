@@ -242,7 +242,7 @@ the wire; a receiver applies the §7 unknown-type rule to anything else.
 | `reasoning` | `{delta, retracts_answer?}` | stream the model's reasoning, apart from the answer. Sent only when the request asked for it (`reasoning: true`, contract ≥ 2.22); pieces keep their own spacing, so a client joins them as they come. `retracts_answer: true` means the `token` text since the last `tool_call` was this reasoning (a model whose template opened the block sends only `</think>`): drop it from the answer shown so far |
 | `tool_call` | `{tool, args}` | "using tool" card |
 | `tool_result` | `{tool, render?, data}` | if `render` set (e.g. `email_pre_scan`), draw the typed card from `data`; else a generic result card |
-| `context_usage` | `{window, used, turns_in_view, turns_hidden, ...}` | update the composer's context meter; **not terminal**. The sidecar streams it before the answer for a caller that sent `turns` (contract ≥ 2.28), in the same shape an in-process turn streams at turn start, so the meter fills during a long turn instead of waiting for `final` |
+| `context_usage` | `{window, used, turns_in_view, turns_hidden, measured?, ...}` | update the composer's context meter; **not terminal**. The sidecar streams it before the answer for a caller that sent `turns` (contract ≥ 2.28), in the same shape an in-process turn streams at turn start, so the meter fills during a long turn instead of waiting for `final`. It also follows every model call, so a long turn's growth (thinking sent back included) shows while it runs. With `measured`, `used` is Lemonade's own count of that request (`x_lemonade_context`: prompt plus reply) and `window` the window one request gets on the server; the parts are estimates fitted to it and `other` is what they leave over. Without it every number is GAIA's estimate |
 | `draft` | `{tool, text, target?}` | preview what a tool call is writing, such as a file `write_file` is about to save; **not terminal**. Each one carries the whole text so far, at most four a second, so a client replaces the last; `target` is the file it is for, once the call has named it. The `tool_call` that follows is what ran: a client with no preview ignores drafts |
 | `speed` | `{tokens, ms}` | show how fast the model is writing; **not terminal**. `tokens` written after the first, over `ms` milliseconds since it, at most twice a second while the model writes (contract ≥ 2.33). Sent only for a model that streams one token per delta (llama.cpp's GGUF builds), never for a cloud model, and not while a tool call's arguments stream. The measured speed comes with the turn's `performance` |
 | `needs_confirmation` | `{run_id, action, summary, confirm_id?, always_scope?, always_label?, risk?, tool_label?, args?, args_truncated?, prompt_context?, rerun_question?, needs_person?, confirm_url?}` | show approve/deny; on approve continue per §0.4. **Terminal** under the stateless model. `risk` is `read`, `write`, `execute` or `destructive` — what the call does, read from its arguments; absent when the agent has no reading, and the client then labels by tool. `args` is the gated call's arguments exactly as the model sent them, each value capped at 64,000 characters (`args_truncated: true` when one was cut): `summary` shortens long code, so a client shows `args` to let the user read all of it, and a policy client matches its rules on `args` alone. What the agent adds to the prompt goes in `prompt_context`, never `args`: `working_directory` (where a shell call runs, when the model's arguments don't say it) `risk_note` (why the agent's checks don't cover the call), `file_path` (where a relative write lands) and `script` (for `execute_python_file`, the file's content as read when the prompt was built, capped at 400 lines with the rest counted in `hidden_lines`, or `unreadable` saying why there is none). `rerun_question` is set when the call repeats an effect the user declined earlier in the same request: show it as the prompt's own text and offer allow once or deny, never "always" (no `always_scope` comes with it). `needs_person: true` means only a person's answer approves the call, never a grant or full access |
@@ -374,6 +374,18 @@ indistinguishable from a dead one.
     "turns_in_view": { "type": "integer" },  // earlier turns the model still sees
     "turns_hidden":  { "type": "integer" },  // earlier turns it no longer sees
     "turns_summarized": { "type": "integer" },  // earlier turns a stored summary stands in for
+    "thinking":      { "type": "integer" },  // reasoning sent back to the model
+    "other":         { "type": "integer" },  // counted by the server, not itemized (chat formatting, ...)
+    "estimated_used": { "type": "integer" }, // the parts' sum before fitting them to `measured`
+    "measured":      { "type": ["object", "null"],  // Lemonade's count of the latest request; null: estimates
+                       "properties": {
+                         "source":            { "const": "lemonade" },
+                         "model":             { "type": "string" },
+                         "prompt_tokens":     { "type": "integer" },  // the whole templated prompt
+                         "completion_tokens": { "type": "integer" },  // the reply, thinking included
+                         "window":            { "type": "integer" },  // one request's window on the server
+                         "cached_tokens":     { "type": "integer" },
+                         "slot":              { "type": "integer" } } },
     "model":         { "type": "string" }    // present on the `final.context` copy
   } }  // carries the whole breakdown; a meter reads these keys and ignores the rest
 
@@ -779,7 +791,7 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 | `user_input_request` | `request_user_input_blocking` | **map** | `needs_input` | `request_id`/`message`/`options`/`choices`/`allow_free_text`/`sensitive`/`timeout_seconds` map straight across; `choices` strings become `{value, label}` options so a bare choice list is still pickable. `respond_url` is derived from `run_id`. (Was folded into `needs_confirmation` before #2469 — see §9 Q3, now resolved.) |
 | `tool_confirm_denied` | `confirm_tool_execution` (background mode) | **fold** | `status` | Unattended auto-deny is informational — the run continues and the agent retries. Surface the actionable `message` as a `status` line, not an `error` (the run did not fail). |
 | `skill_use` | `print_skill_use` | **fold** | `status` | "Using skill: _name_" when GAIA loaded the skill for one of its `loads_with` tools, or it was already loaded. Dropped when the model called `load_skill` itself, which already went out as a `tool_call`. |
-| `context_usage` | `_restore_model_history` (`_chat_helpers.py`) | **map** | `context_usage` | Already the canonical shape, streamed at turn start; passed through unchanged. A caller that sends `turns` gets the same event from the sidecar before its answer (contract ≥ 2.28). |
+| `context_usage` | `_restore_model_history` (`_chat_helpers.py`), `report_context` (`sse_handler.py`) | **map** | `context_usage` | Already the canonical shape, streamed at turn start and after every model call; passed through unchanged. A caller that sends `turns` gets the same event from the sidecar before its answer (contract ≥ 2.28). The Agent UI replays only the newest one to a client that re-attaches. |
 | `draft` | `report_draft` (`sse_handler.py`) | **map** | `draft` | Already the canonical shape: `tool`, `text`, and `target` when the call names a file. The Agent UI shows it as a live preview; the TUI ignores it, since the `tool_call` that follows reports the call. |
 | `speed` | `report_speed` (`sse_handler.py`) | **map** | `speed` | Already the canonical shape; passed through with whole `tokens` and `ms`, and a malformed one raises. The Agent UI never replays it to a client that re-attaches: the next reading follows within a second (contract ≥ 2.33). |
 | `agent_created` | `print_agent_created` | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
@@ -973,7 +985,9 @@ steps change.
 
 Once a turn is recorded, and before its terminal event, the agent sends
 `context_usage`: the same event, in the same shape, the HTTP server streams by
-contract 2.28 (§4), measured for the next message. The TUI's meter reads
+contract 2.28 (§4), measured for the next message; and after every model call
+of a turn. With `measured` (Lemonade counted the request) the TUI's meter reads
+`used` against `window`: what the server holds. Without it, the TUI's meter reads
 `system + tool_definitions + history_used` against
 `system + tool_definitions + history_budget`, so 100% is where older turns start
 to drop, not the end of the window. `at_risk` previews the turns the next ones

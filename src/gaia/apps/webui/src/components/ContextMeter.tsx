@@ -25,7 +25,12 @@ const PARTS = [
     { key: 'documents', label: 'ctx.meter.part.documents' },
     { key: 'history', label: 'ctx.meter.part.history' },
     { key: 'query', label: 'ctx.meter.part.query' },
+    { key: 'thinking', label: 'ctx.meter.part.thinking' },
+    { key: 'other', label: 'ctx.meter.part.other' },
 ] as const;
+
+/** Parts listed only when they hold something. */
+const SHOWN_WHEN_USED: ReadonlySet<string> = new Set(['query', 'thinking', 'other']);
 
 /** The composer shows the meter only past this fill; the session panel always has the figure. */
 const METER_SHOWN_ABOVE_PCT = 50;
@@ -94,14 +99,14 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                     {setupNote && <p className="context-meter-note is-setup">{setupNote}</p>}
                     <div className="context-meter-stack" aria-hidden="true">
                         {PARTS.map(({ key }) => (
-                            <span key={key} className={`part-${key}`} style={{ width: `${(usage[key] / usage.window) * 100}%` }} />
+                            <span key={key} className={`part-${key}`} style={{ width: `${((usage[key] ?? 0) / usage.window) * 100}%` }} />
                         ))}
                     </div>
                     <dl className="context-meter-rows">
-                        {PARTS.filter(({ key }) => key !== 'query' || usage.query > 0).map(({ key, label }) => (
+                        {PARTS.filter(({ key }) => !SHOWN_WHEN_USED.has(key) || (usage[key] ?? 0) > 0).map(({ key, label }) => (
                             <div key={key} className="context-meter-row">
                                 <dt><span className={`swatch part-${key}`} aria-hidden="true" />{t(label)}</dt>
-                                <dd><bdi dir="ltr">{formatTokens(usage[key])}</bdi></dd>
+                                <dd><bdi dir="ltr">{formatTokens(usage[key] ?? 0)}</bdi></dd>
                             </div>
                         ))}
                         <div className="context-meter-row is-quiet">
@@ -119,7 +124,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                             usage.turns_summarized ? say(pluralKey('ctx.meter.summarized', usage.turns_summarized), { n: usage.turns_summarized }) : '',
                             usage.turns_hidden > 0 ? say(pluralKey('ctx.meter.hidden', usage.turns_hidden), { n: usage.turns_hidden }) : '',
                             '. ',
-                            say(usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
+                            say(usage.measured ? 'ctx.meter.measured' : usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
                             ' ',
                             say('ctx.meter.saved'),
                         ].join(''))}

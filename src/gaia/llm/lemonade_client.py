@@ -71,6 +71,7 @@ from gaia.llm.model_server_info import (
     EMBEDDER_ON_CPU_WITH_ROCM,
     embedder_avoids_rocm,
     entry_ctx_size,
+    entry_request_window,
 )
 from gaia.llm.retry import (
     HOSTED_REPLY_TIMEOUT_ENV,
@@ -8077,6 +8078,11 @@ class LemonadeClient:
                 }
             ],
             "usage": response.get("usage"),
+            **(
+                {"x_lemonade_context": response["x_lemonade_context"]}
+                if isinstance(response.get("x_lemonade_context"), dict)
+                else {}
+            ),
         }
 
     def _stream_chat_chunks(
@@ -8237,7 +8243,7 @@ class LemonadeClient:
                     continue
 
                 # Convert to dict format expected by our API
-                yield {
+                converted = {
                     "id": chunk.id,
                     "object": "chat.completion.chunk",
                     "created": chunk.created,
@@ -8278,6 +8284,11 @@ class LemonadeClient:
                         else None
                     ),
                 }
+                # Lemonade's count of this request, on its final choice chunk.
+                context = getattr(chunk, "x_lemonade_context", None)
+                if isinstance(context, dict):
+                    converted["x_lemonade_context"] = context
+                yield converted
 
         # A transient failure before the first token is retried with backoff;
         # one after it is not, because the caller already has that output.
@@ -12306,11 +12317,11 @@ class LemonadeClient:
         return self._find_loaded_entry(status, model) if status.running else None
 
     def users_server_window(self, model: str) -> Optional[int]:
-        """The window *model* is loaded at on the user's own server, else None.
+        """The window one request to *model* gets on the user's own server, else None.
 
-        GAIA never reloads a model there, so that window is the one in force.
-        None on GAIA's own server, when the model isn't loaded, or when its
-        entry reports no window.
+        GAIA never reloads a model there, so that window is the one in force;
+        with parallel requests it is one request's share. None on GAIA's own
+        server, when the model isn't loaded, or when its entry reports no window.
         """
         if not self.is_users_server():
             return None
@@ -12324,7 +12335,7 @@ class LemonadeClient:
         if not status.running:
             return None
         entry = self._find_loaded_entry(status, model)
-        window = entry_ctx_size(entry) if entry is not None else None
+        window = entry_request_window(entry) if entry is not None else None
         cache[model] = (now, window)
         return window
 
