@@ -1828,8 +1828,8 @@ ToolInfo FileIOTools::fileSearch() {
         "Search for files by name pattern and/or content. The pattern supports "
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore "
-        "and the .git directory are skipped. Optionally filter by "
+        "root, otherwise against the file name. Files excluded by .gitignore, "
+        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
         "content_pattern (substring match within file contents).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
