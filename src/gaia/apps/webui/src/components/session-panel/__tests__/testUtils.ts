@@ -64,6 +64,14 @@ export function stubPanelApi() {
     });
     m.getPermissions.mockResolvedValue({ session_id: SID, mode: 'ask', grants: [] });
     m.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' } as never);
+    m.getContextFit.mockResolvedValue({
+        model: 'Gemma-4-E4B-it-GGUF', local: true, window: 65536, turns: 0, history_tokens: 0, history_budget: 32768,
+        overhead_measured: true, summaries: { available: true, blocker: null },
+    });
+    m.getContextChoice.mockResolvedValue({
+        model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536, min: 32768,
+        max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 65536, memory_source: 'GPU memory', note: null,
+    });
     m.getChatPerformance.mockResolvedValue({
         latest_message_id: null,
         turns: [],

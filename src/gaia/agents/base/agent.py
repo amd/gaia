@@ -79,8 +79,6 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.context_eviction import (
     DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
     ContextEvictor,
     context_eviction_from_env,
     evict_keep_from_env,
@@ -4312,9 +4310,9 @@ Do NOT wrap conversational replies in JSON.
         resend_reasoning_across_requests: bool = False,
         max_output_tokens: Optional[int] = None,
         context_eviction: str = "off",
-        context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,
+        context_eviction_threshold_tokens: Optional[int] = None,
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
-        context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
+        context_eviction_min_batch_tokens: Optional[int] = None,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
@@ -4391,12 +4389,13 @@ Do NOT wrap conversational replies in JSON.
                           results older than ``context_eviction_keep_steps``
                           from the context sent to the model once the last
                           measured prompt exceeds
-                          ``context_eviction_threshold_tokens`` and the
-                          evictable results add up to
-                          ``context_eviction_min_batch_tokens``. Each evicted
-                          result is archived whole and readable through
-                          ``read_tool_output``; the conversation log is not
-                          touched. "auto" is on only for a cloud model whose
+                          ``context_eviction_threshold_tokens`` (None: half
+                          the loaded window) and the evictable results add up
+                          to ``context_eviction_min_batch_tokens`` (None: 15%
+                          of it). Each evicted result is archived whole and
+                          readable through ``read_tool_output``; the
+                          conversation log is not touched. "auto" is on for a
+                          local model, and for a cloud model only when its
                           cached/uncached input price ratio is known and high
                           enough (gaia.llm.cache_pricing). GAIA_CONTEXT_EVICTION,
                           GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
@@ -4763,11 +4762,21 @@ Do NOT wrap conversational replies in JSON.
         # Note: Context size is configured when starting Lemonade server, not here
         # Every agent resolves the same default so switching agents never evicts
         # and cold-reloads the resident model.
-        for name, value in (
-            ("context_eviction_threshold_tokens", context_eviction_threshold_tokens),
-            ("context_eviction_keep_steps", context_eviction_keep_steps),
-            ("context_eviction_min_batch_tokens", context_eviction_min_batch_tokens),
+        for name, value, optional in (
+            (
+                "context_eviction_threshold_tokens",
+                context_eviction_threshold_tokens,
+                True,
+            ),
+            ("context_eviction_keep_steps", context_eviction_keep_steps, False),
+            (
+                "context_eviction_min_batch_tokens",
+                context_eviction_min_batch_tokens,
+                True,
+            ),
         ):
+            if optional and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}.")
         # Env wins over the arguments; malformed values fail here, not mid-turn.
@@ -4781,7 +4790,7 @@ Do NOT wrap conversational replies in JSON.
         }
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
-        self.apply_context_eviction(model_id, cloud=model_is_cloud)
+        self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
         # What the last overflow shrink put away.
@@ -15278,9 +15287,14 @@ Do NOT wrap conversational replies in JSON.
                 from gaia.agents.base.artifacts import store_for
 
                 # Only the sent list changes; ``conversation`` keeps every result.
+                from gaia.agents.base.history import context_window
+
                 with turn_metrics.span("context_evict"):
                     self._pending_eviction = self._context_evictor.evict(
-                        messages, steps_taken, store_for(self)
+                        messages,
+                        steps_taken,
+                        store_for(self),
+                        window=context_window(self),
                     )
             if self._turn_recorder is not None and self.chat is not None:
                 self.chat.turn_step = steps_taken
