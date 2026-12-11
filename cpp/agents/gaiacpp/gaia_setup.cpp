@@ -675,7 +675,7 @@ std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version)
         while (pos < seg.size() && std::isdigit(static_cast<unsigned char>(seg[pos]))) {
             hasDigit = true;
             value = value * 10 + (seg[pos] - '0');
-            if (value > std::numeric_limits<int>::max()) return std::nullopt;
+            if (value > (std::numeric_limits<int>::max)()) return std::nullopt;
             ++pos;
         }
         if (!hasDigit) return std::nullopt;

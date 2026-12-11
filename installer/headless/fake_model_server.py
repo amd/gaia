@@ -158,7 +158,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "recipe": "kokoro",
         "checkpoint": "mikkoph/kokoro-onnx",
     },
-    # Lemonade's Loom engine, which GAIA hasn't tested: setup must not offer it.
+    # Lemonade's Loom engine, which GAIA hasn't tested: offered only with
+    # Experimental backends on.
     "Qwen4-35B-A3B-Loom": {
         "size": 4.0,
         "labels": ["chat", "vision", "tool-calling"],
@@ -375,6 +376,7 @@ def _system_info() -> Dict[str, Any]:
             "whispercpp": recipe("whispercpp", "cpu"),
             "kokoro": recipe("kokoro", "cpu"),
             "sd-cpp": recipe("sd-cpp", "cpu"),
+            "loom": recipe("loom", "cpu"),
             **(
                 {
                     "flm": {

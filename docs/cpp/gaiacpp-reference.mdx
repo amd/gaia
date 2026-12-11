@@ -325,7 +325,7 @@ A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp 
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
-| Shell | `env_inspect` | Free | Not on the compact tier |
+| Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
 | Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
