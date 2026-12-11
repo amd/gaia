@@ -8400,6 +8400,42 @@ for (const locale of ['ar', 'en'] as const) {
     }
 }
 
+// #7545: numbers after plain RTL text used to be drawn backwards.
+const BIDI_ORDER_PROMPTS: Record<string, { content: string; order: string[] }> = {
+    'arabic-then-european': { content: 'x = ع 10 - 3\n', order: ['ع', '10', '3'] },
+    'arabic-indic-digits': { content: 'x = ١٠ - ٣\n', order: ['x', '١٠', '٣'] },
+    'hebrew-then-european': { content: 'x = ע 10 - 3\n', order: ['ע', '10', '3'] },
+    'arabic-with-arabic-indic': { content: 'ع١٠ - 3\n', order: ['ع', '١٠', '3'] },
+    // An Arabic sentence reads right to left as one phrase, number inside it.
+    'arabic-sentence-european': { content: 'السعر 10 دولار\n', order: ['دولار', '10', 'السعر'] },
+    'arabic-sentence-indic': { content: 'السعر ١٠ دولار\n', order: ['دولار', '١٠', 'السعر'] },
+};
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const [kind, { content, order }] of Object.entries(BIDI_ORDER_PROMPTS)) {
+        test(`a ${kind} write preview keeps its numbers in order (${locale})`, async ({ page }) => {
+            const prompt = {
+                type: 'permission_request', tool: 'write_file', tool_label: 'writing file', confirm_id: `c-bidi-${kind}`,
+                args: { file_path: 'C:\\Users\\you\\Documents\\uxa\\notes.py', content },
+            };
+            await page.addInitScript(streamThenWait, [prompt]);
+            await open(page, `#${ANSWER_SESSION}`, locale);
+            await page.locator('textarea').first().fill('update my notes');
+            await page.keyboard.press('Enter');
+            await expect(page.locator('.perm-card-change')).toBeVisible();
+            const shown = '[data-testid="perm-write-preview"]';
+            let previous = -Infinity;
+            for (const token of order) {
+                const left = await drawnLeft(page, shown, token);
+                expect(left, token).toBeGreaterThan(previous);
+                previous = left;
+            }
+            expect(await audit(page)).toEqual([]);
+            await shot(page, `permission-bidi-${kind}-${locale}`);
+        });
+    }
+}
+
 const DECLINED_STEPS = [
     { type: 'tool_start', tool: 'answer_question_about_image', narration: 'Looking at the image' },
     { type: 'tool_result', success: false, summary: "Vision model 'Gemma-4-E4B-it-GGUF' is not downloaded" },

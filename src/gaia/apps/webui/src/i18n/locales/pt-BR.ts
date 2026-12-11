@@ -1814,7 +1814,7 @@ const messages: Messages = {
     'prompt.willWrite': 'O que será salvo',
     'prompt.willChange': 'O que vai mudar',
     'prompt.emptyFile': 'Um arquivo vazio.',
-    'prompt.unseenChars': 'Este texto contém caracteres que não aparecem. Os que ocultam ou reordenam o texto aparecem como [U+XXXX]; eles são salvos como foram escritos.',
+    'prompt.unseenChars': 'Este texto contém caracteres que não aparecem. Eles aparecem como [U+XXXX]; são salvos como foram escritos.',
     'prompt.in': 'em',
     'prompt.autoReason': 'O modo automático parou para perguntar:',
     'prompt.autoWhy.alwaysAsked': 'O modo automático sempre pergunta antes disto.',

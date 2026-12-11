@@ -1804,7 +1804,7 @@ const messages: Messages = {
     'prompt.willWrite': 'Was gespeichert wird',
     'prompt.willChange': 'Was sich ändert',
     'prompt.emptyFile': 'Eine leere Datei.',
-    'prompt.unseenChars': 'Dieser Text enthält unsichtbare Zeichen. Zeichen, die Text verbergen oder umordnen, erscheinen als [U+XXXX]; sie werden so gespeichert, wie sie geschrieben sind.',
+    'prompt.unseenChars': 'Dieser Text enthält unsichtbare Zeichen. Sie erscheinen als [U+XXXX]; sie werden so gespeichert, wie sie geschrieben sind.',
     'prompt.in': 'in',
     'prompt.showAllLines': 'Alle {n} Zeilen anzeigen',
     'prompt.showLess': 'Weniger anzeigen',
