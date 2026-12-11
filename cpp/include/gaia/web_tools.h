@@ -97,8 +97,11 @@ public:
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
     /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web;
-    /// still refused when internet-off or --no-web is active).
+    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
+    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
+    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
+    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// Full-featured search_web; still refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
 
     /// Starts the default browser on a URL; false when none could be started.
@@ -136,8 +139,11 @@ public:
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
-    /// Tests: forget every search provider that turned a search away, so it is searched again.
+    /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
+
+    /// Tests: forget every search remembered, leaving the providers' waits as they are.
+    static void clearSearchCacheForTests();
 
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {
