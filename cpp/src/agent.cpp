@@ -1999,6 +1999,30 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     }
     if (summaryBackoff_ && used <= budget) return true;
 
+    // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
+    // for the same failed summary every turn. While the prefix that failed is still
+    // there unchanged, drop to where that attempt stopped, and retry only once the
+    // turns after it outgrow the room again.
+    if (summaryBackoff_ && failedPrefix_ && !raw.empty() && failedPrefix_->count <= turnStart &&
+        failedPrefix_->drop >= rawOffset &&
+        prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        const size_t drop = failedPrefix_->drop - rawOffset;
+        if (drop <= turnStart &&
+            static_cast<double>(bytesBetween(messages, drop, messages.size())) * perByte <=
+                static_cast<double>(budget)) {
+            if (drop == 0) return true;
+            const std::string block = failedPrefix_->block;
+            messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+            turnStart -= drop;
+            removed += drop;
+            stripOpening(messages.front());
+            openWith(messages.front(), block + hs::kHiddenTurnsNote + "\n\n");
+            foldedPrefix_.reset();
+            return true;
+        }
+        failedPrefix_.reset();  // the conversation outgrew it: try a fresh summary
+    }
+
     std::vector<size_t> starts;
     for (size_t i = 0; i < messages.size(); ++i) {
         if (startsTurn(messages[i])) starts.push_back(i);
@@ -2061,9 +2085,17 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         summaryBackoff_ = true;
         const std::string reason = utf8Clip(e.what(), 300);
         std::cerr << "gaia: could not summarize " << foldedTurns << " earlier turn(s): " << reason << std::endl;
-        if (used <= budget) return true;  // they still fit: nothing is dropped, and the next overflow tries again
+        FailedPrefix failed{rawOffset + keep, prefixHash(raw, rawOffset + keep), 0,
+                            hs::blockOf(openingText(messages.front()))};
+        if (used <= budget) {  // they still fit: nothing is dropped, and the next overflow tries again
+            failedPrefix_ = std::move(failed);
+            return true;
+        }
         const size_t drop = keepFrom(messages, starts, (budget * 3.0 / 4) / perByte, turnStart);
-        if (drop == 0 || drop >= messages.size()) return true;
+        if (drop == 0 || drop >= messages.size()) {
+            failedPrefix_ = std::move(failed);
+            return true;
+        }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
         // The summary of turns before these still holds; the note says some are missing after it.
@@ -2074,12 +2106,15 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         stripOpening(messages.front());
         openWith(messages.front(), oldBlock + hs::kHiddenTurnsNote + "\n\n");
         foldedPrefix_.reset();
+        failed.drop = rawOffset + drop;
+        failedPrefix_ = std::move(failed);
         console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
                                std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
                                " no longer sent to the model. Repeat what it should still know.");
         return true;
     }
     summaryBackoff_ = false;
+    failedPrefix_.reset();
     const std::string block = hs::renderBlock(hs::composeSummary(requests, notes, cap));
     messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(keep));
     turnStart -= keep;
