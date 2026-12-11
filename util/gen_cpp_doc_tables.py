@@ -133,6 +133,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
+    "GAIA_FINAL_CHECK": EnvVar(
+        "`1`",
+        "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
+    ),
     "GAIA_GAIA_SIDECAR_TOKEN": EnvVar(
         "-", "Set by the GAIA daemon: the token that starts the sidecar"
     ),
@@ -189,6 +193,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_POLICY_FILE": EnvVar(
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
+    "GAIA_REASONING_BUDGET": EnvVar(
+        "gaiacpp `-p` `16384`, otherwise `0` (none)",
+        "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
+    ),
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
     ),
@@ -202,6 +210,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TIME_LIMIT": EnvVar(
+        "`0` (none)",
+        "The whole task's time limit in seconds, as `--time-limit`",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
