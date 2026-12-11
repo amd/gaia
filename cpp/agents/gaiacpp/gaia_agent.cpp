@@ -1122,12 +1122,15 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
 }
 
 std::string GaiaAgent::getSystemPrompt() const {
-    // Step 3 names the document tools only while they exist.
-    const std::string documentStep = options_.documentsOff
-        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+    // Step 3 names the document tools only while they exist; compact models get no env_inspect.
+    const std::string checkLibs = config().compactFeatures()
+        ? R"(Check what is installed first (`python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
 )"
-        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+        : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();

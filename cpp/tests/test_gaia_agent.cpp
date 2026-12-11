@@ -2242,6 +2242,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_TRUE(has(compactTools, "bash_execute"));
     EXPECT_TRUE(has(compactTools, "file_read"));
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // The prompt never sends a compact model to a tool it isn't offered.
+    EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
     AgentConfig full = compact;
     full.featureTier = "full";
@@ -2250,6 +2252,7 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
 }
 
