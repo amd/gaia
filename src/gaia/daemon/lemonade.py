@@ -159,7 +159,7 @@ def restore_cloud_keys() -> None:
             requests.RequestException,
         ) as e:
             logger.warning(
-                "daemon: could not give the restarted Lemonade the kept %s " "key: %s",
+                "daemon: could not give the restarted Lemonade the kept %s key: %s",
                 provider,
                 e,
             )
