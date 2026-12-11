@@ -399,8 +399,7 @@ def test_prepared_hub_signs_per_the_contract(prepared_hub):
     assert summaries["experimental-notes"]["signed"] is False
 
     gt = hub_dir / "skills" / "github-triage" / "2.1.0" / "github-triage-2.1.0.zip"
-    # Found, not named: the shipped skill's version moves with each release.
-    (rd,) = (hub_dir / "skills" / "rss-digest").glob("*/rss-digest-*.zip")
+    rd = hub_dir / "skills" / "rss-digest" / "1.0.1" / "rss-digest-1.0.1.zip"
     en = (
         hub_dir
         / "skills"

@@ -551,6 +551,47 @@ TEST_F(GaiacppSidecar, TokenFileIsReadAndTheKeychainSecretFileIsRemoved) {
     EXPECT_FALSE(fs::exists(secretFile)) << "the sidecar must remove the keychain secret file the daemon hands it";
 }
 
+TEST_F(GaiacppSidecar, SkillsEndpointIncludesEnabledClaudeCodePluginSkills) {
+    const fs::path home = root_ / "home";
+    const fs::path pluginDir = home / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    const fs::path disabledDir = home / ".claude" / "plugins" / "cache" / "market" / "muted" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(disabledDir / "skills" / "skip-me");
+    fs::create_directories(home / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nRECALL_BODY\n";
+    std::ofstream(disabledDir / "skills" / "skip-me" / "SKILL.md", std::ios::binary)
+        << "---\nname: skip-me\ndescription: Disabled plugin skill.\n---\n\nDISABLED_BODY\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins",
+         {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})},
+          {"muted@market", json::array({{{"scope", "user"}, {"installPath", disabledDir.u8string()}}})}}}};
+    std::ofstream(home / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(home / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true, "muted@market": false}})";
+
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto res = send("GET", "/v1/gaia/skills", bearer());
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json payload = json::parse(res->body);
+    ASSERT_TRUE(payload["skills"].is_array());
+
+    bool foundRecall = false;
+    bool foundDisabled = false;
+    for (const auto& item : payload["skills"]) {
+        if (item.value("name", "") == "pstack:recall") {
+            foundRecall = true;
+            EXPECT_EQ(item.value("source", ""), "claude-import");
+            EXPECT_EQ(item.value("description", ""), "Rebuild recent working context.");
+        }
+        if (item.value("name", "") == "muted:skip-me") foundDisabled = true;
+    }
+    EXPECT_TRUE(foundRecall) << payload.dump();
+    EXPECT_FALSE(foundDisabled) << payload.dump();
+}
+
 TEST_F(GaiacppSidecar, EmptyTokenFileStopsStartupWithAReason) {
     const fs::path tokenFile = root_ / "empty.token";
     std::ofstream(tokenFile, std::ios::binary) << "\n";
@@ -2601,6 +2642,65 @@ TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
         ASSERT_TRUE(t.waitDone()) << t.describe();
         EXPECT_EQ(readResult(t.events()).value("status", ""), "error") << t.describe();
     }
+}
+
+// A chat with no folder of its own (it works in GAIA's documents folder) works in the folder the
+// user allows, this turn and the next, as the Python agent does; a chat with its own folder keeps it.
+TEST_F(GaiacppSidecar, AChatWithNoFolderWorksInTheFolderTheUserAllows) {
+    const fs::path documents = root_ / "home" / "documents";
+    const fs::path project = root_ / "outside" / "project";
+    fs::create_directories(documents);
+    fs::create_directories(project);
+    mock().pushResponse(toolReply("file_search", {{"pattern", "*.txt"}, {"path", project.string()}}));
+    mock().pushResponse(toolReply("file_write", {{"path", "first.txt"}, {"content", "one"}}));
+    mock().pushResponse(answerReply("Saved."));
+    mock().pushResponse(toolReply("file_write", {{"path", "second.txt"}, {"content", "two"}}));
+    mock().pushResponse(answerReply("Saved again."));
+    mock().pushResponse(toolReply("file_write", {{"path", "third.txt"}, {"content", "three"}}));
+    mock().pushResponse(answerReply("Saved in the chat's folder."));
+    mock().pushResponse(toolReply("file_write", {{"path", "fourth.txt"}, {"content", "four"}}));
+    mock().pushResponse(answerReply("Saved in the given folder."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const json chat = {{"session_id", "chat-adopt"},
+                       {"working_directory", documents.string()},
+                       {"allowed_paths", json::array({documents.string()})}};
+    {
+        Turn t(port_, queryBody("run-adopt-1", "work in the project", chat));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "no folder card: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("kind", ""), "folder") << card->dump();
+        auto allow = decide("run-adopt-1", "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(allow && allow->status == 200);
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    EXPECT_EQ(readFile(project / "first.txt"), "one") << "the turn that allowed the folder works there";
+    EXPECT_FALSE(fs::exists(documents / "first.txt"));
+    {
+        Turn t(port_, queryBody("run-adopt-2", "save another", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        EXPECT_EQ(countFolderCards(t.events()), 0) << t.describe();
+    }
+    EXPECT_EQ(readFile(project / "second.txt"), "two") << "the next turn still works there";
+    EXPECT_FALSE(fs::exists(documents / "second.txt"));
+    {
+        // A folder the chat names itself wins over the one it adopted.
+        json own = chat;
+        own["working_directory"] = work_.string();
+        own["allowed_paths"] = json::array({documents.string(), work_.string()});
+        Turn t(port_, queryBody("run-adopt-3", "save in the chat's folder", own));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    EXPECT_EQ(readFile(work_ / "third.txt"), "three");
+    EXPECT_FALSE(fs::exists(project / "third.txt"));
+    {
+        // The folder the chat named last turn still wins when this turn names none.
+        const json given = {{"session_id", "chat-adopt"}, {"allowed_paths", json::array({work_.string()})}};
+        Turn t(port_, queryBody("run-adopt-4", "save in the given folder", given));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    EXPECT_EQ(readFile(work_ / "fourth.txt"), "four");
+    EXPECT_FALSE(fs::exists(project / "fourth.txt"));
 }
 
 TEST_F(GaiacppSidecar, FileInsideTheChatsFoldersRaisesNoFolderCard) {

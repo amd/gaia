@@ -270,6 +270,10 @@ json StdioServer::statusEvent() {
     const std::string provider = cloudProviderOf(cfg.modelId);
     const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
     const std::string base = lc.displayUrl();
+    json skillCommands = json::array();
+    for (const auto& [name, description] : agent_.availableSkillCommands()) {
+        skillCommands.push_back({{"name", name}, {"description", description}});
+    }
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -280,9 +284,7 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  // What typing /<name> can run. Empty: gaiacpp doesn't start a skill that way yet, and a
-                  // listed name would promise it does.
-                  {"skills", json::array()}};
+                  {"skills", std::move(skillCommands)}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
