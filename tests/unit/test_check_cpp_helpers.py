@@ -115,10 +115,11 @@ def _tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_homes_allowlist_and_public_headers_are_exempt(tmp_path):
+def test_homes_allowlist_and_public_headers_are_exempt(tmp_path, monkeypatch):
     root = _tree(tmp_path)
+    monkeypatch.setattr(chk, "ALLOWLIST", {"cpp/src/allowed.cpp"})
     copy = "static std::string trim(std::string s) {\n    return s;\n}\n"
-    (root / sorted(chk.ALLOWLIST)[0]).write_text(
+    (root / "cpp/src/allowed.cpp").write_text(
         copy + 'getEnvVar("GAIA_MODEL_ID", "");\n', encoding="utf-8"
     )
     (root / "cpp/include/gaia_pub.h").write_text(
