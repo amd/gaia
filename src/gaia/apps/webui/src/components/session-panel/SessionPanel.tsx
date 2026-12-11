@@ -23,6 +23,8 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { liveDataFailed, railState, ThisAnswer } from '../SideRail';
 import { ContextDetails } from '../ContextPanel';
+import { formatWindow } from '../modelMeta';
+import { ChatContextSize } from './ChatContextSize';
 import { PanelSection } from './PanelSection';
 import { EnvironmentSection } from './EnvironmentSection';
 import { OutputsSection } from './OutputsSection';
@@ -198,8 +200,13 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 {!focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
                 <SkillsSection sessionId={sessionId} busy={busy} />
                 <h3 className="sp-group-title">{t('sp.details')}</h3>
-                <PanelSection id="context" title={t('sp.section.context')}>
+                <PanelSection
+                    id="context"
+                    title={t('sp.section.context')}
+                    summary={usage ? <bdi dir="ltr">{formatWindow(usage.window)}</bdi> : undefined}
+                >
                     <div className="sp-context">
+                        <ChatContextSize sessionId={sessionId} busy={busy} />
                         <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
                     </div>
                 </PanelSection>
