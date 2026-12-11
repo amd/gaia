@@ -487,7 +487,7 @@ sealed as the agent prints the answer, so a run still storing memory when
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
 
-`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default and never run in Light mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides both. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default, in every harness mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides it. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
 
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):
@@ -633,6 +633,8 @@ the counts came from the loaded model's own tokenizer or the shared estimate.
 A caller that sends `turns` gets it measured over those turns plus this turn's
 `model_messages`, tool results included, so `turns_in_view` and `turns_hidden`
 count whole turns; turns the caller left out itself are not in either count.
+Turns a stored chat summary stands in for count in `turns_summarized`, not
+`turns_hidden`, and the history counts the summary in their place.
 A turn that was stopped or ended on a model failure carries no `context`; a
 measurement that failed, or did not finish within 15 s, carries
 `context_error`, one sentence saying why, and the answer still stands. The

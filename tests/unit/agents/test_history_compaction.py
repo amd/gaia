@@ -323,7 +323,29 @@ def test_requests_keep_the_newest_when_they_do_not_all_fit():
     text = hc.compose_summary(requests, "- notes", cap=512)
     assert "request number 199" in text
     assert "request number 0 " not in text
-    assert "earlier request(s) not shown" in text
+    assert "request(s) not shown" in text
+
+
+def test_a_short_stated_fact_outlives_long_pastes():
+    requests = ["My locker code is 4719."] + [
+        f"Here are notes, part {i}: " + "x" * 280 for i in range(200)
+    ]
+    text = hc.compose_summary(requests, "- notes", cap=512)
+    assert "My locker code is 4719." in text
+    assert "request(s) not shown" in text
+
+
+def test_long_requests_are_shortened_before_any_is_left_out():
+    requests = [f"part {i} " + "y" * 280 for i in range(6)]
+    text = hc.compose_summary(requests, "- notes", cap=2048)
+    assert all(f'"part {i} ' in text for i in range(6))
+    assert "not shown" not in text
+
+
+def test_the_notes_prompt_keeps_facts_the_user_stated():
+    prompt = hc._summary_prompt("", "User: My locker code is 4719.", 200)
+    assert "Keep every fact the user told GAIA" in prompt
+    assert "don't restate them" not in prompt
 
 
 def test_list_content_carries_the_summary():
@@ -740,28 +762,24 @@ def test_toggle_off_is_byte_identical_to_dropping_old_turns(
     assert not hc.summaries_dir().exists(), "nothing written while off"
 
 
-def test_light_mode_never_summarizes_even_with_the_toggle_on(
-    monkeypatch, settings, twelve
-):
+def test_light_mode_summarizes_like_every_other_mode(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
-    settings.save_keys({hc.CONFIG_KEY: True, "harness_mode": "light"})
+    settings.save_key("harness_mode", "light")
+    assert hc.compaction_enabled() is True
     agent = make_agent()
-    assert hc.compact_turns(agent, twelve, BUDGET) == fit_turns(twelve, BUDGET)
-    assert hc.precompact(agent, twelve, BUDGET) is None
-    assert agent.chat.calls == []
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view)
+    assert len(agent.chat.calls) == 1
 
 
-def test_switching_modes_mid_chat_drops_then_reuses_the_summary(
-    monkeypatch, settings, twelve
-):
+def test_switching_modes_mid_chat_keeps_the_summary(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
     agent = make_agent()
     first = hc.compact_turns(agent, twelve, BUDGET)
     assert opens_with_summary(first)
     settings.save_key("harness_mode", "light")
     light = hc.compact_turns(agent, twelve, BUDGET)
-    assert light == fit_turns(twelve, BUDGET)
-    assert agent._history_summary_state is None
+    assert json.dumps(light) == json.dumps(first)
     settings.save_key("harness_mode", "full")
     back = hc.compact_turns(agent, twelve, BUDGET)
     assert json.dumps(back) == json.dumps(first), "the stored summary, byte for byte"
@@ -784,7 +802,7 @@ def test_hundreds_of_turns_fold_rarely_and_always_fit():
     # Folds are batched: one summary call per many turns, not per turn.
     assert 2 < len(agent.chat.calls) < 300 // 5
     first = view[0][0]["content"]
-    assert "earlier request(s) not shown" in first or '"Question 0:' in first
+    assert "request(s) not shown" in first or '"Question 0:' in first
 
 
 def test_a_turn_larger_than_the_whole_window_is_replayed_shortened():
@@ -1021,3 +1039,123 @@ def test_a_16k_window_summarizes():
     view = hc.compact_turns(agent, chat(12, size=800), budget)
     assert opens_with_summary(view)
     assert cost(view) <= budget
+
+
+# ---------------------------------------------------------------- on demand
+
+
+def test_compact_now_folds_a_chat_to_fit_a_smaller_window(twelve):
+    agent = make_agent()
+    small = 12000
+    assert cost(twelve) > small
+    done = hc.compact_now(agent, twelve, small)
+    assert done.turns > 0
+    assert done.tokens_before == cost(twelve)
+    assert done.tokens_after <= small
+    assert done.summary_tokens > 0
+    assert len(agent.chat.calls) >= 1
+    assert hc.replayed_cost("session:abc", twelve) == done.tokens_after
+
+
+def test_the_next_turn_replays_the_on_demand_summary_byte_for_byte(twelve):
+    agent = make_agent()
+    small = 12000
+    hc.compact_now(agent, twelve, small)
+    record = hc.SummaryStore("session:abc").records()[-1]
+    calls = len(agent.chat.calls)
+    view = hc.compact_turns(agent, twelve, small)
+    assert len(agent.chat.calls) == calls, "the next turn must not fold again"
+    assert view[0][0]["content"].startswith(hc.render_block(record.text))
+    assert len(view) == len(twelve) - record.boundary
+
+
+def test_compact_now_leaves_a_history_that_fits_alone(twelve):
+    agent = make_agent()
+    done = hc.compact_now(agent, twelve, cost(twelve) * 2)
+    assert done.turns == 0
+    assert done.tokens_after == done.tokens_before == cost(twelve)
+    assert agent.chat.calls == []
+    assert hc.SummaryStore("session:abc").records() == []
+
+
+def test_compact_now_refuses_when_summaries_are_off(monkeypatch, twelve):
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
+    agent = make_agent()
+    with pytest.raises(hc.CompactionError, match="summaries are off"):
+        hc.compact_now(agent, twelve, 12000)
+    assert agent.chat.calls == []
+
+
+def test_compact_now_never_drops_turns_when_the_summary_call_fails(twelve):
+    agent = make_agent(chat=FakeChat(error=RuntimeError("model server down")))
+    with pytest.raises(hc.CompactionError, match="model server down"):
+        hc.compact_now(agent, twelve, 12000)
+    assert hc.SummaryStore("session:abc").records() == []
+
+
+def test_compact_now_needs_a_chat_id_and_a_usable_budget(twelve):
+    with pytest.raises(hc.CompactionError, match="no id"):
+        hc.compact_now(make_agent(scope=None), twelve, 12000)
+    with pytest.raises(hc.CompactionError, match="under the"):
+        hc.compact_now(make_agent(), twelve, hc.MIN_BUDGET - 1)
+
+
+# ---------------------------------------------------------------- the meter
+
+
+@pytest.fixture
+def meter(monkeypatch):
+    """``context_usage`` at a fixed history budget."""
+
+    def measure(agent, turns, budget):
+        monkeypatch.setattr(history_module, "context_window", lambda _a: WINDOW)
+        monkeypatch.setattr(history_module, "history_budget", lambda _a, _q: budget)
+        monkeypatch.setattr(history_module, "_reply_reserve", lambda _a: 1024)
+        agent.system_prompt = "You are GAIA."
+        agent._openai_tools = []
+        return history_module.context_usage(agent, turns)
+
+    return measure
+
+
+def test_the_meter_counts_a_stored_summary_not_the_turns_it_covers(meter, twelve):
+    agent = make_agent()
+    small = 12000
+    hc.compact_now(agent, twelve, small)
+    record = hc.SummaryStore("session:abc").records()[-1]
+    calls = len(agent.chat.calls)
+
+    usage = meter(agent, twelve, small)
+
+    assert agent.chat.calls[calls:] == [], "measuring must never fold"
+    assert usage["turns_summarized"] == record.boundary
+    assert usage["turns_hidden"] == 0
+    assert usage["turns_in_view"] == len(twelve) - record.boundary
+    assert usage["history_used"] == hc.replayed_cost("session:abc", twelve)
+    assert usage["history_used"] <= small
+    # The same view the next turn replays.
+    assert usage["history_used"] == cost(hc.compact_turns(agent, twelve, small))
+    assert len(agent.chat.calls) == calls
+
+
+def test_the_meter_is_unchanged_with_summaries_off(meter, monkeypatch, twelve):
+    agent = make_agent()
+    small = 12000
+    hc.compact_now(agent, twelve, small)
+    before = meter(make_agent(scope=None), twelve, small)
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
+
+    usage = meter(agent, twelve, small)
+
+    keys = ("history_used", "turns_in_view", "turns_hidden", "turns_summarized")
+    assert {k: usage[k] for k in keys} == {k: before[k] for k in keys}
+    assert usage["turns_summarized"] == 0
+    assert usage["turns_hidden"] > 0
+    assert usage["turns_in_view"] + usage["turns_hidden"] == len(twelve)
+
+
+def test_the_meter_ignores_another_chats_summary(meter, twelve):
+    hc.compact_now(make_agent(), twelve, 12000)
+    usage = meter(make_agent(scope="session:other"), twelve, 12000)
+    assert usage["turns_summarized"] == 0
+    assert usage["turns_hidden"] > 0

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -16,8 +18,7 @@ std::string normalizedModelId(const std::string& modelId) {
     const auto first = modelId.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
     std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(id.begin(), id.end(), id.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    id = detail::lowerAscii(std::move(id));
     if (id.rfind("user.", 0) == 0) id.erase(0, 5);
     return id;
 }
@@ -131,7 +132,7 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::opt
         const bool thinks = enableThinking.value_or(knownThinking(modelId).value_or(row.thinksByDefault));
         const char* chosen = thinks ? row.thinking : row.nonThinking;
         if (!chosen) chosen = row.thinking ? row.thinking : row.nonThinking;
-        return nlohmann::json::parse(chosen);
+        return parseBoundedJson(chosen);
     }
     return std::nullopt;
 }
@@ -187,14 +188,26 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     return std::nullopt;
 }
 
+bool knownThinkFirstReply(const std::string& modelId) {
+    // Mirrors ``think_first_reply`` in Python's MODELS.
+    static const std::vector<std::string> kThinkFirstReply = {
+        "Qwen3.5-2B-GGUF",
+        "user.Qwen3.5-2B-Text-GGUF",
+    };
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& id : kThinkFirstReply) {
+        if (normalizedModelId(id) == wanted) return true;
+    }
+    return false;
+}
+
 std::optional<bool> knownThinking(const std::string& modelId, const std::string& reasoningEffort) {
     const auto base = knownThinking(modelId);
     if (!base.has_value()) return std::nullopt;
     const auto first = reasoningEffort.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return base;
     std::string effort = reasoningEffort.substr(first, reasoningEffort.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(effort.begin(), effort.end(), effort.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    effort = detail::lowerAscii(std::move(effort));
     return effort != "off";
 }
 

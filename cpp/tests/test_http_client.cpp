@@ -20,9 +20,11 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/agent.h>
 #include <gaia/lemonade_client.h>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 #include <openssl/bio.h>
@@ -30,6 +32,13 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
+#endif
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 using namespace gaia;
@@ -205,7 +214,7 @@ TEST(HttpClientTest, RequestDoesNotWaitForABusyConnection) {
     const std::string kept = http.get("/test/peer").body;
 
     std::thread slow([&] { http.get("/test/slow"); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
 
     const auto start = std::chrono::steady_clock::now();
     const std::string other = http.get("/test/peer").body;
@@ -776,8 +785,9 @@ TEST(HttpClientTest, ACancelCheckEndsARequestStillWaitingForItsReply) {
     cfg.cancelCheck = [&stop] { return stop.load(); };
     HttpClient http(cfg);
 
-    std::thread later([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::thread later([&] {
+        EXPECT_TRUE(
+            testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
         stop = true;
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -949,6 +959,45 @@ TEST(HttpClientTest, AHostNameCanBePinnedToAnAddress) {
     HttpClient http(cfg);
     EXPECT_TRUE(http.get("/api/v1/health").ok());
 }
+
+#ifndef _WIN32
+// A connection a proxy drops long before the read timeout is reported as dropped, with how long it
+// waited, not as "no complete response within the 900s read timeout". From Terminal-Bench (DeepSWE):
+// Harbor's egress proxy dropped a 60 s reply and the error blamed a 900 s timeout.
+TEST(HttpClientTest, AConnectionDroppedBeforeTheTimeoutSaysSoAndHowLongItWaited) {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    socklen_t len = sizeof addr;
+    ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+    const int port = ntohs(addr.sin_port);
+    std::thread proxy([listener] {
+        const int conn = ::accept(listener, nullptr, nullptr);
+        if (conn < 0) return;
+        char buf[4096];
+        (void)::recv(conn, buf, sizeof buf, 0);  // the request
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        ::close(conn);  // dropped, no response
+    });
+    HttpClient http("http://127.0.0.1:" + std::to_string(port));
+    try {
+        http.post("/v1/chat/completions", "{}", {}, /*timeoutSec=*/30);
+        FAIL() << "expected HttpError";
+    } catch (const HttpError& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("the connection was closed after 1s"), std::string::npos) << what;
+        EXPECT_NE(what.find("a proxy or the server dropped it"), std::string::npos) << what;
+        EXPECT_EQ(what.find("no complete response within"), std::string::npos) << what;
+    }
+    proxy.join();
+    ::close(listener);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // A user:password@ part in the address: sent as Basic authorization, never shown
@@ -1180,7 +1229,54 @@ TEST(HttpClientTlsTest, UntrustedSelfSignedCertificateFailsWithoutLeakingCppSymb
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("TLS server certificate verification failed"), std::string::npos) << msg;
+        EXPECT_TRUE(e.certificateRejected()) << msg;
         expectNoCppConfigSymbols(msg);
+    }
+}
+
+// The first request already says so: nothing about a rejected certificate is left for a retry to find.
+TEST(HttpClientTlsTest, AStreamedRequestMarksAnUntrustedCertificateToo) {
+    SelfSignedTlsServer server;
+    HttpClient http(server.baseUrl());
+    try {
+        http.postStreaming("/ok", "{}", [](const char*, std::size_t) { return true; });
+        FAIL() << "expected HttpError for untrusted self-signed certificate";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 0);
+        EXPECT_TRUE(e.certificateRejected()) << e.what();
+        EXPECT_NE(std::string(e.what()).find("TLS server certificate verification failed"), std::string::npos)
+            << e.what();
+    }
+}
+
+namespace {
+class TlsTestAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+};
+} // namespace
+
+// Retrying can't make a certificate trusted, so the turn ends on the first attempt (#10198).
+TEST(HttpClientTlsTest, AnAgentReportsAnUntrustedCertificateAtOnceInsteadOfRetrying) {
+    SelfSignedTlsServer server;
+    for (const bool streaming : {false, true}) {
+        AgentConfig cfg;
+        cfg.baseUrl = server.baseUrl() + "/v1";
+        cfg.modelId = "x";
+        cfg.silentMode = true;
+        cfg.streaming = streaming;
+        cfg.llmRetries = 3;  // a transient failure would wait 2, 4 and 8 s
+        TlsTestAgent agent(cfg);
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        const json r = agent.processQuery("hi");
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("result", "").find("TLS server certificate verification failed"), std::string::npos)
+            << r.dump();
+        EXPECT_LT(seconds, 1.5) << "streaming=" << streaming << ": the call was retried";
     }
 }
 
@@ -1207,6 +1303,7 @@ TEST(HttpClientTlsTest, TrustedCaBundleSucceedsAndHostnameMismatchFailsCleanly) 
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("does not match the hostname"), std::string::npos) << msg;
+        EXPECT_TRUE(e.certificateRejected()) << msg;
         expectNoCppConfigSymbols(msg);
     }
 }
@@ -1225,6 +1322,7 @@ TEST(HttpClientTlsTest, MissingCaBundleFailsWithoutLeakingCppSymbols) {
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("TLS root certificates could not be loaded"), std::string::npos) << msg;
+        EXPECT_FALSE(e.certificateRejected()) << "no certificate was looked at: " << msg;
         expectNoCppConfigSymbols(msg);
     }
 }

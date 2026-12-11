@@ -49,6 +49,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
+from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -60,6 +61,7 @@ from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
+    native_command_output,
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
@@ -298,13 +300,28 @@ def _is_query_route(path: str, profile: RelayProfile) -> bool:
     return path.rstrip("/") == f"/v1/{profile.agent_id}/query"
 
 
-def _user_wait(event: Dict[str, Any], answers_confirmations: bool) -> Optional[str]:
-    """The prompt or question id the sidecar now waits on the user for, if any."""
+def _has_risk_note(event: Dict[str, Any]) -> bool:
+    """True when the sidecar warns about this call: a saved grant never answers it."""
+    context = event.get("prompt_context")
+    return isinstance(context, dict) and bool(context.get("risk_note"))
+
+
+def _user_wait(
+    event: Dict[str, Any], answers_confirmations: bool, handler: Any = None
+) -> Optional[str]:
+    """The prompt or question id the sidecar now waits on the user for, if any.
+
+    A prompt a saved grant answered without showing waits on nobody.
+    """
     etype = event.get("type")
     if etype == "needs_input":
         return str(event.get("request_id") or "") or None
     if etype == "needs_confirmation" and answers_confirmations:
-        return str(event.get("confirm_id") or "") or None
+        confirm_id = str(event.get("confirm_id") or "") or None
+        if confirm_id and handler is not None:
+            if not handler.relay_confirmation_pending(confirm_id):
+                return None
+        return confirm_id
     return None
 
 
@@ -382,9 +399,27 @@ def _dispatch_one(
         confirm_id = str(event.get("confirm_id") or "")
         if confirm_id:
             tool = str(event.get("action", ""))
+            rerun_question = event.get("rerun_question")
+            if not (isinstance(rerun_question, str) and rerun_question.strip()):
+                rerun_question = None
+            # A re-run of a declined call is allowed once or not at all.
+            grantable_scope = (
+                str(event.get("always_scope") or "")
+                if tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
+                and event.get("needs_person") is not True
+                and not _has_risk_note(event)
+                else ""
+            )
+            # Covered by an "always allow" the person kept for every chat.
+            if grantable_scope and saved_grants.allows(tool, grantable_scope):
+                if handler.allow_relay_without_asking(confirm_id):
+                    return False
             always_scope = (
                 str(event.get("always_scope") or "")
-                if offers_always and tool not in _FRESH_CONSENT_TOOLS
+                if offers_always
+                and tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
                 else ""
             )
             event_args = event.get("args")
@@ -397,6 +432,8 @@ def _dispatch_one(
                 confirm_id,
                 always_scope or None,
                 path_access if isinstance(path_access, str) else None,
+                tool,
+                str(event.get("always_label") or "") or None,
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -416,6 +453,10 @@ def _dispatch_one(
                     request["always_label"] = str(event["always_label"])
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
+            if rerun_question is not None:
+                request["rerun_question"] = rerun_question
+            if event.get("needs_person") is True or rerun_question is not None:
+                request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
@@ -445,6 +486,27 @@ def _dispatch_one(
                 request["args"] = args
                 if event.get("args_truncated"):
                     request["args_truncated"] = True
+            # Auto: answer what the check clears; say why on the prompt otherwise.
+            auto_verdict = getattr(handler, "auto_verdict", None)
+            if auto_verdict is not None and "needs_person" not in request:
+                verdict = auto_verdict(
+                    shown_tool,
+                    args,
+                    request.get("risk"),
+                    truncated=bool(event.get("args_truncated")),
+                )
+                if verdict is not None and verdict.allow:
+                    if handler.resolve_relay_confirmation(True, confirm_id):
+                        handler.note_auto_ran(shown_tool, args)
+                        return False
+                    logger.warning(
+                        "Auto mode cleared %s, but prompt %s was no longer "
+                        "pending; showing it",
+                        shown_tool,
+                        confirm_id,
+                    )
+                elif verdict is not None:
+                    request.update(verdict.prompt_fields())
             timeout = getattr(handler, "confirm_timeout_seconds", None)
             if isinstance(timeout, (int, float)) and timeout > 0:
                 request["timeout_seconds"] = timeout
@@ -514,6 +576,7 @@ def _dispatch_one(
         tool, args = as_flagship_call(sent_tool, event.get("args") or {})
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, tool)
+        handler.relay_command = args.get("command") if isinstance(args, dict) else None
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
         handler.record_tool_started(tool)
@@ -596,6 +659,12 @@ def _dispatch_one(
         }
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
+        # The step's detail and summary are cut short; this is the whole command and output.
+        command_output = native_command_output(
+            sent_tool, getattr(handler, "relay_command", None), data
+        )
+        if command_output is not None:
+            out["command_output"] = command_output
         render = event.get("render")
         # "media" is the terminal's card; the Agent UI draws generated media
         # itself (``media_card``) from the path the payload carries.
@@ -1146,7 +1215,7 @@ def relay_query(
             ):
                 terminated = True
                 break
-            waiting_on = _user_wait(event, answers_confirmations)
+            waiting_on = _user_wait(event, answers_confirmations, handler)
             if waiting_on is not None:
                 if event.get("type") == "needs_input":
                     handler.set_relay_question(waiting_on)

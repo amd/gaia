@@ -581,6 +581,256 @@ def test_the_checks_start_the_server_and_fetch_nothing_else():
         fetch.assert_not_called()
 
 
+def _run_with_failing(step, monkeypatch, tmp_path, skip_chat_model):
+    """Run init with *step* failing; returns (exit code, component rows, models mock)."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    cmd = InitCommand(
+        profile="gaia",
+        yes=True,
+        skip_chat_model=skip_chat_model,
+        skip_webui_build=True,
+    )
+    rows = []
+
+    def emit(event, **fields):
+        if event == "component":
+            rows.append((fields["component"], fields["state"]))
+
+    cmd.events.emit = emit
+    client = MagicMock()
+    client.health_check.return_value = {"status": "ok"}
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
+        patch.object(
+            cmd,
+            "_ensure_llamacpp_backend",
+            return_value=step != "_ensure_llamacpp_backend",
+        ),
+        patch.object(
+            cmd, "_download_models", return_value=step != "_download_models"
+        ) as models,
+        patch.object(cmd, "_install_pip_extras", return_value=True),
+        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_agent_component_state", return_value="done"),
+        patch.object(cmd, "_print_completion", return_value=True),
+        patch.object(cmd, "_test_model_inference") as inference,
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+    ):
+        code = cmd.run()
+    # Loading a model would make Lemonade fetch the backend that just failed.
+    inference.assert_not_called()
+    return code, rows, models
+
+
+@pytest.mark.parametrize("step", ["_ensure_llamacpp_backend", "_download_models"])
+def test_a_setup_with_no_local_chat_goes_on_without_the_local_pieces(
+    step, monkeypatch, tmp_path, capsys
+):
+    """Nothing local answers chat, so a failed backend or embedder only warns."""
+    code, rows, models = _run_with_failing(step, monkeypatch, tmp_path, True)
+
+    assert code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "memory and document search will not work until it is installed" in out
+    assert "cloud" not in out
+    assert "--skip-chat-model` again to install it" in out
+    if step == "_ensure_llamacpp_backend":
+        # The row still says it failed, and nothing that needs it is fetched.
+        assert ("backend", "failed") in rows
+        assert ("backend", "done") not in rows
+        models.assert_not_called()
+
+
+def _completion_lines(monkeypatch, tmp_path, local_models_off):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
+    cmd._is_hub_agent_available = lambda _id: True
+    cmd._local_models_off = local_models_off
+    printed = []
+    cmd._print = lambda msg, end="\n": printed.append(str(msg))
+    with patch.object(init_command, "RICH_AVAILABLE", False):
+        complete = cmd._print_completion()
+    return complete, printed
+
+
+def test_the_last_line_names_the_local_pieces_setup_went_on_without(
+    monkeypatch, tmp_path
+):
+    """The warning scrolls away; the headline must not read as all done."""
+    complete, printed = _completion_lines(monkeypatch, tmp_path, True)
+
+    # Still exit code 0: the setup is usable, it is just not whole.
+    assert complete is True
+    headlines = [line.strip() for line in printed if "GAIA initialization" in line]
+    assert headlines == [
+        "GAIA initialization complete, except memory and document search: "
+        "the local backend or embedding model is missing (see above)"
+    ]
+
+
+def test_a_whole_setup_still_ends_on_the_plain_headline(monkeypatch, tmp_path):
+    complete, printed = _completion_lines(monkeypatch, tmp_path, False)
+
+    assert complete is True
+    assert "GAIA initialization complete!" in [line.strip() for line in printed]
+
+
+def test_a_refused_force_models_is_not_called_a_missing_embedder(
+    monkeypatch, tmp_path, capsys
+):
+    """--force-models against the user's own server is a wrong command: it stops."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    cmd = InitCommand(
+        profile="gaia",
+        yes=True,
+        skip_chat_model=True,
+        skip_webui_build=True,
+        force_models=True,
+    )
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
+        patch.object(cmd, "_ensure_llamacpp_backend", return_value=True),
+        patch.object(cmd, "_uses_saved_server", return_value=True),
+        patch.object(cmd, "_install_pip_extras") as extras,
+        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_print_completion") as completion,
+    ):
+        code = cmd.run()
+
+    assert code == 1
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--force-models deletes models" in out
+    assert "Setup could not get the embedding model" not in out
+    extras.assert_not_called()
+    completion.assert_not_called()
+
+
+def test_a_rerun_says_how_to_get_an_embedder_the_setup_screens_skipped(
+    monkeypatch, capsys
+):
+    """The setup screens can save the embedder as skipped; a rerun names the way back."""
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
+
+    cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
+    monkeypatch.setattr(
+        model_choice, "skipped_models", lambda: [DEFAULT_EMBEDDING_MODEL]
+    )
+    client = MagicMock()
+    client.get_required_models.return_value = [DEFAULT_EMBEDDING_MODEL]
+
+    assert cmd._models_to_ensure(client) == []
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"Skipping {DEFAULT_EMBEDDING_MODEL} (in skipped_models)" in out
+    assert f"`gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`" in out
+
+
+@pytest.mark.parametrize("step", ["_ensure_llamacpp_backend", "_download_models"])
+def test_a_local_chat_setup_still_stops_without_them(step, monkeypatch, tmp_path):
+    code, rows, _ = _run_with_failing(step, monkeypatch, tmp_path, False)
+
+    assert code == 1
+    if step == "_ensure_llamacpp_backend":
+        assert ("backend", "failed") in rows
+
+
+def _run_with_embedder_skipped(monkeypatch, tmp_path, skip_chat_model, skipped):
+    """Run init on a fresh home with *skipped* in skipped_models; returns (code, rows, backend, models)."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    monkeypatch.setattr(model_choice, "skipped_models", lambda: list(skipped))
+    cmd = InitCommand(
+        profile="gaia",
+        yes=True,
+        skip_chat_model=skip_chat_model,
+        skip_webui_build=True,
+    )
+    rows = []
+
+    def emit(event, **fields):
+        if event == "component":
+            rows.append((fields["component"], fields["state"]))
+
+    cmd.events.emit = emit
+    client = MagicMock()
+    client.health_check.return_value = {"status": "ok"}
+    with (
+        patch.object(cmd, "_choose_lemonade", return_value=True),
+        patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
+        patch.object(cmd, "_enable_npu_if_present"),
+        patch.object(cmd, "_ensure_llamacpp_backend", return_value=True) as backend,
+        patch.object(cmd, "_download_models", return_value=True) as models,
+        patch.object(cmd, "_install_pip_extras", return_value=True),
+        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_agent_component_state", return_value="done"),
+        patch.object(cmd, "_print_completion", return_value=True),
+        patch.object(cmd, "_verify_setup", return_value=True),
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+    ):
+        code = cmd.run()
+    return code, rows, backend, models, cmd
+
+
+def test_a_cloud_setup_with_the_memory_model_off_needs_no_backend(
+    monkeypatch, tmp_path, capsys
+):
+    """Cloud chat and no memory model: nothing runs locally, so llama.cpp isn't fetched."""
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
+
+    code, rows, backend, models, cmd = _run_with_embedder_skipped(
+        monkeypatch, tmp_path, True, [DEFAULT_EMBEDDING_MODEL]
+    )
+
+    assert code == 0
+    backend.assert_not_called()
+    assert not [r for r in rows if r[0] == "backend"]
+    # The download step still runs: it reports the skip and how to get it back.
+    models.assert_called_once()
+    assert cmd._local_models_skipped is True
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Skipped the llama.cpp backend" in out
+    assert "Memory and document search stay off" in out
+
+
+@pytest.mark.parametrize(
+    "skip_chat_model, skipped",
+    [
+        # A local chat model needs the backend whatever the embedder does.
+        (False, ["user.embeddinggemma-300m-GGUF"]),
+        # A cloud setup that keeps memory still fetches it.
+        (True, []),
+    ],
+)
+def test_the_backend_is_still_fetched_when_something_local_runs(
+    skip_chat_model, skipped, monkeypatch, tmp_path
+):
+    code, rows, backend, _, cmd = _run_with_embedder_skipped(
+        monkeypatch, tmp_path, skip_chat_model, skipped
+    )
+
+    assert code == 0
+    backend.assert_called_once()
+    assert ("backend", "done") in rows
+    assert cmd._local_models_skipped is False
+
+
+def test_a_cloud_setup_with_the_memory_model_off_says_so_last(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
+    cmd._is_hub_agent_available = lambda _id: True
+    cmd._local_models_skipped = True
+    printed = []
+    cmd._print = lambda msg, end="\n": printed.append(str(msg))
+    with patch.object(init_command, "RICH_AVAILABLE", False):
+        assert cmd._print_completion() is True
+    headlines = [line.strip() for line in printed if "GAIA initialization" in line]
+    assert headlines == [
+        "GAIA initialization complete. Memory and document search are off "
+        "until you add the memory model"
+    ]
+
+
 def test_a_server_that_will_not_start_fetches_no_agent_either():
     cmd = InitCommand(profile="gaia", yes=True, server_only=True)
     with (

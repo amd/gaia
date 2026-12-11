@@ -1811,7 +1811,7 @@ func TestCheckDevRequestAttachesToRunningGaiacpp(t *testing.T) {
 func TestCheckDevRequestStillConflictsForThePythonAgent(t *testing.T) {
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	prev := daemon.SavedFlagshipHarness
-	daemon.SavedFlagshipHarness = func() (string, error) { return "", nil }
+	daemon.SavedFlagshipHarness = func() (string, error) { return "gaiapy", nil }
 	t.Cleanup(func() { daemon.SavedFlagshipHarness = prev })
 	f := newFake().with("GET /daemon/v1/agents", 200, agentsRunning)
 

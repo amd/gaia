@@ -18,7 +18,6 @@
     {
       "name": "gaia-cpp",
       "SPDXID": "SPDXRef-Package-gaia-cpp",
-      "versionInfo": "0.1.0",
       "downloadLocation": "git+https://github.com/amd/gaia.git#cpp",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",

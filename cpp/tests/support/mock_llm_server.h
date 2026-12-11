@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -20,7 +21,13 @@
 
 #include <httplib.h>
 
-namespace bench {
+// gaia_testing compiles this under its own namespace, so the installed library
+// defines no bench:: symbols that could collide with an embedder's.
+#ifndef GAIA_MOCK_LLM_SERVER_NAMESPACE
+#define GAIA_MOCK_LLM_SERVER_NAMESPACE bench
+#endif
+
+namespace GAIA_MOCK_LLM_SERVER_NAMESPACE {
 
 // Default chat completion response — agent returns a final answer immediately.
 static const std::string kDefaultAnswer = R"({"choices":[{"message":{"content":"{\"thought\":\"done\",\"goal\":\"complete\",\"answer\":\"benchmark result\"}"}}]})";
@@ -85,6 +92,12 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
+    /// Overload 2b: explicit status code and Retry-After header.
+    void pushResponse(const std::string& body, int status, const std::string& retryAfter) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.retryAfter = retryAfter;
+        responseQueue_.push_back(std::move(qr));
+    }
 
     /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
     void pushDelayedResponse(const std::string& body, int status, int delayMs) {
@@ -124,6 +137,25 @@ public:
         sseQueue_.push_back(rawSse);
     }
 
+    /// Serve `rawSse` as the next streamed reply one event at a time, `intervalMs` apart: a reply
+    /// that keeps streaming, so it never trips a read timeout.
+    void pushPacedSseStream(const std::string& rawSse, int intervalMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSsePacedTag + std::to_string(intervalMs) + "\n" + rawSse);
+    }
+
+    /// Answer the next streamed request with an HTTP error instead of a stream.
+    void pushSseError(const std::string& body, int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSseErrorTag + std::to_string(status) + "\n" + body);
+    }
+
+    /// Answer each request the queue leaves unanswered with `fn(requestBody)`: a scripted model.
+    void setResponder(std::function<std::string(const std::string&)> fn) {
+        std::lock_guard<std::mutex> lk(mu_);
+        responder_ = std::move(fn);
+    }
+
     void clearQueue() {
         std::lock_guard<std::mutex> lk(mu_);
         responseQueue_.clear();
@@ -133,6 +165,11 @@ public:
 
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
+
+    /// Number of POSTs to /api/v1/unload seen so far.
+    int unloadRequestCount() const { return unloadCount_.load(); }
+    /// Number of GETs to /test/slow that have reached the server so far.
+    int slowRequestCount() const { return slowCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -173,6 +210,29 @@ public:
         return receivedAuth_;
     }
 
+    /// The @p name header of each /chat/completions request ("" when absent).
+    std::vector<std::string> receivedHeader(const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& h : receivedHeaders_) {
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
+    /// The @p name header of each client request to @p path ("" when absent), any method.
+    std::vector<std::string> receivedHeaderOn(const std::string& path, const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& [p, h] : requestHeaders_) {
+            if (p != path) continue;
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
     /// Authorization header of each /health request ("" when absent).
     std::vector<std::string> receivedHealthAuthorization() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -184,10 +244,18 @@ private:
         std::string body;
         int status = 200;
         int delayMs = 0;  // how long the handler waits before answering
+        std::string retryAfter;              // Retry-After header when not empty
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
     void registerHandlers() {
+        server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response&) {
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                std::lock_guard<std::mutex> lk(mu_);
+                requestHeaders_.emplace_back(req.path, req.headers);
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
         server_->Get("/api/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
             // The mock's own readiness probe isn't a client request.
@@ -203,7 +271,16 @@ private:
             res.status = loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
             receivedLoadBodies_.push_back(req.body);
+            if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
+        });
+
+        server_->Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            ++unloadCount_;
+            std::lock_guard<std::mutex> lk(mu_);
+            reportModelLoaded_ = false;
+            health_.clear();
+            res.set_content(R"({"status":"ok"})", "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -221,6 +298,7 @@ private:
                               std::lock_guard<std::mutex> lk(mu_);
                               receivedBodies_.push_back(req.body);
                               receivedAuth_.push_back(req.get_header_value("Authorization"));
+                              receivedHeaders_.push_back(req.headers);
                           }
                           ++requestCount_;
 
@@ -234,6 +312,35 @@ private:
                                       sseQueue_.pop_front();
                                   }
                               }
+                              if (raw.rfind(kSseErrorTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
+                                  res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
+                              if (raw.rfind(kSsePacedTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  const int interval = std::stoi(raw.substr(kSsePacedTag.size(), eol - kSsePacedTag.size()));
+                                  auto events = std::make_shared<std::vector<std::string>>();
+                                  for (size_t at = eol + 1; at < raw.size();) {
+                                      const size_t end = raw.find("\n\n", at);
+                                      const size_t stop = end == std::string::npos ? raw.size() : end + 2;
+                                      events->push_back(raw.substr(at, stop - at));
+                                      at = stop;
+                                  }
+                                  auto next = std::make_shared<size_t>(0);
+                                  res.set_chunked_content_provider(
+                                      "text/event-stream", [events, next, interval](size_t, httplib::DataSink& sink) {
+                                          if (*next >= events->size()) {
+                                              sink.done();
+                                              return true;
+                                          }
+                                          if (*next > 0) std::this_thread::sleep_for(std::chrono::milliseconds(interval));
+                                          const std::string& e = (*events)[(*next)++];
+                                          return sink.write(e.data(), e.size());
+                                      });
+                                  return;
+                              }
                               if (!raw.empty()) {
                                   res.set_content(raw, "text/event-stream");
                                   return;
@@ -243,6 +350,7 @@ private:
                           }
 
                           QueuedResponse qr;
+                          std::function<std::string(const std::string&)> responder;
                           {
                               std::lock_guard<std::mutex> lk(mu_);
                               if (!responseQueue_.empty()) {
@@ -251,8 +359,10 @@ private:
                               } else {
                                   qr.body = kDefaultAnswer;
                                   qr.status = 200;
+                                  responder = responder_;
                               }
                           }
+                          if (responder) qr.body = responder(req.body);
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }
@@ -260,6 +370,7 @@ private:
                               std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
+                          if (!qr.retryAfter.empty()) res.set_header("Retry-After", qr.retryAfter);
                           res.set_content(qr.body, "application/json");
                       });
 
@@ -267,6 +378,9 @@ private:
     }
 
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
+    inline static const std::string kSseErrorTag = std::string("\x01status:");
+    inline static const std::string kSsePacedTag = std::string("\x02paced:");
+
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
         res.set_chunked_content_provider(
@@ -328,7 +442,8 @@ private:
         });
 
         // Responds after a delay — drives read-timeout tests.
-        server_->Get("/test/slow", [](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/test/slow", [this](const httplib::Request&, httplib::Response& res) {
+            ++slowCount_;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             res.set_content("late", "text/plain");
         });
@@ -391,13 +506,18 @@ private:
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
+    std::function<std::string(const std::string&)> responder_;
     std::vector<std::string> receivedLoadBodies_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
+    std::vector<httplib::Headers> receivedHeaders_;
+    std::vector<std::pair<std::string, httplib::Headers>> requestHeaders_;
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> unloadCount_{0};
+    std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 
-} // namespace bench
+} // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

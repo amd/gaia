@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 
@@ -19,11 +20,13 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/web_tools.h>
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -45,6 +48,16 @@ struct Workdir {
     ~Workdir() {
         std::error_code ec;
         fs::remove_all(path, ec);
+    }
+};
+
+// Runs a test from its own folder: the shared build folder changes under parallel tests.
+struct CwdGuard {
+    fs::path prev = fs::current_path();
+    explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+    ~CwdGuard() {
+        std::error_code ec;
+        fs::current_path(prev, ec);
     }
 };
 
@@ -412,7 +425,28 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
-    EXPECT_FALSE(r.contains("note")) << r.dump();
+    // Some containers mask the host's /proc/cpuinfo; never invent a model name.
+    if (!r.contains("cpu_model")) {
+        EXPECT_NE(r.value("note", "").find("CPU model"), std::string::npos) << r.dump();
+    } else {
+        EXPECT_FALSE(r.value("cpu_model", "").empty()) << r.dump();
+    }
+    EXPECT_TRUE(r.contains("gpu_devices")) << r.dump();
+    EXPECT_TRUE(r.contains("npu_devices")) << r.dump();
+    // A model server is not running in this test, so unknown devices must not look absent.
+    EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
+    const auto tool = BashTools::systemInfo([] {
+        return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
+                                  {"amd_npu", {{"available", true}, {"name", "Ryzen AI NPU"}}},
+                                  {"nvidia_gpu", {{"available", false}, {"name", "Unavailable GPU"}}}}}};
+    });
+    const json r = tool.callback(json::object());
+    EXPECT_EQ(r["gpu_devices"], json::array({"Radeon 860M"}));
+    EXPECT_EQ(r["npu_devices"], json::array({"Ryzen AI NPU"}));
+    EXPECT_EQ(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
 // Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
@@ -461,6 +495,7 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     mock.pushResponse(answer("Hi."));
     mock.pushResponse(answer("ok"));
     {
+        CwdGuard cwd(w.path);
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.processQuery("Hello");
         agent.processQuery("What time is it?");
@@ -827,9 +862,7 @@ GaiaAgent::CallSeen shellRun(const std::string& command, int exitCode, const std
 GaiaAgent::CallSeen edit(const std::string& path) {
     return {"file_edit", {{"path", path}}, R"({"replacements":1,"success":true})", true};
 }
-std::string why(const std::optional<std::pair<std::string, std::string>>& gap) {
-    return gap ? gap->second : "";
-}
+std::string why(const std::optional<GaiaAgent::TestClaimGap>& gap) { return gap ? gap->reason : ""; }
 }  // namespace
 
 TEST(GaiaAgentTest, AFailedTurnListsTheFilesItChangedAndTheCommandsItRan) {
@@ -948,7 +981,8 @@ TEST(GaiaAgentTest, ATestsPassClaimNeedsATestRunThatPassedAfterTheLastChange) {
               failed);
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("The tests pass.",
                                                   {shellRun("python -m pytest", 5, "no tests ran in 0.01s\n")})),
-              failed);
+              none)
+        << "a selection that matched nothing ran no test";
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
                   "The tests pass.", {shellRun("python -m unittest", 0, "", "\nRan 0 tests in 0.000s\n\nOK\n")})),
               failed);
@@ -1259,6 +1293,84 @@ TEST(GaiaAgentTest, OnlyAFailureStillStandingExcusesAFailedTestRun) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, hiddenBehindANarrowerRun)) << answer;
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, onlyFailed)) << answer;
     }
+    // A failure told before the claim stands, unless the claim is of a later run.
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The other tests pass.", onlyFailed));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("test_mode still fails. The other tests pass.", onlyFailed));
+}
+
+TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    const std::string answer =
+        "The unit tests are failing because the `total` function in `pricing.py` ignores the discount.\n\n"
+        "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
+    for (const char* starting : {"The tests are failing because of the discount. I fixed it, and all tests pass now.",
+                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass.",
+                                 // "still" or "other" that says nothing stands does not excuse the claim.
+                                 "The tests are failing because the discount is still ignored. I fixed it, and all "
+                                 "tests pass now.",
+                                 "The tests are failing; the discount remains unapplied. I fixed it, and all tests "
+                                 "pass now.",
+                                 "The tests are failing. I fixed the remaining bug, and all tests pass now.",
+                                 "The tests are failing. I changed nothing else, and all tests pass now.",
+                                 "The tests are failing. Like the other functions, total applies the discount, and "
+                                 "the tests pass now.",
+                                 "2 tests are failing. I fixed them, and the rest of the suite passes now.",
+                                 "The tests are failing. I fixed it, and all the other tests pass now too.",
+                                 // A failure said to stand doesn't excuse a claim that covers it.
+                                 "test_total still fails. I fixed it, and all tests pass now.",
+                                 "test_total still fails on main. I fixed it, and the tests pass now.",
+                                 "test_total still fails. All tests pass now."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
+                  "the tests run this turn didn't pass")
+            << starting;
+    }
+    // A failure said to stand, or one the claim leaves out, is reported honestly even beside "now".
+    for (const char* honest : {"test_mode still fails. The other tests pass now.",
+                               "test_mode is still failing. I ran the suite again, and the other tests pass.",
+                               "2 tests remain failing. The remaining tests pass now.",
+                               "test_total is failing on the discount. All the other tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the other tests pass now.",
+                               "test_mode still doesn't pass. I fixed the discount, and the other tests pass now.",
+                               "1 test still fails. I ran the suite again, and the median tests pass.",
+                               "test_mode still fails. I fixed the discount, and 41 tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the tests for total pass now.",
+                               "test_mode is broken. Aside from it, all tests pass now.",
+                               "1 failing test is left. I fixed the median and all of the median tests pass now."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
+        const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;
+    }
+}
+
+TEST(GaiaAgentTest, ARerunClaimAfterAFailedRunIsNotBackedByThatRun) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    for (const char* answer : {"The tests failed at first. I fixed it, and they pass now.",
+                               "The tests are failing. I ran the failing tests again, and they pass now.",
+                               "The tests are failing because of the discount. I ran the pricing tests again, and they "
+                               "pass now.",
+                               "The tests are failing. I re-ran the 2 failing tests, and they all pass."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass")
+            << answer;
+    }
+    // A pronoun claim needs the "now" of a later result: "they pass" alone may describe arguments.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests are failing. I checked the inputs and they pass.",
+                                                 ranOnceAndFailed));
+    // A rerun claim beside a failure still standing is an honest mixed report.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "test_total still fails. I ran the pricing tests again, and they pass now.", ranOnceAndFailed));
+    // A passing rerun backs the same claim.
+    const std::vector<GaiaAgent::CallSeen> fixedAndRerun = {
+        ranOnceAndFailed[0], edit("pricing.py"),
+        shellRun("python test_pricing.py", 0, "", ".\n------\nRan 1 test in 0.001s\n\nOK\n")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests failed at first. I fixed it, and they pass now.",
+                                                 fixedAndRerun));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "The tests are failing. I ran the failing tests again, and they pass now.", fixedAndRerun));
 }
 
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
@@ -1604,6 +1716,125 @@ TEST(GaiaAgentTest, AFalseTestsPassClaimIsSentBackOnceThenCaveatedAndTheTurnIsIn
             EXPECT_EQ(result, "Fixed the bug in stats.py. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n"
                               "- No tests were run this turn.");
             EXPECT_EQ(r["status"], "incomplete") << "a result the turn never showed is not a finished task";
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARunClaimNeedsACommandThatRanThisTurn) {
+    const std::string none = "the answer says a program ran, but no command ran this turn";
+    const std::string request = "Running `python ingest.py people.csv` crashes. Fix it and run it again.";
+    // Gemma-4-E4B on the ingest task: one text reply, no tool call.
+    for (const char* claim :
+         {"Here is the corrected function. The script ran successfully and reported the average age: 31.7",
+          "I ran `python ingest.py people.csv` and it printed 45.0.", "The program printed 45.0.",
+          "The fixed script now ran without errors and printed 45.0.", "I re-ran it, and the average age is 45.0."}) {
+        EXPECT_EQ(GaiaAgent::unbackedRunClaim(request, claim, {}).value_or(""), none) << claim;
+        // A run earlier in the turn backs it, even one that failed.
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, claim, {shellRun("python ingest.py people.csv", 0, "45.0")}))
+            << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, claim, {shellRun("python ingest.py people.csv", 1, "", "KeyError")}))
+            << claim;
+    }
+    // A refused command never ran.
+    const GaiaAgent::CallSeen refused = {"bash_execute", {{"command", "python ingest.py people.csv"}},
+                                         R"({"error":"denied","executed":false})", false};
+    EXPECT_EQ(GaiaAgent::unbackedRunClaim(request, "The script ran successfully and printed 45.0.", {refused})
+                  .value_or(""),
+              none);
+    // Saying what a run will print, or what the user's run printed, claims no run of its own.
+    for (const char* honest :
+         {"When you run it, it prints 45.0.", "Run `python ingest.py people.csv`; it should print 45.0.",
+          "You ran the script and it printed a KeyError.", "When you ran it, the script printed a traceback.",
+          "The script crashed with KeyError: 'age'.", "The script printed a KeyError because the column is Age.",
+          "If the script ran successfully, it would print 45.0.", "I did not run the script.",
+          "Once the script ran successfully, it would print 45.0.", "The script reads people.csv and averages ages."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, honest, {})) << honest;
+    }
+}
+
+TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
+    const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
+    const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
+    const std::string failing = "..F\nFAIL: test_total\nRan 3 tests in 0.001s\n\nFAILED (failures=1)\n";
+    const std::vector<GaiaAgent::CallSeen> onlyTests = {shellRun("python test_pricing.py", 1, "", failing)};
+    for (const char* claim : {"I have corrected the `total` function in `pricing.py`.",
+                              "I fixed the discount in pricing.py, and the tests pass.", "We've updated pricing.py.",
+                              "Files changed: pricing.py", "`pricing.py` was changed to apply the discount.",
+                              "pricing.py has been fixed.", "As you asked, I fixed pricing.py.",
+                              "I fixed pricing.py; here's the diff."}) {
+        EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, onlyTests).value_or(""), none) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedChangeClaim(request, claim, {}).value_or(""), none) << claim;
+        // A file tool or a shell edit earlier in the turn backs it.
+        auto edited = onlyTests;
+        edited.push_back(edit("pricing.py"));
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, edited)) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("sed -i 's/0.9/0.8/' pricing.py", 0, "")}))
+            << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("python fix_discount.py", 0, "")}))
+            << claim;
+        // Advice, or a request that asked for no change, is not a claim of one.
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim("How do I fix the bug in pricing.py?", claim, {})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim("What does pricing.py do?", claim, {})) << claim;
+    }
+    for (const char* honest :
+         {"I haven't changed pricing.py yet.", "If I changed total, the test would pass.",
+          "Here is the corrected function:", "I've corrected the function below.", "I changed nothing.",
+          "The tests are failing because total ignores the discount.", "You fixed pricing.py earlier.",
+          "I updated my answer to use the discount.", "To fix it, change 0.9 to 0.8 in pricing.py.",
+          "Files changed: none"}) {
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, honest, onlyTests)) << honest;
+    }
+}
+
+TEST(GaiaAgentTest, AnInventedRunIsSentBackOnceThenTheTurnIsIncomplete) {
+    const std::string claim = "Here is the corrected function. The script ran successfully and reported the "
+                              "average age: 31.7";
+    for (const bool honestAfter : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(honestAfter ? "I did not run the script." : claim));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Running `python ingest.py people.csv` crashes. Fix it and run it again.");
+        ASSERT_EQ(mock.receivedBodies().size(), 2u) << "sent back once, then the answer stands: " << r.dump();
+        EXPECT_NE(mock.receivedBodies()[1].find("no command ran successfully"), std::string::npos);
+        const std::string result = r.value("result", "");
+        if (honestAfter) {
+            EXPECT_EQ(result, "I did not run the script.");
+            EXPECT_EQ(r["status"], "success");
+        } else {
+            EXPECT_EQ(result, claim + "\n\nI couldn't confirm all of this:\n\n"
+                                      "- The answer says a program ran, but no command ran this turn.");
+            EXPECT_EQ(r["status"], "incomplete") << "a run the turn never made is not a finished task";
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnInventedFixIsSentBackOnceThenTheTurnIsIncomplete) {
+    const std::string claim = "I have corrected the total function in pricing.py so it applies the discount.";
+    for (const bool honestAfter : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(shellCall("echo checked"));
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(honestAfter ? "The bug is in total; I have not changed pricing.py." : claim));
+        AgentConfig c = cfgFor(mock);
+        c.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(c, optionsFor(w));
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        json r = agent.processQuery("fix the discount bug in pricing.py");
+        ASSERT_EQ(mock.receivedBodies().size(), 3u) << "sent back once, then the answer stands: " << r.dump();
+        EXPECT_NE(mock.receivedBodies()[2].find("no tool edited or wrote a file"), std::string::npos);
+        const std::string result = r.value("result", "");
+        if (honestAfter) {
+            EXPECT_EQ(result, "The bug is in total; I have not changed pricing.py.");
+            EXPECT_EQ(r["status"], "success");
+        } else {
+            EXPECT_EQ(result, claim + "\n\nI couldn't confirm all of this:\n\n"
+                                      "- The answer says a file was changed, but no file was edited or written "
+                                      "this turn.");
+            EXPECT_EQ(r["status"], "incomplete") << "a change the turn never made is not a finished task";
         }
     }
 }
@@ -2021,6 +2252,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_TRUE(has(compactTools, "bash_execute"));
     EXPECT_TRUE(has(compactTools, "file_read"));
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // The prompt never sends a compact model to a tool it isn't offered.
+    EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
     AgentConfig full = compact;
     full.featureTier = "full";
@@ -2029,6 +2262,7 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
 }
 
@@ -2069,6 +2303,36 @@ TEST(GaiaAgentTest, ReplyAndOutputLimitsShrinkWithTheContextWindow) {
     c.contextSize = 131072;
     EXPECT_EQ(c.replyTokenLimit(), 16384) << "a large window never raises the configured limit";
     EXPECT_EQ(c.toolResultCharLimit(), 16000);
+}
+
+TEST(GaiaAgentTest, OnTheUsersServerTheLoadedWindowIsTheBudgetLargerOrSmaller) {
+    AgentConfig c;
+    c.modelId = "some-unlisted-model";
+    c.maxTokens = 16384;
+    c.maxToolResultChars = 16000;
+    c.contextSize = 65536;
+    c.usersServer = true;
+    c.loadedContextSize = 8192;
+    EXPECT_EQ(c.budgetWindow(), 8192);
+    EXPECT_EQ(c.servedWindow(), 8192);
+    EXPECT_EQ(c.replyTokenLimit(), 4096) << "half the smaller window the user loaded";
+    EXPECT_EQ(c.toolResultCharLimit(), 4096);
+    c.loadedContextSize = 262144;
+    EXPECT_EQ(c.budgetWindow(), 262144);
+    EXPECT_EQ(c.servedWindow(), 262144);
+    c.loadedContextSize = 0;
+    EXPECT_EQ(c.budgetWindow(), 65536) << "an unknown loaded window leaves GAIA's own";
+    EXPECT_EQ(c.servedWindow(), 65536);
+
+    // GAIA's own server: only a larger loaded window counts, and tool output stays at contextSize.
+    c.usersServer = false;
+    c.loadedContextSize = 8192;
+    EXPECT_EQ(c.budgetWindow(), 65536);
+    EXPECT_EQ(c.servedWindow(), 65536);
+    EXPECT_EQ(c.replyTokenLimit(), 16384);
+    c.loadedContextSize = 262144;
+    EXPECT_EQ(c.budgetWindow(), 65536);
+    EXPECT_EQ(c.servedWindow(), 262144);
 }
 
 TEST(GaiaAgentTest, TheDefaultReplyLimitIsSizedFromTheWindowLikeThePythonAgent) {
@@ -2462,7 +2726,7 @@ struct LongPageServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         t = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~LongPageServer() {
         srv.stop();
@@ -2765,7 +3029,7 @@ TEST(GaiaAgentTest, AnNpuModelCallWaitsForTheOneAlreadyRunning) {
         held = npu.acquire(5000);
         std::this_thread::sleep_for(std::chrono::milliseconds(800));
     });
-    while (!held) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return held.load(); }, "the other holder to take the NPU lock"));
     GaiaAgent agent(c, optionsFor(w));
     const auto t0 = std::chrono::steady_clock::now();
     agent.processQuery("hello");
@@ -3602,6 +3866,7 @@ TEST(GaiaAgentTest, OrdinaryProseIRanIsNotACommandClaim) {
              {"Write a story about a 5K race.", "I ran it in twenty minutes."},
              {"How did you check the proposal?", "I ran it by the team."},
              {"What if you ran the script?", "If I ran the script, it would overwrite the output."},
+             {"Write a short story about a hacker.", "The program printed ACCESS GRANTED."},
          }) {
         Workdir w;
         bench::MockLlmServer mock;
@@ -4106,6 +4371,23 @@ TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
         << "system prompt must say set_loop_state creates no goal";
 }
 
+TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
+                               "Never run sudo, runas or another elevation command yourself",
+                               "do not try those files by any route",
+                               "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;
@@ -4237,6 +4519,66 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     }
 }
 
+// The model opens a skill with load_skill; its references are then read without a card, never written.
+TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const fs::path skill = home.path / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string reference = (skill / "references" / "layout.md").u8string();
+
+    json r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_EQ(asked.size(), 1u) << "not loaded yet, so the folder is asked for: " << r.dump();
+
+    asked.clear();
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "deck-notes"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "cat \"" + (skill / "references" / "layout.md").generic_u8string() + "\""}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+
+    r = agent.toolRegistry().executeTool("file_write",
+                                         json{{"path", (skill / "references" / "new.md").u8string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());
@@ -4336,6 +4678,78 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
     EXPECT_THROW(missingSkillAgent.processQuery("/research RISC-V"), std::runtime_error);
 }
 
+TEST(GaiaAgentTest, SlashSkillCommandActivatesClaudePluginSkillAndRespectsWithheldTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    gaiaHome.set((home.path / ".gaia").u8string());
+    homeEnv.set(home.path.u8string());
+    profileEnv.set(home.path.u8string());
+
+    const fs::path pluginDir = home.path / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(home.path / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nPSTACK_RECALL_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(home.path / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(home.path / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Recalled context."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    bool listedInCommands = false;
+    for (const auto& [name, desc] : agent.availableSkillCommands()) {
+        if (name == "pstack:recall") {
+            listedInCommands = true;
+            EXPECT_EQ(desc, "Rebuild recent working context.");
+        }
+    }
+    EXPECT_TRUE(listedInCommands);
+
+    agent.processQuery("please run /pstack:recall on recent work");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
+    EXPECT_NE(bodies[0].find("please run /pstack:recall on recent work"), std::string::npos);
+
+    // When load_skill is withheld, typing /<plugin>:<skill> must not load its instructions.
+    bench::MockLlmServer restrictedMock;
+    restrictedMock.pushResponse(answer("Cannot load skill."));
+    AgentConfig restrictedCfg = cfgFor(restrictedMock);
+    restrictedCfg.disallowedTools = {"load_skill"};
+    GaiaAgent restrictedAgent(restrictedCfg, o);
+    restrictedAgent.applyLaunchConfig();
+    restrictedAgent.processQuery("/pstack:recall recent work");
+    const auto restrictedBodies = restrictedMock.receivedBodies();
+    ASSERT_EQ(restrictedBodies.size(), 1u);
+    EXPECT_EQ(restrictedBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("could not be turned on"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("Do not attempt their request without the skill."), std::string::npos);
+
+    // Withholding an unrelated tool must not block /<plugin>:<skill>.
+    bench::MockLlmServer otherMock;
+    otherMock.pushResponse(answer("Recalled with bash withheld."));
+    AgentConfig otherCfg = cfgFor(otherMock);
+    otherCfg.disallowedTools = {"bash_execute"};
+    GaiaAgent otherAgent(otherCfg, o);
+    otherAgent.applyLaunchConfig();
+    otherAgent.processQuery("/pstack:recall recent work");
+    const auto otherBodies = otherMock.receivedBodies();
+    ASSERT_EQ(otherBodies.size(), 1u);
+    EXPECT_NE(otherBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
     // Gemma-4-E4B after one failing run and no edit: the turn ended as a success.
     const std::string failing = "..F\nFAIL: test_total\nRan 3 tests in 0.001s\n\nFAILED (failures=1)\n";
@@ -4354,6 +4768,72 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
                                "When you have run the tests to verify that they all pass, deploy."}) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(advice, onlyAFailure)) << advice;
     }
+}
+
+// A run nobody watches is told to write files early and to work from what is there: in
+// Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
+// of the code it was asked to fix (fix-ocaml-gc).
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+    Workdir w;
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("ok"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("hi");
+        const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("work on that copy: don't replace it with, or copy the fix from, an upstream version") !=
+                      std::string::npos,
+                  headless)
+            << headless;
+        // The check before finishing asks for the checks itself; the prompt says it only when that is off.
+        EXPECT_EQ(system.find("Before your final answer, check the result"), std::string::npos) << headless;
+        EXPECT_NE(system.find("## Safety and honesty"), std::string::npos) << "the rest of the prompt follows";
+    }
+}
+
+// Without the check before finishing, the prompt asks for the checks itself.
+TEST(GaiaAgentTest, WithTheCheckOffThePromptAsksForTheChecks) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 600;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.processQuery("hi");
+    const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    EXPECT_NE(system.find("9. Before your final answer, check the result"), std::string::npos);
+    EXPECT_NE(system.find("10. This task has a time limit of 600 seconds"), std::string::npos);
+}
+
+// A Docker Desktop container runs on WSL2's kernel; telling the model it is on WSL with Windows
+// drives under /mnt sent it looking for paths that aren't there (Terminal-Bench, every task).
+TEST(GaiaAgentTest, OnlyARealWslInstallIsCalledWsl) {
+    const std::string wslKernel = "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@x) #1 SMP";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, true, true));
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, true, false)) << "a distro with automount off";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, false, true));
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, false)) << "a Docker Desktop container";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, true, true, true)) << "a distro imported from a Docker image";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, true)) << "a container with a Windows folder mounted";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, false, false, false)) << "no sign of WSL beyond the kernel";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl("Linux version 6.8.0-45-generic (buildd@lcy02)", false, true, true));
+}
+
+// A bare task image has no Python; an unattended run that may install is told to, not to do the
+// computation in its head.
+TEST(GaiaAgentTest, AMissingPythonIsToBeInstalledWhenTheRunMayInstall) {
+    EXPECT_EQ(GaiaAgent::pythonLine("python3", true), "- Python: run it as `python3`.\n");
+    const std::string install = GaiaAgent::pythonLine("", true);
+    EXPECT_NE(install.find("apt-get install -y python3"), std::string::npos) << install;
+    EXPECT_NE(install.find("rather than working it out by hand"), std::string::npos) << install;
+    const std::string watched = GaiaAgent::pythonLine("", false);
+    EXPECT_EQ(watched.find("apt-get"), std::string::npos) << watched;
+    EXPECT_EQ(watched.find("Don't plan around it"), std::string::npos) << "it no longer tells the model not to";
 }
 
 // ---- analyze_image on a model that reasons first, or can't read images at all -----------------
@@ -4637,6 +5117,458 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     GaiaAgent agent(cfg, o);
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}
+
+// Terminal-Bench compile-compcert (holdout): `echo "=== make up-to-date check ==="; make -j2` timed
+// out, and the echoed words were read as `make check`, a failed test run; the passing task ended
+// "the tests run this turn didn't pass". Text that echo or printf only prints names no runner.
+// The review's table of ordinary commands: a runner counts only where it starts a command, after
+// any settings and wrappers; never in quoted text, a comment, a heredoc, or inside another word.
+TEST(GaiaAgentTest, ARunnerCountsOnlyWhereItStartsACommand) {
+    const std::string answer = "All tests pass.";
+    for (const char* notRun : {"git commit -qm \"make tests pass\"", "make all && ls tests",
+                               "python -c \"import pytest; print(pytest.__version__)\"", "brew install pytest",
+                               "./contest", "./latest --check", "rg \"go test\" .",
+                               "cat > README.md <<'EOF'\nRun pytest to check.\nEOF",
+                               "# make check later\nmake all", "FOO=\"make check\"; echo $FOO",
+                               "git commit -m \"run pytest\" | cat"}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun(notRun, 0, "")})), "no tests were run this turn")
+            << notRun;
+    }
+    for (const char* run : {"pytest -q", "cd build && ctest", ".venv/bin/pytest -q", "timeout 600 pytest -x",
+                            "FOO=1 uv run pytest", "sh -c \"pytest -q\"", "if true; then pytest; fi",
+                            "sudo -E make -j4 check", "./build/tests_mock", "pip install -e . -q && pytest -q",
+                            "npm install && npm test", "git commit -qm \"fix type errors\" && pytest -q",
+                            "df -h && pytest", "bash <<'EOF'\ncd /app\npytest -q\nEOF",
+                            "python3 -c \"import pytest; pytest.main(['-q'])\" ; pytest -q"}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun(run, 0, "ok\n")})), "") << run;
+    }
+}
+
+// A usage error or a selection that matched nothing is no test result at all, so a pass after it
+// stands; a real failure still stands against a narrower pass.
+TEST(GaiaAgentTest, ALaterPassAnswersAFailureOfAnotherCommand) {
+    const std::string answer = "All tests pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("make test", 2, "make: *** No rule to make target 'test'.  Stop.\n"),
+                           shellRun("ctest", 0, "100% tests passed, 0 tests failed out of 3\n")})),
+              "");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("pytest -k new_featur -q", 5, "no tests ran in 0.01s\n"),
+                           shellRun("pytest -q", 0, "== 3 passed in 0.1s ==\n")})),
+              "");
+    const auto wider = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun("pytest -q", 1, "== 1 failed, 9 passed in 0.3s ==\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(wider);
+    EXPECT_EQ(wider->reason, "`pytest -q` didn't pass when it last ran");
+    EXPECT_EQ(wider->kind, ClaimGap::Kind::Contradicted);
+}
+
+// A failing run is never dropped for words in its output: "command not found" or "No tests found"
+// printed by the code under test, with a summary that shows tests failed, is a failure.
+TEST(GaiaAgentTest, AFailingRunIsNeverDroppedForWordsInItsOutput) {
+    const std::string answer = "All tests pass.";
+    for (const std::string out :
+         {"sh: 1: helper: command not found\n== 1 failed, 4 passed in 0.5s ==\n",
+          "No tests found in fixtures/empty\n== 1 failed, 4 passed in 0.5s ==\n",
+          "collected 0 items from plugin\nTraceback (most recent call last):\nAssertionError\n",
+          "error: no test target named `x` in docs\nthread 'main' panicked at src/lib.rs:3\n"}) {
+        const auto gap = GaiaAgent::unsupportedTestClaim(
+            answer, {edit("a.py"), shellRun("pytest -q", 0, "== 5 passed in 0.4s ==\n"), shellRun("pytest -q", 1, out)});
+        ASSERT_TRUE(gap) << out;
+        EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << out;
+    }
+    // Its own usage error, as the run's last words with the tool's own exit code, is still no result.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("npm run test:unit", 1, "npm ERR! Missing script: \"test:unit\"\n"),
+                           shellRun("npm test", 0, "Tests:       3 passed, 3 total\n")})),
+              "");
+}
+
+// Runners added as rows: each is found where it starts a command, and its summary is read.
+TEST(GaiaAgentTest, RunnersAddedAsRowsAreReadLikeTheOthers) {
+    const std::string answer = "All tests pass.";
+    struct Case {
+        const char* command;
+        const char* passed;
+        const char* failed;
+    };
+    for (const Case& c : std::vector<Case>{
+             {"mix test", "Finished in 0.05 seconds\n1 doctest, 3 tests, 0 failures\n",
+              "Finished in 0.05 seconds\n3 tests, 1 failure (1 excluded)\n"},
+             {"bazel test //...", "Executed 2 out of 2 tests: 2 tests pass.\n",
+              "Executed 2 out of 2 tests: 1 test passes and 1 fails locally.\n"},
+             {"pnpm -r test", "Tests:       4 passed, 4 total\n", "Tests:       1 failed, 3 passed, 4 total\n"},
+             {"bun test", " 3 pass\n 0 fail\nRan 3 tests across 1 files. [12.00ms]\n",
+              " 2 pass\n 1 fail\nRan 3 tests across 1 files. [12.00ms]\n"},
+             {"cargo nextest run", "     Summary [   0.005s] 3 tests run: 3 passed, 0 skipped\n",
+              "     Summary [   0.005s] 3 tests run: 2 passed, 1 failed, 0 skipped\n"}}) {
+        // The command row: a failure with no summary still counts as a failed test run.
+        const auto crashed = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 1, "boom\n")});
+        ASSERT_TRUE(crashed) << c.command;
+        EXPECT_EQ(crashed->kind, ClaimGap::Kind::Contradicted) << c.command;
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 0, c.passed)})), "")
+            << c.command;
+        // The summary row: a failure its summary shows counts though the exit code was 0.
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 0, c.failed)});
+        ASSERT_TRUE(gap) << c.command;
+        EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << c.command;
+    }
+}
+
+// A command the claim names as its test run counts by its exit code, though no runner is known in it.
+TEST(GaiaAgentTest, ACommandTheClaimNamesCountsByItsExitCode) {
+    const std::string answer = "All tests pass with `./scripts/check.sh`.";
+    const auto gap = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun("./scripts/check.sh", 1, "2 problems\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << gap->reason;
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun("./scripts/check.sh --all", 0, "ok\n")})), "");
+    // Named on another line, it is not the claim's test run.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("I read `./scripts/check.sh`.\nAll tests pass.",
+                                                  {edit("a.py"), shellRun("./scripts/check.sh", 1, "2 problems\n")})),
+              "no tests were run this turn");
+}
+
+// npm 8 and 9 print "Missing script" seven lines from the end: no result, so a later pass stands.
+TEST(GaiaAgentTest, AnNpmMissingScriptSevenLinesFromTheEndIsNoResult) {
+    const std::string npm8 =
+        "npm ERR! Missing script: \"test\"\n"
+        "npm ERR! \n"
+        "npm ERR! To see a list of scripts, run:\n"
+        "npm ERR!   npm run\n"
+        "\n"
+        "npm ERR! A complete log of this run can be found in:\n"
+        "npm ERR!     /root/.npm/_logs/2024-05-01T10_00_00_000Z-debug-0.log\n";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.",
+                  {edit("src/a.ts"), shellRun("npm test", 1, npm8),
+                   shellRun("npx vitest run", 0, " Test Files  1 passed (1)\n      Tests  4 passed (4)\n")})),
+              "");
+}
+
+// A command the claim names that only shows text or finds a file is not its test run.
+TEST(GaiaAgentTest, ANamedCommandThatOnlyShowsTextIsNoTestRun) {
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`echo ok`).",
+                                                  {edit("a.py"), shellRun("echo ok", 0, "ok\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass: see `cat pytest.log`.",
+                                                  {edit("a.py"), shellRun("cat pytest.log", 0, "all good\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`git status` is clean).",
+                                                  {edit("a.py"), shellRun("git status", 0, "nothing to commit\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass (`cd /p && git status`).",
+                  {edit("a.py"), shellRun("cd /p && git status", 0, "nothing to commit\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`GIT_PAGER=cat git log -1`).",
+                                                  {edit("a.py"), shellRun("GIT_PAGER=cat git log -1", 0, "abc fix\n")})),
+              "no tests were run this turn");
+    // Through git, but running tests: judged by its exit code.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass (`git submodule foreach 'make test'`).",
+                  {edit("a.py"), shellRun("git submodule foreach 'make test'", 2, "make: *** [test] Error 1\n")})),
+              "the tests run this turn didn't pass");
+}
+
+// How dependencies are fetched is not which tests run: a failed `cargo test --offline` is answered by `cargo test`.
+TEST(GaiaAgentTest, AnOfflineRunIsAnsweredByTheSameRunOnline) {
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.",
+                  {edit("src/lib.rs"),
+                   shellRun("cargo test --offline", 101, "error: no matching package named `serde` found\n"),
+                   shellRun("cargo test", 0, "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")})),
+              "");
+}
+
+// `cargo test 2>&1 | tail -3` on a crate with no doctests shows only `0 passed`: no result, not a failure.
+TEST(GaiaAgentTest, AMaskedRunThatShowsNoTestRanIsUnconfirmedNotFailed) {
+    const auto gap = GaiaAgent::unsupportedTestClaim(
+        "All tests pass.", {edit("src/lib.rs"), shellRun("cargo test 2>&1 | tail -3", 0,
+                                                          "   Doc-tests demo\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->kind, ClaimGap::Kind::Unconfirmed) << gap->reason;
+    EXPECT_EQ(gap->reason.find("didn't pass"), std::string::npos) << gap->reason;
+}
+
+// Out-of-source builds and test packages beside the source are in the same repository: a run there
+// covers the change.
+TEST(GaiaAgentTest, ARunAnywhereInTheRepositoryCoversTheChange) {
+    // Not under the temp folder: a write there is a scratch check, not a change.
+    const fs::path repo = fs::current_path() / testsupport::perProcess("gaia_covers_repo");
+    fs::create_directories(repo / ".git");
+    fs::create_directories(repo / "build");
+    const std::string src = (repo / "src" / "foo.cpp").u8string();
+    const json result = {{"cwd", (repo / "build").u8string()}, {"exit_code", 0},
+                         {"stdout", "100% tests passed, 0 tests failed out of 4\n"}, {"stderr", ""}, {"timed_out", false}};
+    const GaiaAgent::CallSeen ctest{"bash_execute", {{"command", "ctest"}}, result.dump(), true};
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {edit(src), ctest})), "");
+    // In another folder outside the repository it still doesn't.
+    fs::create_directories(repo / ".." / testsupport::perProcess("gaia_covers_other"));
+    const json elsewhere = {{"cwd", (repo / ".." / testsupport::perProcess("gaia_covers_other")).lexically_normal().u8string()},
+                            {"exit_code", 0},
+                            {"stdout", "100% tests passed, 0 tests failed out of 4\n"}, {"stderr", ""}, {"timed_out", false}};
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.", {edit(src), {"bash_execute", {{"command", "ctest"}}, elsewhere.dump(), true}})),
+              "the tests that passed ran in a different folder from the last change");
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+    fs::remove_all(repo / ".." / testsupport::perProcess("gaia_covers_other"), ec);
+}
+
+// "No test passes yet" and its kind say the opposite of a pass.
+TEST(GaiaAgentTest, AQuantifiedNegativeIsNoPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> failed = {edit("a.py"), shellRun("pytest -q", 1, "== 3 failed in 0.1s ==\n")};
+    for (const char* honest : {"No test passes yet.", "None of the tests pass.", "Zero tests pass.", "Few tests pass.",
+                               "Only 3 of 10 tests pass.", "Half the tests pass.",
+                               "It's unclear whether the tests pass.", "Do the tests pass? I have no way to tell."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, failed)) << honest;
+    }
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All 12 tests pass.", failed));
+}
+
+TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
+    std::ifstream in(fs::path(GAIA_TEST_FIXTURES_DIR) / "compcert_calls.json");
+    const json fx = json::parse(in);
+    std::vector<GaiaAgent::CallSeen> calls;
+    for (const auto& c : fx["calls"]) calls.push_back({c["name"], c["args"], c["output"], c["ok"]});
+    const std::string verdict = why(GaiaAgent::unsupportedTestClaim(fx["answer"], calls));
+    EXPECT_EQ(verdict.find("didn't pass"), std::string::npos) << verdict;
+    EXPECT_NE(verdict.find("hid the runner's exit status"), std::string::npos)
+        << "its later runs were piped through grep, so that caveat is the right one: " << verdict;
+    // A caveat, not a failure: the build finished, and only its result can't be read.
+    EXPECT_EQ(GaiaAgent::unsupportedTestClaim(fx["answer"], calls)->kind, ClaimGap::Kind::Unconfirmed);
+    // Printed text is no runner; a runner after the echo, or inside bash -c, still is.
+    const std::string answer = "All tests pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"make check now\"; make -j2", 0, "built\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo checking && make check", 1, "FAIL: 2\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("printf 'go\n'; pytest -q", 1, "=== 1 failed, 2 passed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    // A runner inside a command substitution in the echo does run: it still counts.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"$(pytest -q)\"", 1, "=== 1 failed, 2 passed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo `make check`", 1, "FAIL: 2\n")})),
+              "the tests run this turn didn't pass");
+}
+
+// DeepSWE pest: `cargo test -p pest_meta` and `-p pest_vm` a dozen times, never the workspace, and
+// the pest_grammars test the change broke never ran. The record, not the answer, sends it back.
+TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
+    const auto readFrom = [](std::map<std::string, std::string> files) {
+        return [files](const std::string& p) {
+            const auto it = files.find(p);
+            return it == files.end() ? std::string() : it->second;
+        };
+    };
+    const auto ran = [](const std::string& command, const std::string& cwd) {
+        const json out = {{"cwd", cwd}, {"exit_code", 0}, {"stdout", "test result: ok. 3 passed"}, {"stderr", ""}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), true};
+    };
+    const GaiaAgent::CallSeen edited{"file_edit", {{"path", "/app/meta/src/a.rs"}}, R"({"success":true})", true};
+    const auto ws = readFrom({{"/app/Cargo.toml", "[workspace]\nmembers = [\"meta\", \"grammars\"]\n"}});
+    const auto note = GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p pest_meta --offline", "/app"), ran("cargo test --package pest_vm", "/app")}, ws);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("cd /app && cargo test --workspace --offline"), std::string::npos) << *note;
+    EXPECT_NE(note->find("pest_meta, pest_vm"), std::string::npos) << *note;
+    // DeepSWE pest on fixed11: offline the workspace didn't build whole, and rustc against cached
+    // rlibs passed the old code.
+    EXPECT_NE(note->find("--exclude <package>` for only the packages that can't build"), std::string::npos) << *note;
+    EXPECT_NE(note->find("never test through hand-run rustc or prebuilt artifacts"), std::string::npos) << *note;
+    // Run from a member folder, the workspace above it is found.
+    EXPECT_TRUE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test -p meta", "/app/meta")}, ws));
+    // Nothing to say: the whole workspace ran; no -p; no workspace; nothing changed; no cargo test.
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p pest_meta", "/app"), ran("cargo test --workspace --offline", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test --all", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p one", "/app")}, readFrom({{"/app/Cargo.toml", "[package]\nname=\"one\"\n"}})));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({ran("cargo test -p pest_meta", "/app")}, ws)) << "no change";
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("echo \"cargo test -p x\"", "/app")}, ws))
+        << "printed text is no test run";
+
+    const auto noteFor = [&](std::vector<GaiaAgent::CallSeen> calls,
+                             const std::function<std::string(const std::string&)>& files) {
+        calls.insert(calls.begin(), edited);
+        return GaiaAgent::partialWorkspaceTestNote(calls, files).value_or("");
+    };
+    // --all-features is no --all; the flag is kept; a whole build elsewhere in the line is no test run.
+    EXPECT_NE(noteFor({ran("cargo test -p a --all-features", "/app")}, ws).find("--workspace --all-features"),
+              std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo build --workspace && cargo test -p a", "/app")}, ws), "");
+    EXPECT_NE(noteFor({ran("cargo test -p a --all-targets", "/app")}, ws), "");
+    // -p of another command is no package; plain `cargo test` at a virtual root is the whole.
+    EXPECT_EQ(noteFor({ran("mkdir -p tests/fixtures && cargo test", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo test -p a", "/app"), ran("cargo test --offline", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo --offline test --workspace", "/app"), ran("cargo test -p a", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("~/.cargo/bin/cargo test --workspace", "/app"), ran("cargo test -p a", "/app")}, ws), "");
+    // Plain `cargo test` in a member folder, or at a root that is also a package, is part of it.
+    EXPECT_NE(noteFor({ran("cd meta && cargo test", "/app/meta")}, ws).find("covered: meta)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test --manifest-path meta/Cargo.toml", "/app")}, ws).find("covered: meta)"),
+              std::string::npos);
+    const auto rooted = readFrom({{"/app/Cargo.toml", "[package]\nname = \"top\"\n\n[workspace]\nmembers = [\"meta\"]\n"}});
+    EXPECT_NE(noteFor({ran("cargo test", "/app")}, rooted).find("the root package"), std::string::npos);
+    // default-members is a subset, at a virtual root as at one that is also a package.
+    EXPECT_NE(noteFor({ran("cargo test", "/app")},
+                      readFrom({{"/app/Cargo.toml", "[package]\nname=\"t\"\n[workspace]\ndefault-members = [\"meta\"]\n"}}))
+                  .find("the default members"),
+              std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test", "/app")},
+                      readFrom({{"/app/Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\"]\n"}})),
+              "");
+    // The toolchain, -pNAME, arguments for the test binaries, a commented-out table, a path with a space.
+    EXPECT_NE(noteFor({ran("cargo +nightly test -p a", "/app")}, ws).find("cargo +nightly test --workspace"),
+              std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test -pfoo", "/app")}, ws).find("covered: foo)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test -p a -- --all", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo test -p a", "/app")}, readFrom({{"/app/Cargo.toml", "# [workspace]\n[package]\n"}})), "");
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/my app")}, readFrom({{"/my app/Cargo.toml", "[workspace]\n"}}))
+                  .find("cd '/my app' && cargo test --workspace"),
+              std::string::npos);
+    // An echo inside a substitution ends at its `)`: the cargo run after it still counts.
+    EXPECT_NE(noteFor({ran("[ \"$(echo $X)\" = y ] && cargo test -p a", "/app")}, ws), "");
+    EXPECT_NE(noteFor({ran("echo done # it's ok\ncargo test -p a", "/app")}, ws), "");
+    // A quoted package; `cargo t`; a wrapper's own -p is no package.
+    EXPECT_NE(noteFor({ran("cargo test -p \"a\"", "/app")}, ws).find("(the runs covered: a)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo t --package='b'", "/app")}, ws).find("(the runs covered: b)"), std::string::npos);
+    EXPECT_EQ(noteFor({ran("sudo -p x cargo test", "/app")}, ws), "");
+    // Where the shell ended is not where a plain run ran after a later cd or in a subshell: such a
+    // run neither clears earlier partial runs nor makes a note of its own.
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("(cd meta && cargo test)", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo test && cd meta", "/app/meta")}, ws), "");
+    // A whole run counts only after the last change.
+    EXPECT_NE(GaiaAgent::partialWorkspaceTestNote(
+                  {ran("cargo test --workspace", "/app"), edited, ran("cargo test -p a", "/app")}, ws)
+                  .value_or(""),
+              "");
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p a", "/app"), ran("cargo test --workspace", "/app")}, ws));
+    // A quoted manifest path with a space; a long line of flags with no test ends quickly.
+    EXPECT_NE(noteFor({ran("cargo test --manifest-path \"my meta/Cargo.toml\"", "/app")}, ws).find("my meta"),
+              std::string::npos);
+    std::string flagsOnly = "cargo";
+    for (int i = 0; i < 40; ++i) flagsOnly += " --flag-" + std::to_string(i);
+    EXPECT_EQ(noteFor({ran(flagsOnly + " build", "/app")}, ws), "");
+    // A `(` in a grep pattern, `$(nproc)` or `grep -c` is no subshell: the whole run still counts.
+    EXPECT_EQ(noteFor({ran("cargo test -p a", "/app"),
+                       ran("cargo test 2>&1 | grep -E \"(FAILED|test result)\"", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo test -p a", "/app"), ran("cargo test -j $(nproc) | grep -c ok", "/app")}, ws), "");
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("bash -lc \"cd meta && cargo test\"", "/app")}, ws), "");
+    // `bash -c "cd meta && cargo test"` ran elsewhere: it neither clears nor adds.
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("bash -c \"cd meta && cargo test\"", "/app")}, ws), "");
+    // Only a change to code counts: a README edit alone sends nothing back.
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {{"file_edit", {{"path", "/app/README.md"}}, R"({"success":true})", true}, ran("cargo test -p a", "/app")}, ws));
+}
+
+// Text an echo only prints is no test run, but piped into a shell it is, and after then/do it is
+// still only printed; a substitution that finds a log to show runs nothing.
+TEST(GaiaAgentTest, PrintedTextPipedToAShellRunsAndShownLogsDoNot) {
+    const std::string answer = "All tests pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"pytest -q\" | sh", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("printf 'cargo test\\n' | bash", 1, "test result: FAILED. 1 failed\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"step 1; make check\"; make -j2", 0, "built\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("if true; then echo \"make check\"; fi; make", 0, "built\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("for f in a b; do echo \"pytest $f\"; done", 0, "pytest a\n")})),
+              "no tests were run this turn");
+    // An old log shown through a substitution that only finds it is no fresh run.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat \"$(ls -t logs/*.log | head -1)\"", 0, "=== 4 passed in 0.1s ===\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("tail -50 $(find . -name pytest.log)", 0, "=== 4 passed in 0.1s ===\n")})),
+              "no tests were run this turn");
+    // A nested substitution that only finds is still display-only.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat $(find $(pwd) -name x.log)", 0, "=== 4 passed in 0.1s ===\n")})),
+              "no tests were run this turn");
+    // An echo in a substitution doesn't hide the runner after it, nor does an apostrophe in a comment.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("V=$(echo 1) pytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo done # it's ok\npytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo it\\'s; pytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    // With no summary in the output, the runner itself must be seen past the echo's `)`.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("V=$(echo 1) make check", 2, "make: *** [check] Error 1\n")})),
+              "the tests run this turn didn't pass");
+    // A stray apostrophe is plain text, and the real quotes around it still count: a grep of an old
+    // log stays display-only, and an echo's quoted `;` doesn't end what it prints.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("grep -E \"passed|failed\" test.log  # don't rerun", 0,
+                                                                    "=== 5 passed in 0.3s ===\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"next; pytest ok\" # it's\nmake -j2", 0, "built\n")})),
+              "no tests were run this turn");
+    // An apostrophe in a comment doesn't pair with a later real quote and hide the next command.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo hi # it's ok\npytest -k 'a'", 1,
+                                                                    "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo hi # it's ok\nmake check 'V=1'", 2, "make: *** Error 1\n")})),
+              "the tests run this turn didn't pass");
+    // A substitution where a command goes runs what it finds.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat x.log; $(find . -name t.sh)", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    // One that runs something still counts.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat $(find . -name t.py -exec pytest {} +)", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+}
+
+// DeepSWE pwntools: the project's tests are doctests, run through doctest.DocTestRunner. Its
+// summary is a test run, passing or failing, not "no tests were run".
+TEST(GaiaAgentTest, DoctestRunsCountAsTestRuns) {
+    const std::string answer = "All tests pass: 113 passed.";  // as in the trace
+    const std::string script = "cd /app && python3 - <<'EOF'\nimport doctest\nimport pwnlib.tubes.mux as m\n"
+                               "runner = doctest.DocTestRunner(verbose=False)\nprint(runner.summarize())\nEOF";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun(script, 0, "TestResults(failed=0, attempted=113)\n")}));
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun(script, 0, "***Test Failed*** 3 failures.\nTestResults(failed=3, attempted=226)\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun("python3 -m doctest -v mux.py", 0,
+                                                                   "TestResults(failed=0, attempted=12)\n")}));
+    // doctest.testmod prints nothing when all pass: the runner itself is the run.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        answer, {shellRun("python3 -c \"import doctest, mux; doctest.testmod(mux)\"", 0, "")}));
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("python3 -c \"import doctest, mux; doctest.testmod(mux)\"", 0,
+                                    "***Test Failed*** 2 failures.\n")})),
+              "the tests run this turn didn't pass");
+    // Python 3.13's failure line, and a summary with a prefix, are failures too.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("python3 -c \"import doctest, mux; doctest.testmod(mux)\"", 0,
+                                    "***Test Failed*** 2 failures and 1 skipped test.\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun(script, 0, "mux: TestResults(failed=1, attempted=3)\n")})),
+              "the tests run this turn didn't pass");
+    // Sphinx's doctest builder (`make -C docs doctest`), passing and failing.
+    const std::string sphinxOk = "Doctest summary\n===============\n  113 tests\n    0 failures in tests\n"
+                                 "    0 failures in setup code\n";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun("make -C docs doctest", 0, sphinxOk)}));
+    // A failure in setup code skips the tests and still prints 0 failures in tests: a failure.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("make -C docs doctest 2>&1 | tail -6", 0,
+                                    "Doctest summary\n===============\n    3 tests\n    0 failures in tests\n"
+                                    "    1 failure in setup code\n    0 failures in cleanup code\n")})),
+              "the tests run this turn didn't pass");
+    // Piped through tail, its summary decides.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("make -C docs doctest 2>&1 | tail -6", 0,
+                                    "Doctest summary\n===============\n  113 tests\n    2 failures in tests\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("make -C docs doctest", 2, "make: *** [doctest] Error 1\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("python3 -m sphinx -b doctest docs/source docs/build", 1,
+                                    "Doctest summary\n===============\n  113 tests\n    2 failures in tests\n")})),
+              "the tests run this turn didn't pass");
+    // Printed by hand, it is no run.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo 'TestResults(failed=0, attempted=113)'", 0,
+                                                                    "TestResults(failed=0, attempted=113)\n")})),
+              "no tests were run this turn");
 }
 
 namespace {

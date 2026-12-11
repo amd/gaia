@@ -10,7 +10,7 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck,
+    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -26,7 +26,7 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES } from '../PermissionModeChip';
+import { MODES, pendingNoteKey } from '../PermissionModeChip';
 import { formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
@@ -609,12 +609,12 @@ function Permission({ sessionId }: { sessionId: string }) {
     const note = MODES.find((m) => m.mode === mode)?.note;
     return (
         <Row
-            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : <ShieldCheck size={ICON} />}
+            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : mode === 'auto' ? <ShieldHalf size={ICON} /> : <ShieldCheck size={ICON} />}
             label={t('env.permissionShort')}
             info={note ? { text: t(note), label: t('env.aboutPermission') } : undefined}
             below={(
                 <>
-                    {mode === 'full_access' && promptWaiting && <span className="sp-quiet" role="status">{t('perm.fullPendingNote')}</span>}
+                    {pendingNoteKey(mode) && promptWaiting && <span className="sp-quiet" role="status">{t(pendingNoteKey(mode)!)}</span>}
                     {confirming && (
                         <span className="sp-confirm" role="alert">
                             {t('env.fullAccessWarn')}
@@ -639,7 +639,7 @@ function Permission({ sessionId }: { sessionId: string }) {
                         // Full access only turns on from "Turn it on", so a double-click can't confirm it.
                         onClick={() => (m.mode === 'full_access' ? setConfirming(true) : void save(m.mode))}
                     >
-                        {m.mode === 'ask' ? t('env.ask') : t(m.label)}
+                        {m.mode === 'ask' ? t('env.ask') : m.mode === 'auto' ? t('env.auto') : t(m.label)}
                     </button>
                 ))}
             </RadioGroup>

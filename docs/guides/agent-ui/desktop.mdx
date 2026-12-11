@@ -37,6 +37,10 @@ The menu:
   needs the model, it says so instead of asking.
 - **Settings…** and **Quit GAIA**.
 
+While setup is on screen, **New chat** and **Settings** are greyed out with
+*finish setup first*, since Settings would change what setup is choosing, and
+the chats listed are greyed out too. **Show GAIA** brings setup to the front.
+
 The first time you close the window, GAIA says once that it is still running
 in the tray. A GAIA that sits in the tray or minimised, unused, for 15 minutes
 unloads its models to give their memory back; your next message loads the
@@ -74,7 +78,7 @@ Chats, documents and schedules are saved on disk as you go. What happens to work
 
 | What happened | A reply being written | A document being indexed |
 |---------------|-----------------------|--------------------------|
-| You switch chats, open Memory or Scheduled tasks, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
+| You switch chats, open Memory or Scheduled, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
 | You close the desktop window | Keeps going: the window hides to the tray (or, on a desktop with no tray, minimizes to the dock) and GAIA keeps running. With that turned off, closing quits (next row) | Keeps going |
 | The desktop window stops working (its page crashed, or the PC ran out of memory) | Keeps going: GAIA says its window stopped working and offers **Reload window**, which brings the window back on the running GAIA, or **Quit GAIA** | Keeps going |
 | You quit GAIA, it crashes, or the PC shuts down | Stops. On the next start the reply shows what it had written so far, which tools it had started, then "This answer was interrupted when GAIA closed. Send again to retry." A scheduled run cut short shows the same in its chat. | Stops. On the next start it shows as **Failed** with **Retry**, and "Indexing was interrupted when GAIA closed" under the document |
@@ -396,8 +400,11 @@ shows a short list of what's new and what's fixed, with a link to the full relea
 notes. It waits until nothing is running and no other window is open, and shows once
 per version, even with two windows open. A release candidate, a fresh install and
 going back to an older version show nothing; updating from a release candidate to its
-final shows the final's list. The list is in English. GAIA remembers the last version
-it ran in `~/.gaia/whats_new.json`, so this works in the browser too.
+final shows the final's list. An update that skipped releases lists each of them,
+newest first, up to three, with a link to the rest. The list is in English. GAIA
+remembers the last version it ran in `~/.gaia/whats_new.json`, so this works in the
+browser too, and the terminal app shares that record: whichever app starts first after
+an update shows the list, and the other doesn't repeat it.
 
 **Pinning:** after installing a specific version, GAIA stays on it and offers no
 updates. The Updates section shows "Pinned to vX.Y.Z"; click **Unpin** to resume.

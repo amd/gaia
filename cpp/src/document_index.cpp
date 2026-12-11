@@ -18,8 +18,8 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
-#include "lower_ascii.h"
 #include "pdf_text.h"
+#include "text_util.h"
 #include "shell_quote.h"
 
 namespace fs = std::filesystem;

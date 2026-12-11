@@ -216,13 +216,16 @@ NATIVE_FLAGSHIP = "gaiacpp"
 
 
 def saved_flagship() -> str:
-    """The saved ``flagship_agent`` as written, even one this version can't run; the Python one if never chosen.
+    """The saved ``flagship_agent`` as written, even one this version can't run; the default if never chosen.
 
-    For showing the choice (Settings, the program list), never for starting it.
+    The default is gaiacpp on a PC a release builds it for, else the Python one
+    (:func:`gaia.harnesses.default_harness`). For showing the choice (Settings,
+    the program list), never for starting it.
     """
     from gaia.config import GaiaConfig
+    from gaia.harnesses import default_harness
 
-    return GaiaConfig.load().flagship_agent or PYTHON_FLAGSHIP
+    return GaiaConfig.load().flagship_agent or default_harness()
 
 
 def chosen_flagship() -> str:
