@@ -189,6 +189,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_POLICY_FILE": EnvVar(
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
+    "GAIA_REASONING_BUDGET": EnvVar(
+        "gaiacpp `-p` `16384`, otherwise `0` (none)",
+        "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
+    ),
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
     ),
