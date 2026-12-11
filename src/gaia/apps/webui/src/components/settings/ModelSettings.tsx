@@ -640,7 +640,7 @@ export function ModelSettings() {
                     )}
 
                     {local && connected && (
-                        <SettingsDisclosure title={t('settings.custom.title')}>
+                        <SettingsDisclosure title={t('settings.custom.title')} targetId="model-from-link">
                             <AddCustomModel onAdded={(name) => void added(name)} />
                         </SettingsDisclosure>
                     )}

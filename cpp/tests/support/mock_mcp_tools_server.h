@@ -19,6 +19,8 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "wait_until.h"
+
 namespace bench {
 
 class MockMcpToolsServer {
@@ -32,7 +34,7 @@ public:
         port_ = server_->bind_to_any_port("127.0.0.1");
         if (port_ <= 0) throw std::runtime_error("MockMcpToolsServer: bind failed");
         thread_ = std::thread([this] { server_->listen_after_bind(); });
-        while (!server_->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        EXPECT_TRUE(testsupport::waitListening(*server_));
     }
 
     ~MockMcpToolsServer() {

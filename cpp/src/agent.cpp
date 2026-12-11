@@ -12,18 +12,23 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "retry_after.h"
+#include "settings.h"
 #include "sha256.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <thread>
 #include <deque>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -224,11 +229,12 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
+    lemonade_.setUsersServer(config.usersServer);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
-    std::string envUrl = getEnvVar("GAIA_BASE_URL");
+    std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
     if (envUrl.empty()) {
-        envUrl = getEnvVar("GAIA_CPP_BASE_URL");
+        envUrl = gaia::setting(gaia::Setting::CppBaseUrl);
         if (!envUrl.empty()) {
             std::cerr << "[GAIA] GAIA_CPP_BASE_URL is deprecated; use GAIA_BASE_URL instead\n";
         }
@@ -239,14 +245,14 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_MODEL_ID
-    std::string envModel = getEnvVar("GAIA_MODEL_ID");
+    std::string envModel = gaia::setting(gaia::Setting::ModelId);
     if (!envModel.empty()) {
         config_.modelId = envModel;
         lemonade_.setModel(config_.modelId);
     }
 
     // GAIA_MAX_STEPS
-    std::string envMaxSteps = getEnvVar("GAIA_MAX_STEPS");
+    std::string envMaxSteps = gaia::setting(gaia::Setting::MaxSteps);
     if (!envMaxSteps.empty()) {
         try {
             int val = std::stoi(envMaxSteps);
@@ -259,9 +265,9 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_CONTEXT_SIZE / GAIA_CPP_CTX_SIZE (deprecated fallback)
-    std::string envCtx = getEnvVar("GAIA_CONTEXT_SIZE");
+    std::string envCtx = gaia::setting(gaia::Setting::ContextSize);
     if (envCtx.empty()) {
-        envCtx = getEnvVar("GAIA_CPP_CTX_SIZE");
+        envCtx = gaia::setting(gaia::Setting::CppCtxSize);
         if (!envCtx.empty()) {
             std::cerr << "[GAIA] GAIA_CPP_CTX_SIZE is deprecated; use GAIA_CONTEXT_SIZE instead\n";
         }
@@ -281,7 +287,7 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_MAX_TOKENS
-    std::string envMaxTokens = getEnvVar("GAIA_MAX_TOKENS");
+    std::string envMaxTokens = gaia::setting(gaia::Setting::MaxTokens);
     if (!envMaxTokens.empty()) {
         try {
             int val = std::stoi(envMaxTokens);
@@ -296,7 +302,7 @@ Agent::Agent(const AgentConfig& config)
     }
 
     // GAIA_REASONING_EFFORT
-    std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    std::string envEffort = gaia::setting(gaia::Setting::ReasoningEffort);
     envEffort.erase(0, envEffort.find_first_not_of(" \t\r\n"));
     envEffort.erase(envEffort.find_last_not_of(" \t\r\n") + 1);
     if (!envEffort.empty()) {
@@ -357,6 +363,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
+    lemonade_.setUsersServer(newConfig.usersServer);
     lemonade_.setDebug(newConfig.debug);
 }
 
@@ -718,6 +725,13 @@ struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
+std::string cloudProviderPhrase(const std::string& provider) {
+    if (provider == "amd") return "the AMD LLM Gateway";
+    if (provider == "fireworks") return "Fireworks AI";
+    return provider;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -853,7 +867,7 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     constexpr const char kSuffix[] = "-flm";
     if (modelId.size() < sizeof kSuffix - 1) return false;
     std::string tail = modelId.substr(modelId.size() - (sizeof kSuffix - 1));
-    for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    tail = detail::lowerAscii(std::move(tail));
     return tail == kSuffix;
 }
 
@@ -923,12 +937,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
+                // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
+                // provider: say that, not "no such model" (CloudProviderDisconnectedError).
+                if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
+                                         " (it may have restarted), so `" + cfg.modelId +
+                                         "` isn't available. Reconnect " + where +
+                                         " in the TUI provider settings, then send your message again.");
+                }
                 // Full-featured's words (LemonadeUnknownModelError); the Agent UI swaps the TUI hint.
                 throw ModelNotListed("There is no model called `" + cfg.modelId +
                                      "` to download: the model server doesn't list it. Check the name for a "
                                      "typo. Pick another model with /model in the TUI.");
             }
-            throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body());
+            throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
+                            e.certificateRejected(), e.retryAfter());
         }
     }
 
@@ -1114,7 +1137,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 }
             } catch (const std::runtime_error&) {
                 throw; // malformed tool_calls — surface it, don't fall through
-            } catch (...) {}
+            } catch (const json::exception&) {
+                // Not a JSON reply: read it as the SSE stream it should have been, below.
+            }
         }
 
         const StreamSummary summary = summarizeStream(rawResponse);
@@ -1200,11 +1225,19 @@ namespace {
 // The least time a reply of `limit` tokens can take: no hosted model decodes 2000 tokens a second.
 double minSecondsToFill(int limit) { return limit / 2000.0; }
 
+// A fresh draw per wait, so runs that started together do not retry in step.
+double randomFraction() {
+    thread_local std::mt19937 rng(std::random_device{}());
+    thread_local std::uniform_real_distribution<double> dist(0.0, 1.0);
+    return dist(rng);
+}
+
 // Transient: the request may succeed unchanged if sent again.
 bool isTransientLlmFailure(const std::exception& e) {
     if (dynamic_cast<const UnreadableLlmReply*>(&e)) return true;
     if (const auto* he = dynamic_cast<const HttpError*>(&e)) {
         const int s = he->status();
+        if (he->certificateRejected()) return false;
         if (s == 0) {
             const std::string what = he->what();
             return what.find(" failed: ") != std::string::npos ||
@@ -1213,6 +1246,55 @@ bool isTransientLlmFailure(const std::exception& e) {
         return s == 408 || s == 409 || s == 425 || s == 429 || s >= 500;
     }
     return false;
+}
+
+// The code, type and message strings of an error body, nested ones included, so
+// request text a relay echoes back is never searched. A body cut short (a stream's
+// first 512 bytes) does not parse and is searched whole.
+std::string errorFieldsText(const std::string& raw) {
+    json parsed = json::parse(raw, nullptr, false);
+    if (parsed.is_discarded()) return raw;
+    std::string out;
+    std::function<void(const json&)> walk = [&](const json& node) {
+        if (!node.is_object()) return;
+        for (const auto& [key, value] : node.items()) {
+            if (value.is_string() && (key == "code" || key == "type" || key == "message")) {
+                out += value.get<std::string>() + "\n";
+            } else if (value.is_object()) {
+                walk(value);
+            }
+        }
+    };
+    if (!parsed.is_object() || !parsed.contains("error")) return out;
+    const json& error = parsed["error"];
+    if (error.is_string()) return error.get<std::string>();
+    walk(error);
+    return out;
+}
+
+// A cloud provider's content filter answers a flagged prompt with 400/403, the
+// same status as a denied key. Returns the user's message, or "" for any other
+// failure.
+std::string contentFilterRefusal(const HttpError& e, const std::function<std::string()>& provider) {
+    if (e.status() != 400 && e.status() != 403) return {};
+    const std::string body = detail::lowerAscii(errorFieldsText(e.body()));
+    bool filtered = false;
+    for (const char* phrase : {"content_filter", "content filtering", "content management policy",
+                               "responsibleaipolicyviolation"}) {
+        filtered = filtered || body.find(phrase) != std::string::npos;
+    }
+    if (!filtered) return {};
+    const std::string cloud = provider();  // last: it may ask the server
+    if (cloud.empty()) return {};
+    const std::string who = cloud == "amd"         ? "The AMD LLM Gateway"
+                            : cloud == "fireworks" ? "Fireworks AI"
+                                                      : "The cloud provider";
+    const char* verdict = body.find("jailbreak") != std::string::npos ? " as a possible jailbreak" : "";
+    return who + "'s content filter blocked this request" + verdict + " (HTTP " +
+           std::to_string(e.status()) +
+           "), so the model never saw it. Your key and model access are fine; reconnecting won't "
+           "help. Reword the message, especially any part that tells the model exactly how to "
+           "reply, or switch to another model.";
 }
 
 bool isContextOverflow(const std::exception& e) {
@@ -1446,6 +1528,14 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         } catch (const std::exception& e) {
             if (cancelRequested()) throw;
             if (dynamic_cast<const PartialStreamError*>(&e)) throw;
+            // A filter verdict is not retried (the same prompt is refused again) and its
+            // body is never shown: it quotes the provider's internals.
+            if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+                if (std::string refusal = contentFilterRefusal(*http, [&] { return resolveCloudProvider(cfg); });
+                    !refusal.empty()) {
+                    throw std::runtime_error(refusal);
+                }
+            }
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
             // content, which is a reply cut off at the length limit while still reasoning: in
             // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
@@ -1484,20 +1574,27 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
+            if (http && http->status() == 429) ++turnRateLimited_;
             if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
                 !remedy.empty()) {
                 throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
                                          cfg.reasoningEffort + "\". " + remedy);
             }
-            const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
-            if (attempt >= retries || !isTransientLlmFailure(e)) throw;
+            const int allowed = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
+            if (attempt >= allowed || !isTransientLlmFailure(e)) throw;
             ++attempt;
-            const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            ++turnLlmRetries_;
+            std::optional<int> retryAfter;
+            if (http && (http->status() == 429 || http->status() == 503)) {
+                retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
+            }
+            const int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
-                                   std::to_string(retries) + " in " +
-                                   std::to_string(waitSec) + "s");
-            for (int i = 0; i < waitSec * 10 && !cancelRequested(); ++i) {
+                                   std::to_string(allowed) + " in " +
+                                   std::to_string((waitMs + 999) / 1000) + "s" +
+                                   (retryAfter ? " (Retry-After)" : ""));
+            for (int slept = 0; slept < waitMs && !cancelRequested(); slept += 100) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             if (cancelRequested()) throw;
@@ -1794,7 +1891,7 @@ int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) cons
     const std::string resolved = tools_.resolveName(tool);
     const auto it = all.find(resolved.empty() ? tool : resolved);
     // A token is about four characters, so the window's token count in characters is a quarter of it.
-    if (it != all.end() && it->second.wideResult) return (std::max)(cfg.toolResultCharLimit(), cfg.contextSize);
+    if (it != all.end() && it->second.wideResult) return (std::max)(cfg.toolResultCharLimit(), cfg.budgetWindow());
     return cfg.toolResultCharLimit();
 }
 
@@ -1928,8 +2025,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
         if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
         if (result.contains("status") && result["status"].is_string()) {
             std::string s = result["status"].get<std::string>();
-            std::transform(s.begin(), s.end(), s.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            s = detail::lowerAscii(std::move(s));
             if (s == "denied") return false;
         }
         return true;
@@ -2899,6 +2995,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
     turnStep_ = 0;
+    turnLlmRetries_ = 0;
+    turnRateLimited_ = 0;
 
     // Reset cancel flag at the start of each query.
     cancelled_.store(false);  // cancelCheck_ is the caller's and stays
@@ -2950,13 +3048,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         resolveCloudProvider(cfg);
     }
 
-    if (cfg.maxTokensFromWindow) {
+    if (cfg.maxTokensFromWindow || cfg.usersServer) {
         // Another client may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
-        if (h.running && h.modelId == cfg.modelId && h.contextSize > cfg.contextSize) {
+        const bool loaded = h.running && h.modelId == cfg.modelId;
+        if (cfg.usersServer) {
+            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
+            cfg.loadedContextSize = loaded ? h.contextSize : 0;
+            std::lock_guard<std::mutex> lock(configMutex_);
+            config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
+        } else if (loaded && h.contextSize > cfg.contextSize) {
             cfg.loadedContextSize = h.contextSize;
         }
-        cfg.maxTokens = localMaxOutputTokens(std::max(cfg.contextSize, cfg.loadedContextSize));
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
     }
 
     int stepsLimit = (maxSteps > 0) ? maxSteps : cfg.maxSteps;
@@ -3024,7 +3128,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
-    const int window = std::max(cfg.contextSize, cfg.loadedContextSize);
+    const int window = cfg.servedWindow();
     if (cfg.maxTokens > window / 2) {
         console_->printWarning("Reply limit " + std::to_string(cfg.maxTokens) + " is more than half the " +
                                std::to_string(window) + "-token context window; replies are capped at " +
@@ -3050,7 +3154,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int errorCount = 0;
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
-                                          const UsageStats& u) {
+                                          const LlmResult& r, int retries, int rateLimited) {
+        const UsageStats& u = r.usage;
         // A server's negative count must not refill the budget.
         const long long spent =
             static_cast<long long>((std::max)(u.promptTokens, 0)) + (std::max)(u.completionTokens, 0);
@@ -3064,7 +3169,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               {"wall_s", std::round(wall * 1000) / 1000},
                               {"input_tokens", u.promptTokens},
                               {"cached_tokens", u.cachedTokens},
-                              {"output_tokens", u.completionTokens}});
+                              {"output_tokens", u.completionTokens},
+                              {"llm_retries", retries},
+                              {"rate_limited", rateLimited}});
         // Only a streamed call has a first piece to time; any other stays unmeasured.
         if (requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_) {
             llmCallLog.back()["ttft_s"] =
@@ -3295,6 +3402,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!cfg.streaming) console_->startProgress("Thinking");
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
+        const int retriesBefore = turnLlmRetries_;
+        const int rateLimitedBefore = turnRateLimited_;
         try {
             const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
             lastLimit = stepCfg.replyTokenLimit();
@@ -3311,7 +3420,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
-                stepLogger_({{"kind", "llm_error"}, {"step", stepsTaken}, {"error", llmError.substr(0, 600)}});
+                stepLogger_({{"kind", "llm_error"},
+                             {"step", stepsTaken},
+                             {"error", llmError.substr(0, 600)},
+                             {"llm_retries", turnLlmRetries_ - retriesBefore},
+                             {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
             }
             // A reply the agent could not use, after work was done: ask once for a
             // closing answer. A server or window failure would only fail again.
@@ -3332,7 +3445,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
-        logLlmCall(stepsTaken, llmStarted, llmResult.usage);
+        logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
+                   turnRateLimited_ - rateLimitedBefore);
 
         // Debug: show response
         if (cfg.showPrompts) {
@@ -3811,12 +3925,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             messages.push_back(closing);
             try {
                 const auto closingStarted = std::chrono::steady_clock::now();
+                const int closingRetriesBefore = turnLlmRetries_;
+                const int closingRateLimitedBefore = turnRateLimited_;
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
                 LlmResult closingResult = callLlmResilient(messages, composeSystemPromptFor(cfg), closingCfg, false);
                 totalUsage += closingResult.usage;
-                logLlmCall(stepsTaken, closingStarted, closingResult.usage);
+                logLlmCall(stepsTaken, closingStarted, closingResult,
+                           turnLlmRetries_ - closingRetriesBefore,
+                           turnRateLimited_ - closingRateLimitedBefore);
                 std::string text = closingResult.content;
                 const ParsedResponse p = parseLlmResponse(text);
                 if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -3938,7 +4056,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     static_cast<double>(counted) / static_cast<double>(bytes + promptOverheadBytes), 0.05, 1.0);
             }
         }
-        int window = cfg.contextSize;
+        int window = cfg.budgetWindow();
         if (hostedModel()) window = std::max(window, 131072);
         // A chat that summarizes folds its older turns at the next turn's start instead.
         if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
@@ -3983,7 +4101,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                    : "success"},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
-        {"llm_calls", llmCallLog.size()}
+        {"llm_calls", llmCallLog.size()},
+        {"llm_retries", turnLlmRetries_},
+        {"rate_limited", turnRateLimited_}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";

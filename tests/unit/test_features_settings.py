@@ -225,7 +225,9 @@ def test_an_npu_model_keeps_its_window_on_the_compact_server(monkeypatch):
 def _sized(monkeypatch, tokens):
     monkeypatch.setattr(lc, "_chosen_ctx_size", lambda model, base_url: None)
     monkeypatch.setattr(lc, "_model_ctx_size", lambda req, base_url: tokens)
-    monkeypatch.setattr(lc, "fit_ctx_to_free_memory", lambda model, ctx, base_url: ctx)
+    monkeypatch.setattr(
+        lc, "fit_ctx_to_free_memory", lambda model, ctx, base_url, **_: ctx
+    )
     monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
 
 

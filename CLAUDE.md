@@ -393,6 +393,10 @@ is not proof, and neither is "it's one more radio button."
   before a choice was withdrawn still loads, so no install stops starting.
 - **To offer something new,** prove it first: evals on the hardware, then the setup
   journey. Then add it to the list in the same change that shows it.
+- **One exception, for testers:** the `experimental_backends` setting (off by default)
+  offers the untested backends and engines too, each tagged "Untested backend". With it
+  off, every picker shows only the proven list. The tested engines live in
+  `TESTED_CHAT_RECIPES` in [`src/gaia/llm/backend_support.py`](src/gaia/llm/backend_support.py).
 
 The canonical miss: setup's Customize screen and Settings offered ROCm, CPU and Auto
 because Lemonade reported them, though GAIA had never evaluated them on any of them.

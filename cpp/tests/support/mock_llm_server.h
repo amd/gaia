@@ -91,6 +91,12 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
+    /// Overload 2b: explicit status code and Retry-After header.
+    void pushResponse(const std::string& body, int status, const std::string& retryAfter) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.retryAfter = retryAfter;
+        responseQueue_.push_back(std::move(qr));
+    }
 
     /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
     void pushDelayedResponse(const std::string& body, int status, int delayMs) {
@@ -139,6 +145,9 @@ public:
 
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
+
+    /// Number of GETs to /test/slow that have reached the server so far.
+    int slowRequestCount() const { return slowCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -213,6 +222,7 @@ private:
         std::string body;
         int status = 200;
         int delayMs = 0;  // how long the handler waits before answering
+        std::string retryAfter;              // Retry-After header when not empty
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
@@ -297,6 +307,7 @@ private:
                               std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
+                          if (!qr.retryAfter.empty()) res.set_header("Retry-After", qr.retryAfter);
                           res.set_content(qr.body, "application/json");
                       });
 
@@ -365,7 +376,8 @@ private:
         });
 
         // Responds after a delay — drives read-timeout tests.
-        server_->Get("/test/slow", [](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/test/slow", [this](const httplib::Request&, httplib::Response& res) {
+            ++slowCount_;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             res.set_content("late", "text/plain");
         });
@@ -436,6 +448,7 @@ private:
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 

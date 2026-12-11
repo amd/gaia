@@ -5,6 +5,7 @@
 #include "gaia/keyring.h"
 #include "gaia/json_utils.h"
 #include "path_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -20,13 +21,7 @@ namespace {
 
 /// Join a list of strings with ", " (empty list -> `empty`).
 std::string joinOr(const std::vector<std::string>& items, const char* empty) {
-    if (items.empty()) return empty;
-    std::ostringstream oss;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i > 0) oss << ", ";
-        oss << items[i];
-    }
-    return oss.str();
+    return items.empty() ? std::string(empty) : detail::join(items, ", ");
 }
 
 /// Human-readable JSON type name, for shape errors.

@@ -86,6 +86,13 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
+/// True when `url` is on the user's own server: lemonade_mode "external" picks the server
+/// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
+/// host, port and path, as
+/// Python's is_users_server compares them. GAIA never reloads a model there.
+/// Throws when GAIA's config.json can't be read.
+bool isUsersServer(const std::string& url);
+
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it

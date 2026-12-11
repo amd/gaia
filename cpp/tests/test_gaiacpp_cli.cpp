@@ -32,6 +32,7 @@
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -145,6 +146,21 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     ASSERT_EQ(turn["tool_calls"].size(), 1u);
     EXPECT_EQ(turn["tool_calls"][0]["name"], "file_read");
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
+}
+
+TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 3));
+
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "all done");
+    EXPECT_EQ(out["llm_retries"], 1);
+    EXPECT_EQ(out["rate_limited"], 1);
+    EXPECT_EQ(mock.requestCount(), 2);
 }
 
 TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
@@ -1490,6 +1506,8 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     EXPECT_EQ(out["helpers"]["input_tokens"], 650);
     EXPECT_EQ(out["helpers"]["cached_tokens"], 200);
     EXPECT_EQ(out["helpers"]["output_tokens"], 25);
+    EXPECT_EQ(out["helpers"]["llm_retries"], 0);
+    EXPECT_EQ(out["helpers"]["rate_limited"], 0);
     EXPECT_EQ(out["input_tokens"], 2850) << "the run's total counts the helper's tokens";
     EXPECT_EQ(out["cached_tokens"], 1100);
     EXPECT_EQ(out["output_tokens"], 85);
@@ -1508,6 +1526,28 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     }
     EXPECT_EQ(helperLines, 1);
     EXPECT_EQ(helperCalls, 3) << "two model calls and one tool call, each tagged with the helper";
+}
+
+TEST_F(GaiacppCli, AHelpersRetriesReachTheTopLevelTotals) {
+    bench::MockLlmServer mock;
+    // One helper at a time, so the replies are taken in order: parent, helper 429, helper answer, parent.
+    mock.pushResponse(withUsage(
+        toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
+    mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 0, 15));
+    mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 0, 20));
+
+    const gaia::ProcessResult r = run(mock, "", " --max-helpers 1");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "It says hello.");
+    EXPECT_EQ(out["llm_retries"], 1) << "the helper's retry counts toward the run";
+    EXPECT_EQ(out["rate_limited"], 1);
+    ASSERT_TRUE(out.contains("helpers")) << out.dump(2);
+    EXPECT_EQ(out["helpers"]["runs"], 1);
+    EXPECT_EQ(out["helpers"]["llm_retries"], 1);
+    EXPECT_EQ(out["helpers"]["rate_limited"], 1);
 }
 
 TEST_F(GaiacppCli, ARunWithoutHelpersHasNoHelpersBlock) {
@@ -1686,7 +1726,7 @@ TEST_F(GaiacppCli, ARefusedKeyIsNotReportedAsAServerThatIsDown) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     const fs::path home = dir_ / "gaia-home";
     fs::create_directories(home / "lemonade");
@@ -1733,6 +1773,27 @@ TEST_F(GaiacppCli, FlagsStillBeatGaiasSetup) {
     std::ofstream(home / "config.json") << "{broken";
     mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
     EXPECT_EQ(run(mock, "").exitCode, 0);
+}
+
+// On the user's own server (`gaia lemonade connect`) the model stays at the window its owner loaded it.
+TEST_F(GaiacppCli, TheUsersOwnServerKeepsItsLoadedWindow) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", mock.baseUrl()}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult users = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(users.exitCode, 0) << users.stderr_output;
+    EXPECT_EQ(mock.loadRequestCount(), 0) << "the user's model was reloaded at GAIA's window";
+
+    // Saved as external, but another server: this one is GAIA's to size.
+    std::ofstream(home / "config.json")
+        << json{{"lemonade_mode", "external"}, {"lemonade_base_url", "http://127.0.0.1:1"}}.dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult other = run(mock, "", " --ctx-size 65536");
+    ASSERT_EQ(other.exitCode, 0) << other.stderr_output;
+    EXPECT_GE(mock.loadRequestCount(), 1) << "a window too small on a server GAIA sizes is reloaded";
 }
 
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.

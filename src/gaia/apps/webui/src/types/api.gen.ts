@@ -57,6 +57,7 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  ExperimentalBackendsRequest: ExperimentalBackendsRequest;
   FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -109,6 +110,7 @@ export interface ApiSchemas {
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
+  ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
   PageElement: PageElement;
@@ -419,6 +421,7 @@ export interface AuthorizeRequest {
 export interface BackendOption {
   name: string;
   state: string;
+  tested?: boolean;
 }
 export interface BodyUploadDocumentBlobApiDocumentsUploadPost {
   file: string;
@@ -766,6 +769,12 @@ export interface EmbedderBody {
 export interface EvalMailboxRequest {
   attached: boolean;
 }
+/**
+ * Turn the Experimental backends switch on or off.
+ */
+export interface ExperimentalBackendsRequest {
+  enabled: boolean;
+}
 export interface FeaturesUpdate {
   mode: string;
   overrides?: {
@@ -927,6 +936,7 @@ export interface ValidationError {
 export interface ImageModel {
   default_size: string;
   default_steps: number;
+  download_progress?: DownloadProgress | null;
   downloaded: boolean;
   downloads_on_first_use: boolean;
   id: string;
@@ -1274,10 +1284,12 @@ export interface ModelServerInfo {
   embedding_model?: LoadedModelInfo | null;
   embedding_note?: string | null;
   error?: string | null;
+  experimental_backends?: boolean;
   loaded_models?: LoadedModelInfo[];
   owner: string;
   port?: number | null;
   preferred_backend?: string | null;
+  preferred_backend_tested?: boolean;
   reachable?: boolean;
   system_info_error?: string | null;
   version?: string | null;
@@ -1290,6 +1302,12 @@ export interface ModelStatus {
   downloaded?: boolean;
   found?: boolean;
   loaded?: boolean;
+}
+/**
+ * A folder of models another Lemonade downloaded, or null for the default.
+ */
+export interface ModelsFolderRequest {
+  path?: string | null;
 }
 export interface NetworkUsage {
   /**

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/json_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -376,12 +377,6 @@ size_t skipSpace(const std::string& text, size_t at) {
     return next == std::string::npos ? text.size() : next;
 }
 
-std::string trimmedCopy(const std::string& text) {
-    const size_t first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
-
 // <function=name><parameter=key>value</parameter>...</function>, from its "<function=".
 void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
     call.textArgs = true;
@@ -390,7 +385,7 @@ void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
         call.problem = "The tool call was cut off inside its <function=...> tag.";
         return;
     }
-    call.name = trimmedCopy(text.substr(at + 10, nameEnd - at - 10));
+    call.name = detail::trim(text.substr(at + 10, nameEnd - at - 10));
     if (call.name.empty()) {
         call.problem = "The <function=...> tag has no tool name.";
         return;
@@ -412,7 +407,7 @@ void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
         std::string value = text.substr(keyEnd + 1, close - keyEnd - 1);
         if (!value.empty() && value.front() == '\n') value.erase(0, 1);
         if (!value.empty() && value.back() == '\n') value.pop_back();
-        call.args[trimmedCopy(text.substr(pos + 11, keyEnd - pos - 11))] = std::move(value);
+        call.args[detail::trim(text.substr(pos + 11, keyEnd - pos - 11))] = std::move(value);
         pos = close + 12;
     }
 }
@@ -485,7 +480,7 @@ std::optional<TagToolCall> tagToolCall(const std::string& reply) {
             ++first->dropped;
         } else {
             TagToolCall call;
-            call.prose = trimmedCopy(reply.substr(0, at));
+            call.prose = detail::trim(reply.substr(0, at));
             if (reply[body] == '{') parseJsonToolCall(reply, body, call);
             else parseFunctionTags(reply, body, call);
             first = std::move(call);

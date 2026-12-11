@@ -4571,6 +4571,8 @@ Do NOT wrap conversational replies in JSON.
         self._expired_calls: set = set()
         # (turn, path) for each access prompt declined or left unanswered.
         self._refused_paths: List[Tuple[int, Path]] = []
+        # A folder the user allowed in a chat that had none; it works there.
+        self._granted_workspace: Optional[Path] = None
 
         # Resolve the same endpoint as TUI setup, including an isolated runtime.
         from gaia.llm.lemonade_client import resolve_lemonade_base_url
@@ -4859,8 +4861,8 @@ Do NOT wrap conversational replies in JSON.
         if backend.cloud_model_provider(self.chat.effective_model):
             return CLOUD_MAX_OUTPUT_TOKENS
         # The same window history budgets against, re-read each call: the user
-        # may pick another size, or a client may pin it. Its sizing is cached
-        # per process in lemonade_client, so this does not re-probe Lemonade.
+        # may pick another size, or a client may pin it. On the user's own
+        # server that read probes /health (see users_server_window).
         return local_max_output_tokens(context_window(self))
 
     def _get_mixin_prompts(self) -> list[str]:
@@ -5613,7 +5615,9 @@ Do NOT wrap conversational replies in JSON.
                 self.console.confirm_tool_execution(PATH_ACCESS_PROMPT_TOOL, args)
                 is True
             )
-            if not granted:
+            if granted:
+                self._adopt_granted_folder(target)
+            else:
                 refused.append((turn, target))
             timed_out = getattr(self.console, "confirmation_timed_out", None)
             note = getattr(self._read_validator(), "note_access_answer", None)
@@ -5631,6 +5635,92 @@ Do NOT wrap conversational replies in JSON.
             if clock is not None:
                 clock.end()
             self._confirmation_wait_s += time.perf_counter() - started
+
+    def _adopt_granted_folder(self, folder: Path) -> None:
+        """Work in *folder*, a folder the user just allowed, if the chat had none.
+
+        A chat with no folder of its own works in GAIA's documents folder, so
+        without this ``"."`` and the shell's starting folder stay there. Only
+        where the chat works moves: what it may reach is still the validator's.
+        """
+        from gaia.agents.tools.search_scope import is_broad_root
+
+        folder = Path(folder).resolve()
+        if not folder.is_dir() or is_broad_root(folder):
+            return
+        if not self._on_documents_folder():
+            return
+        self._granted_workspace = folder
+        self._work_in(folder)
+        logger.info("The chat now works in the folder the user allowed")
+
+    def _keep_granted_folder(self) -> None:
+        """Re-apply the allowed folder each turn, or drop it once it is withdrawn.
+
+        The Agent UI resets the chat's working folder before every turn; the
+        grant itself outlives the turn, so the folder should too.
+        """
+        folder = getattr(self, "_granted_workspace", None)
+        if folder is None:
+            return
+        validator = self._read_validator()
+        if (
+            validator is not None
+            and folder.is_dir()
+            and validator.is_path_allowed(str(folder), prompt_user=False)
+        ):
+            if self._on_documents_folder():
+                self._work_in(folder)
+            return
+        self._granted_workspace = None
+        self._leave_granted_folder(folder)
+        logger.info("The folder the user allowed is no longer allowed; left it")
+
+    def _on_documents_folder(self) -> bool:
+        """True when the chat works in GAIA's documents folder, i.e. has none."""
+        from gaia.config import gaia_home
+
+        current = getattr(getattr(self, "config", None), "working_directory", None)
+        if not current:
+            return False
+        documents = (gaia_home() / "documents").resolve()
+        return Path(current).expanduser().resolve() == documents
+
+    def _work_in(self, folder: Path) -> None:
+        """Make *folder* the working folder, moving an idle shell along with it."""
+        config = getattr(self, "config", None)
+        if config is None:
+            return
+        previous = Path(config.working_directory).expanduser().resolve()
+        config.working_directory = str(folder)
+        # A shell still where it started is recreated there; one the model
+        # moved with ``cd`` stays put.
+        self._drop_shell_session_in(previous, below=False)
+
+    def _leave_granted_folder(self, folder: Path) -> None:
+        """Stop working in *folder*, a folder whose grant was withdrawn."""
+        from gaia.config import gaia_home
+
+        config = getattr(self, "config", None)
+        current = getattr(config, "working_directory", None)
+        if current and Path(current).expanduser().resolve() == folder:
+            config.working_directory = str((gaia_home() / "documents").resolve())
+        self._drop_shell_session_in(folder, below=True)
+
+    def _drop_shell_session_in(self, folder: Path, below: bool) -> None:
+        """Forget the shell session if it sits in *folder* (or under it, if *below*).
+
+        The next shell call opens a new one in the chat's working folder,
+        which the shell tools only start in once the validator allows it. Not
+        closed: a call already running may still checkpoint into it.
+        """
+        session = getattr(self, "_shell_session", None)
+        if session is None or getattr(session, "closed", True):
+            return
+        cwd = Path(session.cwd).resolve()
+        if cwd == folder or (below and folder in cwd.parents):
+            # Owned by ShellToolsMixin, which creates it again on first use.
+            self._shell_session = None  # pylint: disable=attribute-defined-outside-init
 
     def _write_target_outside_scope(
         self, tool_name: str, prompt_args: Any
@@ -11794,6 +11884,7 @@ Do NOT wrap conversational replies in JSON.
         try:
             import httpx
 
+            from gaia.llm.lemonade_choice import is_users_server
             from gaia.llm.lemonade_client import (
                 LemonadeClientError,
                 _model_ids_match,
@@ -11810,6 +11901,9 @@ Do NOT wrap conversational replies in JSON.
                 return False
 
             base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+            # GAIA never reloads on the user's server: trim to its window instead.
+            if is_users_server(base_url):
+                return False
             # ``api/v0/health`` exposes ``all_models_loaded`` with ctx_size.
             # The base_url already ends in /api/v1; strip the v1 suffix to
             # reach the v0 health endpoint.
@@ -11829,6 +11923,8 @@ Do NOT wrap conversational replies in JSON.
                     health_url,
                 )
                 return False
+            from gaia.llm.model_server_info import entry_ctx_size
+
             data = resp.json()
             # Same resolution as the chat config: no model_id runs the default.
             own_model = getattr(self, "model_id", None) or resolve_default_chat_model()
@@ -11843,7 +11939,7 @@ Do NOT wrap conversational replies in JSON.
                 ):
                     continue
 
-                ctx = m.get("recipe_options", {}).get("ctx_size") or 0
+                ctx = entry_ctx_size(m) or 0
                 # An exact client pin is the requested window; otherwise clamp
                 # like the load path (a model at its max can't reload larger).
                 backend = getattr(getattr(self, "chat", None), "llm_client", None)
@@ -14997,6 +15093,7 @@ Do NOT wrap conversational replies in JSON.
         )
         self._single_tool_done = False
         self._turn_seq += 1
+        self._keep_granted_folder()
         session_folder = self._session_folder()
         self._denied_effects = DeniedEffects(session_folder)
         Agent._lift_declined_calls(

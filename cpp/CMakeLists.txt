@@ -126,6 +126,10 @@ add_compile_definitions(
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
 )
+# cpp-httplib needs the Windows 10 API; MSVC's SDK headers default to it, MinGW's do not.
+if(WIN32 AND NOT CMAKE_CXX_FLAGS MATCHES "_WIN32_WINNT" AND NOT CMAKE_C_FLAGS MATCHES "_WIN32_WINNT")
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+endif()
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
 # Kept out of the public headers: skill.h exposes nlohmann::json blobs, never
@@ -266,6 +270,8 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gaia_core
     src/types.cpp
+    src/env_var.cpp
+    src/settings.cpp
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
@@ -585,7 +591,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -645,6 +651,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_vlm.cpp
         tests/test_agent_events.cpp
         tests/test_utf8.cpp
+        tests/test_retry_after.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
@@ -675,6 +682,9 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_signing.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_text_util.cpp
+        tests/test_settings.cpp
+        tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
@@ -732,6 +742,9 @@ if(GAIA_BUILD_TESTS)
         GTest::gtest_main
         GTest::gmock
     )
+    if(WIN32)
+        target_link_libraries(tests_mock PRIVATE advapi32)
+    endif()
     # The larger test files exceed COFF's default section limit in a Debug build.
     if(MSVC)
         target_compile_options(tests_mock PRIVATE /bigobj)

@@ -126,7 +126,7 @@ Around the message box:
 - **+** attaches files, or drag them in.
 - The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask** or **Full access**.
 - The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
-- The sidebar on the left holds **Memory**, **Scheduled tasks**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
+- The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 ## Setup in detail
 
@@ -157,7 +157,9 @@ bottom right, and the language can be changed from the first screen.
 the same. **Run on** comes first: **Graphics (GPU)**, which uses llama.cpp
 on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has
 the memory for GAIA's NPU model or already has an NPU model. These are the
-two GAIA has tested. Picking one picks that device's chat model, and the
+two GAIA has tested. **Experimental backends**, under it, also offers models
+on Lemonade backends GAIA hasn't tested, tagged **Untested backend**; GAIA asks
+before it turns on. Picking a device picks that device's chat model, and the
 chat list shows only that device's models. Setup keeps llama.cpp on Vulkan
 when it starts. On an integrated GPU, **Change how memory is split** opens GPU
 memory from there or from Check this PC. It is optional: unless you pick a

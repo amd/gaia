@@ -429,6 +429,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
+    'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
     'GET /documents': DOCUMENTS,
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
@@ -438,7 +439,7 @@ const ROUTES: Record<string, unknown> = {
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
     // No update since the last start, so no What's new list.
-    'GET /whats-new': { due: false, version: '0.28.0', highlights: null },
+    'GET /whats-new': { due: false, version: '0.28.0', releases: null, earlier: 0, releases_url: 'https://amd-gaia.ai/docs/releases' },
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [

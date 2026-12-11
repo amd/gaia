@@ -20,9 +20,11 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/agent.h>
 #include <gaia/lemonade_client.h>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 #include <openssl/bio.h>
@@ -205,7 +207,7 @@ TEST(HttpClientTest, RequestDoesNotWaitForABusyConnection) {
     const std::string kept = http.get("/test/peer").body;
 
     std::thread slow([&] { http.get("/test/slow"); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
 
     const auto start = std::chrono::steady_clock::now();
     const std::string other = http.get("/test/peer").body;
@@ -776,8 +778,9 @@ TEST(HttpClientTest, ACancelCheckEndsARequestStillWaitingForItsReply) {
     cfg.cancelCheck = [&stop] { return stop.load(); };
     HttpClient http(cfg);
 
-    std::thread later([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::thread later([&] {
+        EXPECT_TRUE(
+            testsupport::waitUntil([&] { return server.slowRequestCount() >= 1; }, "the slow request to arrive"));
         stop = true;
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -1180,7 +1183,54 @@ TEST(HttpClientTlsTest, UntrustedSelfSignedCertificateFailsWithoutLeakingCppSymb
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("TLS server certificate verification failed"), std::string::npos) << msg;
+        EXPECT_TRUE(e.certificateRejected()) << msg;
         expectNoCppConfigSymbols(msg);
+    }
+}
+
+// The first request already says so: nothing about a rejected certificate is left for a retry to find.
+TEST(HttpClientTlsTest, AStreamedRequestMarksAnUntrustedCertificateToo) {
+    SelfSignedTlsServer server;
+    HttpClient http(server.baseUrl());
+    try {
+        http.postStreaming("/ok", "{}", [](const char*, std::size_t) { return true; });
+        FAIL() << "expected HttpError for untrusted self-signed certificate";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 0);
+        EXPECT_TRUE(e.certificateRejected()) << e.what();
+        EXPECT_NE(std::string(e.what()).find("TLS server certificate verification failed"), std::string::npos)
+            << e.what();
+    }
+}
+
+namespace {
+class TlsTestAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+};
+} // namespace
+
+// Retrying can't make a certificate trusted, so the turn ends on the first attempt (#10198).
+TEST(HttpClientTlsTest, AnAgentReportsAnUntrustedCertificateAtOnceInsteadOfRetrying) {
+    SelfSignedTlsServer server;
+    for (const bool streaming : {false, true}) {
+        AgentConfig cfg;
+        cfg.baseUrl = server.baseUrl() + "/v1";
+        cfg.modelId = "x";
+        cfg.silentMode = true;
+        cfg.streaming = streaming;
+        cfg.llmRetries = 3;  // a transient failure would wait 2, 4 and 8 s
+        TlsTestAgent agent(cfg);
+        agent.initForTest();
+        const auto started = std::chrono::steady_clock::now();
+        const json r = agent.processQuery("hi");
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("result", "").find("TLS server certificate verification failed"), std::string::npos)
+            << r.dump();
+        EXPECT_LT(seconds, 1.5) << "streaming=" << streaming << ": the call was retried";
     }
 }
 
@@ -1207,6 +1257,7 @@ TEST(HttpClientTlsTest, TrustedCaBundleSucceedsAndHostnameMismatchFailsCleanly) 
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("does not match the hostname"), std::string::npos) << msg;
+        EXPECT_TRUE(e.certificateRejected()) << msg;
         expectNoCppConfigSymbols(msg);
     }
 }
@@ -1225,6 +1276,7 @@ TEST(HttpClientTlsTest, MissingCaBundleFailsWithoutLeakingCppSymbols) {
         EXPECT_EQ(e.status(), 0);
         const std::string msg = e.what();
         EXPECT_NE(msg.find("TLS root certificates could not be loaded"), std::string::npos) << msg;
+        EXPECT_FALSE(e.certificateRejected()) << "no certificate was looked at: " << msg;
         expectNoCppConfigSymbols(msg);
     }
 }

@@ -38,6 +38,7 @@
 #   include <csignal>
 #   include <cstdlib>
 #   include <fcntl.h>
+#   include <signal.h>
 #   include <sys/file.h>
 #   include <sys/stat.h>
 #   include <sys/types.h>
@@ -55,6 +56,7 @@ extern char** environ;
 #   endif
 #endif
 
+#include "pipe_write.h"
 #include "process_tree.h"
 #include "win_utf8.h"
 
@@ -1746,6 +1748,52 @@ void killProcessTree(pid_t root) {
     killProcesses(seen);
     ::kill(-root, SIGKILL);  // the whole group; all there is where /proc is missing
     ::kill(root, SIGKILL);
+}
+
+bool writeAllNoSigpipe(int fd, const char* data, size_t size) {
+#ifdef F_SETNOSIGPIPE
+    // macOS has no sigtimedwait, but can turn the signal off per descriptor.
+    if (::fcntl(fd, F_SETNOSIGPIPE, 1) != 0) return false;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    return true;
+#else
+    // SIGPIPE from write() goes to the writing thread: block it here, then take back the one we raised.
+    sigset_t pipeOnly;
+    sigemptyset(&pipeOnly);
+    sigaddset(&pipeOnly, SIGPIPE);
+    sigset_t oldMask;
+    if (::pthread_sigmask(SIG_BLOCK, &pipeOnly, &oldMask) != 0) return false;
+    sigset_t pendingBefore;
+    sigemptyset(&pendingBefore);
+    ::sigpending(&pendingBefore);
+    const bool wasPending = sigismember(&pendingBefore, SIGPIPE) == 1;
+    int err = 0;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            break;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    if (err == EPIPE && !wasPending) {
+        const timespec now{0, 0};
+        while (::sigtimedwait(&pipeOnly, nullptr, &now) < 0 && errno == EINTR) {}
+    }
+    ::pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
+    errno = err;
+    return err == 0;
+#endif
 }
 
 }  // namespace gaia

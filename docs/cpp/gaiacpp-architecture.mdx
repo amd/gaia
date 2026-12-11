@@ -58,6 +58,7 @@ A **turn** is one request and everything done to answer it; a **step** is one mo
 | Problem | What the loop does |
 |---|---|
 | The model server fails (no connection, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 s: `llmRetries` times (3; 6 in `-p`), at most 3 when nothing answers at all. A reply that had started streaming is never sent again |
+| The server's TLS certificate fails verification (untrusted, expired, self-signed or for another host) | Ends the turn on the first attempt with that reason: retrying can't change a certificate |
 | A malformed tool call | The error goes back to the model to resend; three in a row end the turn |
 | An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
 | A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |

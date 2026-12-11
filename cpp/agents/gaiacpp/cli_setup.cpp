@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "cli_setup.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -14,6 +15,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "win_utf8.h"
 #endif
 
 namespace gaia {
@@ -47,17 +50,6 @@ const std::vector<CliPolicy>& policies() {
         return gh;
     }()};
     return table;
-}
-
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string trimmed(const std::string& s) {
-    const auto a = s.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return "";
-    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 }
 
 std::string joined(const std::vector<std::string>& argv, size_t from = 0) {
@@ -107,7 +99,7 @@ const char* const kReady = "ready";
 
 // The variable names are upper case (GH_TOKEN); the credential stores are not (keyring).
 bool isEnvToken(const std::string& source) {
-    const std::string s = trimmed(source);
+    const std::string s = detail::trim(source);
     if (s.empty()) return false;
     return std::none_of(s.begin(), s.end(), [](unsigned char c) { return std::islower(c); }) &&
            std::any_of(s.begin(), s.end(), [](unsigned char c) { return std::isupper(c); });
@@ -120,9 +112,9 @@ std::string commandLine(const std::string& binary, const std::vector<std::string
 Status classify(const CliPolicy& p, const ProcessResult& result) {
     json payload;
     try {
-        payload = parseBoundedJson(trimmed(result.stdout_output));
+        payload = parseBoundedJson(detail::trim(result.stdout_output));
     } catch (const std::exception& e) {
-        const std::string said = scrubSecrets(trimmed(result.stderr_output));
+        const std::string said = scrubSecrets(detail::trim(result.stderr_output));
         // Not "logged out": nothing was learned, and the user must not be sent to sign in again for it.
         throw std::runtime_error("Could not read '" + p.binary + "' sign-in state: '" +
                                  commandLine(p.binary, p.authStatusArgv) + "' returned output GAIA could not parse (" +
@@ -164,7 +156,7 @@ Status classify(const CliPolicy& p, const ProcessResult& result) {
     s.tokenSource = text("tokenSource");
     std::istringstream scopeList(text("scopes"));
     for (std::string part; std::getline(scopeList, part, ',');) {
-        part = trimmed(part);
+        part = detail::trim(part);
         if (!part.empty()) s.scopes.insert(part);
     }
     const bool working = text("state") == "success";
@@ -307,7 +299,7 @@ std::set<std::string>& unreachableInstalls(const CliSetupHost& host) {
 }  // namespace
 
 const CliPolicy* cliPolicy(const std::string& binary) {
-    const std::string name = lowered(trimmed(binary));
+    const std::string name = detail::lowerAscii(detail::trim(binary));
     for (const auto& p : policies()) {
         if (p.binary == name) return &p;
     }
@@ -361,13 +353,12 @@ CliSetupHost realCliSetupHost() {
         }
         const char sep = ':';
 #endif
-        const char* current = std::getenv("PATH");
-        std::string path = current ? current : "";
+        std::string path = getEnvVar("PATH");
         std::set<std::string> seen;
         std::istringstream have(path);
         for (std::string part; std::getline(have, part, sep);) seen.insert(part);
         for (const auto& c : candidates) {
-            const std::string entry = trimmed(c);
+            const std::string entry = detail::trim(c);
             // Absolute folders that exist only: a relative one would resolve against wherever a command runs.
             if (entry.empty() || seen.count(entry) || entry.find('%') != std::string::npos) continue;
             std::error_code ec;
@@ -377,7 +368,7 @@ CliSetupHost realCliSetupHost() {
             path += (path.empty() ? "" : std::string(1, sep)) + entry;
         }
 #ifdef _WIN32
-        _putenv_s("PATH", path.c_str());
+        _wputenv_s(L"PATH", detail::widen(path).c_str());
 #else
         setenv("PATH", path.c_str(), 1);
 #endif
@@ -440,7 +431,7 @@ json installCli(const std::string& binary, const std::string& command, const Cli
                                      "running in the background \xE2\x80\x94 check with '" + p->binary +
                                      " --version', or install by hand from " + p->installDocsUrl + ".");
         }
-        const std::string output = scrubSecrets(trimmed(result.stdout_output + "\n" + result.stderr_output));
+        const std::string output = scrubSecrets(detail::trim(result.stdout_output + "\n" + result.stderr_output));
         if (result.exitCode != 0) {
             const std::string meaning = (*argv)[0] == "winget" ? explainWinget(result.exitCode) : "";
             throw std::runtime_error("Installing '" + p->binary + "' failed (exit " + std::to_string(result.exitCode) +

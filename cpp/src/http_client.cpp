@@ -3,6 +3,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/types.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -25,12 +26,6 @@ namespace gaia {
 namespace {
 
 constexpr std::size_t kMaxErrorBodyChars = 512;
-
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 /// Cut at a UTF-8 codepoint boundary — error text ends up in JSON payloads,
 /// and nlohmann::json::dump() throws on invalid UTF-8.
@@ -141,6 +136,11 @@ bool isTlsError(httplib::Error err) {
            err == httplib::Error::SSLServerHostnameVerification;
 }
 
+bool isCertificateRejection(httplib::Error err) {
+    return err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
+}
+
 template <typename ClientT>
 void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
     cli.set_connection_timeout(connectTimeoutSec);
@@ -149,9 +149,9 @@ void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
 
 /// Case-insensitive key lookup in an HttpHeaders map.
 HttpHeaders::iterator findHeader(HttpHeaders& headers, const std::string& name) {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (auto it = headers.begin(); it != headers.end(); ++it) {
-        if (toLower(it->first) == wanted) return it;
+        if (detail::lowerAscii(it->first) == wanted) return it;
     }
     return headers.end();
 }
@@ -177,9 +177,9 @@ HttpHeaders convertHeaders(const httplib::Headers& in) {
 // ---------------------------------------------------------------------------
 
 std::string HttpResponse::header(const std::string& name, const std::string& fallback) const {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (const auto& kv : headers) {
-        if (toLower(kv.first) == wanted) return kv.second;
+        if (detail::lowerAscii(kv.first) == wanted) return kv.second;
     }
     return fallback;
 }
@@ -193,11 +193,14 @@ std::string redactUrlCredentials(const std::string& url) {
     return url.substr(0, start) + "***" + url.substr(start + at);
 }
 
-HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
+HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
+                     bool certificateRejected, std::string retryAfter)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
-      body_(std::move(body)) {}
+      body_(std::move(body)),
+      certificateRejected_(certificateRejected),
+      retryAfter_(std::move(retryAfter)) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -476,7 +479,7 @@ struct HttpClient::Impl {
                                 describeError(result.error(), connectTimeoutSec,
                                               readTimeoutSec) +
                                 tail,
-                            t.url);
+                            t.url, 0, "", isCertificateRejection(result.error()));
         }
 
         HttpResponse response;
@@ -491,7 +494,8 @@ struct HttpClient::Impl {
                                 (response.body.empty()
                                      ? std::string(" with an empty body")
                                      : ": " + truncateForError(response.body)),
-                            t.url, response.status, response.body);
+                            t.url, response.status, response.body, false,
+                            response.header("Retry-After"));
         }
         return response;
     }
@@ -623,7 +627,8 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
                 throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
                                     truncateForError(capped.body),
-                                t.url, capped.status, capped.body);
+                                t.url, capped.status, capped.body, false,
+                                capped.header("Retry-After"));
             }
             return capped;
         }
@@ -793,14 +798,18 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         throw HttpError("POST " + t.url + " streaming failed: " +
                             describeError(result.error(), connectSec, readSec) +
                             tail,
-                        t.url);
+                        t.url, 0, "", isCertificateRejection(result.error()));
     }
 
     if (status < 200 || status >= 300) {
+        std::string retryAfter;
+        if (const auto it = findHeader(responseHeaders, "Retry-After"); it != responseHeaders.end()) {
+            retryAfter = it->second;
+        }
         throw HttpError("POST " + t.url + " returned HTTP " + std::to_string(status) +
                             (errorBody.empty() ? std::string(" with an empty body")
                                                : ": " + truncateForError(errorBody)),
-                        t.url, status, errorBody);
+                        t.url, status, errorBody, false, retryAfter);
     }
 
     HttpResponse response;

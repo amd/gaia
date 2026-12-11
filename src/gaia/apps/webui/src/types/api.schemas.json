@@ -926,6 +926,11 @@
       "state": {
         "title": "State",
         "type": "string"
+      },
+      "tested": {
+        "default": true,
+        "title": "Tested",
+        "type": "boolean"
       }
     },
     "required": [
@@ -2078,6 +2083,20 @@
     "title": "EvalMailboxRequest",
     "type": "object"
   },
+  "ExperimentalBackendsRequest": {
+    "description": "Turn the Experimental backends switch on or off.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "ExperimentalBackendsRequest",
+    "type": "object"
+  },
   "FeaturesUpdate": {
     "properties": {
       "mode": {
@@ -2733,6 +2752,16 @@
       "default_steps": {
         "title": "Default Steps",
         "type": "integer"
+      },
+      "download_progress": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DownloadProgress"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "downloaded": {
         "title": "Downloaded",
@@ -4097,6 +4126,11 @@
         ],
         "title": "Error"
       },
+      "experimental_backends": {
+        "default": false,
+        "title": "Experimental Backends",
+        "type": "boolean"
+      },
       "loaded_models": {
         "items": {
           "$ref": "#/components/schemas/LoadedModelInfo"
@@ -4129,6 +4163,11 @@
           }
         ],
         "title": "Preferred Backend"
+      },
+      "preferred_backend_tested": {
+        "default": true,
+        "title": "Preferred Backend Tested",
+        "type": "boolean"
       },
       "reachable": {
         "default": false,
@@ -4190,6 +4229,24 @@
       }
     },
     "title": "ModelStatus",
+    "type": "object"
+  },
+  "ModelsFolderRequest": {
+    "description": "A folder of models another Lemonade downloaded, or null for the default.",
+    "properties": {
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      }
+    },
+    "title": "ModelsFolderRequest",
     "type": "object"
   },
   "NetworkUsage": {

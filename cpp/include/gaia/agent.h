@@ -765,6 +765,10 @@ private:
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
+    // Retries spent after a transient model failure this turn, and how many
+    // of them followed an HTTP 429. Reset at the start of each turn.
+    int turnLlmRetries_ = 0;
+    int turnRateLimited_ = 0;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

@@ -44,7 +44,7 @@ SIDE_EFFECT_PATHS = {
     # Not script_path: the tool wrote the script from the document, and
     # checking its figures against what the agent read would find no source.
     "dictate_document": ("audio_path", "file_path"),
-    "generate_image": ("file_path", "output_path", "image_path"),
+    "generate_image": ("file_path", "output_path", "image_path", "saved_to"),
     "generate_music": ("audio_path", "saved_to"),
     "generate_sound_effect": ("audio_path", "saved_to"),
 }

@@ -53,6 +53,8 @@
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
+#include "text_util.h"
+#include "settings.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -72,6 +74,12 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+// GAIA's settings from the environment, read once as gaiacpp starts. Secrets aren't in it.
+const gaia::EnvSettings& startupEnv() {
+    static const gaia::EnvSettings env = gaia::EnvSettings::read();
+    return env;
+}
 
 // CPU seconds (user + system) this process used, children not included.
 double selfCpuSeconds() {
@@ -367,15 +375,15 @@ int toHelperCount(const std::string& flag, const std::string& v) {
 
 // GAIA_MAX_HELPERS, or -1 when it is not set.
 int maxHelpersFromEnv() {
-    const std::string v = gaia::getEnvVar("GAIA_MAX_HELPERS");
+    const std::string& v = startupEnv()[gaia::Setting::MaxHelpers];
     return v.empty() ? -1 : toHelperCount("GAIA_MAX_HELPERS", v);
 }
 
 // GAIA_CONTEXT_SIZE (or the older GAIA_CPP_CTX_SIZE), or 0 when neither is set.
 int contextSizeFromEnv() {
-    for (const char* var : {"GAIA_CONTEXT_SIZE", "GAIA_CPP_CTX_SIZE"}) {
-        const std::string v = gaia::getEnvVar(var);
-        if (!v.empty()) return toPositiveInt(var, v);
+    for (const gaia::Setting s : {gaia::Setting::ContextSize, gaia::Setting::CppCtxSize}) {
+        const std::string& v = startupEnv()[s];
+        if (!v.empty()) return toPositiveInt(gaia::settingName(s), v);
     }
     return 0;
 }
@@ -420,12 +428,6 @@ double toTemperature(const std::string& flag, const std::string& v) {
     }
     if (!validTemperature(t)) usageError(flag + " needs a number from 0 to 2, got '" + v + "'");
     return t;
-}
-
-std::string trimmed(const std::string& s) {
-    const size_t first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return {};
-    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
 }
 
 std::string toEffort(const std::string& flag, const std::string& v) {
@@ -599,7 +601,7 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.appendSystemPrompt && !cli.appendSystemPromptFile.empty()) {
         usageError("pass --append-system-prompt or --append-system-prompt-file, not both");
     }
-    if (cli.appendSystemPrompt && trimmed(*cli.appendSystemPrompt).empty()) {
+    if (cli.appendSystemPrompt && gaia::detail::trim(*cli.appendSystemPrompt).empty()) {
         usageError("--append-system-prompt needs text: drop the flag to run with the agent's own instructions only");
     }
     if (cli.mode != Cli::Mode::Print && (cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty())) {
@@ -636,11 +638,11 @@ Cli parseArgs(int argc, char** argv) {
 }
 
 fs::path defaultConfigPath() {
-    const std::string env = gaia::getEnvVar("GAIACPP_CONFIG");
-    if (!env.empty()) return env;
+    const std::string& env = startupEnv()[gaia::Setting::GaiacppConfig];
+    if (!env.empty()) return fs::u8path(env);
 #ifdef _WIN32
     const std::string base = gaia::getEnvVar("APPDATA");
-    return base.empty() ? fs::path() : fs::path(base) / "gaiacpp" / "config.json";
+    return base.empty() ? fs::path() : fs::u8path(base) / "gaiacpp" / "config.json";
 #else
     std::string base = gaia::getEnvVar("XDG_CONFIG_HOME");
     if (base.empty()) {
@@ -648,7 +650,7 @@ fs::path defaultConfigPath() {
         if (home.empty()) return {};
         base = home + "/.config";
     }
-    return fs::path(base) / "gaiacpp" / "config.json";
+    return fs::u8path(base) / "gaiacpp" / "config.json";
 #endif
 }
 
@@ -691,11 +693,8 @@ void checkRoleKeys(const gaia::json& j, const std::string& where) {
 
 // Edits that turn `a` into `b`, letter case aside.
 size_t editDistance(std::string a, std::string b) {
-    const auto lower = [](std::string& s) {
-        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    };
-    lower(a);
-    lower(b);
+    a = gaia::detail::lowerAscii(std::move(a));
+    b = gaia::detail::lowerAscii(std::move(b));
     std::vector<size_t> row(b.size() + 1);
     for (size_t k = 0; k <= b.size(); ++k) row[k] = k;
     for (size_t i = 1; i <= a.size(); ++i) {
@@ -950,25 +949,26 @@ Settings buildSettings(const Cli& cli) {
         merged.update(j);
     }
 
-    const std::string envModel = gaia::getEnvVar("GAIA_MODEL_ID");
+    const std::string& envModel = startupEnv()[gaia::Setting::ModelId];
     if (!envModel.empty()) merged["modelId"] = envModel;
-    const std::string envTier = gaia::getEnvVar("GAIA_FEATURE_TIER");
+    const std::string& envTier = startupEnv()[gaia::Setting::FeatureTier];
     if (!envTier.empty()) merged["featureTier"] = envTier;
-    const std::string envUrl = gaia::getEnvVar("GAIA_BASE_URL");
+    const std::string& envUrl = startupEnv()[gaia::Setting::BaseUrl];
     if (!envUrl.empty()) {
         merged["baseUrl"] = envUrl;
         server = {gaia::ServerSource::GaiaBaseUrlEnv, "GAIA_BASE_URL"};
     }
-    for (const auto& [var, field] : {std::pair<const char*, const char*>{"GAIA_AGENT_MAX_STEPS", "maxSteps"},
-                                     {"GAIA_MAX_STEPS", "maxSteps"},
-                                     {"GAIA_CONTEXT_SIZE", "contextSize"},
-                                     {"GAIA_MAX_TOKENS", "maxTokens"}}) {
-        const std::string v = gaia::getEnvVar(var);
+    for (const auto& [s, field] : {std::pair<gaia::Setting, const char*>{gaia::Setting::AgentMaxSteps, "maxSteps"},
+                                   {gaia::Setting::MaxSteps, "maxSteps"},
+                                   {gaia::Setting::ContextSize, "contextSize"},
+                                   {gaia::Setting::MaxTokens, "maxTokens"}}) {
+        const char* var = gaia::settingName(s);
+        const std::string& v = startupEnv()[s];
         if (v.empty()) continue;
         merged[field] = std::string(field) == "maxSteps" ? toStepLimit(var, v) : toPositiveInt(var, v);
     }
 
-    if (const std::string v = trimmed(gaia::getEnvVar("GAIA_REASONING_EFFORT")); !v.empty()) {
+    if (const std::string v = gaia::detail::trim(startupEnv()[gaia::Setting::ReasoningEffort]); !v.empty()) {
         merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
     }
 
@@ -1007,7 +1007,7 @@ Settings buildSettings(const Cli& cli) {
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
+    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.mode == Cli::Mode::Stdio;
@@ -1078,7 +1078,7 @@ Settings buildSettings(const Cli& cli) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
             s.appendSystemPrompt = merged["appendSystemPrompt"].get<std::string>();
-            if (trimmed(s.appendSystemPrompt).empty()) {
+            if (gaia::detail::trim(s.appendSystemPrompt).empty()) {
                 throw std::runtime_error(settingsFrom + ": \"appendSystemPrompt\" must be instructions, not blank "
                                          "text (remove the key to add none). Fix that value in the file and run "
                                          "again.");
@@ -1118,6 +1118,18 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     s.cfg.debug = cli.debug;
+    // GAIA never reloads a model on the user's own server; the window it is loaded with is the budget.
+    if (reachesModel) {
+        try {
+            s.cfg.usersServer = gaia::isUsersServer(s.cfg.baseUrl);
+        } catch (const std::runtime_error& e) {
+            // A run naming its model and server doesn't need GAIA's config.json, so a broken one can't stop it.
+            if (!explicitTarget) throw;
+            std::cerr << "gaiacpp: can't tell whether " << gaia::redactUrlCredentials(s.cfg.baseUrl)
+                      << " is your own Lemonade Server, so a model loaded there too small may be reloaded: "
+                      << e.what() << '\n';
+        }
+    }
     s.mcpConfig = mcpConfig;
     s.file = settingsFile;
     s.server = server;
@@ -1125,8 +1137,8 @@ Settings buildSettings(const Cli& cli) {
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
     bool gaiaKey = false;
-    if (s.cfg.apiKey.empty() && s.cfg.apiKeyEnv.empty() && gaia::getEnvVar("GAIA_API_KEY").empty() &&
-        gaia::getEnvVar("LEMONADE_API_KEY").empty()) {
+    if (s.cfg.apiKey.empty() && s.cfg.apiKeyEnv.empty() && gaia::setting(gaia::Setting::ApiKey).empty() &&
+        gaia::setting(gaia::Setting::LemonadeApiKey).empty()) {
         const std::string key = gaia::embeddedKeyFor(gaiaServer, s.cfg.baseUrl);
         if (!key.empty()) s.cfg.apiKey = key;
         gaiaKey = !key.empty();
@@ -1140,7 +1152,7 @@ Settings buildSettings(const Cli& cli) {
     }
     // A Fireworks key saved in GAIA's TUI or Agent UI; FIREWORKS_API_KEY still wins.
     if (provider == "fireworks" && s.cfg.apiKey.empty() && s.cfg.apiKeyEnv == "FIREWORKS_API_KEY" &&
-        gaia::getEnvVar("FIREWORKS_API_KEY").empty()) {
+        gaia::setting(gaia::Setting::FireworksApiKey).empty()) {
         // The saved key goes only to Fireworks, never to a --base-url, GAIA_BASE_URL or "baseUrl" elsewhere.
         const std::string fireworksHost = "https://api.fireworks.ai/";
         const bool toFireworks = (s.cfg.baseUrl + "/").rfind(fireworksHost, 0) == 0;
@@ -1378,10 +1390,6 @@ int runStdio(const Cli& cli) {
     // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
-#ifndef _WIN32
-    // A host that closed stdout shows up as a failed write, not as a signal that kills.
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
     // stdout is the wire; anything else printed goes to stderr.
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
@@ -1507,7 +1515,7 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
 
 // --json-schema: the schema itself when the value is JSON text, else a file holding it.
 gaia::json loadResultSchema(const std::string& value) {
-    const std::string text = trimmed(value);
+    const std::string text = gaia::detail::trim(value);
     std::string where = "--json-schema";
     gaia::json schema;
     if (!text.empty() && (text[0] == '{' || text[0] == '[' || text == "true" || text == "false")) {
@@ -1635,7 +1643,7 @@ int runPrint(const Cli& cli) {
         std::ifstream in(cli.appendSystemPromptFile, std::ios::binary);
         if (!in) throw std::runtime_error("Cannot read --append-system-prompt-file " + cli.appendSystemPromptFile);
         appendSystemPrompt = readAll(in);
-        if (trimmed(appendSystemPrompt).empty()) {
+        if (gaia::detail::trim(appendSystemPrompt).empty()) {
             throw std::runtime_error("--append-system-prompt-file " + cli.appendSystemPromptFile +
                                      " is empty: put the instructions in it, or drop the flag.");
         }
@@ -1652,7 +1660,7 @@ int runPrint(const Cli& cli) {
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
-    if (!trimmed(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
+    if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
@@ -1679,8 +1687,8 @@ int runPrint(const Cli& cli) {
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
-    if (const char* path = std::getenv("GAIA_TURN_LOG"); path && *path) {
-        turnLog.open(path, std::ios::app);
+    if (const std::string& path = startupEnv()[gaia::Setting::TurnLog]; !path.empty()) {
+        turnLog.open(fs::u8path(path), std::ios::app);
         if (!turnLog) {
             throw std::runtime_error(std::string("Cannot write the turn log at ") + path +
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
@@ -1688,8 +1696,8 @@ int runPrint(const Cli& cli) {
     }
     // One flushed line per model or tool call, so a turn that is killed still leaves a record.
     std::ofstream stepLog;
-    if (const char* path = std::getenv("GAIA_STEP_LOG"); path && *path) {
-        stepLog.open(path, std::ios::app);
+    if (const std::string& path = startupEnv()[gaia::Setting::StepLog]; !path.empty()) {
+        stepLog.open(fs::u8path(path), std::ios::app);
         if (!stepLog) {
             throw std::runtime_error(std::string("Cannot write the step log at ") + path +
                                      ". Point GAIA_STEP_LOG at a writable file, or unset it.");
@@ -1763,6 +1771,9 @@ int runPrint(const Cli& cli) {
     const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
+    // Helpers are separate agents: their retries are theirs to count, and the totals carry them too.
+    const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
+    const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
     gaia::json out = {{"status", status},
                       {"is_error", status != "success"},
@@ -1776,6 +1787,8 @@ int runPrint(const Cli& cli) {
                       {"num_llm_calls", result.value("llm_calls", 0)},
                       {"num_tool_calls", result.value("tool_calls", 0)},
                       {"error_count", result.value("tool_errors", 0)},
+                      {"llm_retries", llmRetries},
+                      {"rate_limited", rateLimited},
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
@@ -1822,7 +1835,9 @@ int runPrint(const Cli& cli) {
     } else if (structured) {
         std::cout << structured->dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else if (!resultSchema) {
-        std::cout << result.value("result", "") << std::endl;
+        std::cout << gaia::answerForStdout(result.value("result", ""),
+                                           gaia::ReplRunner::isInteractiveTerminal())
+                  << std::endl;
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     return status == "success" ? 0 : 1;
 }
@@ -2066,7 +2081,12 @@ int runModels(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    // In every mode, a closed stdout, socket or server pipe shows up as a failed write, not a signal that kills.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     try {
+        startupEnv();
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
@@ -2080,7 +2100,7 @@ int main(int argc, char** argv) {
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
-            (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
+            (!startupEnv()[gaia::Setting::SidecarTokenFile].empty() || !gaia::setting(gaia::Setting::SidecarToken).empty())) {
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");
@@ -2097,18 +2117,29 @@ int main(int argc, char** argv) {
                 usageError("--max-turn-tokens doesn't apply to the GAIA daemon's agent, which has no per-turn "
                            "token limit; only a time limit (time_limit on each /query) is available there");
             }
+            if (!cli.provider.empty() && cli.provider != "lemonade") {
+                usageError("--provider " + cli.provider + " doesn't apply to the GAIA daemon's agent, which runs "
+                           "every model through Lemonade: name another server with --base-url, or run "
+                           "`gaiacpp -p --provider " + cli.provider + "` for a headless run");
+            }
+            if (!cli.apiKeyEnv.empty() || cli.apiKeyHeader) {
+                usageError(std::string(cli.apiKeyEnv.empty() ? "--api-key-header" : "--api-key-env") +
+                           " doesn't apply to the GAIA daemon's agent: set GAIA_API_KEY to the key for the "
+                           "server --base-url names, which is sent as 'Authorization: Bearer <key>'");
+            }
             gaia::SidecarOptions so;
             so.host = cli.host;
             so.port = cli.port;
-            so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
+            so.baseUrl = cli.baseUrl;
+            so.defaultModel = cli.model.empty() ? startupEnv()[gaia::Setting::ModelId] : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
-            std::string tier = cli.featureTier.empty() ? gaia::getEnvVar("GAIA_FEATURE_TIER") : cli.featureTier;
+            std::string tier = cli.featureTier.empty() ? startupEnv()[gaia::Setting::FeatureTier] : cli.featureTier;
             const size_t first = tier.find_first_not_of(" \t\r\n");
             if (first == std::string::npos) {
                 tier.clear();
             } else {
                 tier = tier.substr(first, tier.find_last_not_of(" \t\r\n") - first + 1);
-                for (char& ch : tier) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                tier = gaia::detail::lowerAscii(std::move(tier));
             }
             so.featureTier = std::move(tier);
             so.noMemory = cli.noMemory;
@@ -2117,14 +2148,14 @@ int main(int argc, char** argv) {
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;
             so.learning = cli.learning || gaia::SkillLearner::enabledByEnvironment();
-            if (const std::string idle = trimmed(gaia::getEnvVar("GAIA_LEARNING_IDLE_SECONDS")); !idle.empty()) {
+            if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::LearningIdleSeconds]); !idle.empty()) {
                 so.learningIdleSeconds = toPositiveInt("GAIA_LEARNING_IDLE_SECONDS", idle);
             }
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             applyRole(so, cli);
-            if (const std::string ms = gaia::getEnvVar("GAIA_CONFIRM_TIMEOUT_MS"); !ms.empty()) {
+            if (const std::string& ms = startupEnv()[gaia::Setting::ConfirmTimeoutMs]; !ms.empty()) {
                 so.confirmTimeout = std::chrono::milliseconds(toPositiveInt("GAIA_CONFIRM_TIMEOUT_MS", ms));
             }
             return gaia::runSidecar(so);
@@ -2157,7 +2188,8 @@ int main(int argc, char** argv) {
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0}};
+                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;
                     }

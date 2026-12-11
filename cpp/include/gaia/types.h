@@ -222,22 +222,16 @@ inline std::string paramTypeToString(ToolParamType t) {
     return "unknown";
 }
 
-// Cross-platform environment variable helper.
-// On MSVC uses _dupenv_s (safe); on GCC/Clang (including MinGW) uses std::getenv.
+/// Read an environment variable as UTF-8. Returns false when it is unset, so a
+/// caller can tell unset from set-but-empty. On Windows the value is read wide
+/// and converted, since the narrow CRT environment is in the ANSI code page;
+/// unpaired UTF-16 surrogates become U+FFFD.
+GAIA_API bool readEnvVar(const char* name, std::string& value);
+
+/// The variable as UTF-8, or @p defaultValue when it is unset.
 inline std::string getEnvVar(const char* name, const std::string& defaultValue = "") {
-#ifdef _MSC_VER
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, name) == 0 && value) {
-        std::string result(value);
-        free(value);
-        return result;
-    }
-    return defaultValue;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : defaultValue;
-#endif
+    std::string value;
+    return readEnvVar(name, value) ? value : defaultValue;
 }
 
 struct ToolParameter {
@@ -466,8 +460,12 @@ struct AgentConfig {
     /// Size maxTokens each turn from the window the model is loaded with
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
-    /// The window the model is really loaded with, when larger than contextSize; 0 = unknown.
+    /// The window the model is really loaded with, when larger than contextSize (or any
+    /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
+    /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
+    bool usersServer = false;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -584,6 +582,14 @@ struct AgentConfig {
     /// line's "--native-tools always". An app that picks the tool protocol itself names
     /// something its user can do instead.
     std::string nativeToolsRemedy;
+
+    /// The window tool output and history are sized to: the loaded one on the user's own
+    /// server when known, else contextSize.
+    GAIA_API int budgetWindow() const;
+
+    /// The window the model serves: the loaded one on the user's own server when known,
+    /// else the larger of contextSize and loadedContextSize.
+    GAIA_API int servedWindow() const;
 
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and

@@ -233,13 +233,23 @@ const json* loadedModel(const json& health, const std::string& model) {
     return nullptr;
 }
 
-int loadedContextSize(const json& entry) {
-    const auto options = entry.find("recipe_options");
-    if (options == entry.end() || !options->is_object()) return 0;
-    const auto ctx = options->find("ctx_size");
-    return ctx != options->end() && ctx->is_number_integer() ? ctx->get<int>() : 0;
-}
 }  // namespace
+
+int loadedContextSize(const json& entry) {
+    if (!entry.is_object()) return 0;
+    const auto positive = [](const json& v) { return v.is_number_integer() && v.get<long long>() > 0; };
+    const auto options = entry.find("recipe_options");
+    if (options != entry.end() && options->is_object()) {
+        const auto ctx = options->find("ctx_size");
+        if (ctx != options->end() && positive(*ctx)) return ctx->get<int>();
+    }
+    // Loom takes no ctx_size: its bundle fixes the window, reported here.
+    const auto window = entry.find("max_context_window");
+    if (entry.value("recipe", "") == "loom" && window != entry.end() && positive(*window)) {
+        return window->get<int>();
+    }
+    return 0;
+}
 
 LemonadeHealth LemonadeClient::healthCheck() {
     LemonadeHealth h;
@@ -554,7 +564,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
         // A larger loaded window serves the request; reloading would evict another client's model.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx) {
+        // The user's own server keeps whatever window its owner loaded the model at.
+        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
