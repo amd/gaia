@@ -1201,7 +1201,6 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
-           systemContext() +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
