@@ -1843,6 +1843,7 @@ export interface SystemStatus {
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;
+  host_os?: "windows" | "macos" | "linux";
   init_state?: string;
   init_tasks?: InitTaskInfo[];
   initialized?: boolean;
