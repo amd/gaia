@@ -135,6 +135,7 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
         "your next step. A skill it finds needs load_skill first.";
     info.parameters = {{"query", ToolParamType::STRING, true, "What you want to do, in plain words."}};
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn)](
                         const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {

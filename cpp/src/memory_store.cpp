@@ -1218,6 +1218,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         if (asksToStore(said)) return false;
         return copiedFromMaterial(a["fact"].get<std::string>(), said, material());
     };
+    remember.usesWorkingFolder = false;
     remember.callback = [this](const json& a) -> json {
         if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
@@ -1243,6 +1244,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
          "Include entries marked sensitive in a listing; a search always includes them."},
     };
     recall.policy = ToolPolicy::ALLOW;
+    recall.usesWorkingFolder = false;
     recall.callback = [this, writesAllowed = std::move(writesAllowed)](const json& a) -> json {
         json items = json::array();
         const std::string query = a.value("query", "");
@@ -1266,6 +1268,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     update.policy = ToolPolicy::CONFIRM;
     // The user's own request to change a memory is their consent; a change the model chose asks.
     if (userText) update.needsConfirm = [userText](const json&) { return !asksToChangeMemory(userText()); };
+    update.usesWorkingFolder = false;
     update.callback = [this](const json& a) -> json {
         if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
@@ -1285,6 +1288,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
+    forget.usesWorkingFolder = false;
     forget.callback = [this](const json& a) -> json {
         try {
             if (!this->forget(a.value("id", ""))) {
@@ -1310,6 +1314,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"time_to", ToolParamType::STRING, false, "ISO 8601 end."},
     };
     past.policy = ToolPolicy::ALLOW;
+    past.usesWorkingFolder = false;
     past.callback = [this](const json& a) -> json {
         const std::string query = a.value("query", "");
         const int days = a.value("days", 0);

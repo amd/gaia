@@ -1722,6 +1722,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     listTool.description =
         "List all scheduled reminders, summaries, alerts and triggers currently configured in GAIA.";
     listTool.policy = ToolPolicy::ALLOW;
+    listTool.usesWorkingFolder = false;
     listTool.callback = [this](const json&) -> json {
         try {
             const auto items = this->list();
@@ -1841,6 +1842,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     pauseTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     pauseTool.policy = ToolPolicy::CONFIRM;
     pauseTool.allowAlways = false;
+    pauseTool.usesWorkingFolder = false;
     pauseTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), true);
@@ -1861,6 +1863,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     resumeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     resumeTool.policy = ToolPolicy::CONFIRM;
     resumeTool.allowAlways = false;
+    resumeTool.usesWorkingFolder = false;
     resumeTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), false);
@@ -1881,6 +1884,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     removeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     removeTool.policy = ToolPolicy::CONFIRM;
     removeTool.allowAlways = false;
+    removeTool.usesWorkingFolder = false;
     removeTool.callback = [this](const json& a) -> json {
         try {
             const Automation removed = this->remove(a.value("ref", std::string()));

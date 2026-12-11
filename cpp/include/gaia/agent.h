@@ -58,6 +58,11 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
+/// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state
+/// such as the working folder). `tool` is the resolved ToolInfo, or nullptr when the name is
+/// unknown or switched off.
+using ToolRunner = std::function<json(const ToolInfo* tool, const std::function<json()>& run)>;
+
 class GAIA_API Agent {
 public:
     explicit Agent(const AgentConfig& config = {});
@@ -303,6 +308,10 @@ public:
 
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
+
+    /// Runs each tool call through `runner`, which calls the tool it is given: a host that
+    /// shares process-wide state, such as the working folder, between agents holds it here.
+    void setToolRunner(ToolRunner runner) { toolRunner_ = std::move(runner); }
 
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
@@ -561,6 +570,9 @@ protected:
         if (stepLogger_) stepLogger_(line);
     }
 
+    /// The tool runner installed on this agent, if any (for helpers spawned by a tool).
+    const ToolRunner& toolRunner() const { return toolRunner_; }
+
 private:
     /// Unified entry point for all processQuery overloads. Owns the full
     /// conversation turn: concurrency guard, empty-input validation,
@@ -689,6 +701,7 @@ private:
         std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
+    ToolRunner toolRunner_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;

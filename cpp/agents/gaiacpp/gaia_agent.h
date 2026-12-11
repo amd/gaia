@@ -114,6 +114,15 @@ public:
         turnVisionUnavailable_ = std::move(unavailable);
     }
 
+    /// The chat's working folder, which the prompt names and relative paths start from. A host
+    /// running several chats in one process sets it, since only one can be the process's own.
+    void setWorkingFolder(std::string folder) {
+        std::lock_guard<std::mutex> lock(workingFolderMu_);
+        workingFolder_ = std::move(folder);
+    }
+    /// The folder setWorkingFolder() named, else the process's current one.
+    std::string workingFolder() const;
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -457,6 +466,8 @@ private:
     std::optional<std::int64_t> turnEraseCount_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    mutable std::mutex workingFolderMu_;
+    std::string workingFolder_;          // see setWorkingFolder
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.

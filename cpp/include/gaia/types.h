@@ -327,6 +327,10 @@ struct ToolInfo {
     /// The file a draft is for, from the string arguments written before it
     /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
     std::function<std::string(const json& written)> draftTarget;
+
+    /// False only when the tool never reads or changes the process's working folder
+    /// (including relative paths), so a multi-chat host can run it without locking it.
+    bool usesWorkingFolder = true;
 };
 
 // ---- LLM Usage Statistics ----
