@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { commandAtCaret, filterSkillCommands, findSkillCommand, matchSkillCommandRank, namesASkill } from '../skillCommand';
+import sharedCases from '../../../../../../../tests/fixtures/skill_command_cases.json';
 
 const INSTALLED = new Set(['pdf', 'humanizer', 'garden-kit:plant-care']);
 
@@ -130,5 +131,14 @@ describe('filterSkillCommands', () => {
     it('preserves original order when only / is typed', () => {
         const list = ['zeta', 'alpha', 'pstack:bro'];
         expect(names(list, '/')).toEqual(list);
+    });
+});
+
+describe('the cases shared with the agents and the TUI', () => {
+    // tests/fixtures/skill_command_cases.json; the Python agent's parser is the reference.
+    it.each(sharedCases.cases.map((c) => [c.id, c] as const))('%s', (_id, c) => {
+        const word = findSkillCommand(c.text, new Set(c.installed));
+        expect(word?.name ?? null).toBe(c.name);
+        if (word) expect(c.text.slice(word.start, word.end).toLowerCase()).toBe(`/${c.name}`);
     });
 });

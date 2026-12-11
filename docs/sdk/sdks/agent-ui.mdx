@@ -1423,7 +1423,8 @@ Deleting a chat deletes its copies.
     Tokens the chat's next message would carry, against the model's window:
     `system`, `tools`, `documents` (results of document-reading tools),
     `history`, `reply_reserve`, `used`, `window`, plus `turns_in_view`,
-    `turns_hidden` and `at_risk`, the questions of the oldest turns that leave
+    `turns_hidden`, `turns_summarized` (turns a stored summary stands in for;
+    the history counts the summary instead) and `at_risk`, the questions of the oldest turns that leave
     the model's view at the next overflow. `skills` and `memory` are the parts
     of `system` those prompt sections take, and `tool_definitions` the part of
     `tools` the tool schemas take. `categories` lists system prompt, tool
@@ -1447,6 +1448,32 @@ Deleting a chat deletes its copies.
     `remeasure_next_turn`, `agent_too_old`) is set when GAIA wrote the reason,
     so the UI can translate it; an agent's own error has none. A streaming
     turn sends estimates of the same numbers as a `context_usage` event.
+  </Accordion>
+
+  <Accordion title="GET /api/chat/context-fit/{session_id}">
+    How much history the chat's next turn replays, against its local model's
+    window: `model`, `window`, `turns`, `history_tokens` (a stored summary
+    counts in place of the turns it covers), `history_budget` at the current
+    window, and `summaries` (`available`, and `blocker`: `harness` for Fast and
+    light, which summarizes the turns itself on its next turn, `locked` for
+    `GAIA_HISTORY_COMPACTION=off`, or `off`). With
+    `?ctx_size=N`, `fit` adds that window's `history_budget`, whether the
+    history `fits`, and `turns_hidden`, the turns a switch would newly hide if
+    they were dropped rather than summarized. The budget uses the agent's own
+    formula; `overhead_measured` is false until the chat's agent has measured
+    its prompt and tools since GAIA started, and the budget then leaves them
+    out. A cloud model answers `{model, local: false, summaries}`. 404: unknown chat.
+  </Accordion>
+
+  <Accordion title="POST /api/chat/compact/{session_id}">
+    Summarize the chat's older turns now so its history fits a `{ctx_size}`
+    window, before the window shrinks. The chat's own model writes the
+    summary, loaded at its current window, and it is stored where the chat's
+    next turn reuses it unchanged. Returns `turns_folded`, `tokens_before`,
+    `tokens_after`, `summary_tokens`, `history_budget` and `fits`. It never
+    drops turns instead: 409 while a reply runs in this or another chat, or
+    where summaries can't run (with the reason); 503 when the model can't load
+    or the summary call fails, with nothing stored; 422 for a cloud model.
   </Accordion>
 
   <Accordion title="GET /api/chat/performance/{session_id}">
@@ -2023,43 +2050,66 @@ Used to reach the UI from a phone.
       "session_id": "abc-123",
       "approved": true,
       "always": false,
+      "everywhere": false,
       "confirm_id": "6f1c…"
     }
     ```
 
     `always` (with `approved: true`) grants this exact invocation for the rest
-    of the chat — see `gaia.agents.base.tool_grants`. `confirm_id` echoes the
-    prompt being answered.
+    of the chat — see `gaia.agents.base.tool_grants`. Adding `everywhere: true`
+    keeps that grant for every chat instead, across restarts, in
+    `~/.gaia/always_allow.json` (`GAIA_ALWAYS_ALLOW_FILE` moves it); it is saved
+    before the answer goes out, and dropped again if the prompt was no longer
+    waiting. `confirm_id` echoes the prompt being answered.
 
     **Response:** `{"status": "ok", "approved": true, "granted": "gh issue list"}`
-    — `granted` is the new grant's label, or `null`.
+    — `granted` is the new grant's label, or `null`. A grant kept for every
+    chat adds `"everywhere": true`.
 
     **Errors:** **404** when the chat has no running turn; **409** when
     `confirm_id` no longer matches the live prompt, or `always` was requested
-    for a call with no scope narrow enough to grant.
+    for a call with no scope narrow enough to grant, or for a re-run of a
+    declined call, which is allowed once at most; **403** for `everywhere` over
+    mobile access or from another computer; **500** when a grant for every chat
+    couldn't be saved, in which case the prompt is still waiting.
 
     A turn relayed to the GAIA agent sidecar offers `always_scope` only from
     agent contract 2.26, and never for a call that needs fresh consent each
     time (folder access, engineering-context sharing, skill capture). Its
     "always" is granted in the sidecar's session; the chat then re-reads the
-    sidecar's grants so they are listed and revocable here.
+    sidecar's grants so they are listed and revocable here. A grant kept for
+    every chat is the exception: the sidecar is answered "allow" once, and the
+    Agent UI answers its later prompts for the same tool and scope itself,
+    with no card, in every chat.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
-    Every chat in this backend run that has full access on or at least one
-    "always allow" grant, for the Settings → Permissions pane.
+    Every chat in this backend run that is in `auto` or `full_access`, or has
+    at least one "always allow" grant, for the Settings → Permissions pane.
 
-    **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}]}`
+    **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
-    set in `~/.gaia/config.json`, otherwise `ask`.
+    set in `~/.gaia/config.json`, else `auto` when `auto_mode` is, otherwise `ask`.
+    `saved` lists the grants kept for every chat, oldest first (`at` in seconds
+    since the epoch). A damaged
+    `always_allow.json` is moved aside and reported as a **500** once; until
+    it is readable, nothing is pre-approved.
+  </Accordion>
+
+  <Accordion title="DELETE /api/chat/permissions/saved">
+    Remove one grant kept for every chat (`?key=<key from saved>`) or, without
+    `key`, all of them. Applies to turns already running. **Response:**
+    `{"saved": [...]}`, the list that remains. **404** when `key` names nothing
+    saved; **500** when the file can't be written, and the grant stays.
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions">
-    Set the mode new chats start in. Writes `full_access` (true or false) to
-    `~/.gaia/config.json`, the key the TUI's `/full-access always` writes, and
-    keeps every other key. Chats already open keep their mode.
+    Set the mode new chats start in. Writes `full_access` and `auto_mode` (true
+    or false) to `~/.gaia/config.json` and keeps every other key. `full_access`
+    is the key the TUI's `/full-access always` writes; the TUI has no Auto and
+    starts in `ask`. Chats already open keep their mode.
 
-    **Request:** `{"mode": "full_access"}` or `{"mode": "ask"}` — any other
+    **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
     value is a **422**. **Response:** `{"default_mode"}`. A config file that
     can't be written is a **500** naming the cause. A request that didn't
     come from this PC (a non-loopback peer, or any `X-Forwarded-*` header, as
@@ -2067,20 +2117,23 @@ Used to reach the UI from a phone.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions/{session_id}">
-    One chat's permission mode (`ask` or `full_access`) and its grants. A chat
-    created in this backend run starts in `ask` unless `full_access` is set in
-    `~/.gaia/config.json`; a chat from an earlier run reopens in `ask`.
+    One chat's permission mode (`ask`, `auto` or `full_access`) and its grants.
+    A chat created in this backend run starts in the default above; a chat from
+    an earlier run reopens in `ask`.
     Permission state lives in memory: it ends when the chat is deleted or the
     backend restarts. **404** when no such chat exists (also for `PUT` and
     `DELETE` below).
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions/{session_id}">
-    Switch the chat between `ask` (every gated tool prompts) and `full_access`
+    Switch the chat between `ask` (every gated tool prompts), `auto` (the chat's
+    model decides which gated calls need the person; a flagged call's
+    `permission_request` carries `auto_reason`, and a call it ran sends a
+    status "Auto mode is on, so GAIA didn't ask first.") and `full_access`
     (gated tools run unasked and the shell runs any command, as the TUI's
     `/full-access`). Takes effect on the next gated tool, including mid-turn.
 
-    **Request:** `{"mode": "full_access"}` — any value other than `ask` or
+    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto` or
     `full_access` is a **422**.
   </Accordion>
 

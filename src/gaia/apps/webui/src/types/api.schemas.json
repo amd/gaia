@@ -1287,6 +1287,19 @@
     "title": "CommitRequest",
     "type": "object"
   },
+  "CompactRequest": {
+    "properties": {
+      "ctx_size": {
+        "title": "Ctx Size",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "ctx_size"
+    ],
+    "title": "CompactRequest",
+    "type": "object"
+  },
   "Component": {
     "additionalProperties": false,
     "properties": {
@@ -4596,7 +4609,7 @@
     "type": "object"
   },
   "PermissionModeRequest": {
-    "description": "``ask`` prompts for every gated tool; ``full_access`` runs them unasked.",
+    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``full_access`` runs them all unasked.",
     "properties": {
       "mode": {
         "title": "Mode",
@@ -7105,7 +7118,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -7126,6 +7139,11 @@
           }
         ],
         "title": "Confirm Id"
+      },
+      "everywhere": {
+        "default": false,
+        "title": "Everywhere",
+        "type": "boolean"
       },
       "session_id": {
         "title": "Session Id",

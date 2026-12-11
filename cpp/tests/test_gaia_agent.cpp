@@ -51,6 +51,16 @@ struct Workdir {
     }
 };
 
+// Runs a test from its own folder: the shared build folder changes under parallel tests.
+struct CwdGuard {
+    fs::path prev = fs::current_path();
+    explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+    ~CwdGuard() {
+        std::error_code ec;
+        fs::current_path(prev, ec);
+    }
+};
+
 GaiaAgent::Options optionsFor(const Workdir& w) {
     GaiaAgent::Options o;
     o.skills = false;
@@ -485,6 +495,7 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     mock.pushResponse(answer("Hi."));
     mock.pushResponse(answer("ok"));
     {
+        CwdGuard cwd(w.path);
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.processQuery("Hello");
         agent.processQuery("What time is it?");
@@ -4757,6 +4768,25 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
                                "After you have run the tests to confirm they pass, merge it.",
                                "When you have run the tests to verify that they all pass, deploy."}) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(advice, onlyAFailure)) << advice;
+    }
+}
+
+// A run nobody watches is told to write files early and to work from what is there: in
+// Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
+// of the code it was asked to fix (fix-ocaml-gc).
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+    Workdir w;
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("ok"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("hi");
+        const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("Don't download the project's own source") != std::string::npos, headless) << headless;
+        EXPECT_NE(system.find("## Safety and honesty"), std::string::npos) << "the rest of the prompt follows";
     }
 }
 

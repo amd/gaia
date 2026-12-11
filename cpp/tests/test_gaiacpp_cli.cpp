@@ -217,6 +217,18 @@ TEST_F(GaiacppCli, TurnLogAppendsAcrossRuns) {
     EXPECT_EQ(lines, 2);
 }
 
+TEST_F(GaiacppCli, AHeadlessRunSpeaksWithGaiasVoice) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
+
 TEST_F(GaiacppCli, CountersAreZeroWhenTheServerReportsNoUsage) {
     bench::MockLlmServer mock;
     mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
@@ -2474,6 +2486,30 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
     const gaia::ProcessResult chosen = run(again, "", " --config \"" + file.string() + "\"");
     EXPECT_NE((chosen.stderr_output + chosen.stdout_output).find("retry 1/1"), std::string::npos)
         << "the settings file's count wins: " << chosen.stderr_output;
+}
+
+
+// A headless run always streams, with a 16384-token reasoning budget unless told otherwise.
+TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
+    const auto sent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        EXPECT_EQ(json::parse(r.stdout_output)["result"], "ok") << "stdout is the JSON record alone";
+        return json::parse(mock.receivedBodies().back());
+    };
+    EXPECT_EQ(sent("", {}).value("stream", false), true);
+    EXPECT_EQ(sent(" --reasoning-budget 0", {}).value("stream", false), true)
+        << "streamed with no budget too: a proxy that drops idle connections keeps a streamed call";
+    EXPECT_EQ(sent("", {{"GAIA_REASONING_BUDGET", "0"}}).value("stream", false), true);
+    bench::MockLlmServer mock;
+    for (const char* bad : {" --reasoning-budget -1", " --reasoning-budget lots"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--reasoning-budget"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
 }
 
 // ---- The settings file's role: a skill set loaded at start-up, and withheld tools ----

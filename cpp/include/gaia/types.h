@@ -451,6 +451,10 @@ struct AgentConfig {
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;
     int maxHistoryMessages = 40; // Max messages kept between processQuery() calls (0 = unlimited)
+    /// Once the history nears the window, fold its oldest turns into one summary
+    /// (gaia/history_summary.h) instead of dropping them. Only for a caller that
+    /// hands the agent the whole chat each turn, or keeps its history.
+    bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
     int maxTokens = 4096;       // Max tokens in LLM response
     /// Size maxTokens each turn from the window the model is loaded with
@@ -459,6 +463,17 @@ struct AgentConfig {
     /// The window the model is really loaded with, when larger than contextSize (or any
     /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// Evict old tool results from the request once it passes half the loaded window:
+    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
+    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    std::string contextEviction = "auto";
+    /// The latest step's results always stay whole; the ones before, back this many steps,
+    /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
+    int evictKeepSteps = 3;
+    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
+    long evictThresholdTokens = 0;
+    long evictMinBatchTokens = 0;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
@@ -470,6 +485,16 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
+    /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
+    /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
+    int reasoningBudget = 0;
+
+    /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
+    /// again up to three times instead of once, a streamed one included, and a stream that drops
+    /// part-way is sent again like any failed request (no one saw the text that streamed).
+    bool headless = false;
+
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;
