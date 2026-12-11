@@ -44,6 +44,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-final-check": False,
     "--no-learned-skills": False,
     "--no-memory": False,
+    "--no-resend-reasoning": False,
     "--no-vision": False,
     "--provider": True,
     "--reasoning-budget": True,
