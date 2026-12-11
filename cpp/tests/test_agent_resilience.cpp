@@ -2742,6 +2742,7 @@ TEST(AgentReasoningBudget, ANoteIsRetiredOnceAToolWorksAndNeverSaved) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.headless = true;
+    cfg.finalCheck = false;  // counts requests exactly
     cfg.reasoningBudget = 4096;
     ResilienceAgent agent(cfg);
     agent.initForTest();
@@ -2806,6 +2807,7 @@ TEST(AgentResilience, CutOffsSpreadOutBetweenWorkingToolsNeverEndTheTask) {
     AgentConfig cfg = cfgFor(mock);
     cfg.maxSteps = 50;
     cfg.headless = true;
+    cfg.finalCheck = false;  // counts requests exactly
     ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
@@ -2875,6 +2877,480 @@ TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
     EXPECT_GT(r["usage"].value("prompt_tokens", 0), 0) << r.dump();
 }
 
+// ---- Unattended: check before finishing, and the task's time limit -----------------------------
+namespace {
+std::string answerReply(const std::string& text) {
+    return json{{"choices", json::array({{{"finish_reason", "stop"},
+                                          {"message", {{"role", "assistant"}, {"content", text}}}}})}}
+        .dump();
+}
+
+// Records the arguments its tools were called with, under the names whose deadlines are cut.
+class TimedAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    std::map<std::string, json> argsOf;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        // Moves the agent's clock on by `s` seconds, as a long command would.
+        toolRegistry().registerTool(
+            "advance", "Let time pass",
+            [this](const json& args) -> json {
+                advanceClockForTest(std::chrono::seconds(args.value("s", 0)));
+                return json{{"status", "ok"}};
+            },
+            {{"s", ToolParamType::INTEGER, true, "Seconds"}});
+        for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
+            toolRegistry().registerTool(
+                name, "Records its arguments",
+                [this, name](const json& args) -> json {
+                    argsOf[name] = args;
+                    return json{{"status", "ok"}};
+                },
+                {{"timeout_ms", ToolParamType::INTEGER, false, "Deadline in ms"},
+                 {"timeout", ToolParamType::INTEGER, false, "Deadline in seconds"}});
+        }
+    }
+};
+}  // namespace
+
+// From DeepSWE: all five failures ended "success" with tests still failing. Unattended, the first
+// answer of a turn that did work goes back once, to be checked against the task.
+TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked: all tests pass. The answer is 42."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (headless) {
+            EXPECT_EQ(r["result"], "Checked: all tests pass. The answer is 42.") << r.dump();
+            ASSERT_EQ(bodies.size(), 3u);
+            const std::string ask = lastUserText(bodies[2]);
+            EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
+            // DeepSWE pest: the model tested the two packages it changed and broke a third.
+            EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
+            // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
+            EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
+            // koota on fixed11: its own AND test expected what its code returned, not what the task said.
+            EXPECT_NE(ask.find("never copied from what it returns"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("every example the task gives as a test exactly as given"), std::string::npos) << ask;
+            // DeepSWE kombu: the new mode tested well, the new API on a plain queue (mode off) never.
+            EXPECT_NE(ask.find("also in its default case"), std::string::npos) << ask;
+            // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
+            // reader; its own tests ran one side at a time.
+            EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("close one side while the other is still busy"), std::string::npos) << ask;
+            // pwntools on fixed11: 64 KB and 256 KB payloads came back corrupted; its checks sent small ones.
+            EXPECT_NE(ask.find("compare the received bytes exactly"), std::string::npos) << ask;
+            // etree: each run missed a different one of the task's named conflict types.
+            EXPECT_NE(ask.find("one test for each case, type or value it names"), std::string::npos) << ask;
+            // dna-insert: the task's own measuring command, on the final result, against each limit.
+            EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
+            // dna-insert on fixed12: its check measured the 18 nt it designed, not what the written
+            // primer matches; adaptive-rejection-sampler: the grader's run timed out at 15 s.
+            EXPECT_NE(ask.find("from the final output files themselves"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("within a few seconds"), std::string::npos) << ask;
+            // Review: speed is never bought by doing less of the work, and a part is found again by
+            // the task's own definition, not an ad-hoc matcher.
+            EXPECT_NE(ask.find("never by doing less of the work"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("meet any time limit it states"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
+            // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
+            // tests replaced; and the last build must be of what is left.
+            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
+                << "a reply of only \"it checks out\" would replace the answer: " << ask;
+        } else {
+            EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
+            EXPECT_EQ(bodies.size(), 2u);
+        }
+    }
+}
+
+TEST(AgentHeadlessChecks, AnAnswerWithNoWorkBeforeItIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerReply("4"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("2+2?")["result"], "4");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+// Reading tools and read-only commands, beside the test agent's own.
+class ReadingAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        toolRegistry().registerTool(
+            "file_read", "Read a file", [](const json&) -> json { return json{{"content", "three notes"}}; },
+            {{"path", ToolParamType::STRING, true, "Path"}});
+        ToolInfo look;
+        look.name = "look";
+        look.description = "A gated tool whose call here asks nothing, as a read-only shell command";
+        look.callback = [](const json&) -> json { return json{{"output", "a b c"}}; };
+        look.policy = ToolPolicy::CONFIRM;
+        look.needsConfirm = [](const json&) { return false; };
+        toolRegistry().registerTool(std::move(look));
+    }
+};
+
+// A summary or a research run changes nothing: its answer is not sent back to be checked.
+TEST(AgentHeadlessChecks, AnAnswerAfterOnlyReadingIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "look", "{}"));
+    mock.pushResponse(answerReply("A summary of the notes."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("summarize README.md")["result"], "A summary of the notes.");
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
+// Reading first doesn't excuse a change after it: that answer is still checked.
+TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Done and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
+}
+
+TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("Fixed and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Fixed and checked.");
+    EXPECT_EQ(mock.requestCount(), 4);
+}
+
+// Too few steps left to check and still answer: the answer stands.
+TEST(AgentHeadlessChecks, NoCheckWhenTooFewStepsAreLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 5;  // the answer comes at step 2: 2 + 5 > 5
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+// With too little time left, the run stops for a closing answer instead of starting another step.
+// A 30 s limit still leaves most of it to work: the closing answer keeps a quarter at most.
+TEST(AgentHeadlessChecks, ASmallTimeLimitStillLeavesTimeToWork) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 30;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "the tool ran, then the answer";
+}
+
+// A model call still running when the time is up is cut off there, not at the client's own limit.
+TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
+    bench::MockLlmServer mock;
+    mock.pushDelayedResponse(answerReply("Too late."), 200, 9000);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.timeLimitSec = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    agent.processQuery("fix it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
+}
+
+// A reply that keeps streaming never trips the read timeout: it is stopped at the time limit by
+// the clock, and the closing answer still gets its reserve.
+TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::vector<json> slow;
+    for (int i = 0; i < 60; ++i) slow.push_back(delta({{"reasoning_content", "thinking more "}}));
+    std::string raw;
+    for (const json& e : slow) raw += "data: " + e.dump() + "\n\n";
+    raw += "data: [DONE]\n\n";
+    mock.pushPacedSseStream(raw, 200);  // 12 s of steady streaming
+    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.streaming = true;
+    cfg.finalCheck = false;
+    cfg.reasoningBudget = 0;
+    cfg.timeLimitSec = 4;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("fix it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+}
+
+// The check before finishing ran out of steps: the answer it checked stands, and the turn is a
+// finished one, not an incomplete run.
+TEST(AgentHeadlessChecks, ACheckThatRunsOutOfRoomLeavesTheCheckedAnswerFinished) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done: the value is 3."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Done: the value is 3.") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+}
+
+TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":95})"));  // 25 s left of 120: within the 30 s kept
+    mock.pushResponse(answerReply("Here is what I have."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.timeLimitSec = 120;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("tune it");
+    EXPECT_EQ(r["result"], "Here is what I have.") << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("[Time limit nearly reached]"), std::string::npos);
+    const json closing = json::parse(mock.receivedBodies()[1]);
+    EXPECT_TRUE(closing.count("tools") == 0 || closing.value("tool_choice", "") == "none") << "no tools to call";
+}
+
+// Retries of a failing model call never wait past the time limit (stress run: a 45 s task's closing
+// answer kept failing and the 2, 4, 8, 16, 30 s backoff ran it to 106 s).
+TEST(AgentHeadlessChecks, RetriesNeverWaitPastTheTimeLimit) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 10; ++i) mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 5;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("tune it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 5.0) << "each wait is cut to a quarter of the time left: " << r.dump();
+    EXPECT_GE(mock.requestCount(), 2) << "with seconds left, a short retry is still made";
+    EXPECT_LE(mock.requestCount(), 4) << "none with under 3 s left";
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+}
+
+namespace {
+// Moves the agent's clock to near its time limit when the first retry is announced, as a model
+// call that hung for most of the turn before failing would.
+class JumpAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    void jump(int s) { advanceClockForTest(std::chrono::seconds(s)); }
+};
+
+struct ClockJumpConsole : SilentConsole {
+    JumpAgent* agent;
+    int jumpSec;
+    explicit ClockJumpConsole(JumpAgent* a, int s) : agent(a), jumpSec(s) {}
+    void printWarning(const std::string& m) override {
+        if (jumpSec && m.rfind("Model call failed (", 0) == 0) {
+            agent->jump(jumpSec);
+            jumpSec = 0;
+        }
+    }
+};
+}  // namespace
+
+// A step's model call that keeps failing until no time is left ends the turn for time, with a
+// closing answer, not as an LLM error: before, the work summary was lost and the run read "error".
+// No retry is sent once the step's time (all but the closing reserve) is gone.
+TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 97));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "no retry past the step's time, then the closing request";
+    EXPECT_LT(took, 6.0);
+}
+
+// A step's retry wait is counted to the step's cutoff, not the hard limit: the first retry (2 s)
+// is made, and when it fails with about 2 s left before the closing reserve (25 s of 100), no 4 s
+// wait is slept, as the retry after it could not be sent and the sleep would only eat the closing
+// answer's time.
+TEST(AgentHeadlessChecks, AStepsRetryNeverSleepsIntoTheClosingReserve) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 71));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "the failed step, its one retry, then the closing request";
+    EXPECT_LT(took, 4.5) << "the 2 s wait, but no 4 s wait slept past the step's cutoff";
+}
+
+// A retry's wait is cut to a quarter of the step's time left: with about 10 s left before the
+// closing reserve, the second retry waits 2 s, not the 4 s of the plain backoff.
+TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Done: the parser is written."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 63));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
+    EXPECT_LT(took, 5.4) << "2 s then a cut wait of 2 s, not 2 s then 4 s";
+    EXPECT_GT(took, 3.9) << "both waits are still made, the second of 2 s";
+}
+
+// A tool's own deadline is cut to the time left less the closing answer's room (25 s, a quarter of
+// a 100 s limit, plus 5); a default counts as given; other tools, whose units aren't known, and runs with no limit
+// are untouched.
+TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
+    for (const int limit : {100, 0}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "bash_execute", R"({"command":"x","timeout_ms":600000})"));
+        mock.pushResponse(call("c2", "wait_for_condition", R"({"command":"x"})"));
+        mock.pushResponse(call("c3", "other_tool", R"({"timeout":600})"));
+        mock.pushResponse(answerReply("Waited."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.timeLimitSec = limit;
+        TimedAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("wait for it");
+        ASSERT_EQ(agent.argsOf.size(), 3u) << limit;
+        if (limit) {
+            const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
+            EXPECT_LE(ms, 70000) << "100 s less 30 s, less the time used";
+            EXPECT_GE(ms, 60000);
+            ASSERT_TRUE(agent.argsOf["wait_for_condition"].contains("timeout")) << "its 120 s default, cut";
+            EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 70);
+        } else {
+            EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
+            EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
+        }
+        EXPECT_EQ(agent.argsOf["other_tool"]["timeout"], 600) << "units unknown: untouched";
+    }
+}
+
+TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
+    AgentConfig c;
+    c.timeLimitSec = 900;
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).timeLimitSec, 900);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"timeLimitSec", -1}}), std::invalid_argument);
+}
+
+// A 400 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
+// improving, and with less than the closing answer's room left (32 s here) the turn stops for one.
+// (Under about 150 s the closing room comes before 80%, so only the half notice is heard.)
+TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeTheEnd) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":210})"));
+    mock.pushResponse(call("c2", "advance", R"({"s":120})"));
+    mock.pushResponse(call("c3", "advance", R"({"s":50})"));
+    mock.pushResponse(answerReply("What I have."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 400;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("tune it");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u) << r.dump();
+    EXPECT_EQ(bodies[0].find("[Time]"), std::string::npos) << "nothing at the start";
+    const std::string half = lastUserText(bodies[1]);
+    EXPECT_NE(half.find("[Time] about 3 minutes left"), std::string::npos) << "(210 s used of 400): " << half;
+    // adaptive-rejection-sampler: the sample files it named were never written before time ran out.
+    EXPECT_NE(half.find("write each one now in its simplest working form"), std::string::npos) << half;
+    EXPECT_NE(half.find("if no complete, valid answer is in place yet, make one now from what you have"), std::string::npos) << half;
+    const std::string late = lastUserText(bodies[2]);
+    EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
+    EXPECT_NE(late.find("about 70 seconds left"), std::string::npos) << "(330 s used): " << late;
+    EXPECT_NE(lastUserText(bodies[3]).find("[Time limit nearly reached]"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_EQ(r["result"], "What I have.");
+    // The notices are this turn's only: none is kept for the next.
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Time]"), std::string::npos) << m.content;
+}
 
 // From a stress run: a full context shortens long replies, the handed-on note among them; the
 // note must still be retired when the next stop replaces it, or two pile up.
@@ -2898,6 +3374,189 @@ TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
     const auto notes = handedOnNotes(bodies[3]);
     ASSERT_EQ(notes.size(), 1u) << "the shortened note is retired, not left beside the new one";
     EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
+}
+
+// Only a claim the turn didn't show is a caveat that leaves the run successful; a reply cut off at
+// its limit is not.
+TEST(AgentHeadlessChecks, AnAnswerCutOffAtItsLimitIsNotACaveatOnly) {
+    // (A claim the turn didn't show is gaiacpp's check: GaiacppCli.ATestsPassClaim... pins it.)
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Half an ans"}}]})");
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(r["status"], "incomplete") << r.dump();
+        EXPECT_EQ(r["caveats_only"], false) << "cut off: not a finished turn";
+    }
+}
+
+namespace {
+// Answers every claim check with a fixed caveat, as gaiacpp's checks word them.
+class CaveatAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    std::string caveat;
+    std::string missing;
+    ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
+
+protected:
+    std::optional<ClaimGap> unconfirmedClaims(const std::string&) override {
+        if (caveat.empty()) return std::nullopt;
+        const bool noRun = caveat.rfind("No tests", 0) == 0;
+        return ClaimGap{"I couldn't confirm all of this:\n\n- " + caveat + ".", noRun ? ClaimGap::Kind::NoTestRun : kind};
+    }
+    std::optional<std::string> unresolvedClaims(const std::string&) override {
+        return missing.empty() ? std::nullopt : std::optional<std::string>(missing);
+    }
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override {
+        return missing.empty() ? std::nullopt : std::optional<std::string>("Check the file is there.");
+    }
+};
+}  // namespace
+
+// A restored answer with only a caveat is judged as the same caveat on any turn: a caveat only, exit 0.
+TEST(AgentHeadlessChecks, ARestoredAnswerWithOnlyACaveatIsACaveatOnly) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Fixed it."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    CaveatAgent agent(cfg);
+    agent.caveat = "No tests were run this turn";
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"].get<std::string>().rfind("Fixed it.", 0), 0u) << r.dump();
+    EXPECT_EQ(r["status"], "incomplete") << r.dump();
+    EXPECT_EQ(r["caveats_only"], true) << "as on a turn that wasn't checked: " << r.dump();
+}
+
+// The answer the check restores when it runs out of room still gets its claim check: one the record
+// contradicts is not a finished turn.
+TEST(AgentHeadlessChecks, AnAnswerRestoredAfterTheCheckRanOutHasItsClaimsChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("All tests pass."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    CaveatAgent agent(cfg);
+    agent.caveat = "the tests run this turn didn't pass";
+    agent.kind = ClaimGap::Kind::Contradicted;
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    const std::string result = r["result"];
+    EXPECT_EQ(result.rfind("All tests pass.", 0), 0u) << r.dump();
+    EXPECT_NE(result.find("didn't pass"), std::string::npos) << r.dump();
+    EXPECT_NE(r["status"], "success") << r.dump();
+}
+
+// A finished turn fails only on a fact: tests that ran after the last change and failed, or a
+// claimed file that isn't there. What is only inferred is a caveat it carries and still succeeds.
+TEST(AgentHeadlessChecks, OnlyAContradictedClaimIsAFailure) {
+    const auto caveatsOnly = [](const std::string& caveat, const std::string& missing,
+                                ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Fixed it. All tests pass."));
+        mock.pushResponse(answerReply("Fixed it. All tests pass."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        CaveatAgent agent(cfg);
+        agent.caveat = caveat;
+        agent.missing = missing;
+        agent.kind = kind;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        EXPECT_EQ(r["status"], "incomplete") << caveat << missing << r.dump();
+        return r.value("caveats_only", false);
+    };
+    // Decided by the kind, not the wording: a failed run after the last change is a fact; a result
+    // that can't be read, or a run before the change or elsewhere, is only unconfirmed.
+    EXPECT_TRUE(caveatsOnly("No tests were run this turn", ""));
+    EXPECT_FALSE(caveatsOnly("The tests run this turn didn't pass", "", ClaimGap::Kind::Contradicted));
+    EXPECT_FALSE(caveatsOnly("`pytest` didn't pass when it last ran", "", ClaimGap::Kind::Contradicted));
+    EXPECT_TRUE(caveatsOnly("The test command hid the runner's exit status", ""));
+    EXPECT_TRUE(caveatsOnly("The tests ran before the last change, so they don't cover it", ""));
+    EXPECT_TRUE(caveatsOnly("Reworded entirely", ""));
+    EXPECT_FALSE(caveatsOnly("No tests were run this turn", "report.md is not in the folder."))
+        << "a claimed file that isn't there is never a caveat only";
+}
+
+
+namespace {
+// Reports a partial test run of a multi-package project, as gaiacpp's check does from the record.
+class PartialSuiteAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    int asked = 0;
+
+protected:
+    std::optional<std::string> partialSuiteNote() override {
+        ++asked;
+        return std::string("run `cargo test --workspace`");
+    }
+};
+}  // namespace
+
+// The whole-suite note goes back once, before the general check, and only unattended.
+TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Ran the workspace: done."));
+    mock.pushResponse(answerReply("Checked: done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    PartialSuiteAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Checked: done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(lastUserText(bodies[2]).find("[Check before finishing] run `cargo test --workspace`"), std::string::npos)
+        << lastUserText(bodies[2]);
+    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Check this turn's work"), std::string::npos)
+        << "then the general check, once: " << lastUserText(bodies[3]);
+    EXPECT_EQ(agent.asked, 1);
+}
+
+// Attended, the whole-suite note never goes back; and if the run it asks for uses up the room, the
+// answer it sent back stands.
+TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) {
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = false;
+        PartialSuiteAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+        EXPECT_EQ(agent.asked, 0);
+        EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done: 3 passed."));
+        for (int i = 0; i < 12; ++i) mock.pushResponse(call("w" + std::to_string(i), "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(""));
+        mock.pushResponse(answerReply(""));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 8;
+        PartialSuiteAgent agent(cfg);
+        agent.initForTest();
+        const json out = agent.processQuery("fix it");
+        EXPECT_EQ(agent.asked, 1);
+        EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
+    }
 }
 
 TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {

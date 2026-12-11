@@ -39,6 +39,31 @@
 namespace gaia {
 
 namespace {
+// How much of each tool result the turn's record keeps for the checks that read it.
+constexpr size_t kRecordedOutputChars = 20000;
+
+// The time kept back for the closing answer under a time limit: 8% of it, at least 30 s, but never
+// more than a quarter, so a 30 s task still gets most of its time to work.
+double closingReserveSec(int limitSec) {
+    return (std::min)((std::max)(30.0, 0.08 * limitSec), limitSec / 4.0);
+}
+
+// A call that only reads or looks things up. A turn of nothing else (a summary, a question about
+// documents, web research) has no change to check, so its answer is not sent back.
+bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
+    static const std::set<std::string> kReading = {
+        "analyze_image", "check_cli_setup", "env_inspect", "file_read", "file_search",
+        "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
+        "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations",
+        "list_indexed_documents", "list_mcp_prompts", "list_mcp_resources", "list_skills",
+        "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
+        "search_code", "search_past_conversations", "search_tools", "take_screenshot",
+        "transcribe_audio", "web_fetch", "web_search",
+    };
+    if (kReading.count(name)) return true;
+    // A gated tool this call would not ask about: a read-only shell command such as ls or cat.
+    return tool && tool->policy == ToolPolicy::CONFIRM && tool->needsConfirm && !tool->needsConfirm(args);
+}
 
 // A missing key fails the first request that needs it, so tools that use no model still run.
 std::string keyIfSet(const AgentConfig& config) {
@@ -326,7 +351,7 @@ Agent::Agent(const AgentConfig& config)
 
     config_.apiKey = keyIfSet(config_);
     lemonade_.setApiKey(config_.apiKey, config_.apiKeyHeader);
-    lemonade_.setAbortCheck([this] { return cancelRequested() || reasoningStopped_.load(); });
+    lemonade_.setAbortCheck([this] { return cancelRequested() || reasoningStopped_.load() || pastCallCutoff(); });
 
     // Create console based on config
     if (config_.silentMode) {
@@ -734,6 +759,14 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A model call kept failing and the time limit leaves no room for another try: the turn stops
+/// for time, as it would had the call succeeded, not as an error.
+struct TimeLimitReached : std::runtime_error {
+    explicit TimeLimitReached(const std::string& what, std::string partial = "")
+        : std::runtime_error(what), partial(std::move(partial)) {}
+    std::string partial;  // the text of a reply still streaming when the time came
+};
+
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
 struct ReasoningBudgetSpent : std::runtime_error {
     ReasoningBudgetSpent(const std::string& what, int tokens, std::string tail, UsageStats usage)
@@ -1015,6 +1048,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
+    // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
+    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    struct ClearCutoff {
+        std::atomic<std::chrono::steady_clock::rep>& at;
+        ~ClearCutoff() { at = 0; }
+    } clearCutoff{callCutoff_};
+    if (turnDeadline_) {
+        const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+        const auto cutoff = *turnDeadline_ - reserve;
+        const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
+        if (left <= 0) throw TimeLimitReached("no time was left for another model call");
+        callCutoff_ = cutoff.time_since_epoch().count();
+        timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
+    }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
 
     // ---- Streaming path ----
@@ -1123,6 +1171,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 timeoutSec
             );
         } catch (const std::exception& e) {
+            if (pastCallCutoff() && !cancelRequested()) {
+                if (!accumulated.empty()) console_->printStreamEnd();
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
+            }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
@@ -1219,7 +1271,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     // ---- Non-streaming path ----
-    std::string responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
+    std::string responseBody;
+    try {
+        responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
+    } catch (const std::exception&) {
+        if (pastCallCutoff() && !cancelRequested()) {
+            throw TimeLimitReached("the model had not replied when the time limit came");
+        }
+        throw;
+    }
 
     // Parse response
     json responseJson;
@@ -1588,7 +1648,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             return r;
         } catch (const std::exception& e) {
-            if (cancelRequested()) throw;
+            if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
                 LlmResult cut;
                 cut.finishReason = "length";
@@ -1672,7 +1732,20 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
             }
-            const int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
+            int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
+            // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
+            // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
+            // 106 s while its closing answer kept failing. A step's time left is counted to its
+            // cutoff, so a wait never sleeps into the closing answer's reserve.
+            if (turnDeadline_) {
+                const double reserve = allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0;
+                const double left =
+                    std::chrono::duration<double>(*turnDeadline_ - turnClock()).count() - reserve;
+                if (left < 3.0) {
+                    throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
+                }
+                waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
+            }
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
                                    std::to_string(allowed) + " in " +
@@ -2201,9 +2274,44 @@ std::string clippedArgs(const json& args) {
 }
 } // namespace
 
-json Agent::executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId) {
+namespace {
+// A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
+// tools whose units are known: bash_execute's timeout_ms (default 30 s) and wait_for_condition's
+// timeout in seconds (default 120 s). A default counts as given, so a tool left at its default
+// can't run past the limit either. Any other tool's arguments are untouched.
+json withinTimeLimit(const std::string& tool, const json& args,
+                     std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec,
+                     std::chrono::steady_clock::time_point now) {
+    if (!deadline || !args.is_object()) return args;
+    const bool shell = tool == "bash_execute";
+    const bool wait = tool == "wait_for_condition";
+    if (!shell && !wait) return args;
+    const double left =
+        std::chrono::duration<double>(*deadline - now).count() - reserveSec;
+    const double leftSec = (std::max)(1.0, left);
+    json out = args;
+    if (shell) {
+        const json& given = out.contains("timeout_ms") ? out["timeout_ms"] : json(30000);
+        if (given.is_number() && given.get<double>() > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+    } else {
+        const json& given = out.contains("timeout") ? out["timeout"] : json(120);
+        if (given.is_number() && given.get<double>() > leftSec) out["timeout"] = static_cast<long long>(leftSec);
+    }
+    return out;
+}
+}  // namespace
+
+json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
-    const bool deepArgs = !jsonDepthWithin(toolArgs);
+    const bool deepArgs = !jsonDepthWithin(rawToolArgs);
+    const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
+    const std::string named = tools_.resolveName(toolName);
+    json limited;
+    if (!deepArgs) {
+        limited = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
+                                  closingReserveSec(limitSec) + 5.0, turnClock());
+    }
+    const json& toolArgs = deepArgs ? rawToolArgs : limited;
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -2230,7 +2338,13 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs, const
     stampFileSource(toolArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
-    if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
+    // A long result keeps its head and its tail: a test runner's summary is at the end.
+    if (output.size() > kRecordedOutputChars) {
+        const size_t head = utf8Boundary(output, kRecordedOutputChars / 4);
+        size_t tail = output.size() - (kRecordedOutputChars - kRecordedOutputChars / 4);
+        while (tail < output.size() && (static_cast<unsigned char>(output[tail]) & 0xC0) == 0x80) ++tail;
+        output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
+    }
     const auto failure = toolFailure(result);
     const bool executed = [&result]() {
         if (!result.is_object()) return true;
@@ -3437,6 +3551,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<std::string> budgetNotices;
     bool failed = false;
     bool incomplete = false;  // stopped short, but with an answer
+    bool caveated = false;      // the answer claims a result the turn never showed
+    bool stoppedShort = false;  // cut off at the reply limit, or out of steps, time or in a loop
+    bool unresolvedNoted = false;  // the answer claims what isn't there, or tests that didn't pass
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
@@ -3444,6 +3561,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool anyToolSucceeded = false;
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
+    int toolsWorked = 0;    // tools that changed something or ran code: a turn of reading has nothing to check
     int cutOffsThisTurn = 0;  // the same, in all: one tool call between them doesn't reset it
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
@@ -3462,6 +3580,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteText.clear();
     };
     auto toolSucceeded = [&](const std::string& name, const json& args) {
+        std::string named = name;
+        const ToolInfo* tool = tools_.findTool(name);
+        if (!tool) {
+            if (std::string resolved = tools_.resolveName(name); !resolved.empty()) {
+                named = std::move(resolved);
+                tool = tools_.findTool(named);
+            }
+        }
+        if (!onlyReads(tool, named, args)) ++toolsWorked;
         anyToolSucceeded = true;
         emptyNudged = false;
         cutOffsInARow = 0;
@@ -3655,6 +3782,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto markCutOff = [&](const std::string& finishReason) {
         if (finishReason != "length") return;
         incomplete = true;
+        stoppedShort = true;
         finalAnswer += "\n\n[This answer was cut off at the model's reply limit of " +
                        std::to_string(cfg.replyTokenLimit()) + " tokens.]";
     };
@@ -3665,7 +3793,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
     // more push when the answer after it still claims work that isn't there.
     int announcePushes = 0;
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    auto reviewCore = [&](const std::string& answer) -> std::optional<Message> {
         if (stepsTaken >= stepsLimit) return std::nullopt;
         // A small model narrates "next I will read X" between tool calls; that is not an answer.
         if (announcePushes < 3) {
@@ -3704,6 +3832,85 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Check before finishing] " + *note;
         return m;
     };
+    // Unattended, the first answer of a turn that did work goes back once to be checked against
+    // the task: unattended answers often ended "success" with tests still failing, or with limits
+    // the task stated broken.
+    bool checkAsked = false;
+    bool wholeSuiteAsked = false;
+    std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
+    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+        if (std::optional<Message> m = reviewCore(answer)) return m;
+        // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
+        // With less, the answer stands rather than risk a check that runs into the step or time limit.
+        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
+            stepsTaken + 5 > stepsLimit) {
+            return std::nullopt;
+        }
+        if (turnDeadline_ && turnClock() >
+                                 *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
+            return std::nullopt;
+        }
+        // The record, not the answer's word: tests that ran on part of a multi-package project are
+        // sent back once with the command for the whole of it (`cargo test -p` a dozen times, never
+        // the workspace, can leave the one existing test a change broke unrun).
+        if (!wholeSuiteAsked) {
+            wholeSuiteAsked = true;
+            if (const std::optional<std::string> note = partialSuiteNote()) {
+                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
+                if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
+                console_->printAnswerRetracted("Answer sent back: " + *note);
+                Message m;
+                m.role = MessageRole::USER;
+                m.content = "[Check before finishing] " + *note;
+                return m;
+            }
+        }
+        checkAsked = true;
+        answerBeforeCheck = answer;
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
+        console_->printAnswerRetracted("Answer sent back once to be checked against the task");
+        Message m;
+        m.role = MessageRole::USER;
+        m.content =
+            "[Check before finishing] Check this turn's work once now, before you finish. "
+            "1) Re-read the task and list every requirement, limit and expected output it states: names, "
+            "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
+            "program, any checker or test the task names, and the project's whole existing test suite: every "
+            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
+            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
+            "says; time the commands "
+            "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
+            "each finish within a few seconds, never by doing less of the "
+            "work, fewer iterations or samples, or a less exact result than the task asks for; compare every "
+            "stated limit "
+            "against the actual output. Test what the task states, from the task's "
+            "words, not from your code: each expected value written from the task's wording before you run the "
+            "code, never copied from what it returns, and every example the task gives as a test exactly as "
+            "given where its wording fixes the values (an illustrative or shortened one isn't exact); "
+            "one assertion for each exact format, field name, structure and order "
+            "it gives; one test for each case, type or value it names (each kind of conflict, error, state "
+            "or mode, in each situation it describes), and say in the answer which have none; the features it "
+            "lists used together, not only one at a time; each new function, field or option also in its default case (the option "
+            "off or unset, a plain setup, empty input, a single item), not only switched on; and, where it mentions "
+            "threads, concurrency, simultaneous use or two ends (a client and a server, two peers), both ends "
+            "running at once in threads: act from both sides at the same time, fill every buffer, window or "
+            "limit and drain it again, send a payload far larger than any buffer or window (hundreds of "
+            "KB) while the other side reads and compare the received bytes exactly, and close one side while the other is still busy, repeated. Where the "
+            "task "
+            "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
+            "result and compare each number it prints with the stated limit: a requirement is checked only by "
+            "such output. Read what you measure from the final output files themselves, finding each part "
+            "the task defines (such as the part of a sequence that matches another) in them again, by the "
+            "task's own definition, command or tool for it where it gives one, not from your own design's "
+            "variables. A failure a check reports is real until the task's own wording shows "
+            "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
+            "missing. Test files you added only to check your work: remove them unless the task asks for "
+            "tests, and any you keep must build on their "
+            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
+            "not only that it checks out.";
+        return m;
+    };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
         std::string notes;
@@ -3713,13 +3920,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 notes = *still;
                 // A claim still untrue after the send-back is not a finished task either.
                 incomplete = true;
+                unresolvedNoted = true;  // claims work that isn't there: never a caveat only
             }
         }
-        const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
-        if (unconfirmed && !unconfirmed->empty()) {
-            notes += (notes.empty() ? "" : "\n\n") + *unconfirmed;
+        const std::optional<ClaimGap> unconfirmed = unconfirmedClaims(answer);
+        if (unconfirmed && !unconfirmed->text.empty()) {
+            notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             // A result the turn never showed is not a finished task.
             incomplete = true;
+            // A failure only on a fact: a test run after the last change that failed. What is only
+            // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
+            // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
+            if (unconfirmed->kind == ClaimGap::Kind::Contradicted) {
+                caveated = false;
+                unresolvedNoted = true;
+            } else {
+                caveated = true;
+            }
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
@@ -3747,6 +3964,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
         if (warn) console_->printWarning(budget ? why : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
+    };
+
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    const auto turnStarted = turnClock();
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
+    int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
+    const auto minutes = [](double sec) {
+        if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
+        return "about " + std::to_string(static_cast<long>(sec / 60.0 + 0.5)) + " minutes";
     };
 
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
@@ -3838,6 +4070,36 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
 
+        if (turnDeadline_) {
+            const double limit = cfg.timeLimitSec;
+            const double used = std::chrono::duration<double>(turnClock() - turnStarted).count();
+            const double left = limit - used;
+            if (left <= closingReserveSec(cfg.timeLimitSec)) {
+                stopReason = "time";
+                break;
+            }
+            const char* level = nullptr;
+            if (timeLevelSent < 2 && used >= 0.8 * limit) {
+                timeLevelSent = 2;
+                level = "Stop improving. Make sure what the task asks for is in place and valid now (files "
+                        "written where it says, the program runs, the stated checks pass), then finish.";
+            } else if (timeLevelSent < 1 && used >= 0.5 * limit) {
+                timeLevelSent = 1;
+                level = "If any file or output the task names isn't written yet, write each one now in its "
+                        "simplest working form (a valid result first, a good one later); if no complete, valid "
+                        "answer is in place yet, make one now from what you have. Then improve them while "
+                        "time remains.";
+            }
+            if (level) {
+                Message notice;
+                notice.role = MessageRole::USER;
+                notice.content = "[Time] " + minutes(left) + " left (this task's limit is " +
+                                 std::to_string(cfg.timeLimitSec) + " s). " + level;
+                budgetNotices.push_back(notice.content);
+                messages.push_back(notice);
+            }
+        }
+
         // Skip progress spinner when streaming — tokens serve as live progress.
         if (!cfg.streaming) console_->startProgress("Thinking");
         LlmResult llmResult;
@@ -3869,6 +4131,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (!cfg.streaming) console_->stopProgress();
             if (cancelRequested()) {
                 halt(true);
+                break;
+            }
+            // Out of time while retrying: stop for time, so the closing answer, or the answer
+            // sent back to be checked, is kept.
+            if (dynamic_cast<const TimeLimitReached*>(&e)) {
+                console_->printWarning(std::string("Model call failed with no time left: ") + e.what());
+                stopReason = "time";
                 break;
             }
             console_->printError(std::string("LLM error: ") + e.what());
@@ -4433,6 +4702,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (finalAnswer.empty() && !stopRequested()) {
         if (stopReason.empty()) stopReason = "cap";
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
+                          : stopReason == "time"  ? "[Time limit nearly reached]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
                           : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
@@ -4486,10 +4756,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         console_->printFinalAnswer(finalAnswer, totalUsage);
                     }
                 }
+            } catch (const TimeLimitReached& e) {
+                if (cfg.useNativeToolCalls() && e.partial.find_first_not_of(" \t\r\n") != std::string::npos) {
+                    finalAnswer = withUnresolved(e.partial + "\n\n[This answer was cut off at the time limit.]");
+                } else {
+                    console_->printError(std::string("Closing answer failed: ") + e.what());
+                }
             } catch (const std::exception& e) {
                 console_->printError(std::string("Closing answer failed: ") + e.what());
             }
         }
+        // The check ran out of room: the answer it checked stands, and the turn finished with it.
+        const bool checkedAnswerStands = finalAnswer.empty() && !answerBeforeCheck.empty();
+        if (checkedAnswerStands) finalAnswer = withUnresolved(answerBeforeCheck);
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."
@@ -4497,6 +4776,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               ? malformedReport
                           : stopReason == "error"
                               ? llmFailure()
+                          : stopReason == "time"
+                              ? "Task stopped: its time limit of " + std::to_string(cfg.timeLimitSec) +
+                                    " s was nearly reached."
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
@@ -4519,9 +4801,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               : "Reached maximum steps limit (" + std::to_string(stepsLimit) + " steps).";
             console_->printWarning(finalAnswer);
             failed = true;
+        } else if (checkedAnswerStands) {
+            // The checked answer is the turn's answer: judged like any other, a caveat only on it is a
+            // caveat only, a contradicted claim a failure (withUnresolved above).
         } else if (stopReason != "loop" || lastToolFailed) {
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;
+            stoppedShort = true;
+        } else {
+            stoppedShort = true;  // finished, but a caveat on a looped turn is not waved through
         }
     }
     if (finalAnswer.empty() && cancelRequested()) halt(false);
@@ -4680,6 +4968,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                    : failed        ? "error"
                    : incomplete    ? "incomplete"
                                    : "success"},
+        // Incomplete only for a claim the turn didn't show (the note says which): the turn itself
+        // finished, so an unattended run exits 0.
+        {"caveats_only", !stopped && !budgetStopped && !failed && incomplete && caveated && !stoppedShort &&
+                             !unresolvedNoted},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()},

@@ -489,9 +489,17 @@ struct AgentConfig {
     /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
     /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
     int reasoningBudget = 0;
+    /// Seconds the whole task may take, counted from the start of the turn (0 = no limit). The
+    /// model is told; it hears at half and at 80% of the time; a tool's own timeout is cut to the
+    /// time left; and shortly before the end the turn stops for a closing answer. Also set by
+    /// GAIA_TIME_LIMIT.
+    int timeLimitSec = 0;
+    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
+    /// be checked against every requirement the task states before it stands.
+    bool finalCheck = true;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
-    /// again up to three times instead of once, a streamed one included, and a stream that drops
+    /// again up to ten times instead of once, a streamed one included, and a stream that drops
     /// part-way is sent again like any failed request (no one saw the text that streamed).
     bool headless = false;
 
