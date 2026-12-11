@@ -13,6 +13,7 @@
 #include "gaia/local_only.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "text_util.h"
 
 namespace gaia {
 
@@ -233,6 +234,14 @@ const json* loadedModel(const json& health, const std::string& model) {
     return nullptr;
 }
 
+// A model name as Python's _model_ids_match compares it: trimmed, lower case, and
+// without the "user." prefix /load accepts but /models leaves out.
+std::string sameModelKey(const std::string& name) {
+    std::string key = detail::lowerAscii(detail::trimAllSpace(name));
+    if (detail::startsWith(key, "user.")) key.erase(0, 5);
+    return key;
+}
+
 }  // namespace
 
 int loadedContextSize(const json& entry) {
@@ -369,15 +378,23 @@ LemonadeStatus LemonadeClient::getStatus() {
         if (health.running) {
             status.contextSize = health.contextSize;
 
-            // Collect loaded models (non-fatal if endpoint fails)
-            try {
-                json models = listModels();
-                if (models.contains("data") && models["data"].is_array()) {
-                    for (const auto& m : models["data"]) {
-                        status.loadedModels.push_back(m);
-                    }
+            // What is in memory comes from /health; /models lists what is downloaded.
+            const auto loaded = health.raw.find("all_models_loaded");
+            if (loaded != health.raw.end() && loaded->is_array()) {
+                for (const auto& entry : *loaded) {
+                    if (!entry.is_object()) continue;
+                    json model = entry;
+                    const auto text = [&entry](const char* key) {
+                        const auto f = entry.find(key);
+                        return f != entry.end() && f->is_string() ? f->get<std::string>() : std::string();
+                    };
+                    const std::string name = text("model_name");
+                    model["id"] = name.empty() ? text("checkpoint") : name;
+                    status.loadedModels.push_back(std::move(model));
                 }
-            } catch (...) {}
+            }
+        } else {
+            status.error = health.error;
         }
     } catch (const std::exception& e) {
         status.running = false;
@@ -409,19 +426,29 @@ void LemonadeClient::unloadModel() {
 }
 
 bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
+    const std::string what = "Could not check whether " + modelId + " is loaded: the model server at " +
+                             displayUrl();
+    json health;
     try {
-        json models = listModels();
-        if (models.contains("data") && models["data"].is_array()) {
-            std::string lower = modelId;
-            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-
-            for (const auto& m : models["data"]) {
-                std::string name = m.value("id", "");
-                std::transform(name.begin(), name.end(), name.begin(), ::tolower);
-                if (name == lower) return true;
-            }
-        }
-    } catch (...) {}
+        health = parseBoundedJson(httpGet("/health", 10));
+    } catch (const HttpError& e) {
+        throw HttpError(what + " did not answer its health check: " + e.what(), e.url(), e.status(), e.body(),
+                        e.certificateRejected());
+    } catch (const json::exception& e) {
+        throw std::runtime_error(what + " answered its health check with something that is not JSON (" +
+                                 e.what() + "). Check that the URL points at a Lemonade server.");
+    }
+    if (!health.is_object()) {
+        throw std::runtime_error(what + " answered its health check with JSON that is not an object. "
+                                        "Check that the URL points at a Lemonade server.");
+    }
+    const auto loaded = health.find("all_models_loaded");
+    if (loaded == health.end() || !loaded->is_array()) return false;
+    const std::string wanted = sameModelKey(modelId);
+    for (const auto& entry : *loaded) {
+        const auto name = entry.is_object() ? entry.find("model_name") : entry.end();
+        if (name != entry.end() && name->is_string() && sameModelKey(name->get<std::string>()) == wanted) return true;
+    }
     return false;
 }
 

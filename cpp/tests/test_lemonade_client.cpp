@@ -546,6 +546,98 @@ TEST(LemonadeClientLoad, AServerThatFailsItsHealthCheckIsNotAskedToLoad) {
     t.join();
 }
 
+// Downloaded on the mock (/models) and, in the first half, also in memory (/health).
+static const char* kDownloadedModels =
+    R"({"object":"list","data":[{"id":"mock-model"},{"id":"Other-Model-GGUF"},{"id":"embed-GGUF"}]})";
+
+TEST(LemonadeClientLoaded, AModelInHealthIsLoadedAndADownloadedOneIsNot) {
+    bench::MockLlmServer mock;  // /health reports mock-model loaded
+    mock.setModelsList(kDownloadedModels);
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});
+    EXPECT_TRUE(c.checkModelLoaded("mock-model"));
+    EXPECT_TRUE(c.checkModelLoaded(" Mock-Model ")) << "names compare without case or outer spaces";
+    EXPECT_TRUE(c.checkModelLoaded("user.mock-model")) << "a user. prefix names the same model";
+    EXPECT_FALSE(c.checkModelLoaded("Other-Model-GGUF")) << "downloaded is not loaded";
+    EXPECT_FALSE(c.checkModelLoaded("mock"));
+
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    EXPECT_FALSE(c.checkModelLoaded("mock-model")) << "still downloaded, no longer in memory";
+    mock.setHealth(R"({"status":"ok"})");
+    EXPECT_FALSE(c.checkModelLoaded("mock-model"));
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"user.Mock-Model"},7,{"model_name":3}]})");
+    EXPECT_TRUE(c.checkModelLoaded("mock-model"));
+}
+
+TEST(LemonadeClientLoaded, StatusListsWhatIsInMemoryNotWhatIsDownloaded) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(kDownloadedModels);
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[)"
+                   R"({"model_name":"mock-model","type":"llm","recipe_options":{"ctx_size":16384}},)"
+                   R"({"checkpoint":"org/embed-GGUF","type":"embedding"}]})");
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});
+    const LemonadeStatus s = c.getStatus();
+    EXPECT_TRUE(s.running);
+    EXPECT_TRUE(s.error.empty());
+    ASSERT_EQ(s.loadedModels.size(), 2u) << "three are downloaded, two are in memory";
+    EXPECT_EQ(s.loadedModels[0].value("id", ""), "mock-model");
+    EXPECT_EQ(s.loadedModels[0].value("model_name", ""), "mock-model");
+    EXPECT_EQ(s.loadedModels[0].value("type", ""), "llm");
+    EXPECT_EQ(s.loadedModels[1].value("id", ""), "org/embed-GGUF");
+
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    EXPECT_TRUE(c.getStatus().loadedModels.empty());
+}
+
+TEST(LemonadeClientLoaded, AServerThatIsDownFailsTheCheckAndIsNamedInTheStatus) {
+    LemonadeClient c("http://127.0.0.1:19753");
+    try {
+        c.checkModelLoaded("mock-model");
+        ADD_FAILURE() << "an unreachable server must not read as 'not loaded'";
+    } catch (const HttpError& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("Could not check whether mock-model is loaded"), std::string::npos) << what;
+        EXPECT_NE(what.find("http://127.0.0.1:19753/api/v1"), std::string::npos) << what;
+        EXPECT_EQ(e.status(), 0);
+    }
+    const LemonadeStatus s = c.getStatus();
+    EXPECT_FALSE(s.running);
+    EXPECT_FALSE(s.error.empty()) << "the status says why the server is not running";
+}
+
+TEST(LemonadeClientLoaded, AnErrorReplyOrABodyThatIsNotJsonFailsTheCheck) {
+    {
+        HealthServer server("<html>not lemonade</html>");
+        LemonadeClient c(LemonadeClientConfig{server.url(), "m"});
+        try {
+            c.checkModelLoaded("m");
+            ADD_FAILURE() << "a body that is not JSON must not read as 'not loaded'";
+        } catch (const HttpError&) {
+            ADD_FAILURE() << "the server answered; this is not a transport failure";
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("not JSON"), std::string::npos) << e.what();
+        }
+    }
+    {
+        HealthServer server("[]");
+        LemonadeClient c(LemonadeClientConfig{server.url(), "m"});
+        EXPECT_THROW(c.checkModelLoaded("m"), std::runtime_error);
+    }
+    httplib::Server srv;
+    srv.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) { res.status = 503; });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    std::thread t([&srv] { srv.listen_after_bind(); });
+    EXPECT_TRUE(testsupport::waitListening(srv));
+    LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "m"});
+    try {
+        c.checkModelLoaded("m");
+        ADD_FAILURE() << "a 503 must not read as 'not loaded'";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 503);
+    }
+    srv.stop();
+    t.join();
+}
+
 TEST(LemonadeClientEmbeddings, ItemsWithoutAnIndexKeepTheirOrderAndClashesFail) {
     httplib::Server srv;
     std::string reply;

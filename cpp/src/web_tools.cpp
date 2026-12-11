@@ -34,6 +34,7 @@
 #include "gaia/process.h"
 #include "shell_quote.h"
 #include "settings.h"
+#include "utf8.h"
 
 namespace gaia {
 
@@ -384,25 +385,6 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
     s = std::move(out);
 }
 
-void appendUtf8(std::string& out, uint32_t cp) {
-    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return;
-    if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-}
-
 std::string decodeHtmlEntities(std::string s) {
     for (const auto& [ent, rep] : std::initializer_list<std::pair<const char*, const char*>>{
              {"&nbsp;", " "},
@@ -444,7 +426,8 @@ std::string decodeHtmlEntities(std::string s) {
                     if (cp > 0x10FFFF) ok = false;
                 }
                 if (ok && cp > 0) {
-                    appendUtf8(out, cp);
+                    // An entity naming half of a UTF-16 pair is dropped.
+                    if (detail::isUnicodeScalar(cp)) detail::appendUtf8(out, cp);
                     i = semi + 1;
                     continue;
                 }
