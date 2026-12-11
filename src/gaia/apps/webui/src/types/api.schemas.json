@@ -926,6 +926,11 @@
       "state": {
         "title": "State",
         "type": "string"
+      },
+      "tested": {
+        "default": true,
+        "title": "Tested",
+        "type": "boolean"
       }
     },
     "required": [
@@ -1140,6 +1145,22 @@
     "title": "ChatRequest",
     "type": "object"
   },
+  "ChatRetentionSettings": {
+    "description": "``days``: 0 keeps everything; otherwise chats older than this are deleted.",
+    "properties": {
+      "days": {
+        "maximum": 3650.0,
+        "minimum": 0.0,
+        "title": "Days",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "days"
+    ],
+    "title": "ChatRetentionSettings",
+    "type": "object"
+  },
   "CloudUsageTokens": {
     "properties": {
       "answers": {
@@ -1352,6 +1373,35 @@
       }
     },
     "title": "ConnectRequest",
+    "type": "object"
+  },
+  "ContextCapRequest": {
+    "description": "``max_context_tokens`` None or 0 removes the cap.",
+    "properties": {
+      "max_context_tokens": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Max Context Tokens"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      }
+    },
+    "title": "ContextCapRequest",
     "type": "object"
   },
   "ContextRequest": {
@@ -2033,6 +2083,20 @@
     "title": "EvalMailboxRequest",
     "type": "object"
   },
+  "ExperimentalBackendsRequest": {
+    "description": "Turn the Experimental backends switch on or off.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "ExperimentalBackendsRequest",
+    "type": "object"
+  },
   "FeaturesUpdate": {
     "properties": {
       "mode": {
@@ -2688,6 +2752,16 @@
       "default_steps": {
         "title": "Default Steps",
         "type": "integer"
+      },
+      "download_progress": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DownloadProgress"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "downloaded": {
         "title": "Downloaded",
@@ -4052,6 +4126,11 @@
         ],
         "title": "Error"
       },
+      "experimental_backends": {
+        "default": false,
+        "title": "Experimental Backends",
+        "type": "boolean"
+      },
       "loaded_models": {
         "items": {
           "$ref": "#/components/schemas/LoadedModelInfo"
@@ -4084,6 +4163,11 @@
           }
         ],
         "title": "Preferred Backend"
+      },
+      "preferred_backend_tested": {
+        "default": true,
+        "title": "Preferred Backend Tested",
+        "type": "boolean"
       },
       "reachable": {
         "default": false,
@@ -4145,6 +4229,24 @@
       }
     },
     "title": "ModelStatus",
+    "type": "object"
+  },
+  "ModelsFolderRequest": {
+    "description": "A folder of models another Lemonade downloaded, or null for the default.",
+    "properties": {
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      }
+    },
+    "title": "ModelsFolderRequest",
     "type": "object"
   },
   "NetworkUsage": {
@@ -4494,7 +4596,7 @@
     "type": "object"
   },
   "PermissionModeRequest": {
-    "description": "``ask`` prompts for every gated tool; ``full_access`` runs them unasked.",
+    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``full_access`` runs them all unasked.",
     "properties": {
       "mode": {
         "title": "Mode",
@@ -4696,6 +4798,13 @@
           }
         ],
         "title": "Gpu Name"
+      },
+      "gpu_names": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Gpu Names",
+        "type": "array"
       },
       "gpu_vram_gb": {
         "anyOf": [
@@ -5885,11 +5994,6 @@
         "title": "History Compaction",
         "type": "boolean"
       },
-      "history_compaction_light": {
-        "default": false,
-        "title": "History Compaction Light",
-        "type": "boolean"
-      },
       "history_compaction_locked": {
         "default": false,
         "title": "History Compaction Locked",
@@ -6054,7 +6158,7 @@
             "type": "null"
           }
         ],
-        "description": "Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.",
+        "description": "Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.",
         "title": "History Compaction"
       },
       "network_policy": {
@@ -6543,6 +6647,13 @@
         ],
         "title": "Gpu Name"
       },
+      "gpu_names": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Gpu Names",
+        "type": "array"
+      },
       "gpu_vram_gb": {
         "anyOf": [
           {
@@ -6994,7 +7105,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -7015,6 +7126,11 @@
           }
         ],
         "title": "Confirm Id"
+      },
+      "everywhere": {
+        "default": false,
+        "title": "Everywhere",
+        "type": "boolean"
       },
       "session_id": {
         "title": "Session Id",

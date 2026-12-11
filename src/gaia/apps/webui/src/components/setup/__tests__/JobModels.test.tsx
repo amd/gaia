@@ -6,8 +6,8 @@ import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { SetupPlan } from '../../../types';
 import { JobModels } from '../JobModels';
-import { initialSelection, pendingDownloads, type Selection } from '../selection';
-import { EMBED, GEMMA, GEMMA_CHAT, GPT_OSS, KOKORO, QWEN, QWEN_READS, SDXL, WHISPER, entry, plan } from './fixtures';
+import { initialSelection, pendingDownloads, savedImage, type Selection } from '../selection';
+import { EMBED, GEMMA, GEMMA_CHAT, GPT_OSS, KOKORO, QWEN, QWEN_READS, SDXL, WHISPER, entry, optional, plan } from './fixtures';
 
 let current: Selection;
 
@@ -46,6 +46,16 @@ describe('models by job: support labels', () => {
         expect(screen.queryByText(/we haven't tested it/)).not.toBeInTheDocument();
         fireEvent.click(chat(/My own model/));
         expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
+    });
+
+    it('tags a model on an untested backend apart from its own Untested tag', () => {
+        const loom = entry({ id: 'Qwen3-8B-Loom', name: 'Qwen3 8B Loom', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', backend_untested: true, recipe: 'loom' });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
+        fireEvent.click(screen.getByText('Show untested models (1)'));
+        const row = chat(/Qwen3 8B Loom/).closest('li')!;
+        expect(within(row).getByText('Untested backend')).toHaveClass('is-untested-backend');
+        expect(within(row).getByText('Untested')).toHaveClass('is-untested');
+        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
     });
 
     it('opens the untested models when the chat model already is one', () => {
@@ -111,6 +121,14 @@ describe('models by job: reading images', () => {
         expect(vision(/Gemma-4-E4B-it/).closest('li')).toHaveTextContent('Recommended for this PC');
         expect(pending(p)).toEqual(expect.arrayContaining([GPT_OSS.id, GEMMA.id]));
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
+    });
+
+    it("says untested, not can't read images, for a chat model Lemonade labels vision", () => {
+        const loom = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
+        render(<Harness plan={plan([loom, GEMMA_CHAT, EMBED])} />);
+        expect(screen.getByText("My vision model hasn't been tested for reading images, so we picked a tested model for that job.")).toBeInTheDocument();
+        expect(screen.queryByText(/can't read images/)).not.toBeInTheDocument();
+        expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
     });
 
     it('Skip for now says what is lost, drops the download, and shows off in the summary', () => {
@@ -192,6 +210,58 @@ describe('models by job: documents and extras', () => {
         expect(images.closest('li')).toHaveTextContent("Gemma-4-E4B-it doesn't have this feature yet. Choose a larger chat model to use it.");
         expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
         expect(pending(p)).not.toContain(SDXL.id);
+    });
+
+    it('offers an image model already on the server, and downloads nothing for it', () => {
+        const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
+        const p = plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise]);
+        render(<Harness plan={p} />);
+        expect(screen.queryByRole('checkbox', { name: /Creating images/ })).not.toBeInTheDocument();
+        const images = job('Creating images');
+        expect(images.getByText(/already has image models/)).toBeInTheDocument();
+        const mine = images.getByRole('radio', { name: /TheNoise Model/ });
+        expect(mine.closest('li')).not.toHaveTextContent('Untested');
+        expect(images.getByRole('radio', { name: /Off for now/ })).toBeChecked();
+        fireEvent.click(mine);
+        expect(current.image).toBe(noise.id);
+        expect(pending(p)).not.toContain(SDXL.id);
+        expect(fact('Creating images')).toHaveTextContent('TheNoise Model');
+        expect(savedImage(p, current)).toBe(noise.id);
+        fireEvent.click(images.getByRole('radio', { name: /SDXL Turbo/ }));
+        expect(current.image).toBeNull();
+        expect(pending(p)).toContain(SDXL.id);
+        expect(fact('Creating images')).toHaveTextContent('On');
+    });
+
+    it('says a downloaded model is on the model server, not this PC, when the server is another PC', () => {
+        const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
+        const local = plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise].map((e) => ({ ...e, downloaded: true })));
+        const { unmount } = render(<Harness plan={local} />);
+        expect(job('Chat').getAllByText('On this PC').length).toBeGreaterThan(0);
+        unmount();
+        const remote = { ...local, lemonade: { ...local.lemonade, remote: true } };
+        render(<Harness plan={remote} />);
+        expect(screen.queryByText('On this PC')).not.toBeInTheDocument();
+        expect(job('Chat').getAllByText('On your model server').length).toBeGreaterThan(0);
+        expect(job('Creating images').getAllByText('On your model server').length).toBeGreaterThan(0);
+    });
+
+    it('starts on the image model Settings saved, and saves SDXL-Turbo when the user goes back to it', () => {
+        const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
+        const p = plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise], { image_model: noise.id });
+        render(<Harness plan={p} />);
+        expect(job('Creating images').getByRole('radio', { name: /TheNoise Model/ })).toBeChecked();
+        expect(savedImage(p, current)).toBeNull();
+        fireEvent.click(job('Creating images').getByRole('radio', { name: /SDXL Turbo/ }));
+        expect(savedImage(p, current)).toBe(SDXL.id);
+    });
+
+    it('greys out the server image models under a compact chat model', () => {
+        const noise = optional({ id: 'TheNoise-Model', name: 'TheNoise Model', roles: ['image_creation'], downloaded: true, size_gb: 0, image_choice: true });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, SDXL, noise])} />);
+        fireEvent.click(chat(/Gemma-4-E4B-it/));
+        expect(job('Creating images').getByRole('radio', { name: /TheNoise Model/ })).toBeDisabled();
+        expect(fact('Creating images')).toHaveTextContent('Not available with this chat model');
     });
 
     it('offers image creation again once a full chat model is picked', () => {

@@ -281,7 +281,7 @@ Request body (`extra: "forbid"` — an unknown field is a **422**, not ignored):
 | `changes_turn_id` | no | Contract ≥ 2.19. Needs `session_id`. The agent copies each file before changing it, under `<GAIA home>/snapshots/<session_id>/<changes_turn_id>/`, so the turn can be reviewed and undone; the copies are complete before the terminal event. Format: 14 digits of local time, `-`, 8 hex digits (`YYYYmmddHHMMSS-xxxxxxxx`); anything else is a **422**. Omit it to copy nothing. |
 | `surface` | no | Contract ≥ 2.20. `"agent_ui"`, `"tui"` or `"cli"` — the front-end the turn comes from. With `"agent_ui"` the agent points recurring requests at the Agent UI's **Scheduled tasks** page. It also picks where a model-provider error tells the user to fix it; omitted (a headless caller), that is the model server the GAIA host uses (`LEMONADE_BASE_URL`). Read when a session is built. |
 | `turns` | no | Contract ≥ 2.25. Earlier turns as the model saw them, oldest first: each is that turn's `final.model_messages`, or a `{user, assistant}` text pair for a turn without one. Send it instead of `context` (then `[]`, or the request is a **422**) so the agent sees its own earlier tool calls and their results; send `[]` on the first turn. It keeps the newest whole turns that fit its window. Sent, even as `[]`, it makes `final` carry `model_messages`; `[]` also clears a retained session's history. |
-| `turns_complete` | no | Contract ≥ 2.34. `true` says `turns` is the whole chat, first turn first. With chat summaries on (the default, except in Light mode; `history_compaction` in `~/.gaia/config.json`, overridden by `GAIA_HISTORY_COMPACTION`) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. Needs `turns` and `session_id`, else **422**. |
+| `turns_complete` | no | Contract ≥ 2.34. `true` says `turns` is the whole chat, first turn first. With chat summaries on (the default; `history_compaction` in `~/.gaia/config.json`, overridden by `GAIA_HISTORY_COMPACTION`) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. Needs `turns` and `session_id`, else **422**. |
 | `reasoning` | no | Contract ≥ 2.22. `true` streams the model's reasoning as `reasoning` events (`{ delta }`), apart from `status` lines and the answer's `token`s. Join the deltas as they come: each keeps its own spacing. A model whose template opens the reasoning block streams it as `token`s first; drop them when the `reasoning` event carries `retracts_answer: true`. Omit it and reasoning folds into `status` lines as before. |
 | `can_answer_questions` | no | Set `false` for one-shot / batch runs so the agent resolves ambiguity itself instead of parking on a question nobody can see. |
 | `model` | no | Overrides the model id. On a retained `session_id` a different model is **switched in place** (contract ≥ 2.14), keeping the conversation and any loaded skills; a switch that fails is a **409** and leaves the session on its previous model. |
@@ -391,19 +391,34 @@ Rules a client must respect:
 Read this before you design a workflow around it. This section is about the HTTP
 surface — the agent's other transport can collect an approval; see SPEC §5.5.
 
-Thirteen of the agent's 107 tools mutate the machine and need explicit approval
-before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
+Nineteen of the agent's 107 tools mutate the machine or reach private data, and
+need explicit approval before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
 offered the scratchpad, email, send-email, calendar, image-generation or skill-hub
-tools, so `install_skill` and `remove_skill` never reach it.) Ten sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
+tools, so `install_skill` and `remove_skill` never reach it.) Sixteen sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
 **`write_file`**, **`edit_file`**, **`run_shell_command`**,
 **`wait_for_condition`**, which re-runs a shell command until it succeeds,
 **`execute_python_file`**, **`run_python`**, **`notify_desktop`**, which spawns
 a PowerShell child on Windows to draw the notification, **`install_cli`** /
 **`sign_in_cli`**, which install software and sign a CLI in to the user's
-account, and **`forget_everything`**, which erases all memory except learned skills — and the flagship adds three of its own
+account, **`forget_everything`**, which erases all memory except learned skills,
+**`take_screenshot`**, **`read_clipboard`** and **`list_windows`**, which read
+what is on screen, on the clipboard or in open window titles,
+**`write_clipboard`**, which replaces what the user pastes next, **`open_url`**,
+which opens the page in the user's own signed-in browser, and
+**`search_documentation`**, which runs the Context7 npm package and sends the
+query to context7.com (the first five don't ask when the user's own
+message plainly requests the action or names the exact address `open_url`
+opens, and "always" covers any of the six for the rest of the chat) — and the flagship adds three of its own
 (`CONFIRMATION_REQUIRED_TOOLS`): **`install_skill`**, **`capture_skill`**, and
 **`remove_skill`**, because installing or capturing a skill writes third-party
 content under `~/.gaia/skills` and removing one deletes it.
+Some calls of ungated tools ask too: the first `browser_open` in a chat that
+would use a saved sign-in for a site, and a `download_file` that would save a
+file run later on its own (`conftest.py`, `.envrc`, a git hook, a shell
+profile). While a loaded skill grants `python` or `pytest`, "accept edits"
+does not cover `.py` or pytest config files. A user message naming the file
+or address is the approval; full access never asks. `load_skill` lists the
+programs a skill now runs unasked in `command_grants`.
 The bundled `send-email` skill's eight tools join the list when the skill loads,
 and its manifest marks six `requires_confirmation`: **`send-email/send_now`**,
 **`send-email/send_draft`**, **`send-email/reply_to_message`** and
@@ -434,7 +449,7 @@ land is additionally **code-inert**: its instructions load, but any
 `tools.py`/scripts stay unregistered until a human runs
 `gaia skill promote <name>` in a terminal. Everything else — reading,
 indexing, querying, web fetching, the other memory tools, and the read-only `check_cli_setup`
-— runs without asking. A write or edit inside the agent's own scratch
+— runs without asking. One exception: a web call that would carry private text asks first. Once a request has read your mail, memory, past chats, clipboard, open windows, documents, a connected service or a file outside the chat's folders, a search, page fetch, text typed into a page, or MCP call holding text from that read asks, with a note naming where the text came from. GAIA matches the text itself, also when it is percent-, base64- or hex-encoded or split across several calls, so a search or page that carries none of it never asks. A call your own message asked for ("search the web for…", "open that link", an address you named) and text you typed yourself don't ask, Full access never asks, and an approval covers only that one call. The prompt's `prompt_context.risk_note` names the source; "always" is not offered for it. A write or edit inside the agent's own scratch
 folder (`.gaia-scratch` in the chat's own folder when the chat may already use it, else `gaia-scratch-…` under the system temp folder) runs without asking too,
 so running a script from it asks every time and carries no `always_scope`. So does a shell command run there or naming a path there, and a script handed a scratch path as an argument.
 

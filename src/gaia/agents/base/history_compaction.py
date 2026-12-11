@@ -22,7 +22,7 @@ The summary has two parts: each folded turn's question in the user's own
 words, quoted by code, and the model's account of what happened. A fold
 writes the new summary from the previous one plus the newly folded turns.
 
-On unless switched off or in Light mode (:func:`compaction_enabled`), and only
+On unless switched off (:func:`compaction_enabled`), in every harness mode, and only
 for a history budget of at least :data:`MIN_BUDGET` tokens; smaller windows drop
 old turns as before. The fold trigger is the history budget each caller computes
 from the effective context window, so anything that narrows that window (a
@@ -52,8 +52,6 @@ COMPACTION_ENV_VAR = "GAIA_HISTORY_COMPACTION"
 COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
-#: The harness mode that keeps dropping old turns: no summary calls on a small PC.
-UNSUMMARIZED_MODE = "light"
 
 #: Below this history budget (a window under about 8K) the summary and one or two
 #: turns already fill it, so a fold would recur every turn.
@@ -71,6 +69,8 @@ SUMMARY_MAX_TOKENS = 2048
 REQUESTS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
+#: A request quoted when the list runs short of room; a fact the user states fits.
+CLIPPED_REQUEST_CHARS = 100
 #: Characters of one message a summary call reads, head and tail.
 MESSAGE_EXCERPT_CHARS = 2000
 MIN_EXCERPT_CHARS = 300
@@ -129,21 +129,17 @@ def compaction_env_override() -> Optional[bool]:
 def compaction_enabled() -> bool:
     """Whether a chat's older turns are summarized instead of dropped.
 
-    ``GAIA_HISTORY_COMPACTION`` wins when set. Otherwise it is on unless
+    ``GAIA_HISTORY_COMPACTION`` wins when set. Otherwise it follows
     ``history_compaction`` in ``~/.gaia/config.json`` (the Agent UI's Settings
-    toggle) is off or the harness runs in Light mode, which keeps dropping old
-    turns. Every process reads the same file, so the Agent UI and its sidecar
-    agree.
+    toggle), in every harness mode. Every process reads the same file, so the
+    Agent UI and its sidecar agree.
     """
     override = compaction_env_override()
     if override is not None:
         return override
-    from gaia import harness_modes
     from gaia.config import GaiaConfig
 
-    if not getattr(GaiaConfig.load(), CONFIG_KEY):
-        return False
-    return harness_modes.current().mode != UNSUMMARIZED_MODE
+    return bool(getattr(GaiaConfig.load(), CONFIG_KEY))
 
 
 def history_scope(agent: Any) -> Optional[str]:
@@ -453,22 +449,49 @@ def _request_line(text: str) -> str:
     return text
 
 
-def compose_summary(requests: List[str], notes: str, cap: int) -> str:
-    """The summary text: quoted requests (newest kept first), then the notes."""
-    budget = int(cap * REQUESTS_SHARE)
-    shown: List[str] = []
-    used = 0
-    for request in reversed(requests):
-        line = f'- "{request}"'
-        cost = count_tokens(line)
-        if shown and used + cost > budget:
+def _clip_request(text: str, chars: int) -> str:
+    return text if len(text) <= chars else text[: chars - 1].rstrip() + "…"
+
+
+def _fit_requests(requests: List[str], budget: int) -> List[Optional[str]]:
+    """*requests* within *budget* tokens; None marks one left out.
+
+    The longest go short first and then go first, oldest of equals first, so a
+    long paste gives way before a short fact the user stated.
+    """
+    kept: List[Optional[str]] = list(requests)
+    costs = [count_tokens(f'- "{r}"') for r in requests]
+    total = sum(costs)
+    while total > budget:
+        index = max(
+            (i for i, r in enumerate(kept) if r is not None),
+            key=lambda i: len(kept[i] or ""),
+            default=None,
+        )
+        if index is None or sum(r is not None for r in kept) == 1:
             break
-        shown.append(line)
-        used += cost
-    shown.reverse()
+        text = kept[index] or ""
+        if len(text) > CLIPPED_REQUEST_CHARS:
+            kept[index] = _clip_request(text, CLIPPED_REQUEST_CHARS)
+            cost = count_tokens(f'- "{kept[index]}"')
+        else:
+            kept[index] = None
+            cost = 0
+        total += cost - costs[index]
+        costs[index] = cost
+    return kept
+
+
+def compose_summary(requests: List[str], notes: str, cap: int) -> str:
+    """The summary text: quoted requests (shortest kept), then the notes."""
+    kept = _fit_requests(requests, int(cap * REQUESTS_SHARE))
+    shown = [f'- "{r}"' for r in kept if r is not None]
     lines = ["What the user asked, in their own words (oldest first):"]
     if len(requests) > len(shown):
-        lines.append(f"- ({len(requests) - len(shown)} earlier request(s) not shown)")
+        lines.append(
+            f"- ({len(requests) - len(shown)} longer request(s) not shown; "
+            "see the notes)"
+        )
     lines.extend(shown)
     lines += ["", "What happened:", notes.strip() or "- (nothing recorded)"]
     return _clean("\n".join(lines))
@@ -526,10 +549,12 @@ def _summary_prompt(previous_notes: str, transcript: str, words: int) -> str:
         f"Write the updated notes, at most {words} words, as short bullet lines. "
         "Keep facts and figures found, decisions made, names of files, folders, "
         "documents, URLs and commands with their outcomes, what GAIA created or "
-        "changed, and what is still open or was promised. Keep exact numbers, "
-        "names and paths. Drop greetings and anything later corrected or "
-        "superseded. Never add anything the text does not say. The user's "
-        "requests are recorded separately, so don't restate them."
+        "changed, and what is still open or was promised. Keep every fact the "
+        "user told GAIA (codes, names, dates, amounts, places) with its exact "
+        "value, and only the latest value of one they corrected: their "
+        "requests are quoted separately, but that list gets shortened. Keep "
+        "exact numbers, names and paths. Drop greetings and anything later "
+        "corrected or superseded. Never add anything the text does not say."
     )
 
 

@@ -31,7 +31,8 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
     runs_on_npu,
 )
-from gaia.llm.lemonade_manager import gpu_display_info
+from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
+from gaia.llm.model_server_info import entry_ctx_size
 
 from .. import security, warmup
 from ..agent_loop import resolve_agent_mode
@@ -39,6 +40,7 @@ from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import (
     DownloadProgress,
+    ExperimentalBackendsRequest,
     InitTaskInfo,
     ModelServerBackendRequest,
     ModelServerInfo,
@@ -620,6 +622,9 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# Addresses a model server answered at since this backend started.
+_answered_urls: set = set()
+
 # The daemon start of GAIA's own stopped server that a status poll asked for.
 _own_server_restart: Optional[threading.Thread] = None
 _own_server_restart_failed_at: Optional[float] = None
@@ -695,7 +700,12 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import (
+            NOT_INSTALLED_START_HINT,
+            chosen_server_start_hint,
+            describe_start_hint,
+            gaia_runs_lemonade,
+        )
 
         # GAIA starts its own server by itself; the app has nothing to tell
         # the user to run, so its own "it starts on its own" line shows.
@@ -705,6 +715,14 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status_url = resolve_lemonade_base_url()
+            # A server that answered here before is installed, just stopped.
+            if (
+                hint.instruction == NOT_INSTALLED_START_HINT
+                and status_url in _answered_urls
+            ):
+                status.start_instruction = chosen_server_start_hint(status_url)
+                status.start_command = None
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -748,6 +766,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             health_resp = await client.get(f"{base_url}/health", headers=_auth)
             if health_resp.status_code == 200:
                 status.lemonade_running = True
+                _answered_urls.add(base_url)
                 health_data = health_resp.json()
                 status.lemonade_version = health_data.get("version")
                 loaded_models = [
@@ -765,7 +784,10 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                     status.model_device = chat_entry.get("device")
                     # recipe_options.ctx_size is a config echo, not a
                     # measurement: clamp it to the model's real window (#2992).
-                    ctx = (chat_entry.get("recipe_options") or {}).get("ctx_size")
+                    # A reported 0 stays 0: "not measured yet" (#2400).
+                    ctx = entry_ctx_size(chat_entry) or (
+                        chat_entry.get("recipe_options") or {}
+                    ).get("ctx_size")
                     # A cloud entry's ctx_size is a 4096 placeholder, not
                     # the provider's window: leave it unknown, never "too small".
                     if chat_entry.get("recipe") == "cloud":
@@ -942,6 +964,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                         # explicit hardware detection.
                         detected = ["cpu", "gpu"]
                         status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
+                        status.gpu_names = gpu_names(devices)
                         for key, dev in devices.items():
                             if "npu" in key.lower() and isinstance(dev, dict):
                                 if dev.get("available"):
@@ -1517,12 +1540,10 @@ def _history_compaction_fields() -> Dict[str, bool]:
     """The summarize-older-turns switch as the Settings pane shows it.
 
     ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
-    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    otherwise the saved setting.
     """
-    from gaia import harness_modes
     from gaia.agents.base.history_compaction import (
         CONFIG_KEY,
-        UNSUMMARIZED_MODE,
         compaction_env_override,
     )
     from gaia.config import GaiaConfig
@@ -1538,7 +1559,6 @@ def _history_compaction_fields() -> Dict[str, bool]:
             else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
         ),
         "history_compaction_locked": override is not None,
-        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
     }
 
 
@@ -1836,6 +1856,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     """
     from gaia.config import GaiaConfig
     from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.backend_support import llamacpp_backend_untested
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1843,7 +1864,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     )
     from gaia.llm.model_server_info import describe_model_server, server_owner
 
-    preferred = GaiaConfig.load().llamacpp_backend
+    config = GaiaConfig.load()
+    preferred = config.llamacpp_backend
     client = LemonadeClient(verbose=False)
     base_url = client.base_url
     owner = server_owner(base_url, gaia_lemonade_port())
@@ -1858,6 +1880,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
             base_url=shown,
             owner=owner,
             preferred_backend=preferred,
+            preferred_backend_tested=not llamacpp_backend_untested(preferred),
+            experimental_backends=config.experimental_backends,
         )
     system_info = None
     system_info_error = None
@@ -1874,6 +1898,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
         preferred_backend=preferred,
         is_cloud_model=cloud_model_provider,
         chat_model_id=custom_model or _default_model_name(),
+        experimental=config.experimental_backends,
     )
     return ModelServerInfo(**info, system_info_error=system_info_error)
 
@@ -1901,7 +1926,8 @@ async def set_model_server_backend(
 ):
     """Save the llama.cpp backend for chat models; it applies on the next load.
 
-    Only a backend GAIA has tested and Lemonade can run on this machine is accepted.
+    Only a backend this panel offers is accepted: one Lemonade can run on this
+    machine, and GAIA has tested unless Experimental backends is on.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
 
@@ -1918,13 +1944,32 @@ async def set_model_server_backend(
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here: "
-                        f"it offers only backends it has tested that this machine "
-                        f"can run ({offered})."
+                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here "
+                        f"({offered}). GAIA offers only backends this machine can "
+                        "run, and only ones it has tested unless Experimental "
+                        "backends is on."
                     ),
                 )
         await asyncio.to_thread(GaiaConfig.save_key, "llamacpp_backend", choice)
         return await asyncio.to_thread(_read_model_server, custom_model)
+    except GaiaConfigError as exc:
+        raise _config_http_error(exc) from exc
+
+
+@router.put("/api/system/model-server/experimental", response_model=ModelServerInfo)
+async def set_experimental_backends(
+    body: ExperimentalBackendsRequest, db: ChatDatabase = Depends(get_db)
+):
+    """Turn Experimental backends on or off; a backend already chosen stays chosen."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        await asyncio.to_thread(
+            GaiaConfig.save_key, "experimental_backends", body.enabled
+        )
+        return await asyncio.to_thread(
+            _read_model_server, db.get_setting("custom_model")
+        )
     except GaiaConfigError as exc:
         raise _config_http_error(exc) from exc
 

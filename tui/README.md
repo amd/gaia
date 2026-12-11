@@ -108,6 +108,13 @@ answers. `GAIA_TUI_AGENT=gaiacpp`
 (or `gaia-agent`, or a path) picks one for a launch; see the
 [developer manual](https://amd-gaia.ai/docs/reference/tui-dev#which-agent-program-runs).
 
+The first start after an update to a final release opens the chat with a short
+"Updated to vX.Y.Z" note: a few lines from the release notes (one group per release
+the update skipped) and a link to the full notes. It shows once, shared with the
+desktop app's What's new list, and never after a release candidate, a dev build or a
+fresh install. See the
+[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui#3-chat).
+
 Colours adapt to your terminal automatically. Some terminals never answer that
 query (SSH, tmux, a CI log) — if the screen comes out hard to read, force it:
 

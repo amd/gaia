@@ -178,6 +178,8 @@ describe("menuLabels", () => {
     ["pt_PT", "Copiar imagem"],
     ["es-MX", "Copiar imagen"],
     ["es-419", "Copiar imagen"],
+    ["de", "Bild kopieren"],
+    ["de-AT", "Bild kopieren"],
     ["en-US", "Copy image"],
     ["fr", "Copy image"],
     ["", "Copy image"],

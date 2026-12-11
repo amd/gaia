@@ -22,7 +22,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -330,6 +330,70 @@ class PresentationReadError(ValueError):
 
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
+# and a few KB of zip can declare gigabytes of sheet XML.
+XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+XLSX_MAX_ROWS = 500_000
+XLSX_MAX_CELLS = 2_000_000
+
+_XLSX_SHEET_PART = re.compile(r"xl/worksheets/[^/]+\.xml")
+
+
+def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
+    return SpreadsheetReadError(
+        f"Could not index {name}: it is too large to read safely ({what}). "
+        "Split it into smaller workbooks, or save a copy with only the sheets "
+        "you need, then index that.",
+        "workbook_too_large",
+    )
+
+
+def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+    """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Reads the zip's own size headers and streams the sheet XML, so nothing is
+    held in memory. zipfile never unpacks a member past its declared size, so
+    the declared sizes bound what the full read can unpack.
+
+    Raises:
+        SpreadsheetReadError: ``workbook_too_large`` past a cap.
+        zipfile.BadZipFile: The file is not a zip.
+        xml.etree.ElementTree.ParseError: A sheet is not valid XML.
+    """
+    from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+        iterparse,
+    )
+
+    with zipfile.ZipFile(xlsx_path) as zf:
+        members = zf.infolist()
+        unpacked = sum(m.file_size for m in members)
+        if unpacked > XLSX_MAX_UNCOMPRESSED_BYTES:
+            raise _workbook_too_large(
+                name,
+                f"{unpacked / 1024 / 1024:,.0f} MB unpacked, over the "
+                f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
+            )
+        rows = cells = 0
+        for member in members:
+            if not _XLSX_SHEET_PART.fullmatch(member.filename):
+                continue
+            with zf.open(member) as sheet:
+                for _event, element in iterparse(sheet):
+                    tag = element.tag.rsplit("}", 1)[-1]
+                    if tag == "c":
+                        cells += 1
+                        if cells > XLSX_MAX_CELLS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_CELLS:,} cells"
+                            )
+                    elif tag == "row":
+                        rows += 1
+                        if rows > XLSX_MAX_ROWS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_ROWS:,} rows"
+                            )
+                        element.clear()
 
 
 def _missing_package_hint(*packages: str) -> str:
@@ -732,6 +796,57 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
     return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+
+
+def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
+    """``vectors_<digest>.npy`` for *chunks* embedded by *embedding_model*."""
+    digest = hashlib.sha256(embedding_model.encode("utf-8"))
+    for chunk in chunks:
+        digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
+    return f"vectors_{digest.hexdigest()[:24]}.npy"
+
+
+def forget_cached_document(
+    file_hash: str,
+    embedding_models: Iterable[str],
+    cache_dir: Optional[str] = None,
+) -> List[Path]:
+    """Delete the RAG cache files made from a document's bytes.
+
+    *file_hash* is the document's SHA-256 hex digest. Its extracted text, its
+    chunk caches (under any path and chunking) and the vectors
+    *embedding_models* made of those chunks are removed. Returns the removed
+    paths.
+
+    Raises:
+        ValueError: When *file_hash* is not a SHA-256 hex digest.
+        OSError: When a cache file cannot be read or removed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", file_hash or ""):
+        raise ValueError(f"not a SHA-256 hex digest: {file_hash!r}")
+    folder = Path(cache_dir or default_rag_cache_dir())
+    if not folder.is_dir():
+        return []
+    content = file_hash[:32]
+    owned = re.compile(
+        rf"^[0-9a-f]{{16}}_{content}(?:_[0-9a-f]{{8}})?\.json(?:\.sig)?$"
+        rf"|^[0-9a-f]{{16}}_{content}_extracted\.md$"
+    )
+    removed: List[Path] = []
+    with file_lock(folder / _CACHE_LOCK_NAME):
+        entries = sorted(e for e in folder.iterdir() if owned.match(e.name))
+        vectors = set()
+        for entry in entries:
+            if entry.suffix != ".json" or entry.is_symlink():
+                continue
+            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            for model in embedding_models:
+                vectors.add(folder / _vectors_file_name(model, chunks))
+        for path in [*entries, *sorted(vectors)]:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
 
 
 @dataclass
@@ -2936,7 +3051,9 @@ These positions indicate where to split the text."""
         Raises:
             SpreadsheetReadError: The file is not a readable .xlsx workbook
                 (``corrupted``), is a legacy .xls or password-protected one
-                (``unsupported_workbook``), or has no cell values (``empty_file``).
+                (``unsupported_workbook``), unpacks past the size, row or cell
+                caps (``workbook_too_large``), or has no cell values
+                (``empty_file``).
             ImportError: openpyxl is not installed.
         """
         try:
@@ -2946,6 +3063,10 @@ These positions indicate where to split the text."""
                 "openpyxl is required to read Excel files. "
                 + _missing_package_hint("openpyxl")
             ) from e
+        from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+            ParseError,
+        )
+
         from openpyxl.utils.exceptions import (  # pylint: disable=import-outside-toplevel
             InvalidFileException,
         )
@@ -2963,11 +3084,12 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
+                _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
-            except (zipfile.BadZipFile, KeyError) as e:
+            except (zipfile.BadZipFile, KeyError, ParseError) as e:
                 self.log.warning(f"openpyxl could not open {xlsx_path}: {e!r}")
                 raise SpreadsheetReadError(
                     f"Could not read {name}: it is not a valid .xlsx workbook. "
@@ -2982,6 +3104,13 @@ These positions indicate where to split the text."""
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
+                # iter_rows walks the whole grid, so two far-apart cells are a bomb too.
+                if sheet.max_row * sheet.max_column > XLSX_MAX_CELLS:
+                    raise _workbook_too_large(
+                        name,
+                        f"sheet {sheet.title!r} spans {sheet.max_row:,} rows by "
+                        f"{sheet.max_column:,} columns",
+                    )
                 parts.append(f"Sheet: {sheet.title}")
 
                 # Collect rows, skipping entirely blank rows
@@ -3679,11 +3808,9 @@ These positions indicate where to split the text."""
         embedded, so different text never reads them and the same text, indexed
         again from a new temp copy, adds no second file.
         """
-        digest = hashlib.sha256(self.config.embedding_model.encode("utf-8"))
-        for chunk in chunks:
-            digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
         return os.path.join(
-            self.config.cache_dir, f"vectors_{digest.hexdigest()[:24]}.npy"
+            self.config.cache_dir,
+            _vectors_file_name(self.config.embedding_model, chunks),
         )
 
     def _load_vectors(self, path: str, count: int) -> Optional["np.ndarray"]:
@@ -4303,7 +4430,8 @@ These positions indicate where to split the text."""
                 "error_type": str (some failures: "file_locked",
                     "cache_busy" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
-                    "unsupported_workbook" or "empty_file"),
+                    "unsupported_workbook", "workbook_too_large" or
+                    "empty_file"),
                 "pptx_status": str ("readable", or "corrupted" for a damaged file)
             }
 

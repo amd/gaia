@@ -180,7 +180,7 @@ chat:
   itself. Anything that widens what GAIA may do, such as full access, Local
   only, API keys or the model server, always opens in Settings and never gets
   a switch in the chat.
-- **A button for a page**: Memory, the Document library or Scheduled tasks.
+- **A button for a page**: Memory, the Document library or Scheduled.
 
 The [terminal app](/guides/tui) answers the same questions from its own guide
 and names where to go; it shows no controls. The Fast and light agent
@@ -283,8 +283,9 @@ turns in between stay fast. If a summary can't be written, the chat says why and
 the oldest turns drop out of view as described above.
 
 This is on by default. Turn it off under Settings › Memory (**Summarize long
-chats**). It never runs in Light mode, or when the history budget is under 4K
-tokens (a context window under about 8K), where the oldest turns drop as before.
+chats**). It runs in every mode, Light included, except when the history budget is
+under 4K tokens (a context window under about 8K), where the oldest turns drop as
+before.
 A smaller context window, including one you set, makes it fold sooner.
 
 ### See how full the context is

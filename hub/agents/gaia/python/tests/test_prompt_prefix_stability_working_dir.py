@@ -11,7 +11,14 @@ from __future__ import annotations
 
 import os
 
+import pytest
 import test_prompt_prefix_stability as stability
+
+
+@pytest.fixture(autouse=True)
+def _jump_mode(monkeypatch):
+    """Pins the jump loader: the retrieval loader adds tools between turns."""
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
 
 
 def test_working_directory_line_stays_fixed_across_turns(flagship):

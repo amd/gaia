@@ -189,7 +189,7 @@ Catalog contains exactly (the three `tiers_skills_web` additions are detailed un
 | skill | version | tier | signed |
 |---|---|---|---|
 | `github-triage` | 2.1.0 | community | yes |
-| `rss-digest` | 1.0.0 | community | yes |
+| `rss-digest` | 1.0.1 | community | yes |
 | `experimental-notes` | 0.0.1 | experimental | **no** |
 | `unit-convert` | 1.0.0 | community | yes |
 | `tampered-notes` | 1.0.0 | community | yes, then tampered |

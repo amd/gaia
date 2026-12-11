@@ -22,9 +22,28 @@ on:
     branches: [ main ]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      # Other repo files the Go tests read to stay in step with their Python, C++ and doc twins.
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
@@ -69,9 +88,27 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
@@ -272,11 +309,10 @@ jobs:
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    # Genuinely non-blocking, not just labelled that way. `make cover` runs the
-    # whole suite to produce a profile, so without this a test failure would
-    # paint this job red too — a second, duplicate X for something the `test`
-    # job already reports. Nothing `needs:` this job.
-    continue-on-error: true
+    # Non-blocking on a PR: `make cover` runs the whole suite, so a test failure
+    # would paint this job red too — a duplicate X for what the `test` job
+    # reports. On main it holds the coverage baseline, so a failure must show.
+    continue-on-error: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -285,11 +321,10 @@ jobs:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
 
-      # Informational, NOT a gate. A threshold that blocks PRs needs buy-in that
-      # a printed number does not, and the naive per-package figure is actively
-      # misleading here — code exercised by the test/ integration suite reads
-      # as uncovered in its own package. `make cover` uses -coverpkg=./... to
-      # attribute coverage back to the package that owns the code.
+      # The naive per-package figure is misleading here — code exercised by the
+      # test/ integration suite reads as uncovered in its own package. `make
+      # cover` uses -coverpkg=./... to attribute coverage back to the package
+      # that owns the code.
       #
       # pipefail is set explicitly: a bare `make cover | tee` reports TEE's exit
       # status, so a failing test run would read as a pass. Piping (rather than
@@ -325,6 +360,42 @@ jobs:
               echo "_No per-package data — the coverage run did not complete._"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Main pushes hold each area at its baseline; a dispatch only reports.
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py go tui/coverage.out --lang go --out coverage-areas-go.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-go.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-go
+          path: coverage-areas-go.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
+
+  # Opens or updates a bot PR when an area rose past the baseline.
+  coverage-raise:
+    name: Raise the Go coverage baseline
+    needs: coverage
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: go
 
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})

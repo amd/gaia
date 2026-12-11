@@ -370,9 +370,9 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "`turns` is the whole chat, its first turn first, not a window of "
-            "it (contract >= 2.34). With chat summaries on (the default, never "
-            "in Light mode), the agent then summarizes older turns that no longer "
-            "fit instead of dropping them, and keeps that summary for later turns. "
+            "it (contract >= 2.34). With chat summaries on (the default), the "
+            "agent then summarizes older turns that no longer fit instead of "
+            "dropping them, and keeps that summary for later turns. "
             "Needs `turns` and `session_id`, else 422."
         ),
     )
@@ -1515,11 +1515,16 @@ def _probe_lemonade() -> Dict[str, Any]:
         "present": False,
         "ctx_size": None,
         "model_id": model_id,
+        "list_error": None,
     }
     try:
         r = requests.get(f"{base}/models", timeout=5, headers=headers)
-        r.raise_for_status()
+        # Any answer means the server is up; only a failed connection is "unreachable".
         out["reachable"] = True
+        if not r.ok:
+            out["list_error"] = r.status_code
+            logger.warning("Lemonade %s/models answered HTTP %s", base, r.status_code)
+            return out
         data = r.json().get("data") or []
         for entry in data:
             if _model_ids_match(entry.get("id"), model_id) or model_id in str(
@@ -1592,8 +1597,21 @@ async def init() -> Dict[str, Any]:
         else None
     )
 
+    list_error = probe.get("list_error")
     hint: Optional[str] = None
-    if not probe["reachable"]:
+    if list_error is not None:
+        hint = (
+            f"Lemonade Server at {probe['base_url']} is running but answered "
+            f"HTTP {list_error} for its model list. "
+        )
+        if list_error in (401, 403):
+            hint += (
+                "It needs an API key: set LEMONADE_API_KEY to the key it was "
+                "started with, then re-check."
+            )
+        else:
+            hint += "Make sure it is healthy, then re-check."
+    elif not probe["reachable"]:
         # Off the event loop: start_advice() resolves the host's install, which
         # touches the filesystem.
         advice = await asyncio.to_thread(start_advice)
@@ -1623,7 +1641,12 @@ async def init() -> Dict[str, Any]:
             else pull.instruction
         )
 
-    ready = bool(probe["reachable"] and probe["present"] and compatible is not False)
+    ready = bool(
+        probe["reachable"]
+        and list_error is None
+        and probe["present"]
+        and compatible is not False
+    )
     body = {
         "ready": ready,
         "lemonade": {
@@ -2042,7 +2065,8 @@ _QUERY_SSE_RESPONSES = {
             "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
-            "prompt_context?} | needs_input {run_id, request_id, question, "
+            "prompt_context?, rerun_question?, needs_person?} | "
+            "needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
@@ -3297,8 +3321,23 @@ def _add_serve_args(parser) -> None:
         action="store_true",
         help="Serve the HTTP sidecar (implied by --host/--port).",
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host.")
+    parser.add_argument(
+        "--host", default=DEFAULT_HOST, help="Bind host (loopback only)."
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port.")
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether binding *host* keeps the sidecar on this machine."""
+    import ipaddress
+
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def serve_http(argv: List[str]) -> int:
@@ -3313,6 +3352,14 @@ def serve_http(argv: List[str]) -> int:
     )
     _add_serve_args(parser)
     args = parser.parse_args(argv)
+    if not _is_loopback_host(args.host):
+        print(
+            f"gaia-agent: refusing --host {args.host!r}: the sidecar only binds "
+            "loopback (127.0.0.1, ::1 or localhost). Reach it from another "
+            "device through the GAIA daemon or Agent UI instead.",
+            file=sys.stderr,
+        )
+        return 2
 
     # The warm-up swallows agent-build errors, so a stale GAIA_SKILL_SET or a
     # bad GAIA_ALLOWED_PATHS would otherwise leave a healthy-looking sidecar.

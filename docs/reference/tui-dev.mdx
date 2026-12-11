@@ -77,8 +77,8 @@ Which program a launch runs is decided by the first of these that is set
 | 3 | `flagship_agent` in `~/.gaia/config.json` | `gaiapy` (runs `gaia-agent`) or `gaiacpp`; any other value stops the launch with an error naming the file and the key | Free |
 | 4 | Nothing | `gaiacpp` on a PC it is built for, else `gaia-agent`. A missing `gaiacpp` opens the recovery screen (download it, or use Full-featured), never a quiet switch | Free |
 
-It applies to the flagship only, so `gaia-cli run email` ignores it and never
-reads the saved choice. A named or saved program that is not found is an error
+It applies to the flagship only: an agent run by any other id ignores it and
+never reads the saved choice. A named or saved program that is not found is an error
 that lists where it looked; the other program is never run in its place.
 `--mock` replaces whichever was chosen, skips the saved choice, and pins the
 session.
@@ -205,10 +205,14 @@ elsewhere:
 | `gaia-tui.log` | Transport diagnostics under `--dev`. Metadata only, never input contents |
 
 To profile the TUI's own startup and rendering, add `--pprof 127.0.0.1:6060`
-(loopback addresses only) and read it with Go's profiler:
+(loopback addresses only). Profiles can hold heap contents such as chat text,
+so every request needs the per-run token the TUI prints to stderr at startup
+(`pprof → http://127.0.0.1:6060/debug/pprof/?token=<token>`). Opening that link
+in a browser sets a cookie for the rest of the pages. Read it with Go's
+profiler:
 
 ```bash
-go tool pprof http://127.0.0.1:6060/debug/pprof/profile?seconds=20
+go tool pprof "http://127.0.0.1:6060/debug/pprof/profile?seconds=20&token=<token>"
 ```
 
 ### Point it at your checkout, not the published sidecar
@@ -393,7 +397,7 @@ and only then wait for it to go false — or poll `status` until it reports fals
 the TUI boots into one agent's chat behind the readiness gate.
 
 On `preflight`, `blocker` names the row refusing the launch: `binary`,
-`lemonade`, `model`, `daemon`, `sidecar`, `mailbox`. Wait on
+`claude-credential`, `lemonade`, `model`, `daemon`, `sidecar`, `chat`. Wait on
 `{"state": {"view": "chat"}}` rather than a screen substring.
 
 A `daemon` or `sidecar` row that is simply not running is started by the gate
