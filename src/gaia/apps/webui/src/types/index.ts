@@ -1395,7 +1395,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'full_access';
+export type PermissionMode = 'ask' | 'auto' | 'full_access';
 
 export interface SessionPermissions {
     session_id: string;

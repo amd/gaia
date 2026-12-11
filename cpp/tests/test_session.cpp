@@ -254,9 +254,7 @@ TEST_F(SessionStoreTest, ListPreviewSkipsSummaryBlock) {
     store->save("summarized", summarized);
 
     auto dropped = makeSampleHistory();
-    dropped[1].content = std::string(history_summary::kHiddenTurnsNote) + "
-
-What about Nice?";
+    dropped[1].content = std::string(history_summary::kHiddenTurnsNote) + "\n\nWhat about Nice?";
     store->save("dropped", dropped);
 
     std::map<std::string, std::string> previews;
