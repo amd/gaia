@@ -4840,7 +4840,7 @@ const messages: Messages = {
     'browserPane.block.uploading': 'Ein ausgewähltes Element wird noch hochgeladen',
     'browserPane.block.streaming': 'Ausgewählte Elemente werden gesendet, sobald GAIA diese Antwort beendet hat',
 
-    // Settings search (added on main after this locale branched)
+    // Settings search
     'settings.search': 'Einstellungen durchsuchen',
     'settings.search.placeholder': 'Suchen',
     'settings.search.none': 'Keine Einstellung passt zu „{query}".',
@@ -4869,7 +4869,7 @@ const messages: Messages = {
     'settings.search.words.context': 'kontextfenster kontextlänge tokens anzahl ctx max tokens fenstergröße',
     'settings.search.words.thinking': 'reasoning aufwand denken gedanken nachdenken begründen tief',
     'settings.search.words.apiKey': 'api-schlüssel token geheimnis Zugangsdaten passwort cloud schlüssel',
-    'settings.search.words.provider': 'openai-kompatibel endpunkt basis-url eigener provider gateway server addresse',
+    'settings.search.words.provider': 'openai-kompatibel endpunkt basis-url eigener provider gateway server adresse',
     'settings.search.words.spending': 'budget kosten abrechnung geld preis preise dollar ausgaben limit',
     'settings.search.words.downloads': 'modell löschen modell entfernen freier speicher speicherplatz deinstallieren heruntergeladene modelle',
     'settings.search.words.gpu': 'vram videospeicher grafikspeicher geteilter speicher igpu dediziert',
@@ -4893,7 +4893,7 @@ const messages: Messages = {
     'settings.search.words.mcp': 'model context protocol tool server externe tools',
     'settings.search.words.docs': 'hilfe handbuch leitfaden anleitungen wie geht tutorial website',
 
-    // Image model downloads (added on main after this locale branched)
+    // Image model downloads
     'images.settings.notDownloaded': '{model} ist noch nicht heruntergeladen ({size}).',
     'images.settings.downloadHint': 'Es wird heruntergeladen, sobald du das erste Mal ein Bild anforderst, oder du kannst es jetzt herunterladen.',
     'images.settings.download': 'Jetzt herunterladen',
@@ -4903,7 +4903,7 @@ const messages: Messages = {
     'images.settings.downloadFailed': 'Der Download ist nicht abgeschlossen: {reason}',
     'images.settings.downloadFailedUnknown': 'Lemonade hat keinen Grund genannt.',
 
-    // Setup: use models already on this PC (added on main after this locale branched)
+    // Setup: use models already on this PC
     'setup.modelsFolder.title': 'Vorhandene Modelle auf diesem PC nutzen',
     'setup.modelsFolder.note': 'Wenn ein anderes Lemonade auf diesem PC bereits Modelle heruntergeladen hat, wähle den Ordner, in dem sie liegen. GAIA nutzt diese Modelle statt sie erneut herunterzuladen und legt neue ebenfalls dort ab.',
     'setup.modelsFolder.example': 'C:\\Users\\you\\.cache\\huggingface\\hub',
@@ -4913,7 +4913,7 @@ const messages: Messages = {
     'setup.modelsFolder.using': 'GAIA speichert seine Modelle in',
     'setup.modelsFolder.reset': 'Zum üblichen Ordner zurückkehren',
 
-    // Declined writes (added on main after this locale branched)
+    // Declined writes
     'docPane.declinedNote': 'Du hast diesen Schreibvorgang abgelehnt, daher wurde die Datei nicht gespeichert.',
     'docPane.status.declined': 'Abgelehnt',
     'docPane.card.declined': 'Du hast diesen Schreibvorgang abgelehnt',
