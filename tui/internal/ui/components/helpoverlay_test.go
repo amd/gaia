@@ -190,9 +190,11 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/gpu":          "/gpu",
 		"/full-access":  "/full-access",
 		"/cost":         "/cost",
+		"/context":      "/context",
 		"/slack":        "/slack",
 		"/connectors":   "/connectors",
 		"/agents":       "/agents",
+		"/developer":    "/developer",
 		"/gateway":      "/gateway",
 		"/copy":         "/copy",
 		"/copy all":     "/copy all",
@@ -382,6 +384,21 @@ func TestRenderHelpOverlayForCommandsNarrowsTheCommandsLine(t *testing.T) {
 		if strings.Contains(got, hidden) {
 			t.Errorf("a filtered panel still mentions %q:\n%s", hidden, got)
 		}
+	}
+}
+
+// The /cost row points at /context only for a session that can run it.
+func TestHelpNamesContextOnlyWhereItRuns(t *testing.T) {
+	without := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", 100, 60, 0, []string{"/help", "/cost"}))
+	if strings.Contains(without, "/context") {
+		t.Errorf("the panel names /context for a session without it:\n%s", without)
+	}
+	if !strings.Contains(without, "/cost help rates") {
+		t.Errorf("the /cost row lost its own text:\n%s", without)
+	}
+	with := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", 100, 60, 0, []string{"/help", "/cost", "/context"}))
+	if !strings.Contains(with, "/context fill") {
+		t.Errorf("the panel dropped /context for a session that has it:\n%s", with)
 	}
 }
 

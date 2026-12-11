@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 #include "gaia/export.h"
@@ -15,6 +16,35 @@
 #include "gaia/types.h"
 
 namespace gaia {
+
+/// What a file's first bytes are: UTF-8 (or ASCII) text, UTF-16 text, text in a legacy
+/// single- or double-byte encoding, or binary data.
+enum class TextKind { Utf8, Utf16, LegacyEncoding, Binary };
+GAIA_API TextKind textKind(const std::string& head);
+
+/// textKind(head) == TextKind::Binary.
+GAIA_API bool looksBinary(const std::string& head);
+
+/// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
+GAIA_API std::string pathKey(const std::filesystem::path& p);
+
+/// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
+/// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
+/// on `pathList` (the PATH format of this platform).
+GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
+                              const std::string& pathext);
+
+/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
+/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
+/// grants and for accept-edits.
+GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
+
+/// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
+/// (a shell or PowerShell profile, .gitconfig, crontab, anything in a .git folder, an autostart,
+/// systemd user, LaunchAgents or Startup folder) or one that decides what GAIA may do (its
+/// config, policy, MCP servers, permissions, skills and connectors, and gaiacpp's settings
+/// file). Judged as written and once links are resolved. No approval or Full access lifts it.
+GAIA_API std::string protectedWriteReason(const std::string& path);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -173,12 +203,21 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int}
+    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int}
     /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
     /// counted in ignored_skipped, so a thin result set is explained rather
     /// than mysterious.
     /// On error: {"error": string}
     static ToolInfo fileSearch();
+
+    /// The grant family file_write and file_edit share: "always" on one covers the other.
+    static constexpr const char* kFileChangeFamily = "file_change";
+
+    /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
+    /// folder the file sits directly in, or "" when no folder grant is safe (a
+    /// home or root folder, a hidden or .git part, a folder on PATH, a link out
+    /// of the folder, a file with another name). The Python agent's folder grant.
+    static std::string changeScope(const std::string& path);
 
 private:
     // Implementation callbacks

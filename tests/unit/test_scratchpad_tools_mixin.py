@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.agents.tools.scratchpad_tools import ScratchpadToolsMixin
+from gaia.scratchpad.service import ScratchpadService
 
 # ===== Helper: create a mock agent with captured tool functions =====
 
@@ -229,6 +230,23 @@ class TestInsertData:
         assert "Inserted 1 row(s) into 'inventory'" in result
         self.agent._scratchpad.insert_rows.assert_called_once_with("inventory", data)
 
+    def test_result_states_the_rows_the_table_now_holds(self):
+        """Rows a batch or an earlier session left show up in the total."""
+        self.agent._scratchpad.insert_rows.return_value = 2
+        self.agent._scratchpad.row_count.return_value = 14
+        result = self.tools["insert_data"]("sales", [{"a": 1}, {"a": 2}])
+        assert result == "Inserted 2 row(s) into 'sales'; it now holds 14 row(s)."
+        self.agent._scratchpad.row_count.assert_called_once_with("sales")
+
+    def test_a_failed_count_still_reports_the_insert(self):
+        """The rows are written; a retry would add them twice."""
+        self.agent._scratchpad.insert_rows.return_value = 2
+        self.agent._scratchpad.row_count.side_effect = RuntimeError("db locked")
+        result = self.tools["insert_data"]("sales", [{"a": 1}, {"a": 2}])
+        assert result.startswith("Inserted 2 row(s) into 'sales'")
+        assert "could not be read: db locked" in result
+        assert "Error" not in result
+
     def test_invalid_json_string(self):
         """insert_data returns error for malformed JSON string."""
         result = self.tools["insert_data"]("test", "{not valid json")
@@ -301,6 +319,137 @@ class TestInsertData:
         result = self.tools["insert_data"]("test", data)
         assert "Error inserting data into 'test'" in result
         assert "disk I/O error" in result
+
+    def test_array_rows_map_in_column_order(self):
+        """Array rows become objects in the table's declared column order."""
+        self.agent._scratchpad.columns.return_value = ["date", "region", "amount"]
+        self.agent._scratchpad.insert_rows.return_value = 2
+        data = json.dumps(
+            [
+                ["2026-01-05", "North", 5],
+                ["2026-01-06", "South", 7],
+            ]
+        )
+        result = self.tools["insert_data"]("sales", data)
+        assert "Inserted 2 row(s) into 'sales'" in result
+        rows = self.agent._scratchpad.insert_rows.call_args[0][1]
+        assert rows == [
+            {"date": "2026-01-05", "region": "North", "amount": 5},
+            {"date": "2026-01-06", "region": "South", "amount": 7},
+        ]
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            ["2026-01-05", "North"],
+            ["2026-01-05", "North", 5, "extra"],
+        ],
+    )
+    def test_array_row_of_wrong_length_names_the_columns(self, row):
+        """A short or long array row is refused, not padded or shifted."""
+        self.agent._scratchpad.columns.return_value = ["date", "region", "amount"]
+        result = self.tools["insert_data"]("sales", json.dumps([row]))
+        assert "Error" in result
+        assert "Item 0" in result
+        assert f"{len(row)} value(s)" in result
+        assert "date, region, amount" in result
+        self.agent._scratchpad.insert_rows.assert_not_called()
+
+    def test_mixed_array_and_object_rows(self):
+        """Array and object rows can be inserted in the same call."""
+        self.agent._scratchpad.columns.return_value = ["date", "region", "amount"]
+        self.agent._scratchpad.insert_rows.return_value = 2
+        data = json.dumps(
+            [
+                ["2026-01-05", "North", 5],
+                {"date": "2026-01-06", "region": "South", "amount": 7},
+            ]
+        )
+        self.tools["insert_data"]("sales", data)
+        rows = self.agent._scratchpad.insert_rows.call_args[0][1]
+        assert rows == [
+            {"date": "2026-01-05", "region": "North", "amount": 5},
+            {"date": "2026-01-06", "region": "South", "amount": 7},
+        ]
+
+    def test_array_row_includes_integer_primary_key_position(self):
+        """An id position in an array row stays at the id column."""
+        self.agent._scratchpad.columns.return_value = ["id", "date", "amount"]
+        self.agent._scratchpad.insert_rows.return_value = 1
+        self.tools["insert_data"]("ledger", json.dumps([[None, "2026-01-05", 5]]))
+        rows = self.agent._scratchpad.insert_rows.call_args[0][1]
+        assert rows == [{"id": None, "date": "2026-01-05", "amount": 5}]
+
+    def test_object_only_rows_skip_the_column_lookup(self):
+        """The existing object-row path does not need the schema."""
+        self.agent._scratchpad.insert_rows.return_value = 1
+        self.tools["insert_data"]("sales", [{"a": 1}])
+        self.agent._scratchpad.columns.assert_not_called()
+
+
+@pytest.fixture
+def real_scratchpad_tools(tmp_path):
+    """A scratchpad tool pair backed by a real SQLite database."""
+    agent, tools = _create_mixin_and_tools()
+    service = ScratchpadService(db_path=str(tmp_path / "scratchpad.db"))
+    agent._scratchpad = service
+    yield service, tools
+    service.close_db()
+
+
+class TestInsertDataRealService:
+    """insert_data against the real service, so mapping reaches SQLite."""
+
+    def test_array_rows_reach_sqlite_in_column_order(self, real_scratchpad_tools):
+        service, tools = real_scratchpad_tools
+        service.create_table("sales", "date TEXT, region TEXT, amount REAL")
+        result = tools["insert_data"]("sales", json.dumps([["2026-01-05", "North", 5]]))
+        assert "Inserted 1 row(s)" in result
+        assert service.query_data("SELECT * FROM scratch_sales") == [
+            {"date": "2026-01-05", "region": "North", "amount": 5.0}
+        ]
+
+    def test_short_array_row_is_refused_before_any_insert(self, real_scratchpad_tools):
+        service, tools = real_scratchpad_tools
+        service.create_table("sales", "date TEXT, region TEXT, amount REAL")
+        result = tools["insert_data"]("sales", json.dumps([["2026-01-05", "North"]]))
+        assert "2 value(s)" in result
+        assert "date, region, amount" in result
+        assert service.row_count("sales") == 0
+
+    def test_mixed_rows_reach_sqlite(self, real_scratchpad_tools):
+        service, tools = real_scratchpad_tools
+        service.create_table("sales", "date TEXT, region TEXT, amount REAL")
+        data = [
+            ["2026-01-05", "North", 5],
+            {"date": "2026-01-06", "region": "South", "amount": 7},
+        ]
+        result = tools["insert_data"]("sales", json.dumps(data))
+        assert "Inserted 2 row(s)" in result
+        rows = service.query_data("SELECT * FROM scratch_sales ORDER BY date")
+        assert rows == [
+            {"date": "2026-01-05", "region": "North", "amount": 5.0},
+            {"date": "2026-01-06", "region": "South", "amount": 7.0},
+        ]
+
+    def test_integer_primary_key_is_assigned_not_shifted(self, real_scratchpad_tools):
+        service, tools = real_scratchpad_tools
+        service.create_table("ledger", "id INTEGER PRIMARY KEY, date TEXT, amount REAL")
+        data = [[None, "2026-01-05", 5], [None, "2026-01-06", 7]]
+        result = tools["insert_data"]("ledger", json.dumps(data))
+        assert "Inserted 2 row(s)" in result
+        rows = service.query_data("SELECT id, date, amount FROM scratch_ledger")
+        assert rows == [
+            {"id": 1, "date": "2026-01-05", "amount": 5.0},
+            {"id": 2, "date": "2026-01-06", "amount": 7.0},
+        ]
+
+        # Omitting the id is a length error with the id named, not a shift of
+        # date into id or amount into date.
+        short = tools["insert_data"]("ledger", json.dumps([["2026-01-07", 9]]))
+        assert "2 value(s)" in short
+        assert "id, date, amount" in short
+        assert service.row_count("ledger") == 2
 
 
 # ===== query_data Tests =====

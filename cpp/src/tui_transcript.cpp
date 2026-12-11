@@ -5,10 +5,12 @@
 
 #include "gaia/tui_transcript.h"
 
+#include <limits>
 #include <algorithm>
 #include <sstream>
 #include <utility>
 
+#include "gaia/console.h"
 #include "gaia/tui_markdown.h"
 
 namespace gaia {
@@ -33,21 +35,23 @@ Element wrappedText(const std::string& s) {
 }
 
 Element renderRow(const TuiEntry& entry) {
+    // Model and tool text can carry escape sequences; only our styling reaches the terminal.
+    const std::string body = sanitizeTerminalText(entry.text);
     switch (entry.kind) {
         case TuiEntryKind::USER:
-            return hbox(text("> ") | bold, wrappedText(entry.text));
+            return hbox(text("> ") | bold, wrappedText(body));
         case TuiEntryKind::ASSISTANT:
-            return renderMarkdown(entry.text);
+            return renderMarkdown(body);
         case TuiEntryKind::TOOL:
-            return wrappedText(entry.text) | dim;
+            return wrappedText(body) | dim;
         case TuiEntryKind::WARNING:
-            return wrappedText(entry.text) | color(Color::Yellow);
+            return wrappedText(body) | color(Color::Yellow);
         case TuiEntryKind::FAILURE:
-            return wrappedText(entry.text) | color(Color::Red) | bold;
+            return wrappedText(body) | color(Color::Red) | bold;
         case TuiEntryKind::INFO:
             break;
     }
-    return wrappedText(entry.text) | dim;
+    return wrappedText(body) | dim;
 }
 
 } // namespace
@@ -141,8 +145,14 @@ void TuiTranscript::printPlan(const json& plan, int currentStep) {
     oss << "[--] plan (" << plan.size() << " steps):";
     int idx = 0;
     for (const auto& step : plan) {
+        std::string name = "???";
+        if (step.is_string()) {
+            name = step.get<std::string>();
+        } else if (step.is_object() && step.contains("tool") && step["tool"].is_string()) {
+            name = step["tool"].get<std::string>();
+        }
         oss << "\n  " << ((idx == currentStep) ? ">" : " ") << " " << (idx + 1)
-            << ". " << step.value("tool", "???");
+            << ". " << name;
         ++idx;
     }
     append(TuiEntryKind::INFO, oss.str());
@@ -165,7 +175,7 @@ void TuiTranscript::prettyPrintJson(const json& data, const std::string& title) 
     std::ostringstream oss;
     oss << "[--] ";
     if (!title.empty()) oss << title << ":\n";
-    oss << data.dump(2);
+    oss << data.dump(2, ' ', false, json::error_handler_t::replace);
     append(TuiEntryKind::INFO, oss.str());
 }
 
@@ -324,7 +334,7 @@ std::vector<Element> TuiTranscript::elements() const {
         // changes every frame, and half-arrived markdown is not worth
         // re-parsing 30 times a second.
         if (streaming_ && i + 1 == rows_.size()) {
-            out.push_back(wrappedText(row.entry.text));
+            out.push_back(wrappedText(sanitizeTerminalText(row.entry.text)));
             continue;
         }
         if (!row.cached) {
@@ -333,7 +343,7 @@ std::vector<Element> TuiTranscript::elements() const {
         out.push_back(row.cached);
     }
     if (!progressMessage_.empty()) {
-        out.push_back(text("[..] " + progressMessage_) | dim);
+        out.push_back(text("[..] " + sanitizeTerminalText(progressMessage_)) | dim);
     }
     return out;
 }
@@ -349,7 +359,8 @@ Element TuiTranscript::statusBar(const TuiStatusState& state) const {
     }
 
     std::ostringstream steps;
-    steps << "step " << step_ << "/" << maxSteps_;
+    steps << "step " << step_;
+    if (maxSteps_ != (std::numeric_limits<int>::max)()) steps << "/" << maxSteps_;  // no limit: no total
 
     // Two rows: state on the first, what the keys do right now on the second.
     // The hint gets its own row so it is never the part that gets clipped at
@@ -358,7 +369,7 @@ Element TuiTranscript::statusBar(const TuiStatusState& state) const {
         hbox({
             text(marker) | bold,
             separatorCharacter("|"),
-            text(modelId_.empty() ? std::string("no model") : modelId_),
+            text(modelId_.empty() ? std::string("no model") : sanitizeTerminalText(modelId_)),
             separatorCharacter("|"),
             text(steps.str()),
             separatorCharacter("|"),

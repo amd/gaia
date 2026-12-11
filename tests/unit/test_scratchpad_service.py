@@ -136,6 +136,22 @@ class TestCreateTable:
 # ---------------------------------------------------------------------------
 
 
+class TestColumns:
+    """Column order is the contract array rows map onto."""
+
+    def test_columns_in_declared_order(self, scratchpad):
+        """An INTEGER PRIMARY KEY keeps its declared position."""
+        scratchpad.create_table(
+            "orders", "id INTEGER PRIMARY KEY, date TEXT, amount REAL"
+        )
+        assert scratchpad.columns("orders") == ["id", "date", "amount"]
+
+    def test_columns_missing_table(self, scratchpad):
+        """A missing table names itself instead of returning no columns."""
+        with pytest.raises(ValueError, match="does not exist"):
+            scratchpad.columns("missing")
+
+
 class TestInsertRows:
     """Tests for row insertion."""
 
@@ -632,3 +648,11 @@ class TestReusedTableSaysWhatItHolds:
         assert again == (
             "Table 'sales' already exists with columns: product TEXT, revenue REAL."
         )
+
+
+def test_row_count_is_the_tables_rows_now(tmp_path):
+    service = ScratchpadService(db_path=str(tmp_path / "scratch.db"))
+    service.create_table("sales", "region TEXT, amount REAL")
+    assert service.row_count("sales") == 0
+    service.insert_rows("sales", [{"region": "east", "amount": 1.0}] * 3)
+    assert service.row_count("sales") == 3

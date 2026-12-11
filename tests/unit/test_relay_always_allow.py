@@ -160,6 +160,53 @@ class TestRelayOffersAlways:
         assert "always_scope" not in _drain(handler)[0]
 
 
+_RERUN = (
+    "You declined `curl -s https://example.com` earlier in this request. "
+    "My next step contacts example.com another way:\n\n"
+    "fetch_page https://example.com\n\nI stopped instead of running it. "
+    "Allow it once?"
+)
+
+
+class TestRelayedRerunQuestion:
+    """A re-run of a declined call (#9855) asks its question on the card."""
+
+    def test_the_question_reaches_the_card_and_needs_a_person(self):
+        handler = SSEOutputHandler()
+        event = {
+            **_CONFIRM,
+            "action": "fetch_page",
+            "rerun_question": _RERUN,
+            "needs_person": True,
+        }
+        relay._dispatch_one(handler, event, GAIA_PROFILE, True, True)
+
+        [shown] = _drain(handler)
+        assert shown["type"] == "permission_request"
+        assert shown["rerun_question"] == _RERUN
+        assert shown["needs_person"] is True
+
+    def test_a_rerun_is_allowed_once_never_always(self):
+        handler = SSEOutputHandler()
+        event = {**_CONFIRM, "rerun_question": _RERUN, "needs_person": True}
+        relay._dispatch_one(handler, event, GAIA_PROFILE, True, True)
+
+        [shown] = _drain(handler)
+        assert "always_scope" not in shown and "always_label" not in shown
+        assert handler.relay_always_scope("c-1") is None
+
+    @pytest.mark.parametrize("blank", ["", "   ", None, 3])
+    def test_a_blank_question_leaves_an_ordinary_prompt(self, blank):
+        handler = SSEOutputHandler()
+        relay._dispatch_one(
+            handler, {**_CONFIRM, "rerun_question": blank}, GAIA_PROFILE, True, True
+        )
+
+        [shown] = _drain(handler)
+        assert "rerun_question" not in shown
+        assert shown["always_scope"] == "write_file on notes.md"
+
+
 # ── /api/chat/confirm-tool and the permission routes ───────────────────────
 
 
@@ -370,17 +417,18 @@ class _WritingAgent:
 @pytest.fixture
 def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
-    pytest.importorskip("gaia_agent")
+    pytest.importorskip("gaiapy")
     import requests
-    from gaia_agent import caller_auth
-    from gaia_agent import server as server_mod
-    from gaia_agent import session_registry as sr
+    from gaiapy import caller_auth
+    from gaiapy import server as server_mod
+    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 
     caller_auth.reset()
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
+    monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
     monkeypatch.setattr(server_mod, "build_query_agent", _WritingAgent)
     monkeypatch.setattr(sr, "build_session_agent", _WritingAgent)
     monkeypatch.setattr(server_mod, "_warmup_blocking", lambda: None)

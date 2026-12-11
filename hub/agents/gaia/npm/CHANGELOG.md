@@ -4,10 +4,549 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.13]
 
-Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
+### Fixed
+
+- **Work happens in the folder you allow.** Once a chat is granted one of your
+  folders, file search and the shell work there instead of `~/.gaia/documents`.
+- **No repeated keychain prompts on macOS.** The connections vault reads its key
+  from the keychain once per process instead of on every lookup.
+- **A context size picked in Settings sticks.** A reload you start from Settings
+  loads the model at the size Settings shows.
+- **Leftover model servers are cleaned up on Windows.** After Lemonade crashes,
+  every llama-server it left behind is stopped, even on a reused process ID.
+
+## [0.3.12]
+
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Changed
+
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
+- **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
+  prompt passes half the loaded window, older tool results are archived out of it in one
+  batch, each leaving a stub that names the `read_tool_output` call that reads it back;
+  the latest steps stay whole. On by default for local models in both harnesses
+  (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
+  `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
+- **gaiacpp remembers what earlier turns read.** An archived tool result now leaves its
+  key lines in the conversation (the first line, then lines with numbers, headings and
+  declarations), so many follow-up questions need no second read. Earlier turns keep
+  those lines instead of being dropped when a chat outgrows the window. A stored result
+  of a file that has since changed is refused as out of date, so the agent reads the
+  file again. Windows of 16K or less archive in larger batches.
+- **Your own Lemonade keeps its window.** On a Lemonade Server you run yourself, the
+  agent now fits chats to the window the model is loaded with and never reloads your
+  model at its own size.
+
+- **Cloud chats get the provider's window.** A chat on a cloud model used to fit
+  its history to GAIA's 64K local window; it now uses the window the provider
+  lists for the model, up to 256K.
+
+- **A web call carrying private text asks first.** After a request reads mail, memory,
+  past chats, the clipboard, documents, a connected service or a file outside the chat's
+  folders, a search, fetch, typed text or MCP call that holds text from that read (also
+  encoded or split across calls) asks, with the source in `risk_note`. Calls the user's
+  message asked for, text the user typed and Full access never ask; other web calls are
+  unchanged.
+- **Chats can expire.** `chat_retention_days` (off by default) deletes chats, TUI sessions
+  and messaging transcripts older than that many days.
+
+- **More calls ask before they start something that runs later.** The first
+  `browser_open` in a chat that would use a saved sign-in for a site asks once
+  for that site. `download_file` asks before saving a file that runs on its
+  own later (`conftest.py`, `.envrc`, git hooks, `.vscode/tasks.json`, shell
+  profiles). While a loaded skill grants `python` or `pytest`, Accept edits
+  asks before writing `.py` and pytest config files. A message that names the
+  file or address is the approval, and Full access never asks. Loading a skill
+  with command grants now says which programs it runs unasked
+  (`command_grants` in the `load_skill` result).
+- **Browser address checks fail closed.** A navigation whose safety check
+  itself fails is refused with an error instead of loading.
+  `GAIA_BROWSER_ALLOW_PRIVATE` now opens only loopback and private LAN
+  addresses; link-local, multicast and reserved addresses and blocked ports
+  stay refused, and GAIA logs once when it is set.
+- **Six more tools ask before they run.** `take_screenshot`, `read_clipboard`,
+  `write_clipboard`, `list_windows`, `open_url` and `search_documentation` now
+  need approval when GAIA starts them on its own, and are refused where nobody
+  can answer. A message that plainly asks for the action, or names the exact
+  address `open_url` opens, is the approval; "always" covers the tool for the
+  rest of the chat, and Full access never asks. `search_documentation`
+  runs a pinned Context7 release, and screenshots GAIA saves on its own are
+  removed after 7 days, keeping at most 50.
+
+- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
+  to launch `taskkill` by bare name, which Windows looks up in the working
+  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
+  when that can't be found.
+- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
+  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
+  48 GB GPU (Lemonade 2026.50.3+).
+
+### Fixed
+
+- **Light mode summarizes long chats too.** It used to drop a long chat's
+  oldest turns, so the small PCs that pick it forgot early facts. Older turns
+  are now folded into a summary in every harness mode, at the cost of an
+  occasional summary call; `history_compaction` still turns it off.
+- **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
+  A server that answers its model list with an error, such as a 401 from a
+  mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
+  and what to fix in `hint`.
+
+## [0.3.9]
+### Added
+
+- **Older turns are summarized instead of dropped (contract 2.34).** A long
+  chat used to lose its oldest turns once it outgrew the model's window. A
+  `/query` that sends every turn with `turns_complete: true` and a `session_id`
+  now gets them folded into one summary: the user's questions quoted word for
+  word, plus the model's notes on what happened. The summary stays
+  byte-identical until the next fold, so cached turns stay fast, and a fold the
+  agent sees coming runs after a turn instead of before the next one. On by
+  default and never in Light mode; `history_compaction` in
+  `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
+  `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+- **`gaiapy -p` runs one headless turn on the Python agent.** `gaia -p` now
+  runs the native `gaiacpp`, so the Python agent's binary takes `-p` (or
+  `--print`) itself, with every `gaia -p` flag that isn't `gaiacpp`'s own
+  (`--mcp-config`, `--config`, `--cwd` and the like). It is the same as
+  `gaia -p --harness gaiapy`. Any other argv selects the stdio or HTTP
+  transport as before.
+
+## [0.3.10]
+
+Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
+Rebuilt from 0.3.9's code with `opentelemetry-api` held below 1.46, which breaks FastAPI's request handling.
+
+## [0.3.9]
+
+Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
+
+### Changed
+
+- **The Linux binary no longer ships libquadmath or libgfortran.** Memory,
+  document and code search now run on numpy instead of faiss-cpu, whose Linux
+  wheel carried those GCC Fortran runtimes. Rankings are unchanged, and a code
+  index built by an earlier version converts on first use without
+  re-embedding. The freeze fails if either library comes back.
+### Security
+
+- **A folder's own `mcp_servers.json` loads only once you trust the folder.**
+  Starting GAIA in a cloned repo used to start whatever MCP servers that repo's
+  `./mcp_servers.json` listed. The file is now read only from a folder you
+  trust (`gaia project trust add`) or the running script's own folder; anywhere
+  else it is skipped with a warning naming the command, and the agent's MCP
+  status says it was skipped. `~/.gaia/mcp_servers.json` and an explicit
+  `--config` file load as before.
+
+- **A new chat starts about 45 s sooner once memory has changed.** Each chat
+  rendered the memory section of its system prompt afresh, and on Gemma-4 any
+  change there made the model re-read the whole ~19K-token prompt, tool
+  schemas included. New chats in the same agent process now reuse the section
+  for up to an hour; what was learned since still reaches them through
+  per-turn recall, and a memory forgotten, edited, marked sensitive or moved
+  anywhere (including the Memory page) is never shown from the shared copy.
+
+### Fixed
+
+- **Transcribing a long recording no longer fails after the transcript is
+  done.** The binary separated voices in its own process, which froze the
+  agent for the whole step (minutes, on an hour-long video), so the stream
+  went silent past the relay's idle timeout and the turn was cancelled. Voice
+  separation now runs in a relaunch of the binary, as it already did from
+  source, and Stop still ends it at once.
+- **A "no" to a call outside the chat's folder no longer ends the task.** A
+  chat working in a folder now keeps its helper scripts and downloads in
+  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
+  instead of the system temp folder, so using them asks nothing about a path
+  outside the chat. When you decline a call that reached outside the folder,
+  the agent is told to do that step inside it rather than stop.
+- **The published contract names `final.skipped_tools` and the `speed`
+  event.** `final.skipped_tools`, which lists the gated tools denied on a
+  `surface: "cli"` run that still reached an answer, is now documented in
+  `SPEC.md`, `SKILL.md` and `README.md`. The `/query` stream description in
+  `openapi.gaia.json` now lists the 2.33 `speed` event and
+  `final.skipped_tools`, so generated clients see both.
+
+## [0.3.8]
+
+Released with GAIA 0.27.1, and requires the `gaia` Python CLI 0.27.1+ on `PATH`.
+The agent follows the Light, Balanced and Full feature modes, answers questions
+about the GAIA app from its own guides, and keeps a `gaia -p` answer reached
+after a denied step. File search, spreadsheets, shell approvals and image
+reading on the NPU each got a fix, and the Linux binary drops two LGPL libraries.
+
+### Added
+
+- **A skill named anywhere in a message runs, as in Claude Code.** A
+  `/<skill-name>` command only ran at the start of a query, so "rewrite this
+  with /humanizer" was sent as plain text. An installed skill named as a whole
+  word anywhere now runs; the first one named wins, and a command later in a
+  sentence stays in the request. Paths such as `/tmp/x.txt` and URLs still
+  never match.
+- **Live writing speed (contract 2.33).** While a local model writes, the
+  stream carries `speed` events, `{ tokens, ms }`, at most twice a second, so
+  a client can show how fast the answer is being written before it ends. Only
+  llama.cpp's GGUF builds send them, since only there is each streamed delta
+  one token; cloud models never do.
+- **A model server that lost its cloud key says so.** When GAIA's model server
+  had no key for the cloud provider, the turn ended with "the cloud request
+  failed without an error code". It now says the server lost its connection to
+  the provider and how to reconnect it.
+- The agent follows Settings › Features (`harness_mode` and `harness_parts` in
+  `~/.gaia/config.json`): a part that is off is not built and its tools are not
+  offered. With memory off the memory store never starts, so the embedding
+  model is not loaded for it. With no mode chosen, GAIA picks one for the PC:
+  by installed RAM (up to 16 GB Light, up to 32 GB Balanced, more Full), Light
+  for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat
+  runs on a cloud model. Image reading is a part too, and a change applies
+  from the next message.
+
+### Changed
+
+- **A short menu names the MCP tools a turn doesn't list yet.** A local model
+  starts on its most-used tools, so connected MCP tools wait for a turn that
+  needs them, and a model that only sees declared tools had no way to know they
+  existed. The prompt now ends with one line per server naming them and
+  telling the model to call `search_tools`: 72 to 148 tokens for 1 to 5
+  servers of 5 tools (`python -m gaia.eval.tool_cost --mcp`, proxy tokenizer).
+- **The `linux-x64` sidecar no longer ships ALSA (LGPL).** Speaker labelling
+  loads the system `libasound.so.2` instead. Desktop distros already have it;
+  on one without it, transcription still works and the speaker-labelling error
+  names the package to install (`libasound2`, `libasound2t64` on Ubuntu 24.04+,
+  or `alsa-lib`).
+
+### Fixed
+
+- **The first Agent UI message no longer re-reads the whole prompt.** A `/query`
+  with `surface: "agent_ui"` changed two lines of the system prompt, so the
+  start-up warm-up's read was thrown away and a local model read ~10K tokens
+  again: two minutes for "Hi" on a small GPU. The Scheduled tasks line now
+  travels with the first user message, and every `surface` shares one system
+  prompt. The log's new `PROMPT_PREFIX` lines say, per chat, how much of the
+  prompt the model reused, and warn with what changed when it could not.
+- **`gaia -p` on an installed GAIA keeps an answer reached after a denied
+  step.** A `surface: "cli"` run nobody can answer used to end at the first
+  gated tool with a failed refusal. Now the call is denied and the agent goes
+  on: if a later tool call succeeds, `final` keeps the answer with a note
+  naming the skipped step; if none does, it is still `failed: true` with the
+  refusal. Other surfaces are unchanged.
+
+- A one-shot run with `no_skills` now tells the model skills are off, as
+  `gaia -p --no-skills` does, so it stops searching the disk for skill files.
+  With `no_web`, the model is also told to say it can't look an answer up
+  rather than search this PC for it.
+- **Questions about the GAIA app are answered from its guides.** Asked "how do
+  I turn on dark mode?" or "what does full access mean?", the agent used to
+  answer from the model's memory and describe menus the app doesn't have. A
+  new `app_help` tool returns the matching sections of the app's own guides
+  (the desktop app's in the Agent UI, the terminal app's in the TUI). In the
+  Agent UI its `tool_result` carries `render: "app_help"`: names of controls
+  and places the app draws as a switch, a choice or an **Open Settings**
+  button. The agent has no tool that changes a setting, and settings that
+  widen what it may do are offered as a button into Settings only.
+- **The terminal app is answered as the terminal app over stdio.** The stdio
+  agent the TUI starts now runs with `surface: "tui"`, as the daemon transport
+  already sent. `app_help` answers from the terminal app's guide, and a mail or
+  calendar tool that needs an account says to connect it in the desktop app
+  under Settings › Connectors instead of giving a `gaia connectors` command.
+  Another launcher names its front-end in `GAIA_AGENT_SURFACE`; the Slack,
+  Discord and Telegram bridge sets `messaging`, so phone users are not given
+  terminal keys.
+- **The Linux binary no longer ships LGPL libkeyutils.** It came in only
+  through the stdlib `nis` module (deprecated, removed in Python 3.13), whose
+  NIS support links Kerberos. `run_python` scripts that `import nis` now get an
+  `ImportError`; TLS, `hashlib` and `sqlite3` are unchanged. The release build
+  fails if libkeyutils comes back, and its smoke test now makes a verified
+  HTTPS request from inside the binary on every supported distro.
+- **`find_files` stops sooner and doesn't pass off a cut list as a count.**
+  A file named in full that sits in the chat's folder is returned without
+  walking the rest of the home folder, and a list cut at its limit says
+  "more than 25" instead of reading as a total.
+- **A spreadsheet whose first row may be data is flagged.** A CSV or TSV whose
+  header looks like numbers gets a note to check it, with totals unchanged,
+  and `.tsv` files can be uploaded and indexed with their columns intact.
+- **A leftover `%VAR%` in a Windows `PATH` no longer gates every read.**
+  Read-only commands such as `ls` and `git log` asked for approval every time
+  on such a PC; they run without asking again.
+- **`git checkout` and `git restore` can't overwrite edits unattended.** The
+  path-overwrite forms are refused in an unattended run, as the forced forms
+  already were.
+- **Saves are judged right.** Generated audio saved where the user asked counts
+  as the save, and an answer claiming every fact was remembered is rejected
+  when one `remember` call was refused.
+- **Gemma 4 E4B on the NPU reads images.** Picking it no longer turns image
+  reading off in chats and document indexing.
+- **Local only keeps web search.** It restricts which models run, and no longer
+  switches off web search.
+- **Document search ranks strong keyword matches near the top again,** and a
+  damaged Word file gets a short "looks damaged" message instead of a parser
+  error.
+- **Agents built on the base `Agent` keep their own tools.** A second agent in
+  the same process no longer rewires the first agent's tools to its folder.
+
+## [0.3.7]
+
+Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.
+`gaia -p` now honours its time-limit, tool and permission flags on an installed
+GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
+conversation can't read another's documents; and the agent can turn a document
+into audio and drive the GAIA desktop browser pane.
+
+- **Developer mode is a saved switch, runs on DeepSeek only, and can start a
+  fix.** It is on with `developer_mode: true` in `~/.gaia/config.json` (the
+  switch in both apps) as well as `--developer-mode`; `GAIA_DEVELOPER_MODE`
+  (`1` or `0`) overrides the saved value. The engineering skill and tools load
+  only on `fireworks.deepseek-v4p1-flash` or `fireworks.deepseek-v4-pro-0813`,
+  and each tool refuses after a switch to another model. Two tools are new:
+  `start_gaia_fix` runs a coding agent in a git worktree of GAIA's source after
+  the user approves, and `gaia_fix_status` reports its result.
+- **The coder and the tool set are saved choices.** `start_gaia_fix` with no
+  `coder` uses `developer_coder` from `~/.gaia/config.json` (`gaia` or
+  `claude-code`), and GAIA fixes on `developer_coder_model`. `feature_tier`
+  (`full` or `compact`) in the same file forces one tool set for every chat
+  model while developer mode is on, as `GAIA_FEATURE_TIER` does; the environment
+  variable outranks it, and
+  a chat rebuilds its agent when the saved value changes.
+- **Flipping the Developer mode switch mid-session takes effect once.** A chat
+  rebuilt for the change used to keep the launch's value, so it rebuilt on
+  every later turn and never followed the switch. `--developer-mode` now pins
+  developer mode for that launch; without it, each rebuilt agent reads the switch.
+- **"Fix that" in an installed build says so before asking for approval.**
+  `start_gaia_fix` refuses at once when GAIA has no source checkout to fix,
+  and says to run GAIA from a clone.
+- **GAIA as the coder runs with full access.** Guarded, its shell refused test
+  runners, so a fix could not be checked; it now gets the reach `claude -p`
+  already had as the other coder, which is also what the `gaia-fixes` eval
+  measured.
+- **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
+  turn runs on this sidecar, which had no way to take a time limit, a tool
+  restriction or a permission override, so `gaia -p` refused them and a
+  headless run could not write a file at all. `/query` now takes
+  `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`
+  and `full_access` for a one-shot run: they are a `422` beside a
+  `session_id`, so no chat inherits them, and the permission fields need a
+  caller token. `final` adds `time_limit_reached` and `withheld_tools`. A
+  gated tool refused on a `surface: "cli"` run now names the flag that allows
+  it, not "a surface that supports confirmation".
+- **The same `gaia -p` flags work when the agent is `gaiacpp`.** Before, with
+  `flagship_agent` set to `gaiacpp`, `gaia -p` refused every one of them, and
+  its remedy (switch the setting to `gaiapy`) left the running agent on
+  `gaiacpp`, so the next run was refused again. `gaiacpp`'s `/query` now takes
+  the six fields with the same rules and `final` fields. It still reports
+  contract 2.27 and lists them on `/version` as `capabilities.one_shot_fields`,
+  which `gaia -p` reads. On `gaiacpp` the time limit stops the turn without
+  warning the model first, and an unmatched `disallowed_tools` glob is an
+  in-stream `error` of `status` 400.
+- **Running the program it just wrote counts as testing it.** An answer that
+  said "tested" was sent back unless a test runner had run, so on work with
+  no test suite the agent re-ran its program and the answer still ended with
+  "no test run is recorded". A successful run of a file written that turn,
+  after the write, now backs the claim — through wrappers like `timeout` or
+  `uv run`, and for a binary only when it was rebuilt after the last edit.
+  Syntax checks (`node --check`, `php -l`, `bash -n`) and a same-named file
+  elsewhere don't count.
+- **A turn that recovered from a cut-off reply is no longer reported as failed.**
+  A reply that hit the output-token limit was asked to continue and the turn
+  went on to answer, but the turn still ended with `status: failed`, and
+  `gaia -p` exited 1. Only a turn that gives up on cut-off replies fails now.
+- **Docs: Ask and Accept edits refuse deletes, they don't ask.** A delete the
+  shell would otherwise ask about is refused with no approval card; only Full
+  access runs it. The SPEC and guides now say so.
+- **A call the user denied is not asked about again in that chat.** Retrying
+  the exact call, even one that changes nothing such as `echo`, is refused
+  without a new approval prompt, and the agent says it was declined. It is
+  asked about again once the user asks for it ("run it again", "try it once
+  more", "I changed my mind", the same in another language, or naming the
+  command) or clears the conversation.
+- **A follow-up in a research chat answers with its own result.** With
+  research on, a later turn that did a task — writing a memo with
+  `/office-docs` — did the work, then answered with the earlier research
+  report: the citation check sent its short answer back for citing none of the
+  pages read, and the model re-sent the old report. An answer must now cite a
+  page only when its own turn read one; links it does cite are still checked
+  against every page read in the conversation.
+- **The session panel no longer keeps listing a file as approved after its
+  agent is gone (contract 2.31).** A chat's "Files GAIA can reach" could
+  keep showing a file as approved after the agent that held that approval —
+  evicted, or lost to a sidecar restart — no longer existed. `final` and
+  `error` now carry `session_created: true` when the sidecar had to rebuild
+  the turn's agent, so a client can drop exactly the approvals that predate
+  this turn and keep any the turn's own prompt just granted.
+- **The sidecar always runs with a caller token.** `startSidecar`,
+  `spawnSidecar` and `gaia serve` now mint a token for each start, hand it to
+  the sidecar in a `0600` file, and return it as `authToken` (`gaia serve`
+  prints the file's path). They used to mint nothing, which left the sidecar
+  with its token check off. A sidecar started with no token now refuses to
+  start; a developer running one by hand sets `GAIA_SIDECAR_ALLOW_NO_TOKEN=1`.
+- **An "always allow" label can't pass one name off as another.** `always_scope`
+  and `always_label` now also write joiners, direction marks, tabs, line breaks
+  and variation selectors as `[U+XXXX]`, so `inv` + U+200D + `oice.txt` no longer
+  reads as `invoice.txt`. A `needs_confirmation` `summary` does the same for a
+  path, URL, id, folder or project root, and keeps such a value on one line
+  even when it holds a line break. Prose such as an event's description keeps them.
+- **Small models are held to what they actually did.** On a PC with 16 GB of
+  RAM or less the default is now Qwen3.5 2B (Qwen3.5 4B on an 8 GB GPU), and
+  their answers are checked: a plain one-sentence request to remember one fact
+  now makes the save when the model skips it, other missing memory saves are
+  named, a garbled answer is retried once, and a skill folder the user asked to
+  add is captured when the model skips it (the approval prompt still applies).
+  The forced save is limited to a short ASCII sentence with no credential,
+  negation or second clause; every other request is left to the model. Both
+  models are on the `compact` feature tier, like Gemma 4 E4B.
+- **MCP servers added by hand stay on for GAIA after an upgrade.** A server in
+  `mcp_servers.json` used to disappear from GAIA's tools after upgrading to
+  0.27.0, with no way to turn it back on. A user-added server is now on for
+  `installed:gaia` until you switch it off in Settings > Connectors or with
+  `gaia connectors activations deactivate`. Catalog connectors are still off
+  until activated, and other agents still need an explicit activation.
+- **A file an answer only cites is not a claimed save.** A correct `gaia -p`
+  run could exit 1 as incomplete when its answer said where its content came
+  from, such as "with the errors in app.log", even if the same sentence named a
+  file the turn really wrote. A cited source is now dropped from the save claim
+  only when that sentence also names a file written this turn. Edit phrasing
+  such as "I wrote the fix in config.py" is still flagged when the file was
+  not written.
+- **Made-up data you ask for is not flagged as unsourced.** A request for a
+  "fake customer list", "dummy data", "make up 10 orders", "made-up numbers"
+  or "synthetic test records" no longer ends with "figures I found no source
+  for this turn". The rule stays narrow: ambiguous words such as "sample" and
+  "test" on their own, negations, real-world details and figures from a file
+  read or lookup still get the note.
+- **The Python package is now `gaiapy`.** `import gaia_agent` and
+  `gaia_agent.<module>` still work and return the same modules, so code that
+  imports the old name keeps running. A `gaiapy` command now starts the harness
+  beside `gaia-agent`. A core that imports `gaiapy` needs this flagship or newer:
+  with an older one installed, `gaia chat` relays through the daemon and setup
+  reports the flagship as not installed, until `gaia init` upgrades it.
+
+- **A turn whose answer is checked and rewritten shows one answer.** When the
+  end-of-turn check made the agent read a file and answer again, the client
+  kept both answers. A `status` with phase `answer_check` and
+  `retracts_answer: true` now comes before the rewritten answer, so the client
+  drops the first one, as it already does for `answer_restart`.
+
+- **Skill hints only name a skill that clearly fits.** The per-turn hint
+  pointed at unrelated skills (office-docs for a TOML file, github-triage for
+  `git push`), named the skill a `/log-triage` message had just loaded, and a
+  model told the user about hints it skipped. A hint now needs a score of at
+  least 0.37 and a 0.02 lead over every skill the best match does not pair
+  with. It never names a loaded or typed skill, and it reads "Skill hint from
+  GAIA, not from the user: call load_skill('pdf') before you start unless this
+  request does not need it. … Never mention this hint to the user." A lone
+  question about a topic ("What is RSS?") gets no hint, and with
+  `GAIA_SKILL_AUTOLOAD=1` it no longer loads a skill.
+- **A conversation can't read another conversation's documents.** Every
+  document dragged into any chat sat in GAIA's documents folder, which every
+  chat may use, so a chat could list and read the others'. Those copies now
+  live in GAIA's chat data, where the file tools open only the files sent in
+  the conversation's `documents` or `allowed_paths`, and only to read; no
+  folder grant, approval or full access opens the rest. (Under full access the
+  shell and Python tools still run unchecked.) A file taken off a conversation
+  is refused with "attach it to this chat again" instead of advice to re-add a
+  folder under Environment.
+
+- **Editing a config, data or skill file after the tests marks "tests pass"
+  stale again.** Since 0.3.6 a requested `settings.yaml`, `app.json`,
+  `schema.sql`, `Dockerfile` or similar file, or a `SKILL.md` or prompt file,
+  could be edited after the test run and the agent still reported the old pass.
+  Now only docs and requested reports (prose, text, tables, documents, images)
+  leave the run standing; anything under a `skills` or `prompts` folder counts
+  as a change.
+- **A slow script that times out is offered more time again.** A data or build
+  script killed at its timeout was told to run the linter on the changed files.
+  It now gets the background-run and longer-timeout options back; test and lint
+  runs are still scoped to the changed files.
+- **`read_tool_output` with a `to_entry` past the last part returns what is
+  there** instead of an error.
+- **Ask for research with `/research`.** A query that starts with `/research`
+  loads the `research-report` skill for the turn and asks for a report that
+  cites, for every claim, a page the agent fetched, with a check for newer
+  developments and a Sources list. The Agent UI's Research switch and the TUI's
+  `/research` send this form. Typing the skill's own `/research-report` is the
+  same research turn. A profile without web tools refuses it by name.
+- **Research citations are checked before the answer is final.** A cited link
+  the agent never fetched, or one that matches no search result or page (a
+  retyped link), goes back to the model once to fetch or drop; any left is
+  listed under the report.
+- **`research-report` 1.1.0.** The whole cited report now goes in the reply
+  (not only in a saved file), encyclopedias lead to primary sources instead of
+  standing in for them, long pages are read with `find`, anything that can
+  change gets a search for newer developments, and a refused web search is
+  stated in the report.
+
+- **Skills fit the model's context window.** On a 64K local model, two or
+  three loaded skills and their tools took each request from ~23K to ~40K
+  tokens and the model followed its instructions less well. Loaded skill
+  bodies now share 5% of the window (1,000 to 6,000 tokens: ~3,300 at 64K,
+  6,000 at 120K and up), and auto-load uses the same budget. Over that, the
+  skill loaded most recently or most relevant to the request is shown in full
+  and the rest as one line each, with how to bring one back. A summarized
+  skill keeps all its tools, so only the text shrinks. On a 64K window or
+  smaller, at most one skill auto-loads per turn; large windows keep two.
+- **Clearing a conversation forgets its "always" answers.** `/clear` in the
+  terminal UI, `clear_history` from a host, and `/reset` in `gaia chat` used to
+  keep them, so a command approved "always" in the cleared chat still ran
+  unasked in the next one. Now the same command asks again. Other sessions keep
+  their answers, and full access and loaded skills are unchanged.
+- **Resuming a conversation forgets the current one's "always" answers.**
+  `/resume` in `gaia chat` kept them, so a command approved "always" in one
+  conversation ran unasked in the one resumed after it. The resumed
+  conversation now starts with none. A resume that fails (unknown or unreadable
+  session) leaves the current conversation and its answers as they were.
+- **Code that names a credential folder or reads a credential file is refused before it runs.**
+  `run_python`, `execute_python_file` (the script and its arguments) and a shell
+  line that hands code to an interpreter could open `.env` or files inside
+  `~/.ssh` after one approval, though the file tools refuse them outright. Such
+  code is now refused before the prompt, whatever "always" was granted, and the
+  prompt for a code tool says GAIA checks the code's text, not what it does when
+  it runs. A credential file is refused only when the
+  code reads it; code that writes or only names one runs. `execute_python_file`
+  pointed at a credential file itself, or at a
+  path no approval can grant, is refused the same way: no `needs_confirmation`
+  is sent for it and the file is never read into one.
+
+- **An "always allow" label can no longer read reversed.** `always_scope` and
+  `always_label` name a file or skill the model chose, and a name holding a
+  right-to-left override or a zero-width character was sent raw, so a button
+  built from it showed `invoice<U+202E>txt.exe` as a name ending in `exe.txt`.
+  Both now carry such a character as `[U+XXXX]`. The grant still covers the
+  real file.
+- **The terminal UI can show the plan and how full the context is.** Over
+  stdio, a planned turn's `status` now carries the plan and its current step,
+  and every recorded turn is followed by the `context_usage` event the HTTP
+  server already streams, measured for the next message.
+- **Generated music and sound effects can be saved into a folder of the
+  user's.** `generate_music` and `generate_sound_effect` take `save_to`, an
+  absolute folder or a new `.wav` path, and write a copy there as
+  `saved_to`; the original stays in GAIA's audio folder as `audio_path`, so
+  the chat still plays it. Relative paths, missing folders, existing files and
+  places the write policy forbids are refused before anything is generated.
+  The track is listed under the session panel's Outputs, and the work log
+  reads "Composing 30 s of music" or "Generating a 3 s sound effect".
+
+- **The sidecar no longer crashes on a busy Windows PC.** It died with an access
+  violation in Python's `_wmi` module when a WMI query timed out. It now reads
+  OS and CPU facts without WMI.
+- **Full access runs any command.** It used to refuse a program outside a
+  short developer list (`pip`, `where`, `rmdir`, `gaia`, a program given by its
+  full path), a package install outside a virtual environment, a path outside
+  the allowed folders, a credential file and `gaia skill`, and one refused
+  delete then blocked later Python for the rest of the request. Now
+  `run_shell_command` and `run_python` run what they are given: any program,
+  `rm` included, any shell syntax (loops, conditions, several lines), any
+  folder. `POST /v1/gaia/sessions/{id}/bypass` gives an HTTP session the same
+  full access, so an Agent UI chat's Full access no longer asks before a gated
+  shell command; a sidecar started without a caller-auth token refuses to turn
+  it on (`403`). A call you declined stays declined, and calendar changes and
+  outgoing mail still wait for you. The other modes are unchanged.
 - **Every chat on a PC embeds with one embedder, the GPU one.** The embedder
   was chosen per session, so a chat on the other device could clear all of
   memory's vectors. It is now one per PC, on an NPU PC too: FastFlowLM's NPU
@@ -29,8 +568,84 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
   of the limit, so one long early step no longer ends the turn near its
   halfway point, and the answer after a time-limit stop is a short summary (at
   most 2,048 tokens) that names files instead of repeating them.
+- **`gaia -p` can download a local model that is not on disk yet**, then
+  answer with it, instead of refusing the run. It asks first, on stderr, with
+  the model and its size (`Download it now? [y/N]`); only `y` or `yes`
+  downloads. Where nobody can answer (a script, a piped prompt, redirected
+  stderr) nothing is downloaded and the run exits 1 naming `--yes` (`-y`),
+  which agrees in advance. The progress goes to stderr: a bar with percent and
+  downloaded/total size on a terminal, one plain line every 10% in a pipe or
+  log file. stdout still carries only the answer. Ctrl+C at the question or
+  during the download exits 130; a failed download exits 1 with the reason.
+- **The agent can turn a document into audio.** Ask it to dictate a PDF, Word,
+  Excel, text or Markdown file ("turn this PDF into audio", "read report.pdf to
+  me") and the new `dictate_document` tool records it with the local Kokoro
+  voice into an MP3 (or WAV), with a player in the Agent UI and the audio card in
+  the terminal app. It reads the document exactly as written, or rewrites tables,
+  charts, footnotes, web addresses and reference codes into spoken sentences;
+  `form="auto"` picks, and the result says which and why. A rewrite is saved next
+  to the audio as `<name>.script.md`, and every number in it is checked against
+  the document first: a rewrite that states a figure the document does not is
+  asked for once more and then refused, never recorded. Long documents record piece by piece with
+  progress shown, one dictation covers about two hours of audio (120,000
+  characters), `pages="3-10"` picks PDF pages, and a longer document is refused
+  with the page range that fits. A scanned PDF without a text layer is refused.
+  English voices only; it never downloads the voice model mid-chat. A new bundled
+  skill, `dictation`, tells the agent when to ask and how to report; the
+  registered tool count goes from 105 to 106 and the tools gain a `speech` bundle
+  (`text_to_speech`, `dictate_document`) that `text_to_speech` moved into from
+  `desktop`.
+- **`text_to_speech` keeps a playable copy and can write MP3.** The audio now
+  always stays in GAIA's audio folder, so a player appears in the Agent UI even
+  when you save to your own folder, and `output_path` may end in `.mp3` as well
+  as `.wav`.
 ### Changed
 
+- **A file a skill's tool saves counts as saved.** A deck or report written by
+  a skill tool existed on disk, yet the turn ended "incomplete" with "No
+  successful write to `deck.pptx` is recorded for this turn", because the
+  completion check only knew the built-in write tools. A write made through
+  `gaia.skills.context` (`check_write`, `open_write`) is now on the same
+  record once the file has really changed, and so is a file whose path a
+  tool's result reports and that changed during the call.
+- **A built file gets one short self-check, not a second pass over the
+  work.** On long local-model tasks a requirement the request stated was
+  dropped (a tab, a chart, a length limit), an implausible result went out
+  unquestioned, or a duplicate input row reached a total. A turn that built a
+  document or data file is now asked once, in a few lines, to mark each
+  stated requirement met or not and to answer three plausibility questions;
+  figures are checked against sources only in prose that quotes them. With
+  nothing wrong it costs one short model step and the answer is unchanged.
+  Slide counts, named tabs, word limits, empty files and wrong extensions are
+  checked in code and raised only when wrong. The check shrinks or is skipped
+  when a time limit is nearly used up, never ends a finished turn
+  "incomplete", logs each firing (`[check:self]`), and is turned off with
+  `GAIA_AGENT_SELF_CHECK=0`.
+- **Finished work is no longer reported as unfinished or unsourced.** A turn
+  whose file exists ends `success`; a file not read back after its last
+  change is a "Not checked:" line in the answer, listed in
+  `completion_caveats`. A skill's check tool that opened the file has read it
+  back, and so has a full read followed only by in-place edits. A check tool
+  that returns findings (`"status": "errors_found"`, `"ok": false`) is a
+  successful call, not a tool error. Figures in a file a script or tool built
+  are no longer listed as "figures I found no source for" unless a call typed
+  them.
+- **A loaded skill's tools stay on the tool list, and `load_skill` says
+  which ones.** A skill loaded by a skill set, or by any agent that picks
+  its own tools each turn, could name tools the model was never sent. Every
+  loaded skill's tools are now listed each turn, whether or not its
+  instructions are showing. The `load_skill` result lists the tools now
+  callable (`tools_available`) and names any that are turned off
+  (`unavailable_tools`) instead of reporting plain success, and the log
+  records tools added mid-turn (`TOOL_LOADER ... "event": "admit"`).
+- **Declining one tool call no longer ends the task.** A declined call told the
+  model not to get the same result "another way" and to stop, so one refused
+  script closed every other route to the work. The no now covers that action
+  only: the same command, script, host or change to the same file is still
+  stopped whichever tool carries it, and the model is told to carry on by
+  other means and say what it could not do. A declined command covers what it
+  named (`pip install pandas`, not every `pip install`), and a file a declined
+  Python script would only have created is no longer off limits.
 - **Office files are checked before they are handed over.** The bundled
   `office-docs` skill ships two tools that never write the file.
   `verify_workbook` recalculates a copy of an .xlsx (with LibreOffice when
@@ -65,8 +680,9 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
   - A skill that grants a command-line program stays a suggestion in Ask mode.
     Under full access it loads, with a warning naming the program. Switch full
     access off and the skill is unloaded at the next turn.
-  - The skill bodies in the prompt, plus the new one, must fit in 18% of the
-    model's context window (about 5,900 tokens of the default 32,768).
+  - The skill bodies in the prompt, plus the new one, must fit in the
+    model's skill body budget (5% of its context window, 1,000 to 6,000
+    tokens).
   - A skill unloaded earlier in the session is not auto-loaded again.
   - `GAIA_SKILL_AUTOLOAD_TAU` and `GAIA_SKILL_AUTOLOAD_MARGIN` (or
     `skill_autoload_threshold` and `skill_autoload_margin`) set the 0.40 and
@@ -104,11 +720,20 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
 
 ### Fixed
 
+- A model added with `gaia model add` downloads by its id alone. A pull that
+  did not stream progress sent no registration, so Lemonade answered "not
+  registered with Lemonade Server"; it now sends the added model's checkpoint,
+  recipe, vision projector and labels, as the streamed pull did.
+- A model's size is no longer guessed from part of its name when GAIA has it
+  on record: a 27B model added at 18.6 GB was reported as 5.0 GB, because
+  "27B" was read as "7B".
 - A reply that goes quiet partway through is requested again, up to twice,
   instead of ending the turn; the work done so far is kept either way.
 - A file a script wrote and the agent then showed whole with `cat` counts as
   read back. Before, the answer still carried "has not been read back
-  completely" and the turn was marked unfinished.
+  completely" and the turn was marked unfinished. The Windows ways of showing
+  a file count too: `type`, `more`, and `Get-Content` or `gc`, on their own or
+  inside `powershell -Command "..."`.
 - A cloud model that spends a whole reply reasoning and returns nothing is
   asked for its lowest reasoning level on the next request, so the turn moves
   on; after a second such reply in one turn, that level holds for the rest of
@@ -428,6 +1053,18 @@ Released with GAIA 0.26.0, and requires the `gaia` Python CLI 0.26.0+ on `PATH`.
 
 ### Changed
 
+- **The prompt to run a Python file shows the file.** `execute_python_file`
+  asked with only a path, so a script the agent had just written to its
+  scratch folder was approved unread. `needs_confirmation` now carries
+  `prompt_context.script`: `{ text, hidden_lines }` with up to 400 lines (48,000
+  characters) of the file as it was when the prompt was built, or
+  `{ unreadable }` (`missing`, `not_text`, `too_large`, `unreadable`) when there
+  is nothing to show. `summary` shows the first lines under the path and, when
+  it leaves lines out, the file's full path to read them at. If the
+  file differs from what the prompt showed when the run starts, the run is refused and the agent
+  asks again with the new content. `args` still holds exactly the model's
+  arguments.
+
 - **The standalone email agent is gone; mail is this agent's job.**
   `@amd-gaia/agent-email` and `gaia-agent-email` are removed, along with
   `gaia email`. This agent reads Gmail or Outlook through its eight read-only
@@ -726,6 +1363,11 @@ the new session `tools` and `grants` routes, so probe `/version` first.
   run yourself is pointed at https://lemonade-server.ai. This hint needs the
   `gaia` CLI from the same release; the release that ships it raises the
   `amd-gaia` floor.
+- **Images use the model, size and steps you choose.** When a request names
+  no model, `generate_image` now uses the image settings from the Agent UI
+  (Settings › Image creation) or the TUI (`/image`) instead of always
+  SDXL-Turbo at its defaults. `list_sd_models` reports that model as the
+  default.
 - **A project's `.env` can only supply the Claude API key.** The sidecar reads
   `ANTHROPIC_API_KEY` from a `.env` in its working directory, for its own
   Claude calls, and ignores every other name there with one warning. Settings

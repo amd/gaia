@@ -22,7 +22,6 @@ from gaia.agents.base.skill_catalog import (
     catalog_env_override,
     companions,
     render_catalog,
-    skills_granting,
 )
 from gaia.skills.manager import SkillManager
 
@@ -130,6 +129,15 @@ def test_header_says_to_load_every_matching_skill_not_just_one():
     assert len(CATALOG_HEADER) // 4 < 150
 
 
+def test_header_says_an_unloaded_skill_is_no_reason_to_refuse():
+    """Told only that an unloaded skill's commands "wait for approval", a model
+    refused to run gh at all on a Full-access session where gh was signed in."""
+    header = " ".join(CATALOG_HEADER.split())
+    assert "Never refuse its commands as unloaded or missing" in header
+    assert "load the skill and check" in header
+    assert "waits for the user's approval" not in header
+
+
 def test_pairs_render_on_both_sides_of_the_pair(tmp_path):
     _write_skill(tmp_path, "deck", "Build a deck.", pairs_with=("sources", "data"))
     _write_skill(tmp_path, "sources", "Read the user's documents.")
@@ -212,12 +220,6 @@ def test_claude_imports_are_loadable_but_not_listed(tmp_path):
 
 def test_no_listed_skills_renders_nothing():
     assert render_catalog({}) == ""
-
-
-def test_the_skill_that_grants_each_policy_cli_is_found(starter_pack):
-    assert skills_granting(starter_pack, "gh") == ["github-triage"]
-    assert skills_granting(starter_pack, "pytest") == ["coding"]
-    assert skills_granting(starter_pack, "curl") == []
 
 
 def test_grounding_rule_is_about_sourcing_and_short():

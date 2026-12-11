@@ -22,7 +22,7 @@ from gaia.ui.routers import providers
 from gaia.ui.sidecar import daemon_client
 
 CLOUD = "fireworks.deepseek-v4p1-flash"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture(autouse=True)
@@ -332,3 +332,127 @@ def test_a_failed_chat_names_where_the_model_runs_not_always_the_gpu(
     assert f"loads on {where}" in error
     if device != "gpu":
         assert "GPU" not in error
+
+
+def test_a_failed_chat_on_a_server_on_another_pc_names_that_server(monkeypatch):
+    from gaia.ui import warmup
+
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://192.168.1.50:13305/api/v1")
+    monkeypatch.setattr(warmup, "_device_for", lambda _c, _model: "gpu")
+    error = sr._agent_turn_failure(DEFAULT_MODEL_NAME)
+    assert "loads on your model server's GPU" in error
+    assert "this PC" not in error
+
+
+# ── Which agent the failure blames ─────────────────────────────────────────
+
+_SIDECAR_WHY = "gaiacpp stopped: the tool call could not be read."
+
+
+def _failed_agent_row(monkeypatch, why=_SIDECAR_WHY, binary="present"):
+    from pathlib import Path
+
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+    from gaia.ui import warmup
+
+    def verified():
+        if binary == "damaged":
+            raise IntegrityError("gaiacpp no longer matches its download.")
+        return Path("gaiacpp.exe") if binary == "present" else None
+
+    monkeypatch.setattr(fetch, "verified_native_flagship", verified)
+    monkeypatch.setattr(warmup, "_device_for", lambda *_a: "gpu")
+    monkeypatch.setattr(sr, "_agent_turn_problem", lambda _model: why)
+    runner = sr.SetupRunner()
+    run = sr.SetupRun(skip_chat_model=False, chat_model=QWEN)
+    run.chat_model_for = lambda _run: QWEN
+    problem = runner._test_agent(run)
+    return problem, run.tests[("agent", QWEN)]
+
+
+def test_a_chat_that_fails_on_gaiacpp_blames_the_agent_not_the_model(monkeypatch):
+    """The model's own test passed before the chat test runs (#8854's symptom)."""
+    _save(flagship_agent="gaiacpp")
+    problem, row = _failed_agent_row(monkeypatch)
+    assert row["state"] == "failed" and row["kind"] == "agent"
+    assert row["agent"] == "gaiacpp"
+    assert row["agent_error"] == _SIDECAR_WHY
+    assert row["error"] == problem
+    assert "runs on gaiacpp, and it didn't answer" in problem
+    assert "could not be read. " in problem and ".." not in problem
+    assert "Finish setup on the Python agent" in problem
+    assert "choose another chat model" not in problem
+
+
+def test_a_missing_gaiacpp_says_so_and_carries_the_recovery(monkeypatch):
+    """#8772: the sidecar's start failure is generic, so setup names the missing binary."""
+    _save(flagship_agent="gaiacpp")
+    problem, row = _failed_agent_row(
+        monkeypatch, "GAIA's agent couldn't start.", binary="missing"
+    )
+    assert row["agent"] == "gaiacpp" and row["kind"] == "agent"
+    assert row["agent_problem"]["code"] == "gaiacpp_missing"
+    assert "not installed on this PC" in row["agent_error"]
+    assert "not installed on this PC" in problem
+    assert "Download gaiacpp again" in problem
+    assert "couldn't start" not in problem and ".." not in problem
+
+
+def test_a_damaged_gaiacpp_carries_the_recovery(monkeypatch):
+    _save(flagship_agent="gaiacpp")
+    problem, row = _failed_agent_row(monkeypatch, "it crashed", binary="damaged")
+    assert row["agent_problem"]["code"] == "gaiacpp_invalid"
+    assert "no longer matches its download" in problem
+
+
+def test_a_gaiacpp_that_is_installed_carries_no_recovery(monkeypatch):
+    _save(flagship_agent="gaiacpp")
+    _problem, row = _failed_agent_row(monkeypatch)
+    assert "agent_problem" not in row
+
+
+def test_a_model_server_outage_on_gaiacpp_is_not_blamed_on_the_agent(monkeypatch):
+    _save(flagship_agent="gaiacpp")
+    down = sr.ModelServerDown(
+        "the model server at http://127.0.0.1:13305 did not answer."
+    )
+    problem, row = _failed_agent_row(monkeypatch, down)
+    assert row["kind"] == "agent"
+    assert "agent" not in row and "agent_error" not in row
+    assert "gaiacpp" not in problem
+    assert "choose another chat model" in problem
+
+
+def test_the_test_chat_marks_a_server_outage(monkeypatch):
+    from gaia.hub import installer as hub_installer
+    from gaia.ui import _chat_helpers as helpers
+
+    def down(*_a, **_k):
+        raise helpers.ModelServerDownError("GAIA's model server isn't running.")
+
+    monkeypatch.setattr(hub_installer, "read_sentinel", lambda _id: {"v": 1})
+    monkeypatch.setattr(helpers, "relay_one_prompt", down)
+    why = sr._agent_turn_problem.real(QWEN)
+    assert isinstance(why, sr.ModelServerDown)
+    assert why == "GAIA's model server isn't running."
+
+
+@pytest.mark.parametrize("saved", [None, "gaiapy"])
+def test_a_chat_that_fails_on_the_python_agent_keeps_the_model_message(
+    monkeypatch, saved
+):
+    if saved:
+        _save(flagship_agent=saved)
+    problem, row = _failed_agent_row(monkeypatch)
+    assert row["kind"] == "agent"
+    assert "agent" not in row and "agent_error" not in row
+    assert "choose another chat model" in problem
+    assert "gaiacpp" not in problem
+
+
+def test_the_setup_status_carries_the_failed_agent(monkeypatch):
+    _save(flagship_agent="gaiacpp")
+    _problem, row = _failed_agent_row(monkeypatch, "it ended without an answer")
+    assert row["agent"] == "gaiacpp"
+    assert row["agent_error"] == "it ended without an answer"

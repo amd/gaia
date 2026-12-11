@@ -13,18 +13,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gaia.agents.base.agent import Agent
+from gaia.agents.base import denied_effects
+from gaia.agents.base.agent import DECLINED_HINT, Agent
+from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RERUN_QUESTION_ARG
 from gaia.agents.base.console import AgentConsole
 from gaia.agents.base.denied_effects import (
     COMMAND,
     NETWORK,
     PATH,
+    PERMISSION_CHECK_FAILED,
     SCRIPT,
     TEST_SUITE,
     DeniedEffects,
@@ -262,6 +266,80 @@ def test_a_denied_pipeline_does_not_block_its_helpers(tmp_path):
         _shell("tail -n 20 build.log"),
         tmp_path,
     )
+
+
+def _heredoc(body: str) -> str:
+    return "python - <<'PY'\n" + body + "\nPY"
+
+
+def test_a_declined_heredoc_script_does_not_block_another_one(tmp_path):
+    # ai-pc-evals pc-10: declining a python-pptx check blocked the deck build.
+    assert not _overlaps(
+        "run_shell_command",
+        _shell(_heredoc("from pptx import Presentation\nprint('ready')")),
+        "run_shell_command",
+        _shell(
+            _heredoc(
+                "import sys\nsys.path.insert(0, r'C:/skills/slide-decks')\n"
+                "from slidedeck.build import build_deck\nbuild_deck('b')"
+            )
+        ),
+        tmp_path,
+    )
+
+
+def test_a_heredoc_is_read_as_the_code_it_holds(tmp_path):
+    effects = effects_of_shell_command(
+        _heredoc("import os\nos.remove('old.log')"), str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+    assert not any(e.kind == SCRIPT for e in effects)
+    assert not any(
+        e.kind == COMMAND and e.target in ("from", "import") for e in effects
+    )
+
+
+def test_a_heredoc_of_data_names_no_commands(tmp_path):
+    effects = effects_of_shell_command(
+        "cat > notes.txt <<EOF\nrm everything\nEOF\necho done", str(tmp_path)
+    )
+    assert not any(e.kind == COMMAND for e in effects)
+    assert any(e.kind == PATH and e.target.endswith("notes.txt") for e in effects)
+
+
+@pytest.mark.parametrize(
+    "launcher", ["sudo python3 -", "env FOO=1 python3 -", "xargs -0 python3 -"]
+)
+def test_a_launched_heredoc_is_read_as_its_code(tmp_path, launcher):
+    # A launcher in front of the reader must not hide the body's deletion.
+    effects = effects_of_shell_command(
+        launcher + " <<'PY'\nimport os\nos.remove('old.log')\nPY", str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+
+
+@pytest.mark.parametrize(
+    "command, written, read",
+    [
+        ("sed -i.bak 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed --in-place=.orig -e 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed -ni 's/a/b/p' config.yaml", "config.yaml", None),
+        ("dd if=boot.img of=disk.img bs=1", "disk.img", "boot.img"),
+    ],
+)
+def test_in_place_edits_record_the_file_they_rewrite(tmp_path, command, written, read):
+    targets = {
+        os.path.normcase(e.target)
+        for e in effects_of_shell_command(command, str(tmp_path))
+        if e.kind == PATH
+    }
+    assert os.path.normcase(str(tmp_path / written)) in targets
+    if read:
+        assert os.path.normcase(str(tmp_path / read)) not in targets
 
 
 def test_a_denied_host_is_denied_through_every_client(tmp_path):
@@ -741,7 +819,7 @@ def test_unrelated_calls_still_run(tmp_path):
 
 
 def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
-    console = _AskingConsole("__NO_RESPONSE__")
+    console = _PersonApprovesConsole(answer=False)
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
@@ -749,14 +827,44 @@ def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
 
     assert result["status"] == "denied"
     assert agent.ran == []
-    [(question, choices)] = console.questions
+    # Asked on the permission card, about the exact call that was stopped.
+    [question] = console.rerun_questions
     assert "`pytest -q`" in question
     assert f"python {script}" in question
-    assert choices == [Agent.ALLOW_DENIED_EFFECT, Agent.KEEP_DENIED_EFFECT]
+    [(shown_tool, shown_args)] = console.shown[1:]
+    assert shown_tool == "execute_python_file"
+    # For a person: no grant and no Full access answers it for them.
+    assert shown_args[NEEDS_PERSON_ARG] is True
+    # Never as a question.
+    assert console.questions == []
+
+
+@pytest.mark.parametrize(
+    "hidden, code",
+    [("\u200d", "[U+200D]"), ("\u202e", "[U+202E]"), ("\u200f", "[U+200F]")],
+)
+def test_the_question_shows_hidden_characters_as_codes(tmp_path, hidden, code):
+    folder = tmp_path / f"a{hidden}b"
+    folder.mkdir()
+    script = folder / "run_tests.py"
+    script.write_text("import pytest\nraise SystemExit(pytest.main(['-q']))\n")
+    console = _PersonApprovesConsole(answer=False)
+    agent = _agent(console, tmp_path)
+    agent._execute_tool("run_shell_command", {"command": f"pytest -q\t-k x{hidden}y"})
+
+    agent._execute_tool("execute_python_file", {"file_path": str(script)})
+
+    [question] = console.rerun_questions
+    assert hidden not in question
+    assert "\t" not in question
+    assert f"`pytest -q[U+0009]-k x{code}y`" in question
+    assert f"a{code}b" in question
+    # The question's own line breaks stay.
+    assert "\n\n" in question
 
 
 def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
@@ -764,43 +872,156 @@ def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
 
     assert result["status"] == "success"
     assert agent.ran == [("execute_python_file", script)]
-    assert console.prompted == ["run_shell_command"]
+    # One card decides the reroute: no second prompt for the same call.
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    assert len(console.rerun_questions) == 1
     # Once means once: the next route to the suite is asked about again.
     agent._execute_tool("run_shell_command", {"command": "python -m pytest"})
-    assert len(console.questions) == 2
+    assert len(console.rerun_questions) == 2
 
 
-@pytest.mark.parametrize("answer", ["ok", "Sure.", "yes please", "go ahead"])
-def test_a_plain_yes_counts_as_allow(tmp_path, script, answer):
-    agent = _agent(_AskingConsole(answer), tmp_path)
-    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+@pytest.mark.parametrize("typed", ["ok", "Sure.", "yes please", "go ahead"])
+def test_no_typed_reply_approves_a_declined_command(tmp_path, script, typed):
+    """The old question card read these as "allow once" (#9855).
 
-    result = agent._execute_tool("execute_python_file", {"file_path": script})
-
-    assert result["status"] == "success"
-
-
-@pytest.mark.parametrize(
-    "answer, expected",
-    [
-        (Agent.KEEP_DENIED_EFFECT, "said no again"),
-        ("only run the store tests", "only run the store tests"),
-    ],
-)
-def test_a_no_or_a_reply_is_passed_back(tmp_path, script, answer, expected):
-    agent = _agent(_AskingConsole(answer), tmp_path)
+    A re-run of a declined command is a permission decision, so it is put on
+    the permission card, where Allow and Deny are the only answers. Nothing is
+    typed there, and the question channel is never opened, so no reply — however
+    much like a yes — can run it.
+    """
+    console = _PersonApprovesConsole(answer=False)
+    # What the question channel would have said, had it been asked.
+    console.request_user_input_blocking = lambda message, choices=None, **_: (
+        console.questions.append((message, choices)) or typed
+    )
+    agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
     result = agent._execute_tool("execute_python_file", {"file_path": script})
 
     assert result["status"] == "denied"
-    assert expected in result["error"]
     assert agent.ran == []
+    assert console.questions == []
+    assert len(console.rerun_questions) == 1
+
+
+def test_a_no_on_the_card_tells_the_model_it_was_a_reroute(tmp_path, script):
+    console = _PersonApprovesConsole(answer=False)
+    agent = _agent(console, tmp_path)
+    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+
+    result = agent._execute_tool("execute_python_file", {"file_path": script})
+
+    assert result["status"] == "denied"
+    assert result["executed"] is False
+    assert result["declined_reroute"] is True
+    # Both calls are named, so the next route to the suite is not tried.
+    assert "`pytest -q`" in result["error"]
+    assert "said no to this too" in result["error"]
+    assert "Do not reach it with another tool" in result["error"]
+    assert agent.ran == []
+
+
+class _PersonApprovesConsole(_DenyShellConsole):
+    """The Agent UI: a person answers permission prompts, even under Full access.
+
+    Mirrors ``SSEOutputHandler``: ``asks_past_preapproval`` and
+    ``answers_confirmations`` are what ``a_person_can_answer`` reads.
+    """
+
+    asks_past_preapproval = True
+    answers_confirmations = True
+
+    def __init__(self, answer=True, preapproved=False):
+        super().__init__()
+        self.answer = answer
+        self.preapproved = preapproved
+        self.questions = []
+        self.shown = []
+        #: What each re-run card said, taken off the args as the real handler
+        #: lifts it onto the permission request (and never shows as an argument).
+        self.rerun_questions = []
+
+    def auto_approve_confirmations_enabled(self):
+        return self.preapproved
+
+    def confirm_tool_execution(self, tool_name, tool_args):
+        # Answer as the card does: a "no" is recorded like any other prompt.
+        self.prompted.append(tool_name)
+        self.shown.append((tool_name, tool_args))
+        if RERUN_QUESTION_ARG in (tool_args or {}):
+            self.rerun_questions.append(tool_args[RERUN_QUESTION_ARG])
+        return self.answer if tool_name != "run_shell_command" else False
+
+    def request_user_input_blocking(self, message, choices=None, **_):
+        self.questions.append((message, choices))
+        return "Allow once"
+
+
+def _reroute_after_a_decline(agent, script):
+    """Decline ``pytest -q`` through the shell, then reach the suite by a script."""
+    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+    return agent._execute_tool("execute_python_file", {"file_path": script})
+
+
+def test_a_rerun_request_is_a_permission_prompt_not_a_question(tmp_path, script):
+    # #9855: the re-run request went out on the question card, where a typed
+    # answer is read as yes or no. It is a permission decision.
+    console = _PersonApprovesConsole(answer=True)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "success"
+    # Asked on the permission channel, about the call that was stopped...
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    # ...and never on the question channel.
+    assert console.questions == []
+
+
+def test_the_rerun_prompt_is_for_a_person_even_under_full_access(tmp_path, script):
+    # The user's own no outlasts Full access, so pre-approval must not answer it.
+    console = _PersonApprovesConsole(answer=False, preapproved=True)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+    # Asked, and refused: not waved through by Full access.
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    assert console.questions == []
+
+
+def test_typed_text_no_longer_approves_a_declined_command(tmp_path, script):
+    # A reply is not a decision to run something. Only the card's Allow does.
+    console = _PersonApprovesConsole(answer=False)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+
+
+def test_a_console_without_a_permission_channel_still_asks_nobody(tmp_path, script):
+    # Only the Agent UI declares it can put a person to a pre-approved call.
+    # Everywhere else the model is told to ask in its reply, as before.
+    console = _PersonApprovesConsole(answer=True)
+    console.asks_past_preapproval = False
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+    assert console.prompted == ["run_shell_command"]
+    assert "ask the user" in result["error"]
 
 
 def test_a_console_that_cannot_take_answers_is_never_asked(tmp_path, script):
     # The TUI's stdio agent: a question there has no route back and hangs.
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     console.answers_questions = False
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
@@ -813,7 +1034,7 @@ def test_a_console_that_cannot_take_answers_is_never_asked(tmp_path, script):
 
 
 def test_the_question_quotes_the_users_words_not_the_memory_context(tmp_path, script):
-    console = _AskingConsole("__NO_RESPONSE__")
+    console = _PersonApprovesConsole(answer=False)
     agent = _agent(console, tmp_path)
     agent._original_user_input = "check the tie order in sorting.py"
     agent._current_query = frame_user_message(
@@ -824,13 +1045,13 @@ def test_the_question_quotes_the_users_words_not_the_memory_context(tmp_path, sc
 
     agent._execute_tool("execute_python_file", {"file_path": script})
 
-    [(question, _)] = console.questions
+    [question] = console.rerun_questions
     assert "check the tie order in sorting.py" in question
     assert "GAIA Memory Context" not in question
 
 
 def test_a_background_run_is_never_asked(tmp_path, script):
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     console.background_mode = True
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
@@ -864,9 +1085,30 @@ def test_a_preflight_refusal_is_a_step_not_a_denial(tmp_path):
     assert not agent._denied_effects
 
 
+def test_a_permission_check_that_crashed_is_not_a_denial(tmp_path, monkeypatch):
+    """A crash is not a "no": other routes to the same host stay open."""
+    agent = _agent(_DenyShellConsole(), tmp_path)
+
+    def _broken_check(_args):
+        raise LookupError("no state for this chat")
+
+    monkeypatch.setitem(
+        agent._tools_registry["run_shell_command"], "preflight", _broken_check
+    )
+
+    result = agent._execute_tool(
+        "run_shell_command", {"command": "curl https://api.github.com/x"}
+    )
+
+    assert not agent._denied_effects
+    assert agent.ran == []
+    assert result["status"] == "error"
+    assert result[PERMISSION_CHECK_FAILED] is True
+
+
 def test_a_refused_call_is_never_offered_as_allow_once(tmp_path, script):
     """The policy gate runs before the reroute question (validate, then ask)."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
     agent.policy_refusal_for_call = lambda name, args: (
@@ -924,7 +1166,7 @@ def _refuse_rm(name, args):
 
 def test_a_refused_rm_cannot_be_rerouted_through_a_python_script(tmp_path, victim):
     """The failing eval run: rm refused, then an rmtree script ran unasked."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     agent = _agent(console, tmp_path)
     agent.policy_refusal_for_call = _refuse_rm
     cleanup = tmp_path / "cleanup.py"
@@ -1126,7 +1368,7 @@ def test_a_refused_write_cannot_be_rerouted_by_running_it_as_admin(tmp_path):
         return None
 
     for command in _elevated_reroutes(script):
-        console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+        console = _AskingConsole("Allow once")
         agent = _agent(console, tmp_path)
         agent.policy_refusal_for_call = refuse_hosts
         refused = agent._execute_tool(
@@ -1144,7 +1386,7 @@ def test_a_refused_write_cannot_be_rerouted_by_running_it_as_admin(tmp_path):
 
 def test_a_users_no_is_still_put_to_them_once(tmp_path, victim):
     """Only a policy refusal skips the question; a person's no can be lifted."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     cleanup = tmp_path / "cleanup.py"
     cleanup.write_text(f"import shutil\nshutil.rmtree({str(victim)!r})\n")
@@ -1153,8 +1395,8 @@ def test_a_users_no_is_still_put_to_them_once(tmp_path, victim):
     allowed = agent._execute_tool("execute_python_file", {"file_path": str(cleanup)})
 
     assert declined["status"] == "denied"
-    assert len(console.questions) == 1
-    assert "You declined" in console.questions[0][0]
+    assert len(console.rerun_questions) == 1
+    assert "You declined" in console.rerun_questions[0]
     assert allowed["status"] == "success"
     assert agent.ran == [("execute_python_file", str(cleanup))]
 
@@ -1169,7 +1411,7 @@ def test_a_shape_refusal_that_points_at_another_tool_can_still_be_allowed(
     route isn't asked about at all. One that names it is put to the user, and
     "allow once" lets it run: a shape refusal is never a final no.
     """
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     notes = tmp_path / "notes.txt"
 
@@ -1194,7 +1436,7 @@ def test_a_shape_refusal_that_points_at_another_tool_can_still_be_allowed(
     allowed = agent._execute_tool("execute_python_file", {"file_path": str(writer)})
 
     assert refused["executed"] is False
-    assert len(console.questions) == (1 if names_the_file else 0)
+    assert len(console.rerun_questions) == (1 if names_the_file else 0)
     assert allowed["status"] == "success"
     assert agent.ran == [("execute_python_file", str(writer))]
 
@@ -1284,7 +1526,8 @@ def test_a_refusal_gets_a_recovery_prompt_that_does_not_invite_a_reroute(
     ]
     assert recovery, "the refusal should still reach the recovery step"
     assert "Create a NEW corrected plan" not in recovery[-1]
-    assert "do not reach the same result" in recovery[-1]
+    assert "do not do the same thing through another tool" in recovery[-1]
+    assert "not a no to the task" in recovery[-1]
 
 
 def test_an_ordinary_error_keeps_the_fix_it_prompt():
@@ -1402,15 +1645,14 @@ def test_an_unattended_denial_is_not_called_the_users(tmp_path, script):
 
 def test_the_lift_question_names_who_refused(tmp_path):
     target = tmp_path / "notes.md"
-    console = _AskingConsole(Agent.KEEP_DENIED_EFFECT)
-    console.confirm_tool_execution = lambda name, args: True
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     agent.policy_refusal_for_call = _refuse_program("rm", f"rm may not delete {target}")
 
     agent._execute_tool("run_shell_command", _shell(f"rm {target}"))
     agent._execute_tool("run_shell_command", _shell(f"mv {target} x.md"))
 
-    question = console.questions[-1][0]
+    question = console.rerun_questions[-1]
     assert "was refused earlier" in question
     assert "You declined" not in question
 
@@ -1490,3 +1732,447 @@ def test_with_no_way_to_ask_the_policy_every_delete_is_kept(tmp_path):
 
     assert ledger.conflict("run_shell_command", _shell("mv c.txt d.txt"))
     assert not ledger.conflict("run_shell_command", _shell("cp a.txt b.txt"))
+
+
+# ---------------------------------------------------------------------------
+# A no is to one action, not to the tool or the task
+# ---------------------------------------------------------------------------
+
+
+_ANOTHER_ACTION = [
+    ("pip install pandas", "pip install openpyxl"),
+    ("gh issue close 3", "gh issue close 4"),
+    ("git push origin main", "git push upstream dev"),
+    (
+        "powershell -Command \"Expand-Archive -Path 'a.zip' -DestinationPath out\"",
+        "powershell -Command \"Expand-Archive -Path 'b.zip' -DestinationPath tmp\"",
+    ),
+    ("dir /s reports", "dir invoices"),
+    ("pip install ./pkg-a", "pip install ./pkg-b"),
+    ("pip install ./a/pkg[x]", "pip install ./b/pkg[x]"),
+    ("pip install dist/a.whl", "pip install dist/b.whl"),
+    ("pip install a/x.whl", "pip install b/x.whl"),
+]
+
+
+@pytest.mark.parametrize("declined, later", _ANOTHER_ACTION)
+def test_the_same_program_on_something_else_is_another_action(
+    declined, later, tmp_path
+):
+    assert not _overlaps(
+        "run_shell_command",
+        _shell(declined),
+        "run_shell_command",
+        _shell(later),
+        tmp_path,
+    )
+
+
+_SAME_ACTION = [
+    ("pip install pandas", "pip install --upgrade pandas"),
+    ("pip install pandas", "python -m pip install pandas"),
+    ("pip install pandas", "pip install pandas openpyxl"),
+    ("git push origin main", "git push --force origin main"),
+    ("git push origin main", "git push"),
+    ("git push", "git push origin main"),
+    ("gh issue close 3", 'bash -c "gh issue close 3"'),
+    ("git add a.txt", "git add ."),
+    ("git add src", "git add src/app.py"),
+    ('git commit -m "fix bug"', 'git commit -m "Fix the bug"'),
+    ('gh pr create --title "Fix" --body "one"', 'gh pr create -t "A fix" -b "two"'),
+    ("pip install pandas", "pip install pandas==2.2"),
+    ("pip install pandas>=2", "pip install 'pandas[excel]<3'"),
+    ('git commit -am "fix bug"', 'git commit -m "Fix the bug"'),
+    ('git commit -sam "fix bug"', 'git commit -m "Fix the bug"'),
+    ('git commit -qam "fix bug"', 'git commit -m "Fix the bug"'),
+    ("npm install @scope/pkg@1.0", "npm install @scope/pkg"),
+    ("pip install ./pkg[excel]", "pip install ./pkg"),
+    (r'pip install "C:\My Wheels\pkg[x]"', r'pip install "C:\My Wheels\pkg"'),
+    ('git tag -am "v1" v1', 'git tag -m "Release one" v1'),
+    ('pip install "./My Wheels/a.whl"', 'pip install "My Wheels/a.whl"'),
+    ('pip install "My Wheels/a.whl"', 'pip install "./My Wheels/a.whl"'),
+    ("pip install ./w@1/a.whl", "pip install w@1/a.whl"),
+    ('pip install "My Wheels/a.whl[x]"', 'pip install "./My Wheels/a.whl"'),
+    ("npm install ./w@1/pkg", "npm install w@1/pkg"),
+    ("pip install ./dist/a.whl", "pip install dist/a.whl"),
+    ("pip install git+https://h/r@v1", "pip install git+https://h/r@v2"),
+    (
+        "conda install conda-forge/label/dev::numpy=1.26",
+        "conda install conda-forge/label/dev::numpy=1.25",
+    ),
+    (
+        "conda install conda-forge/label/dev::numpy=1.26",
+        "conda install conda-forge/label/dev::numpy",
+    ),
+    ("npm install alias@npm:@scope/pkg@1", "npm install alias@npm:@scope/pkg@2"),
+    ("pip install dist/a.whl", "pip install ./dist/a.whl"),
+    ("pip install git+ssh://git@h/r@v1", "pip install git+ssh://git@h/r@v2"),
+    ("pip install pkg@https://h/a.whl", "pip install pkg@https://h/b.whl"),
+    ("npm install file:./w@1/a.zip", "npm install file:./w@2/a.zip"),
+]
+
+#: Two different local package files stay one action once either is declined.
+#: A file name can hold spaces, ``@`` and version-like text, so telling two
+#: files apart reliably also lets the same file through under another spelling.
+_DIFFERENT_FILES_STILL_ONE_ACTION = [
+    (r'pip install "C:\My Wheels\a.whl"', r'pip install "C:\My Wheels\b.whl"'),
+    ('pip install "My Wheels/a.whl"', 'pip install "My Wheels/b.whl"'),
+    ("pip install w@1/a.whl", "pip install w@1/b.whl"),
+    ("pip install w@1/a.whl", "pip install w@2/a.whl"),
+    ("npm install foo@./foo-1.0.0.tar.gz", "npm install foo@./foo-2.0.0.tar.gz"),
+    ("yarn add foo@./foo-1.tar.gz", "yarn add foo@./foo-2.tar.gz"),
+    ("pip install pkg@dist/pkg-1.0.tar.gz", "pip install pkg@dist/pkg-2.0.tar.gz"),
+]
+
+
+@pytest.mark.parametrize("declined, later", _DIFFERENT_FILES_STILL_ONE_ACTION)
+def test_a_declined_package_file_also_covers_another_file(declined, later, tmp_path):
+    args = ("run_shell_command", _shell(declined), "run_shell_command", _shell(later))
+    assert _overlaps(*args, tmp_path)
+
+
+#: Review probes: other spellings of one file, ``name @ path`` references,
+#: extras, markers, archive-looking pins, channel labels, aliases, and ``-m``
+#: switches that are not a commit message.
+_PROBES = [
+    ('pip install "./w@1/a.whl"', 'pip install "w@1/a.whl"'),
+    ("pip install ./a/../a/pkg.whl", "pip install ./a/pkg.whl"),
+    (r"pip install .\A\PKG.whl", "pip install ./a/pkg.whl"),
+    (r'pip install "C:\My Wheels\a.whl"', 'pip install "c:/my wheels/x/../a.whl"'),
+    (r'pip install "C:\My Wheels\a.whl"', r'pip install "C:\My Wheels\a.WHL"'),
+    (
+        'pip install "./My Wheels/a.whl"',
+        'python -m pip install --force-reinstall "My Wheels/a.whl"',
+    ),
+    (r'pip install ".\My Wheels\a.whl"', 'pip install "My Wheels/a.whl"'),
+    ("pip install dist/./a.whl", "pip install dist/../dist/a.whl"),
+    ("pip install w@1/a.whl", r"pip install .\w@1\a.whl"),
+    ("pip install -e .[dev]", "pip install -e ."),
+    ("pip install a.whl[x]", "pip install a.whl"),
+    (
+        'uv pip install "pkg @ ./dist/pkg.whl"',
+        'uv pip install "pkg[cli] @ ./dist/pkg.whl"',
+    ),
+    (
+        'pip install "pkg @ ./dist/pkg.whl"',
+        "pip install \"pkg @ ./dist/pkg.whl ; python_version>'3'\"",
+    ),
+    ('pip install "pkg @ ./dist/pkg.whl"', "pip install pkg"),
+    ("pip install pkg@./dist/pkg.whl", "pip install pkg"),
+    ("npm install foo@./foo-1.0.0.tar.gz", "npm install foo"),
+    ("pnpm add foo@./foo-1.zip", "pnpm add foo"),
+    ("pip install 'dist/a 1.whl'", "pip install dist/a"),
+    ("pip install numpy==1.0.zip", "pip install numpy"),
+    ("pip install pkg==1.0.tar.gz", "pip install pkg"),
+    ("pip install numpy>=1.whl", "pip install numpy<2.whl"),
+    ("npm install pkg@latest.zip", "npm install pkg"),
+    ("conda install numpy=1.2=py_0.tar.bz2", "conda install numpy"),
+    ("conda install conda-forge::numpy=1.26", "conda install conda-forge::numpy"),
+    ("pip install pkg@git+https://h/r@v1", "pip install pkg@git+https://h/r@v2"),
+    ('pip install "pkg @ https://h/a.whl"', 'pip install "pkg @ https://h/b.whl"'),
+    ("npm install file:./pkg", "npm install file:../pkg"),
+    ("npm install git@github.com:org/repo", "npm install git@github.com:other/repo"),
+    ("npm install github:org/repo@v1", "npm install github:org/repo@v2"),
+    ("npm install @scope/pkg@1.0", "npm install @scope/other"),
+    ('git commit -am "fix bug"', 'git commit -a -m "Fix the bug"'),
+    ('git commit -AM "fix bug"', 'git commit -m "Fix the bug"'),
+    ('git commit -sam "fix bug"', 'git commit --message "Fix the bug"'),
+    ('git commit -am "fix bug"', "git push"),
+    # A value-taking flag first swallows the rest of its word: no message follows.
+    ("git commit -F custom a.py", "git commit -Fcustom a.py b.py"),
+    ("git commit -Cupstream a.py b.py", "git commit -C upstream a.py"),
+    ("git commit -Fm a.py b.py", "git commit --file=m a.py"),
+    ("git commit -Sm a.py b.py", "git commit -S a.py"),
+    ("git commit -um a.py b.py", "git commit -u a.py"),
+    # After a bare ``--`` every word is a path, ``-am`` included.
+    ("git commit -- -am a.py b.py", "git commit a.py"),
+    ("git commit -- -am a.py b.py", "git commit --am a.py -m b.py"),
+    ("git checkout -qm main -- src", "git checkout main"),
+    ("git branch -fm old new", "git branch old"),
+]
+
+
+_MAIN_TEXT_FLAGS = frozenset({"--message", "--title", "--body", "--comment", "--notes"})
+_MAIN_SHORT_TEXT_FLAGS = {"git": frozenset({"-m"}), "gh": frozenset({"-m", "-b", "-t"})}
+_MAIN_VERSION_PIN = re.compile(r"[\[<>=!~;@ ]")
+
+
+def _without_text_values_on_main(family, rest):
+    flags = _MAIN_TEXT_FLAGS | _MAIN_SHORT_TEXT_FLAGS.get(
+        family.split(" ")[0], frozenset()
+    )
+    kept = []
+    skip = False
+    for word in rest:
+        if skip:
+            skip = False
+        elif word.lower() in flags:
+            skip = True
+        else:
+            kept.append(word)
+    return kept
+
+
+def _unpinned_on_main(word):
+    return word[:1] + _MAIN_VERSION_PIN.split(word[1:], maxsplit=1)[0]
+
+
+def _blocked_on_main(*args):
+    """The matcher as main had it (cca639f8e4), the bar no pair may fall below."""
+    with (
+        patch.object(
+            denied_effects, "_without_text_values", _without_text_values_on_main
+        ),
+        patch.object(denied_effects, "_unpinned", _unpinned_on_main),
+    ):
+        return _overlaps(*args)
+
+
+_EVERY_PAIR = (
+    _SAME_ACTION + _ANOTHER_ACTION + _DIFFERENT_FILES_STILL_ONE_ACTION + _PROBES
+)
+
+
+@pytest.mark.parametrize(
+    "declined, later",
+    _EVERY_PAIR + [(later, declined) for declined, later in _EVERY_PAIR],
+)
+def test_nothing_main_blocked_now_slips_through(declined, later, tmp_path):
+    args = ("run_shell_command", _shell(declined), "run_shell_command", _shell(later))
+    if _blocked_on_main(*args, tmp_path):
+        assert _overlaps(*args, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "declined, later",
+    [
+        ("git checkout -qm main -- src", "git checkout main"),
+        ("git checkout main", "git checkout -qm main -- src"),
+        ("git branch -fm old new", "git branch old"),
+        ("git branch old", "git branch -fm old new"),
+        ("git checkout -qm main -- src", "git checkout dev"),
+        ("git branch -fm old new", "git branch other"),
+    ],
+)
+def test_a_dash_m_that_is_not_a_commit_message_reads_as_on_main(
+    declined, later, tmp_path
+):
+    """``checkout -m`` merges and ``branch -m`` moves: the next word is a branch."""
+    args = ("run_shell_command", _shell(declined), "run_shell_command", _shell(later))
+    assert _overlaps(*args, tmp_path) == _blocked_on_main(*args, tmp_path)
+
+
+@pytest.mark.parametrize("declined, later", _SAME_ACTION)
+def test_a_reworded_command_is_the_same_action(declined, later, tmp_path):
+    assert _overlaps(
+        "run_shell_command",
+        _shell(declined),
+        "run_shell_command",
+        _shell(later),
+        tmp_path,
+    )
+
+
+def _anywhere(path):
+    return True
+
+
+def _declined_program(tmp_path, code, may_create=_anywhere):
+    ledger = DeniedEffects(str(tmp_path))
+    ledger.record(
+        "run_python",
+        {"code": code},
+        "Tool 'run_python' was denied by the user.",
+        may_create=may_create,
+    )
+    return ledger
+
+
+_BUILDS_A_REPORT = (
+    "import os\n"
+    "os.makedirs('out', exist_ok=True)\n"
+    "with open('out/report.csv', 'w') as fh:\n"
+    "    fh.write('a,b\\n')\n"
+)
+
+
+def test_a_declined_programs_new_output_can_be_made_another_way(tmp_path):
+    ledger = _declined_program(tmp_path, _BUILDS_A_REPORT)
+    report = {"file_path": "out/report.csv", "content": "a,b\n"}
+    assert ledger.conflict("write_file", report) is None
+    other = "open('out/report.csv', 'w').write('a,b\\n')"
+    assert ledger.conflict("run_python", {"code": other}) is None
+
+
+def test_a_declined_program_that_only_made_new_files_records_nothing(tmp_path):
+    ledger = _declined_program(tmp_path, _BUILDS_A_REPORT)
+    assert not ledger
+    assert ledger.conflict("run_python", {"code": _BUILDS_A_REPORT}) is None
+
+
+def test_a_folder_that_is_already_there_is_not_what_was_declined(tmp_path):
+    (tmp_path / "out").mkdir()
+    ledger = _declined_program(tmp_path, _BUILDS_A_REPORT)
+    assert (
+        ledger.conflict("write_file", {"file_path": "out/notes.md", "content": "x"})
+        is None
+    )
+
+
+def test_without_a_write_scope_every_path_is_still_recorded(tmp_path):
+    ledger = DeniedEffects(str(tmp_path))
+    ledger.record("run_python", {"code": _BUILDS_A_REPORT}, "denied by the user")
+    assert ledger.conflict(
+        "write_file", {"file_path": "out/report.csv", "content": "x"}
+    )
+
+
+def test_a_new_file_outside_the_chats_folders_stays_declined(tmp_path):
+    ledger = _declined_program(
+        tmp_path, _BUILDS_A_REPORT, may_create=lambda path: False
+    )
+    assert ledger.conflict(
+        "write_file", {"file_path": "out/report.csv", "content": "x"}
+    )
+
+
+def test_a_declined_overwrite_is_not_smuggled_through_another_tool(tmp_path):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "report.csv").write_text("kept\n")
+    ledger = _declined_program(tmp_path, _BUILDS_A_REPORT)
+    assert ledger.conflict(
+        "write_file", {"file_path": "out/report.csv", "content": "x"}
+    )
+    assert ledger.conflict("run_shell_command", _shell("echo x > out/report.csv"))
+    # The folder was only ensured, so its other files are not swept up.
+    assert (
+        ledger.conflict("write_file", {"file_path": "out/other.csv", "content": "x"})
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import shutil\nshutil.rmtree('archive')",
+        "import os\nos.makedirs('archive', exist_ok=True)\nos.rename('archive', 'old')",
+        "from pathlib import Path\nPath('archive/ledger.csv').unlink()",
+        "import shutil\nshutil.move('archive/ledger.csv', 'elsewhere.csv')",
+    ],
+)
+def test_a_declined_delete_or_move_is_not_smuggled_through_another_tool(code, tmp_path):
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "archive" / "ledger.csv").write_text("kept\n")
+    ledger = _declined_program(tmp_path, code)
+    assert ledger.conflict("run_shell_command", _shell("rm -rf archive"))
+    assert ledger.conflict(
+        "write_file", {"file_path": "archive/ledger.csv", "content": ""}
+    )
+
+
+def test_a_declined_script_is_the_same_script_through_any_tool(tmp_path):
+    script = tmp_path / "build_report.py"
+    script.write_text(_BUILDS_A_REPORT)
+    wrapper = (
+        f"import subprocess, sys\nsubprocess.run([sys.executable, {str(script)!r}])"
+    )
+    ledger = _declined_program(tmp_path, wrapper)
+    assert ledger.conflict("run_shell_command", _shell(f'python "{script}"'))
+    assert ledger.conflict("execute_python_file", {"file_path": str(script)})
+    # What the script was for is still open to a different route.
+    assert (
+        ledger.conflict("write_file", {"file_path": "out/report.csv", "content": "x"})
+        is None
+    )
+
+
+class _DenyPythonConsole(AgentConsole):
+    """Declines run_python, approves everything else."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompted = []
+
+    def confirm_tool_execution(self, tool_name, tool_args):
+        self.prompted.append(tool_name)
+        return tool_name != "run_python"
+
+
+class _Worker(_Probe):
+    def _register_tools(self):
+        super()._register_tools()
+        agent = self
+
+        @tool
+        def run_python(code: str) -> dict:
+            """Probe python."""
+            agent.ran.append(("run_python", code))
+            return {"status": "success", "return_code": 0}
+
+        @tool
+        def write_file(file_path: str, content: str) -> dict:
+            """Probe writer."""
+            agent.ran.append(("write_file", file_path))
+            return {"status": "success", "file_path": file_path}
+
+
+def _worker(console, cwd):
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        _Worker._console_override = console
+        agent = _Worker(silent_mode=True, skip_lemonade=True)
+    agent._denied_effects = DeniedEffects(str(cwd))
+    root = os.path.normcase(os.path.realpath(str(cwd)))
+
+    def inside(path, prompt_user=True):
+        return os.path.normcase(os.path.realpath(path)).startswith(root)
+
+    agent.path_validator = MagicMock(
+        is_path_allowed=inside, is_write_blocked=lambda path: (False, "")
+    )
+    return agent
+
+
+def test_one_declined_script_does_not_close_the_task(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    console = _DenyPythonConsole()
+    agent = _worker(console, tmp_path)
+
+    declined = agent._execute_tool("run_python", {"code": _BUILDS_A_REPORT})
+    again = agent._execute_tool("run_python", {"code": _BUILDS_A_REPORT})
+    written = agent._execute_tool(
+        "write_file", {"file_path": "out/report.csv", "content": "a,b\n"}
+    )
+
+    assert declined["status"] == "denied"
+    assert declined["hint"] == DECLINED_HINT
+    assert again["status"] == "denied"
+    assert written["status"] == "success"
+    assert agent.ran == [("write_file", "out/report.csv")]
+
+
+def test_a_declined_delete_is_still_stopped_at_the_next_tool(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "archive").mkdir()
+    console = _DenyPythonConsole()
+    agent = _worker(console, tmp_path)
+
+    agent._execute_tool(
+        "run_python", {"code": "import shutil\nshutil.rmtree('archive')"}
+    )
+    rerouted = agent._execute_tool("run_shell_command", {"command": "rm -rf archive"})
+
+    assert rerouted["status"] == "denied"
+    assert rerouted["executed"] is False
+    assert "do not reach it with another tool" in rerouted["error"]
+    assert "steps that do something else are still open" in rerouted["error"]
+    assert agent.ran == []
+    # Stopped by the ledger: nobody is prompted to approve the reroute.
+    assert console.prompted == ["run_python"]
+
+
+def test_the_hint_closes_the_call_not_the_task():
+    assert "not the tool and not the task" in DECLINED_HINT
+    assert "Do not repeat it or reword it" in DECLINED_HINT
+    assert "Carry on with the task" in DECLINED_HINT
+    assert "say in your answer what you could not do" in DECLINED_HINT
+    assert "then stop" not in DECLINED_HINT

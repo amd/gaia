@@ -19,6 +19,7 @@ import {
   loadLock,
   platformsFor,
   resolveEntry,
+  taskkillExe,
 } from "../src/platform.js";
 import { SIDECAR_BASE, TUI_BASE, makeLock, writeLockFile } from "./helpers.js";
 
@@ -210,5 +211,28 @@ describe("declared platform support", () => {
       [...SUPPORTED_SIDECAR_PLATFORMS].sort(),
     );
     expect(platformsFor(lock, "tui").sort()).toEqual([...SUPPORTED_TUI_PLATFORMS].sort());
+  });
+});
+
+describe("taskkillExe", () => {
+  const exists = () => true;
+
+  it("resolves under SystemRoot, never by bare name", () => {
+    expect(taskkillExe({ SystemRoot: "C:\\Windows" }, exists)).toBe(
+      "C:\\Windows\\System32\\taskkill.exe",
+    );
+    expect(taskkillExe({ SYSTEMROOT: "D:\\WINNT" }, exists)).toBe(
+      "D:\\WINNT\\System32\\taskkill.exe",
+    );
+  });
+
+  it.each([{}, { SystemRoot: "" }])("fails loudly without SystemRoot (%j)", (env) => {
+    expect(() => taskkillExe(env, exists)).toThrow("SystemRoot is not set");
+  });
+
+  it("fails loudly when System32 has no taskkill.exe", () => {
+    expect(() => taskkillExe({ SystemRoot: "C:\\Windows" }, () => false)).toThrow(
+      "taskkill.exe not found",
+    );
   });
 });

@@ -83,6 +83,7 @@ def test_cli_setup_install_and_status_runs_are_trimmed(monkeypatch):
 
     run = Recorder(result=_completed())
     monkeypatch.setattr(binary_setup.subprocess, "run", run)
+    monkeypatch.setattr(binary_setup, "_pinned", list)
 
     binary_setup._run(["gh", "auth", "status"], timeout=1)
 
@@ -340,6 +341,7 @@ def test_embedded_lemonade_backend_install_is_trimmed(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(manager, "current_api_key", lambda: "k")
     monkeypatch.setattr(lemonade_embedded.subprocess, "run", run)
+    monkeypatch.setattr(manager, "_backend_entry", lambda *a: {"state": "installed"})
 
     manager.install_backend("llamacpp:cpu")
 

@@ -19,7 +19,7 @@ This is a **phased checklist with a hard gate at the real-eval step** — the sc
 1. **Version source of truth** = the `version:` field in `<agent>/gaia-agent.yaml`. Never invent a parallel scheme.
 2. **Canonical README** (where the scorecard is linked + surfaced): for an npm-published agent it is the npm client README (e.g. `hub/agents/<id>/npm/README.md`), NOT a `packaging/README.md`. For a Python-only agent it is `hub/agents/<id>/python/README.md`. Confirm which by checking what `release_agent_<id>.yml` publishes (`README:` env) — the published README is the one to link.
 3. **doc-root** = the directory holding that canonical README. The scorecard lives at `<doc-root>/SCORECARD.md` — a **single file updated in place**, versioned via the publish snapshot (same as README.md). **There is no `scorecards/` directory.**
-4. **Eval vehicle**: what existing harness produces this agent's accuracy metric? (flagship → `gaia eval agent --agent-type gaia` over `eval/scenarios/gaia_*`.) If none exists, STOP and surface that — propose the minimal harness before building; do not invent numbers.
+4. **Eval vehicle**: what existing harness produces this agent's accuracy metric? (flagship → `gaia eval agent` over `eval/scenarios/gaia_*`.) If none exists, STOP and surface that — propose the minimal harness before building; do not invent numbers.
 
    **Expect none.** The flagship is the only agent with a corpus + harness; for any other agent this step is the long pole, not a lookup. Two traps: an `agent_type` in the scenario corpus may name a **ChatAgent prompt profile** rather than your package (so a green scenario is measuring something else), and the ground truth itself is human judgment the factory does not automate. Build the corpus + deterministic fixture harness first, then return here for the adapter and gate.
 
@@ -48,7 +48,7 @@ The accuracy number must come from an actual run. For the flagship:
 python -m gaia.ui.server --port 4200 --host 127.0.0.1      # terminal 1
 
 for c in gaia_core gaia_memory gaia_rag; do                 # terminal 2, serially
-  gaia eval agent --agent-type gaia --category $c --backend http://127.0.0.1:4200
+  gaia eval agent --category $c --backend http://127.0.0.1:4200
 done
 
 python hub/agents/gaia/python/packaging/gen_scorecard.py \

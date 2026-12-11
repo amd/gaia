@@ -983,3 +983,63 @@ def test_sleep_and_wait_for_condition_stop_short_of_the_limit():
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)
     assert waited == OUT_OF_TIME
+
+
+def _stopped_mid_reply(agent, clock, message, limit):
+    """The caller's timer fires while the model is still writing a reply."""
+    from gaia.chat.sdk import LLMCallCancelled
+
+    agent.time_limit_s = limit
+    cancel = TurnCancel()
+    agent._cancel_event = cancel
+    agent.console.cancelled = cancel
+    chat = _stub_chat(agent, clock, [], 0)
+
+    def _cut_off(*_args, **_kwargs):
+        if limit:
+            clock.now += limit
+        cancel.cancel(message)
+        raise LLMCallCancelled("model call cancelled mid-reply")
+
+    chat.send_messages.side_effect = _cut_off
+    return agent.process_query("Is the loader in src/ right?")
+
+
+def test_a_limit_that_lands_mid_reply_is_reported_not_an_empty_success(agent, clock):
+    result = _stopped_mid_reply(
+        agent, clock, "Stopped at the 2-second time limit (--time-limit).", limit=2
+    )
+
+    assert result["result"].startswith("Stopped at the 2-second time limit")
+    assert result["time_limit_reached"] is True
+    assert result["status"] == "incomplete"
+
+
+def test_a_stop_mid_reply_with_no_limit_stays_an_empty_cancel(agent, clock):
+    """Stop in the Agent UI is not a deadline: the turn ends empty, as before."""
+    result = _stopped_mid_reply(agent, clock, "Stopped.", limit=None)
+
+    assert result["status"] == "cancelled"
+    assert result["result"] == ""
+
+
+def test_a_stop_mid_reply_before_the_limit_stays_an_empty_cancel(agent, clock):
+    from gaia.chat.sdk import LLMCallCancelled
+
+    agent.time_limit_s = 100
+    cancel = TurnCancel()
+    agent._cancel_event = cancel
+    agent.console.cancelled = cancel
+    chat = _stub_chat(agent, clock, [], 0)
+
+    def _user_stop(*_args, **_kwargs):
+        clock.now += 5
+        cancel.set()
+        raise LLMCallCancelled("model call cancelled mid-reply")
+
+    chat.send_messages.side_effect = _user_stop
+
+    result = agent.process_query("Is the loader in src/ right?")
+
+    assert result["status"] == "cancelled"
+    assert result.get("time_limit_reached") is not True

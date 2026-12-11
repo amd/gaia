@@ -4,11 +4,22 @@
 
 A leaf module — standard library only — so :mod:`gaia.logger`, which every
 other module imports, can resolve the home without an import cycle.
-:mod:`gaia.config` re-exports both functions.
+:mod:`gaia.config` re-exports :func:`gaia_home` and :func:`default_gaia_home`.
 """
 
 import os
+import stat
 from pathlib import Path
+from typing import List
+
+#: The Agent UI's chat data below the GAIA home: every chat's database, the
+#: files attached to messages, and the copy of each document dragged into a
+#: chat. Never granted as a folder: a chat opens only what is attached to it
+#: (see ``PathValidator.chat_data_root_of``).
+CHAT_DATA_SUBDIR = Path("chat")
+
+#: Where the Agent UI keeps its copy of each document dragged into a chat.
+DOCUMENT_COPIES_SUBDIR = CHAT_DATA_SUBDIR / "documents"
 
 
 def gaia_home() -> Path:
@@ -35,3 +46,174 @@ def default_gaia_home() -> Path:
     """``~/.gaia``: the home of a process with no ``GAIA_HOME``, and so of the
     machine's default daemon and its Lemonade Server."""
     return Path.home() / ".gaia"
+
+
+def chat_data_dirs() -> List[Path]:
+    """Every folder the Agent UI may keep chat data in, read at call time.
+
+    The Agent UI resolves its home from ``GAIA_HOME`` alone, so with only
+    ``GAIA_CONFIG_DIR`` set its chat data sits under ``~/.gaia`` rather than
+    :func:`gaia_home`; both are listed.
+    """
+    dirs = [gaia_home() / CHAT_DATA_SUBDIR]
+    if not (os.environ.get("GAIA_HOME") or "").strip():
+        default = default_gaia_home() / CHAT_DATA_SUBDIR
+        if default not in dirs:
+            dirs.append(default)
+    return dirs
+
+
+#: Owner-only modes for GAIA's own data on Linux and macOS. Windows profiles
+#: are already private to their account, so nothing is changed there.
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+#: Content stores below the GAIA home that are tightened on startup, besides
+#: the home itself: chats, memory and logs.
+_PRIVATE_CONTENT = (
+    "chat",
+    "documents",
+    "sessions",
+    "logs",
+    "memory.db",
+    "memory.db-wal",
+    "memory.db-shm",
+    "gaia.log",
+)
+
+
+def _posix() -> bool:
+    return os.name != "nt"
+
+
+def make_private_dir(path) -> Path:
+    """Create *path* (and parents) and make it owner-only on POSIX.
+
+    Only *path* itself is tightened; parents keep the mode they had, so a
+    folder the user owns elsewhere is never changed.
+
+    Raises:
+        OSError: When the folder cannot be created or its mode cannot be set.
+    """
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+    if _posix() and not path.is_symlink():
+        os.chmod(path, PRIVATE_DIR_MODE)
+    return path
+
+
+def make_private_file(path) -> Path:
+    """Create *path* empty if missing, owner-only on POSIX; tighten it if present.
+
+    A symlink is left alone: changing its target's mode would reach outside
+    GAIA's data.
+
+    Raises:
+        OSError: When the file cannot be created or its mode cannot be set.
+    """
+    path = Path(path)
+    if not _posix():
+        if not path.exists():
+            path.touch()
+        return path
+    if path.is_symlink():
+        return path
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
+    except FileExistsError:
+        _drop_group_and_other(path)
+    else:
+        os.close(fd)
+    return path
+
+
+def _drop_group_and_other(path: Path) -> bool:
+    """Clear the group and other bits of *path*; True when it changed."""
+    # A file deleted meanwhile (SQLite drops its journal) has no mode left to fix.
+    try:
+        st = os.lstat(path)
+        if st.st_mode & 0o077 == 0:
+            return False
+        os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o077)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _tighten_tree(path: Path) -> List[Path]:
+    """Owner-only for *path* and everything below it, never following links."""
+    changed: List[Path] = []
+    if path.is_symlink() or not path.exists():
+        return changed
+    if _drop_group_and_other(path):
+        changed.append(path)
+    if path.is_dir():
+        for root, dirs, files in os.walk(path):
+            for name in dirs + files:
+                entry = Path(root) / name
+                if entry.is_symlink():
+                    continue
+                if _drop_group_and_other(entry):
+                    changed.append(entry)
+    return changed
+
+
+def harden_gaia_home() -> List[Path]:
+    """Make GAIA's homes and their chat, memory and log stores owner-only.
+
+    Runs once at startup on Linux and macOS, so an install made before GAIA
+    tightened its data is fixed without the user doing anything. A home GAIA
+    does not own (``GAIA_HOME`` pointed at a shared folder) is left as it is.
+    Returns the paths whose mode changed.
+
+    Raises:
+        OSError: When a mode GAIA owns cannot be changed.
+    """
+    if not _posix():
+        return []
+    changed: List[Path] = []
+    homes: List[Path] = []
+    for resolve in (gaia_home, default_gaia_home):
+        try:
+            home = resolve()
+        except RuntimeError:
+            # No resolvable home: the logger already moved to a temp folder.
+            continue
+        if home not in homes:
+            homes.append(home)
+    for home in homes:
+        try:
+            st = os.lstat(home)
+        except FileNotFoundError:
+            continue
+        if not os.path.isdir(home) or os.path.islink(home):
+            continue
+        if st.st_uid != os.getuid():  # pylint: disable=no-member
+            continue
+        if _drop_group_and_other(home):
+            changed.append(home)
+        for name in _PRIVATE_CONTENT:
+            changed.extend(_tighten_tree(home / name))
+        for rotated in home.glob("gaia.log.*"):
+            changed.extend(_tighten_tree(rotated))
+    return changed
+
+
+def make_private_sqlite(db_path) -> Path:
+    """Owner-only SQLite file, created before SQLite opens it.
+
+    SQLite gives its ``-wal`` and ``-shm`` files the database file's mode, so
+    creating the database owner-only covers them; existing ones are tightened
+    here too.
+
+    Raises:
+        OSError: When a file cannot be created or its mode cannot be set.
+    """
+    db_path = Path(db_path)
+    make_private_file(db_path)
+    if _posix():
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists() and not sidecar.is_symlink():
+                _drop_group_and_other(sidecar)
+    return db_path

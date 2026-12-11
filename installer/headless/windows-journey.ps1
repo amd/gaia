@@ -135,6 +135,19 @@ function Backend-Gaia {
     return "$gaiaHome\venv\Scripts\gaia.exe"
 }
 
+# The frozen Python core, the only GAIA on the box that can reach its own FLM
+# refusal: the TUI preflight refuses a model Lemonade hides before any backend
+# is asked. install.ps1 puts it in bin; the terminal setup ships it beside
+# gaia-cli; the desktop app carries it under resources\core.
+function Core-Gaia {
+    foreach ($p in "$gaiaHome\bin\gaia.exe", "$tuiDir\gaia.exe", "$gaiaHome\venv\Scripts\gaia.exe") {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    $dir = Ui-Dir
+    if ($dir -and (Test-Path "$dir\resources\core\gaia.exe")) { return "$dir\resources\core\gaia.exe" }
+    return ''
+}
+
 function Wants([string]$Component) {
     switch ($env:KIND) {
         'win-setup' { return ($env:COMPONENTS -split ',') -contains $Component }
@@ -235,7 +248,8 @@ function Setup-Journey {
     $env:PLAYWRIGHT_BROWSERS_PATH = "$work\playwright-browsers"
     Push-Location "$repo\src\gaia\apps\webui"
     try {
-        & npm ci --ignore-scripts
+        # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+        & npx -y npm@11 ci --ignore-scripts
         if ($LASTEXITCODE -ne 0) { Fail 'npm ci failed in the web UI' }
         & npx playwright install chromium
         if ($LASTEXITCODE -ne 0) { Fail 'Playwright could not install Chromium' }
@@ -248,8 +262,12 @@ function Setup-Journey {
 }
 
 function Stop-AgentUi {
-    $backendPid = Get-Content "$gaiaHome\backend.pid" -ErrorAction SilentlyContinue
-    if ($backendPid) { & taskkill.exe /T /F /PID $backendPid 2>&1 | Out-Null }
+    # backend-pids\<app pid>.pid per app; backend.pid from older apps.
+    $records = @(Get-Item "$gaiaHome\backend.pid" -ErrorAction SilentlyContinue) + @(Get-ChildItem "$gaiaHome\backend-pids\*.pid" -ErrorAction SilentlyContinue)
+    foreach ($record in $records) {
+        $backendPid = Get-Content $record.FullName -ErrorAction SilentlyContinue
+        if ($backendPid) { & taskkill.exe /T /F /PID $backendPid 2>&1 | Out-Null }
+    }
     & taskkill.exe /T /F /IM gaia-desktop.exe 2>&1 | Out-Null
     Get-Process | Where-Object { $_.Path -and $_.Path -like "$gaiaHome\venv\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3
@@ -279,7 +297,7 @@ function Start-Fake([switch]$Catalog, [string]$PidFile = 'fake.pid') {
     # (INIT_PROFILES in src/gaia/installer/init_command.py) and the larger
     # default a big machine picks, as downloaded.
     if ($Catalog) { $fakeArgs += '--catalog' }
-    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen3.6-35B-A3B-GGUF') }
+    else { $fakeArgs += @('--model', 'Gemma-4-E4B-it-GGUF', '--model', 'user.embeddinggemma-300m-GGUF', '--model', 'Qwen4-35B-A3B-GGUF') }
     $p = Start-Process -FilePath $python -ArgumentList $fakeArgs `
         -PassThru -RedirectStandardOutput "$logs\fake-server.out" -RedirectStandardError "$logs\fake-server.err"
     Set-Content -Path "$work\$PidFile" -Value $p.Id
@@ -309,6 +327,63 @@ function One-Shot {
     } else { Write-Host '(no requests reached the fake server)' }
     if ($rc -ne 0) { Fail "the one-shot turn exited $rc" }
     if (-not (Select-String -Path "$logs\oneshot.out" -Pattern 'fake model server' -Quiet)) { Fail 'the one-shot exited 0 but did not print the model''s answer' }
+}
+
+# An FLM backend Lemonade reports as not installed must make init's model pull
+# fail, naming the FLM backend -- never a success, and never a silent timeout.
+# The TUI cannot show this: its preflight refuses a model Lemonade hides, which
+# is the right refusal for a chat but never exercises the backend.
+function InitFlmUnavailable {
+    Use-NewTerminalPath
+    $core = Core-Gaia
+    if (-not $core) { Fail 'no frozen gaia core to run init with' }
+    $env:FAKE_LEMONADE_NPU = '1'
+    $env:FAKE_LEMONADE_FLM_STATE = 'installable'
+    $url = Start-Fake -Catalog
+    $env:LEMONADE_BASE_URL = $url
+    $before = 0
+    if (Test-Path "$logs\fake-requests.jsonl") { $before = @(Get-Content "$logs\fake-requests.jsonl").Count }
+    $savedProfile = $env:USERPROFILE; $savedHome = $env:HOME
+    $initHome = "$work\init-home"
+    New-Item -ItemType Directory -Force -Path $initHome | Out-Null
+    $env:USERPROFILE = $initHome; $env:HOME = $initHome
+    try {
+        & $python $journey bounded --seconds 300 --stdout "$logs\flm.out" --stderr "$logs\flm.err" -- `
+            $core init --profile npu --yes --skip-webui-build --skip-pip-extras
+        $rc = $LASTEXITCODE
+    } finally {
+        $env:USERPROFILE = $savedProfile; $env:HOME = $savedHome
+        Remove-Item Env:\LEMONADE_BASE_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:\FAKE_LEMONADE_NPU -ErrorAction SilentlyContinue
+        Remove-Item Env:\FAKE_LEMONADE_FLM_STATE -ErrorAction SilentlyContinue
+        Stop-Process -Id ([int](Get-Content "$work\fake.pid")) -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host '--- stdout ---'; Get-Content "$logs\flm.out" -ErrorAction SilentlyContinue
+    Write-Host '--- stderr (tail) ---'; Get-Content "$logs\flm.err" -Tail 60 -ErrorAction SilentlyContinue
+    if ($rc -eq 0) { Fail 'with an installable FLM backend, init exited 0' }
+    # The fixture release says "FLM backend" (Lemonade's 400); the newer core
+    # refuses before pulling with "FastFlowLM ... isn't ready". Match the
+    # refusal itself: a bare FastFlowLM mention can come from a progress or
+    # runtime line, and must not pass a timed-out or otherwise failed init.
+    $refusedFastFlow = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern "FastFlowLM.*isn't ready|isn't ready.*FastFlowLM" -Quiet -ErrorAction SilentlyContinue
+    $refusedLegacy = Select-String -Path "$logs\flm.out", "$logs\flm.err" `
+        -Pattern 'FLM backend' -Quiet -ErrorAction SilentlyContinue
+    if (-not $refusedFastFlow -and -not $refusedLegacy) {
+        Fail "the refusal does not say the FastFlowLM backend isn't ready"
+    }
+    # When the refusal is Lemonade's own 400, it must be a refused pull: that,
+    # and not a preflight, is what the fake was set up to produce.
+    $pulls = @(Get-Content "$logs\fake-requests.jsonl" -ErrorAction SilentlyContinue |
+        Select-Object -Skip $before | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.path -eq '/api/v1/pull' })
+    if ($pulls -and -not ($pulls | Where-Object { $_.status -eq 400 })) {
+        Write-Host ($pulls | Format-Table | Out-String)
+        Fail 'the fake did not answer the FLM pull with a 400'
+    }
+    if (-not $pulls -and -not $refusedFastFlow) {
+        Fail 'the FLM refusal came from neither Lemonade pull nor GAIA FastFlowLM message'
+    }
 }
 
 # First-run setup would install GAIA's own Lemonade, so "no Lemonade" here is
@@ -503,6 +578,7 @@ switch ($Step) {
             # install.ps1 put GAIA too.
             if ($env:KIND -eq 'install-ps1') { $env:USERPROFILE = $userHome; $env:HOME = $userHome }
             One-Shot
+            InitFlmUnavailable
         }
     }
 

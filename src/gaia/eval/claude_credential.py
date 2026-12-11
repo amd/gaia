@@ -25,10 +25,13 @@ from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional
 
 from gaia.env import dotenv_credential_file, working_dir_credential
-from gaia.eval.process_tree import NEW_GROUP, kill_tree
 from gaia.logger import get_logger
+from gaia.utils.process_tree import kill_tree, popen_kwargs
 
 log = get_logger(__name__)
+
+#: Popen kwargs that put the child at the root of a tree ``kill_tree`` can end.
+NEW_GROUP = popen_kwargs()
 
 API_KEY_VAR = "ANTHROPIC_API_KEY"
 OAUTH_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -239,21 +242,6 @@ def api_key_credential(
     if path:
         return ClaudeCredential(DOTENV_KEY, dotenv_path=path, api_key=value)
     return ClaudeCredential(ENV_KEY, api_key=value)
-
-
-def credential_present(env: Optional[Mapping[str, str]] = None) -> bool:
-    """True when :func:`resolve_claude_credential` would return a credential.
-
-    False only when nothing is set. A credential that is set but unusable (a
-    token with no CLI, a CLI whose login cannot be read) raises its
-    ``RuntimeError``, so the caller fails loudly with the fix instead of the
-    generic "nothing set" message.
-    """
-    try:
-        resolve_claude_credential(env)
-    except ValueError:
-        return False
-    return True
 
 
 def announce(chosen: ClaudeCredential, role: str = "Claude judge") -> None:

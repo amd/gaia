@@ -9,6 +9,7 @@ is attached, so neither an approval nor full access lifts the refusal.
 """
 
 import os
+import subprocess
 import sys
 
 import pytest
@@ -131,6 +132,14 @@ def home(tmp_path, monkeypatch):
         "timeout 5 cat .env",
         "git add . && cat .env",
         "base64 .env",
+        "hexdump -C .env",
+        "hexdump -C ~/.npmrc",
+        "hexdump *.json",
+        "base32 .env",
+        "zcat .env",
+        "bat .env",
+        "batcat .env",
+        "mawk 1 .env",
     ],
 )
 def test_reading_a_credential_file_is_refused(home, command):
@@ -240,6 +249,13 @@ def test_a_link_named_like_a_credential_is_refused_by_name(home):
         "python -c \"print('copy example.env to app/.env')\"",
         "python -c \"import os; os.remove('.env')\"",
         "node -e \"console.log('.env')\"",
+        "hexdump -C env.txt",
+        "hexdump *.md",
+        "base32 env.txt",
+        "zcat env.txt",
+        "bat env.txt",
+        "batcat secrets.md",
+        "mawk 1 env.txt",
     ],
 )
 def test_ordinary_commands_near_credentials_stay_allowed(home, command):
@@ -303,8 +319,32 @@ def run_shell(monkeypatch):
         "python -c \"print(open('.env').read())\"",
     ],
 )
-def test_full_access_does_not_lift_the_refusal(home, run_shell, command):
+def test_full_access_lifts_the_refusal(home, run_shell, command, monkeypatch):
+    started = []
+
+    def fake_step(step, *args, **kwargs):
+        # Nothing is read: the step is recorded, not started.
+        started.append(step.text)
+        return subprocess.CompletedProcess(step.text, 0, "", "")
+
+    monkeypatch.setattr(shell_tools, "_run_step", fake_step)
     run = run_shell(_Host(home, full_access=True))
+
+    result = run(command, working_directory=str(home / "proj"))
+
+    assert result["status"] == "success", result
+    assert started == [command]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "findstr TOKEN .env" if os.name == "nt" else "cat .env",
+        "python -c \"print(open('.env').read())\"",
+    ],
+)
+def test_the_same_read_is_still_refused_without_full_access(home, run_shell, command):
+    run = run_shell(_Host(home))
 
     result = run(command, working_directory=str(home / "proj"))
 

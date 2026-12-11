@@ -8,7 +8,8 @@
 # version bump, so a re-run is safe.
 #
 # Dispatch by hand to publish between releases; dry_run (the default) runs every
-# gate and uploads nothing.
+# gate and uploads nothing. After a real publish, the verify job installs every
+# skill back from the hub (util/verify_published_skills.py).
 
 name: Publish Hub Skills
 
@@ -59,10 +60,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+
+      # Versions pinned by the core lock: the next step holds the signing key.
       - name: Install GAIA
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          uv pip install --system -e .
+        run: uv pip install --system -c installer/core/requirements-freeze.txt -e .
 
       - name: Install the AMD skill signing key
         if: steps.mode.outputs.dry_run == 'false'
@@ -99,6 +105,37 @@ jobs:
           else
             python util/publish_skills.py --hub-url "${GAIA_HUB_PUBLISH_URL}"
           fi
+
+  # Reads the live hub back: every repo skill listed at its version, and each
+  # one installs through the user installer with a valid AMD signature.
+  verify:
+    name: Verify published skills
+    needs: publish
+    if: |
+      !cancelled()
+      && needs.publish.result == 'success'
+      && needs.publish.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+
+      # Versions pinned by the core lock, as in the publish job.
+      - name: Install GAIA
+        run: uv pip install --system -c installer/core/requirements-freeze.txt -e .
+
+      - name: Install every skill from the hub
+        run: python util/verify_published_skills.py
 
   # The website's /hub page reads the catalog at build time.
   redeploy-website:

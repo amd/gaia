@@ -15,6 +15,7 @@
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
  *   dialog:*         — The OS folder picker
  *   backend:*        — Backend restarts after a crash (services/backend-supervisor.cjs)
+ *   terminal:*       — The terminal panel's shells (services/terminal-manager.cjs)
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -68,6 +69,25 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     restart: () => ipcRenderer.invoke("backend:restart"),
     onState: (cb) => onEvent("backend:state", cb),
   },
+});
+
+// ── Terminal panel (services/terminal-manager.cjs) ──────────────────────
+// Desktop only: the web build has no preload, so a browser tab never gets a shell.
+contextBridge.exposeInMainWorld("gaiaTerminal", {
+  /** Start a shell. Resolves { id, shellName, cwd, integrated }. */
+  open: (options) => ipcRenderer.invoke("terminal:open", options),
+  write: (id, data) => ipcRenderer.send("terminal:write", { id, data }),
+  resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", { id, cols, rows }),
+  close: (id) => ipcRenderer.invoke("terminal:close", id),
+  onData: (cb) => onEvent("terminal:data", cb),
+  onExit: (cb) => onEvent("terminal:exit", cb),
+  /**
+   * Say whether GAIA may run its own commands here, and get the ones already
+   * running (after a reload): [{ id, sessionId, display, running, exitCode, stopped, screen }].
+   */
+  agentRuns: (enabled) => ipcRenderer.invoke("terminal:agent-runs", enabled),
+  /** GAIA's commands: { kind: "start"|"end"|"reveal", id, ... }. */
+  onAgent: (cb) => onEvent("terminal:agent", cb),
 });
 
 // ── Window frame ─────────────────────────────────────────────────────────
@@ -175,14 +195,23 @@ contextBridge.exposeInMainWorld("gaiaUpdater", {
   /** Go back to the version before the last update, and pin it. */
   revertUpdate: () => ipcRenderer.invoke("gaia:update:revert"),
 
+  /** Setup finished on this version: remember it as the one to come back to. */
+  markSetupWorked: () => ipcRenderer.invoke("gaia:update:setup-worked"),
+
+  /** Go back to the last version setup finished on, and pin it. */
+  revertToLastWorking: () => ipcRenderer.invoke("gaia:update:revert-to-working"),
+
   /**
    * Resume normal auto-updates — clears the version pin set by installVersion.
    * Resolves with the updated state.
    */
   resumeUpdates: () => ipcRenderer.invoke("gaia:update:resume"),
 
-  /** Turn auto-update on or off (persisted; off by default). Resolves with the state. */
-  setAutoUpdate: (enabled) => ipcRenderer.invoke("gaia:update:set-auto-update", enabled),
+  /** Save the update mode: "ask" (the default), "auto" or "manual". Resolves with the state. */
+  setUpdateMode: (mode) => ipcRenderer.invoke("gaia:update:set-mode", mode),
+
+  /** "Not now": stop the chip asking about the offered version. Settings still offers it. */
+  skipUpdate: () => ipcRenderer.invoke("gaia:update:skip"),
 
   /** Offer release candidates as updates (independent of auto-update). Resolves with the state. */
   setIncludePrereleases: (enabled) =>

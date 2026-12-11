@@ -64,7 +64,7 @@ func liveChatModel(t *testing.T, agentID string) (FlagshipModel, *nullClient) {
 		t.Fatalf("test setup: catalog has no %q seed", agentID)
 	}
 	c := &nullClient{}
-	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, false, true)
+	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, true)
 	m := NewFlagshipModel(*agent, false).WithCatalog(cat)
 	m.chatClient.set(c)
 	m.chat = &chatModel
@@ -96,7 +96,7 @@ func TestSwitchAgentUnknownIDReportsAnActionableError(t *testing.T) {
 		t.Fatal("an unknown id must not touch the live session")
 	}
 	msgs := m.chat.Messages()
-	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "gaia hub install not-a-real-agent") {
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "`gaia init`") {
 		t.Fatalf("expected the install remedy named verbatim, got %+v", msgs)
 	}
 }

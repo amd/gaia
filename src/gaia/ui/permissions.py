@@ -6,11 +6,16 @@
 A fresh ``SSEOutputHandler`` is built for every turn, so whatever the user
 decided about permissions has to live somewhere that outlives a turn. This is
 the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
-(``hub/agents/gaia/python/gaia_agent/stdio.py``), with the same semantics:
+(``hub/agents/gaia/python/gaiapy/stdio.py``), with the same semantics:
 
 - **ask** (the default): every confirmation-gated tool call asks.
-- **full access**: gated calls run without asking and the shell guardrails are
-  lifted, exactly as the TUI's ``/full-access``. A chat created in this backend
+- **auto**: GAIA decides which gated calls need the person
+  (:mod:`gaia.ui.auto_mode`): routine work runs, and a call that could do
+  lasting harm, reach outside the chat's folders or go beyond what was asked
+  is asked about, with the reason. A chat created in this backend run starts
+  on it when ``auto_mode`` is set in ``~/.gaia/config.json``.
+- **full access**: gated calls run without asking and the shell runs any
+  command, exactly as the TUI's ``/full-access``. A chat created in this backend
   run starts on it only when ``full_access`` is set in ``~/.gaia/config.json``
   (``gaia config set full_access true`` or the TUI's ``/full-access always``);
   a chat from an earlier run reopens in ask.
@@ -20,47 +25,60 @@ the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
 - **relayed grants**: "always allow" answers a relayed sidecar agent holds in
   its own session. Kept here as the sidecar reported them, so the chat lists
   them beside its own; revoking one goes through the sidecar.
+- **saved grants**: "always allow" answers the person chose to keep for every
+  chat (:mod:`gaia.ui.saved_grants`). Every turn starts with them, and adding
+  or removing one reaches turns already running.
 
-State is in memory only on purpose: consent given in one run of GAIA must not
-silently approve tools in the next.
+A chat's own state is in memory only on purpose: consent given in one chat or
+run of GAIA carries over only where the person said so, as a saved grant.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from gaia.agents.base.tool_grants import grant_scope
+from gaia.agents.base.tool_grants import GrantScope, grant_scope
 from gaia.logger import get_logger
+from gaia.ui import saved_grants
 
 logger = get_logger(__name__)
 
 MODE_ASK = "ask"
+MODE_AUTO = "auto"
 MODE_FULL_ACCESS = "full_access"
-MODES = (MODE_ASK, MODE_FULL_ACCESS)
+MODES = (MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS)
 
 #: How long a permission prompt waits for the person, as in the TUI. Expiry denies.
 CONFIRM_TIMEOUT_SECONDS = 600
 
 
-def _default_full_access() -> bool:
+def default_mode() -> str:
+    """The mode a new chat starts in: ``full_access``, else ``auto_mode``, in the config."""
     from gaia.config import GaiaConfig
 
-    return bool(GaiaConfig.load().full_access)
+    config = GaiaConfig.load()
+    if config.full_access:
+        return MODE_FULL_ACCESS
+    return MODE_AUTO if config.auto_mode else MODE_ASK
 
 
-def default_mode() -> str:
-    """The mode a new chat starts in, from ``full_access`` in the config."""
-    return MODE_FULL_ACCESS if _default_full_access() else MODE_ASK
+def _check_mode(mode: str) -> None:
+    if mode not in MODES:
+        raise ValueError(
+            f"Unknown permission mode {mode!r}. Known: {', '.join(MODES)}."
+        )
 
 
 class SessionPermissions:
     """The permission mode and "always allow" grants of one chat."""
 
-    def __init__(self, full_access: bool = False) -> None:
+    def __init__(self, full_access: bool = False, mode: Optional[str] = None) -> None:
+        mode = mode or (MODE_FULL_ACCESS if full_access else MODE_ASK)
+        _check_mode(mode)
         self._lock = threading.Lock()
-        self._full_access = full_access
-        self._grants: Dict[str, str] = {}
+        self._mode = mode
+        self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
         self._handler: Any = None
@@ -68,24 +86,26 @@ class SessionPermissions:
     @property
     def mode(self) -> str:
         with self._lock:
-            return MODE_FULL_ACCESS if self._full_access else MODE_ASK
+            return self._mode
 
     def set_mode(self, mode: str) -> None:
-        if mode not in MODES:
-            raise ValueError(
-                f"Unknown permission mode {mode!r}. Known: {', '.join(MODES)}."
-            )
-        enabled = mode == MODE_FULL_ACCESS
+        _check_mode(mode)
         with self._lock:
-            self._full_access = enabled
+            self._mode = mode
             if self._handler is not None:
                 self._apply(self._handler)
-        logger.warning("Agent UI full access %s", "ENABLED" if enabled else "disabled")
+        if mode == MODE_FULL_ACCESS:
+            logger.warning("Agent UI full access ENABLED")
+        else:
+            logger.info("Agent UI permission mode set to %s", mode)
 
     def grants(self) -> List[Dict[str, str]]:
         """Every grant in this chat: its own, then the relayed agent's."""
         with self._lock:
-            merged = {**self._grants, **self._relayed}
+            merged = {
+                **{k: scope.label for k, scope in self._grants.items()},
+                **self._relayed,
+            }
             return [{"key": k, "label": v} for k, v in merged.items()]
 
     @property
@@ -116,26 +136,37 @@ class SessionPermissions:
         if scope is None:
             return None
         with self._lock:
-            self._grants[scope.key] = scope.label
+            self._grants[scope.key] = scope
         return scope.label
 
     def revoke(self, key: Optional[str] = None) -> int:
-        """Revoke one grant, or every grant when *key* is None. Returns the count."""
+        """Revoke one grant, or every grant when *key* is None. Returns the count.
+
+        Takes effect on the next gated call, including one in a running turn.
+        A family another remaining grant also covers stays granted.
+        """
         with self._lock:
-            keys = list(self._grants) if key is None else [key]
-            removed = 0
-            for k in keys:
-                if self._grants.pop(k, None) is not None:
-                    removed += 1
-                if self._handler is not None:
-                    self._handler.session_grants().discard(k)
-            return removed
+            targets = list(self._grants) if key is None else [key]
+            removed = [self._grants.pop(k) for k in targets if k in self._grants]
+            if self._handler is not None and removed:
+                # The turn checks calls against each family, not the combined key.
+                kept = {f for scope in self._grants.values() for f in scope.keys}
+                kept |= saved_grants.families()
+                dropped = {f for scope in removed for f in scope.keys} - kept
+                self._handler.session_grants().difference_update(dropped)
+                for scope in removed:
+                    self._handler.session_grant_scopes().pop(scope.key, None)
+            return len(removed)
 
     def attach(self, handler: Any) -> None:
         """Give a turn's handler this chat's mode and grants."""
         with self._lock:
             self._apply(handler)
-            handler.session_grants().update(self._grants)
+            handler.session_grants().update(
+                f for scope in self._grants.values() for f in scope.keys
+            )
+            handler.session_grants().update(saved_grants.families())
+            handler.session_grant_scopes().update(self._grants)
             handler.confirm_timeout_seconds = CONFIRM_TIMEOUT_SECONDS
             self._handler = handler
 
@@ -144,9 +175,26 @@ class SessionPermissions:
             if self._handler is handler:
                 self._handler = None
 
+    def saved_grants_changed(self, added: Set[str], removed: Set[str]) -> None:
+        """Carry a saved grant added or removed to this chat's running turn.
+
+        A removed family stays when this chat's own grant, or another saved
+        grant, still covers it.
+        """
+        with self._lock:
+            if self._handler is None:
+                return
+            grants = self._handler.session_grants()
+            grants.update(added)
+            kept = {f for scope in self._grants.values() for f in scope.keys}
+            kept |= saved_grants.families()
+            grants.difference_update(removed - kept)
+
     def _apply(self, handler: Any) -> None:
-        handler.auto_approve_gated_tools = self._full_access
-        handler.full_access = self._full_access
+        full = self._mode == MODE_FULL_ACCESS
+        handler.auto_approve_gated_tools = full
+        handler.full_access = full
+        handler.auto_mode = self._mode == MODE_AUTO
 
 
 _registry: Dict[str, SessionPermissions] = {}
@@ -165,11 +213,7 @@ def for_session(session_id: str) -> SessionPermissions:
 
 def seed_new_session(session_id: str, mode: str) -> SessionPermissions:
     """Start a chat created just now in *mode*, normally :func:`default_mode`."""
-    if mode not in MODES:
-        raise ValueError(
-            f"Unknown permission mode {mode!r}. Known: {', '.join(MODES)}."
-        )
-    perms = SessionPermissions(full_access=mode == MODE_FULL_ACCESS)
+    perms = SessionPermissions(mode=mode)
     with _registry_lock:
         _registry[session_id] = perms
         return perms
@@ -191,6 +235,14 @@ def forget_session(session_id: str) -> None:
     """Drop a deleted chat's permissions so its grants cannot outlive it."""
     with _registry_lock:
         _registry.pop(session_id, None)
+
+
+def saved_grants_changed(
+    added: Set[str] = frozenset(), removed: Set[str] = frozenset()
+) -> None:
+    """Tell every chat's running turn that saved grant families changed."""
+    for perms in all_sessions().values():
+        perms.saved_grants_changed(set(added), set(removed))
 
 
 def reset_all() -> None:

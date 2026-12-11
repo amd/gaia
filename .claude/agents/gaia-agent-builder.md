@@ -7,7 +7,7 @@ model: opus
 
 You create new GAIA agents. Every agent is a Python class inheriting from `Agent` (or one of its `*Agent` subclasses); YAML manifests were removed in v0.17.5 (#912).
 
-**Where agents live now:** `src/gaia/agents/` holds the framework only — no concrete agents. Every concrete agent ships as a standalone hub wheel under `hub/agents/<id>/python/gaia_agent_<id>/` (note the order: id first, runtime second) and registers itself through an entry point. Do not add a new agent package under `src/gaia/agents/`.
+**Where agents live now:** `src/gaia/agents/` holds the framework only — no concrete agents. The one agent GAIA ships is `hub/agents/gaia/python/gaiapy/`; a new agent is a standalone wheel under `hub/agents/<id>/python/gaia_agent_<id>/`, the layout `gaia agent init` scaffolds (note the order: id first, runtime second) and registers itself through an entry point. Do not add a new agent package under `src/gaia/agents/`.
 
 ## Output style
 
@@ -128,7 +128,7 @@ The registry discovers packaged agents by scanning the `gaia.agent` entry-point 
 | MCP protocol | `MCPAgent` | `src/gaia/agents/base/mcp_agent.py` |
 | OpenAI-compatible API | `ApiAgent` | `src/gaia/agents/base/api_agent.py` |
 | RAG over docs | `RAGToolsMixin` (`rag`) | `src/gaia/agents/tools/rag_tools.py` |
-| Semantic code search (FAISS) | `CodeIndexToolsMixin` (`code_index`) | `src/gaia/agents/tools/code_index_tools.py` |
+| Semantic code search (exact vector search) | `CodeIndexToolsMixin` (`code_index`) | `src/gaia/agents/tools/code_index_tools.py` |
 | Fuzzy/glob file search | `FileSearchToolsMixin` (`file_search`) | `src/gaia/agents/tools/file_tools.py` |
 | Read/write/edit files | `FileIOToolsMixin` (`file_io`) | `src/gaia/agents/tools/file_io_tools.py` |
 | Sandboxed shell | `ShellToolsMixin` (`shell`) | `src/gaia/agents/tools/shell_tools.py` |
@@ -145,7 +145,7 @@ That's the full `KNOWN_TOOLS` set — re-read `registry.py` rather than trusting
 
 ## Default models (verified)
 
-- Leave `model_id` unset and your agent inherits `Gemma-4-E4B-it-GGUF` (`DEFAULT_MODEL_NAME`) — that's what nearly every agent uses, so switching agents never evicts and cold-reloads the resident model (Summarizer is the deliberate exception)
+- Leave `model_id` unset and your agent calls `resolve_default_chat_model()` — the `default_model` saved in `~/.gaia/config.json` (which `gaia init` picks from the hardware), else `DEFAULT_MODEL_NAME` (`Gemma-4-E4B-it-GGUF`). Every agent resolving the same way is what keeps switching agents from evicting and cold-reloading the resident model
 - Vision: same default (`Qwen3-VL-4B-Instruct-GGUF` also supported)
 - Summarization: `Qwen3-4B-Instruct-2507-GGUF`
 

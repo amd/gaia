@@ -3,6 +3,18 @@
 
 import { describe, expect, it } from 'vitest';
 import { FIRST_PIECE_CHARS, PIECE_CHARS, speakableText, speechPieces } from '../speechText';
+import sharedCases from '../../../../../../../tests/fixtures/speech_text_cases.json';
+
+// tests/fixtures/speech_text_cases.json; the TUI's Go test reads the same file.
+describe('shared speech text cases', () => {
+    it.each(sharedCases.cases.map((c) => [c.id, c] as const))('%s', (_id, c) => {
+        expect(speakableText(c.markdown)).toBe(c.speech);
+    });
+
+    it.each(sharedCases.pieces.map((c) => [c.id, c] as const))('pieces: %s', (_id, c) => {
+        expect(speechPieces(c.markdown, c.max)).toEqual(c.pieces);
+    });
+});
 
 describe('speakableText', () => {
     it('reads the words and skips what a voice cannot say', () => {
@@ -40,6 +52,21 @@ describe('speakableText', () => {
     it('is empty for a reply that is only code', () => {
         expect(speakableText('```\nls -la\n```')).toBe('');
         expect(speechPieces('```\nls -la\n```')).toEqual([]);
+    });
+
+    it('reads link labels and drops images', () => {
+        expect(speakableText('Read [docs](https://x.test/a) and ![chart](p.png)')).toBe('Read docs and');
+        expect(speakableText('[report[1].pdf](u)')).toBe('report[1].pdf');
+        expect(speakableText('[!](u)[x](v)')).toBe('!x');
+        expect(speakableText('[!](u)![x](v)')).toBe('!');
+    });
+
+    it('reads a bracket-heavy reply in linear time', () => {
+        const brackets = '['.repeat(90_000);
+        const started = performance.now();
+        expect(speakableText(brackets)).toBe(brackets);
+        expect(speakableText('[]('.repeat(30_000))).toBe('[]('.repeat(30_000));
+        expect(performance.now() - started).toBeLessThan(1000);
     });
 });
 

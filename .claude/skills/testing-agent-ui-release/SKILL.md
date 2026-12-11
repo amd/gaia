@@ -101,7 +101,7 @@ Then start the report:
 ```bash
 python $SK/test_report.py init $RUN --build "v0.25.4-rc3 Windows installer" \
     --machine "Strix Halo 128 GB, Windows 11" --scope $RUN/scope.json
-python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P1 \
+python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P2 \
     --expect "no English left, sizes read 9.7 MB, names truncate at their end"
 ```
 
@@ -115,10 +115,12 @@ so don't wait for approval unless something in the plan touches their own setup.
 python $SK/launch_isolated.py fetch v0.25.4-rc3 C:/gaia-test        # unpack only; needs 7-Zip or `pip install py7zr`
 python $SK/launch_isolated.py start --app C:/gaia-test/app-v0.25.4-rc3/gaia-desktop.exe --home C:/gaia-test/h-rc3
 export GAIA_UI_PORT=$(python $SK/launch_isolated.py port --home C:/gaia-test/h-rc3)   # waits for the backend
+export GAIA_UI_HOME=C:/gaia-test/h-rc3                                                 # its API token
 ```
 
 `app_state.py` and `pc_evals.py record` read `GAIA_UI_PORT` (or `--port`) and have no
 default, because the person's own app may be listening on 4200 and they'd read its chats.
+They read the backend's API token from `GAIA_UI_HOME` (or `--home`) the same way.
 
 - **An empty `--home` is a true first run.** Setup installs the backend and runs
   `gaia init`. That is the path new users hit, so test it at least once per pass, and
@@ -176,7 +178,7 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English and Arabic, light and dark
+- English first, light and dark; then an Arabic pass, at lower priority
 - a restart: quit from the tray, relaunch on the same `--home`
 
 Arabic layout rules are in the `reviewing-agent-ui` skill.

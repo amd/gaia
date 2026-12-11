@@ -337,6 +337,23 @@ class TestPrintPlan:
         assert "query='main'" in event["steps"][0]
         assert event["steps"][1] == "read_file"
 
+    def test_plan_items_keep_description_and_clip_long_args(self, handler):
+        plan = [
+            {
+                "tool": "write_file",
+                "tool_args": {"file_path": "a.md", "content": "x" * 5000},
+                "description": "Write the memo",
+            },
+            "Check the totals",
+        ]
+        handler.print_plan(plan, current_step=1)
+        items = _drain(handler)[0]["items"]
+        assert items[0]["tool"] == "write_file"
+        assert items[0]["description"] == "Write the memo"
+        assert items[0]["args"]["file_path"] == "a.md"
+        assert len(items[0]["args"]["content"]) == 300
+        assert items[1] == {"description": "Check the totals"}
+
     def test_plan_with_tool_dict_no_args(self, handler):
         plan = [{"tool": "list_files"}]
         handler.print_plan(plan)
@@ -528,6 +545,18 @@ class TestPrettyPrintJsonToolResults:
         assert event["type"] == "tool_result"
         assert event["title"] == "Result"
         assert event["success"] is True
+
+    def test_a_tool_result_names_the_tool_it_answers(self, handler):
+        """A client following one tool's results needs the name on the result too."""
+        handler.print_tool_usage("slide-decks/build_deck_from_markdown")
+        _drain(handler)
+        handler.pretty_print_json(
+            {"status": "ok", "path": "C:/decks/ferry.pptx"}, title="Result"
+        )
+        event = _drain(handler)[0]
+        assert event["type"] == "tool_result"
+        assert event["tool"] == "slide-decks/build_deck_from_markdown"
+        assert event["path"] == "C:/decks/ferry.pptx"
 
     def test_error_status_marks_success_false(self, handler):
         data = {"status": "error", "message": "File not found"}
@@ -1737,6 +1766,24 @@ class TestFormatToolArgs:
         result = _format_tool_args("tool", {"fields": ["a", "b"], "file": "x.html"})
         assert result == "fields: a, b\nfile: x.html"
 
+    def test_multiline_value_forces_one_row_per_argument(self):
+        result = _format_tool_args(
+            "write_file", {"file_path": "a.py", "content": "def f():\n    return 1"}
+        )
+        assert result == "file_path: a.py\ncontent: def f():\n      return 1"
+
+    def test_continuation_lines_never_start_at_column_zero(self):
+        yaml_text = "version: '3'\nservices:\n  web:\n    image: x"
+        py_text = "if a:\n    x = 1\nelse:\n    x = 2"
+        for value in (yaml_text, py_text):
+            result = _format_tool_args(
+                "write_file", {"file_path": "f", "content": value}
+            )
+            first, *rest = result.split("\n")
+            assert first == "file_path: f"
+            assert rest[0].startswith("content: ")
+            assert all(line.startswith("  ") for line in rest[1:])
+
     def test_numeric_values(self):
         result = _format_tool_args("tool", {"count": 42})
         assert "count: 42" in result
@@ -1771,6 +1818,19 @@ class TestSummarizeToolResult:
     def test_non_dict_list(self):
         result = _summarize_tool_result([1, 2, 3])
         assert "1" in result
+
+    # --- Image reading ---
+
+    def test_an_image_answer_shows_what_was_read_not_a_bare_success(self):
+        # gaiacpp's analyze_image returns "answer"; gaiapy's returns "description".
+        cpp = {"status": "success", "model": "m", "answer": "The word is APPLE."}
+        py = {"status": "success", "image_path": "/x.png", "description": "APPLE"}
+        assert _summarize_tool_result(cpp) == "The word is APPLE."
+        assert _summarize_tool_result(py) == "APPLE"
+
+    def test_a_long_image_answer_is_cut_to_the_summary_cap(self):
+        data = {"status": "success", "answer": "word " * 200}
+        assert len(_summarize_tool_result(data)) <= 300
 
     # --- Tabular analysis results ---
 
@@ -2166,6 +2226,17 @@ class TestSummarizeToolResult:
         result = _summarize_tool_result(data)
         msg_part = result.split(": ", 1)[1]
         assert len(msg_part) == 200
+        assert msg_part.endswith("…")
+
+    def test_status_error_truncates_on_word_boundary_with_ellipsis(self):
+        words = " ".join(f"word{i}" for i in range(60))
+        data = {"status": "error", "error": words}
+        result = _summarize_tool_result(data)
+        msg_part = result.split(": ", 1)[1]
+        assert len(msg_part) <= 200
+        assert msg_part.endswith("…")
+        body = msg_part[:-1]
+        assert words.startswith(body + " ")
 
     # --- Generic fallback ---
 

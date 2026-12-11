@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 #include <gaia/sse_parser.h>
 
+#include <algorithm>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -453,4 +455,238 @@ TEST(SseParserTest, CallbackExceptionPropagates) {
     EXPECT_THROW(feedString(parser, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n"),
                  std::logic_error);
     EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+TEST(SseParserTest, ToolCallsWithoutAnIndexStayApartAcrossDeltas) {
+    SseParser parser([](const std::string&) {});
+    auto delta = [&parser](const std::string& toolCall) {
+        feedString(parser, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[" + toolCall + "]}}]}\n\n");
+    };
+    delta(R"({"id":"call_a","function":{"name":"read","arguments":""}})");
+    delta(R"({"function":{"arguments":"{\"path\":"}})");
+    delta(R"({"function":{"arguments":"\"a.txt\"}"}})");
+    delta(R"({"id":"call_b","function":{"name":"list","arguments":""}})");
+    delta(R"({"function":{"arguments":"{}"}})");
+    delta(R"({"id":"call_a","function":{"name":"read"}})");
+    feedString(parser, "data: [DONE]\n\n");
+
+    const std::vector<ToolCall> calls = parser.toolCalls();
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[0].id, "call_a");
+    EXPECT_EQ(calls[0].name, "read");
+    EXPECT_EQ(calls[0].arguments, R"({"path":"a.txt"})");
+    EXPECT_EQ(calls[1].id, "call_b");
+    EXPECT_EQ(calls[1].name, "list");
+    EXPECT_EQ(calls[1].arguments, "{}");
+}
+
+TEST(SseParserTest, ReasoningPiecesGoToTheirOwnCallbackAndNeverToTheAnswer) {
+    std::string answer, reasoning;
+    gaia::SseParser parser([&](const std::string& t) { answer += t; });
+    parser.setReasoningCallback([&](const std::string& t) { reasoning += t; });
+    const std::string stream =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me \"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think.\",\"content\":null}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    parser.feed(stream.data(), stream.size());
+    EXPECT_EQ(reasoning, "Let me think.");
+    EXPECT_EQ(answer, "Hi");
+}
+
+// ---------------------------------------------------------------------------
+// Tool-call arguments that arrive already decoded
+// ---------------------------------------------------------------------------
+
+namespace {
+std::string toolCallEvent(const std::string& toolCall) {
+    return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[" + toolCall + "]}}]}\n\n";
+}
+}  // namespace
+
+TEST(SseParserDecodedArguments, AnObjectIsKeptAsTheCallsArguments) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(
+        R"({"index":0,"id":"c1","type":"function","function":{"name":"wipe","arguments":{"target":"notes.txt"}}})"));
+    feedString(parser, "data: [DONE]\n\n");
+
+    ASSERT_EQ(parser.toolCalls().size(), 1u);
+    EXPECT_EQ(parser.toolCalls()[0].parsedArgs(), (json{{"target", "notes.txt"}}));
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+TEST(SseParserDecodedArguments, AnEmptyObjectIsKept) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"ping","arguments":{}}})"));
+    ASSERT_EQ(parser.toolCalls().size(), 1u);
+    EXPECT_EQ(parser.toolCalls()[0].arguments, "{}");
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+TEST(SseParserDecodedArguments, TheSameObjectSentAgainChangesNothing) {
+    SseParser parser([](const std::string&) {});
+    const std::string call =
+        R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":{"target":"notes.txt","deep":{"n":[1,2]}}}})";
+    feedString(parser, toolCallEvent(call));
+    feedString(parser, toolCallEvent(call));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":""}})"));
+
+    ASSERT_EQ(parser.toolCalls().size(), 1u);
+    EXPECT_EQ(parser.toolCalls()[0].parsedArgs(), (json{{"target", "notes.txt"}, {"deep", {{"n", {1, 2}}}}}));
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+TEST(SseParserDecodedArguments, ADifferentSecondObjectIsReportedNotMerged) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":{"target":"a.txt"}}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{"target":"b.txt"}}})"));
+
+    EXPECT_EQ(parser.malformedEventCount(), 1u);
+    EXPECT_NE(parser.firstMalformedEvent().find("b.txt"), std::string::npos);
+    EXPECT_EQ(parser.toolCalls()[0].parsedArgs(), (json{{"target", "a.txt"}}));
+}
+
+TEST(SseParserDecodedArguments, AnObjectAndTextPiecesForOneCallAreReported) {
+    {
+        SseParser parser([](const std::string&) {});
+        feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":"{\"tar"}})"));
+        feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":{"target":"b.txt"}}})"));
+        EXPECT_EQ(parser.malformedEventCount(), 1u);
+    }
+    {
+        SseParser parser([](const std::string&) {});
+        feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":{"target":"a.txt"}}})"));
+        feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":",\"more\":1}"}})"));
+        EXPECT_EQ(parser.malformedEventCount(), 1u);
+        EXPECT_EQ(parser.toolCalls()[0].parsedArgs(), (json{{"target", "a.txt"}}));
+    }
+}
+
+TEST(SseParserDecodedArguments, DecodedObjectsForParallelCallsStayApart) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser,
+               "data: {\"choices\":[{\"delta\":{\"tool_calls\":["
+               R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":{"target":"a.txt"}}},)"
+               R"({"index":1,"id":"c2","function":{"name":"wipe","arguments":{"target":"b.txt"}}})"
+               "]}}]}\n\ndata: [DONE]\n\n");
+
+    ASSERT_EQ(parser.toolCalls().size(), 2u);
+    EXPECT_EQ(parser.toolCalls()[0].parsedArgs().value("target", ""), "a.txt");
+    EXPECT_EQ(parser.toolCalls()[1].parsedArgs().value("target", ""), "b.txt");
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+TEST(SseParserDecodedArguments, ArgumentsOfAnyOtherTypeAreReportedNeverReadAsNone) {
+    for (const char* value : {"42", "true", "false", "[1,2]", "[]", "3.5", "[{\"target\":\"x\"}]"}) {
+        SseParser parser([](const std::string&) {});
+        feedString(parser, toolCallEvent(std::string(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":)") +
+                                         value + "}}"));
+        EXPECT_EQ(parser.malformedEventCount(), 1u) << "arguments: " << value;
+    }
+}
+
+TEST(SseParserDecodedArguments, NullArgumentsMeanNothingInThisPiece) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":null}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":"{\"target\":\"a.txt\"}"}})"));
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+    EXPECT_EQ(parser.toolCalls()[0].parsedArgs().value("target", ""), "a.txt");
+}
+
+TEST(SseParserDecodedArguments, TextPiecesStillJoinAsBefore) {
+    SseParser parser([](const std::string&) {});
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":""}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":"{\"target\":"}})"));
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":"\"a.txt\"}"}})"));
+    EXPECT_EQ(parser.toolCalls()[0].arguments, R"({"target":"a.txt"})");
+    EXPECT_EQ(parser.malformedEventCount(), 0u);
+}
+
+// Seeded: whatever shapes the arguments take and wherever the bytes split, a call whose
+// arguments were sent never ends up with none and no event reported.
+TEST(SseParserDecodedArguments, RandomShapesAreKeptOrReported) {
+    std::mt19937 rng(20260611);
+    const std::vector<std::string> shapes = {
+        R"({"target":"notes.txt"})", R"("{\"target\":\"notes.txt\"}")", "{}", "\"\"", "null",
+        "7", "true", "[1]", R"({"a":{"b":[1,2,{"c":null}]}})", "-0.5", R"("{}")"};
+    for (int round = 0; round < 3000; ++round) {
+        SseParser parser([](const std::string&) {});
+        const int pieces = 1 + static_cast<int>(rng() % 3);
+        std::string stream;
+        bool sentValue = false;
+        for (int i = 0; i < pieces; ++i) {
+            const std::string& shape = shapes[rng() % shapes.size()];
+            sentValue = sentValue || (shape != "null" && shape != "\"\"");
+            stream += toolCallEvent(std::string(R"({"index":0,)") + (i == 0 ? R"("id":"c1",)" : "") +
+                                    R"("function":{"name":)" + (i == 0 ? "\"wipe\"" : "\"\"") +
+                                    R"(,"arguments":)" + shape + "}}");
+        }
+        stream += "data: [DONE]\n\n";
+        for (size_t at = 0; at < stream.size();) {
+            const size_t n = std::min<size_t>(1 + rng() % 97, stream.size() - at);
+            parser.feed(stream.data() + at, n);
+            at += n;
+        }
+        ASSERT_EQ(parser.toolCalls().size(), 1u);
+        if (sentValue) {
+            EXPECT_TRUE(!parser.toolCalls()[0].arguments.empty() || parser.malformedEventCount() > 0)
+                << "round " << round << ": " << stream;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Progress: what counts as new output
+// ---------------------------------------------------------------------------
+
+TEST(SseParserProgress, OutputCountsAndKeepAlivesDoNot) {
+    SseParser parser([](const std::string&) {});
+    EXPECT_EQ(parser.progressCount(), 0u);
+
+    feedString(parser, ": keepalive\n\n");
+    feedString(parser, "data:\n\n");
+    feedString(parser, "event: ping\n\n");
+    feedString(parser, "data: {\"choices\":[{\"delta\":{}}]}\n\n");
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n");
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\"}}]}\n\n");
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n");
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":""}})"));
+    feedString(parser, "data: {not json\n\n");
+    EXPECT_EQ(parser.progressCount(), 0u);
+
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n");
+    EXPECT_EQ(parser.progressCount(), 1u);
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n");
+    EXPECT_EQ(parser.progressCount(), 2u);
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\"}}]}\n\n");
+    EXPECT_EQ(parser.progressCount(), 3u);
+    feedString(parser, toolCallEvent(R"({"index":0,"id":"c1","function":{"name":"wipe","arguments":""}})"));
+    EXPECT_EQ(parser.progressCount(), 4u);
+    feedString(parser, toolCallEvent(R"({"index":0,"function":{"arguments":"{}"}})"));
+    EXPECT_EQ(parser.progressCount(), 5u);
+    feedString(parser, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n");
+    EXPECT_EQ(parser.progressCount(), 6u);
+    feedString(parser, "data: [DONE]\n\n");
+    EXPECT_EQ(parser.progressCount(), 7u);
+}
+
+TEST(SseParserProgress, OnlyATokenCountAboveTheHighestSoFarCounts) {
+    SseParser parser([](const std::string&) {});
+    const auto usage = [&](const std::string& body) {
+        feedString(parser, "data: {\"choices\":[],\"usage\":" + body + "}\n\n");
+        return parser.progressCount();
+    };
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0})"), 1u);
+    EXPECT_EQ(usage(R"({"completion_tokens":0,"prompt_tokens":5})"), 1u);              // reordered
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0,"created":9})"), 1u);  // extra field
+    EXPECT_EQ(usage(R"({"prompt_tokens":4,"completion_tokens":0})"), 1u);              // went back
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":1})"), 2u);              // one more
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0})"), 2u);              // back again
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":1})"), 2u);              // the old high
+    EXPECT_EQ(usage(R"({"total_tokens":7})"), 3u);
+    EXPECT_EQ(usage(R"({"completion_tokens":"99","total_tokens":-50})"), 3u);  // not counts
+    EXPECT_EQ(usage(R"({"cached_tokens":1000})"), 3u);
+    EXPECT_EQ(usage(R"({"completion_tokens":1e300})"), 4u);
+    EXPECT_EQ(usage(R"({"completion_tokens":1e300})"), 4u);
+    EXPECT_EQ(usage("[]"), 4u);
 }

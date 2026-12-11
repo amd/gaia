@@ -14,7 +14,18 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    get_args,
+)
 
 from gaia.agents.base.errors import require_host_attr
 from gaia.agents.base.file_snapshots import before_change
@@ -29,6 +40,7 @@ from gaia.agents.tools.path_access import (
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
 from gaia.llm.lemonade_client import no_thinking_kwargs
 from gaia.logger import get_logger
+from gaia.rag.keyword_search import _MIN_SCORE as _KEYWORD_MIN_SCORE
 from gaia.rag.keyword_search import keyword_index
 from gaia.rag.normalize import search_form
 from gaia.rag.sdk import (
@@ -37,10 +49,13 @@ from gaia.rag.sdk import (
     text_scripts,
 )
 from gaia.rag.text_units import count_units, split_by_units
-from gaia.tool_cancellation import raise_if_cancelled
+from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 from gaia.upload_names import display_file_name
 
 logger = get_logger(__name__)
+
+SummaryType = Literal["brief", "detailed", "bullets"]
+SUMMARY_TYPES: Tuple[str, ...] = get_args(SummaryType)
 
 _RAG_HINT = "Set self.rag = <RAGSDK instance, or None to disable RAG>."
 _RAG_DOC_ANCHOR = "docs/spec/rag-tools-mixin.mdx#host-agent-contract"
@@ -53,6 +68,12 @@ _SESSION_SAVE_WARNING = (
 #: meeting summary off mid-sentence; a model that always reasons (Gemma 4)
 #: spends part of this before it writes anything.
 SUMMARY_MAX_TOKENS = 8192
+
+#: Most sections one summary call takes on; past this it can't finish in time.
+SUMMARY_MAX_SECTIONS = 24
+#: Seconds of section summaries before stopping with what is done, leaving the
+#: rest of the 600 s tool timeout for the final synthesis.
+SUMMARY_TIME_BUDGET_S = 420.0
 
 # Cap on skipped files listed in an index_directory result, to bound the reply.
 _MAX_SKIPPED_REPORTED = 50
@@ -94,6 +115,52 @@ def _split_oversized_page(page: str, max_words: int) -> List[str]:
     if count_units(page) <= max_words:
         return [page]
     return split_by_units(page, max(max_words // 4, 1))
+
+
+def _section_pages(section: str) -> str:
+    """``"12-19"`` for the ``[Page N]`` markers in *section*, ``""`` with none."""
+    pages = [int(n) for n in re.findall(r"\[Page (\d+)\]", section)]
+    if not pages:
+        return ""
+    low, high = min(pages), max(pages)
+    return str(low) if low == high else f"{low}-{high}"
+
+
+def _partial_summary(
+    target_file: str,
+    summary_type: str,
+    total_words: int,
+    sections: List[str],
+    done: List[Dict[str, Any]],
+    reason: str,
+    planted: Dict[str, Any],
+) -> Dict[str, Any]:
+    """What a summary that stopped part-way covered, and what it did not."""
+    missing = [
+        _section_pages(text) or f"section {n}"
+        for n, text in enumerate(sections, 1)
+        if n > len(done)
+    ]
+    covered = [_section_pages(sections[s["section"] - 1]) for s in done]
+    return {
+        "status": "partial",
+        "error": reason,
+        "summary_type": summary_type,
+        "document": str(Path(target_file).name),
+        "total_words": total_words,
+        "sections_processed": len(done),
+        "sections_total": len(sections),
+        "pages_covered": [c for c in covered if c],
+        "pages_missing": missing,
+        "section_summaries": done,
+        **planted,
+        "instruction": (
+            f"This summary stopped after {len(done)} of {len(sections)} sections "
+            f"({reason}). Present it as a partial summary of the pages covered, "
+            "say plainly which pages it leaves out, and offer to answer about "
+            "those with query_documents."
+        ),
+    }
 
 
 def _summary_text(chat: Any, prompt: str) -> str:
@@ -669,6 +736,7 @@ def _spread_over_documents(
         return rag.chunk_to_file.get((owner.get(chunk) or [-1])[0])
 
     top, rest = list(ranked[:limit]), list(ranked[limit:])
+    top_floor = top[-1][1] if top else None
     docs = {doc_of(chunk) for chunk, _ in top}
     held = {chunk for chunk, _ in top}
     added: List[tuple] = []
@@ -678,7 +746,10 @@ def _spread_over_documents(
         doc = doc_of(chunk)
         if doc is None or doc in docs or chunk in held:
             continue
-        added.append((chunk, score))
+        # Never let a per-document fallback outscore the main ranked top when
+        # the caller sorts kept chunks by relevance_score.
+        capped_score = min(score, top_floor) if top_floor is not None else score
+        added.append((chunk, capped_score))
         docs.add(doc)
         held.add(chunk)
     rest = [item for item in rest if item[0] not in held]
@@ -707,6 +778,121 @@ def _file_positions(rag: Any, file_path: str) -> Dict[str, int]:
         for i in rag.file_to_chunk_indices.get(file_path, []):
             positions.setdefault(rag.chunks[i], i)
         return positions
+
+
+def _adaptive_max(total_chunks: int, max_chunks: int) -> int:
+    """How many chunks a search may return for a library of this size.
+
+    With 32K context, larger libraries can afford more chunks for coverage.
+    """
+    if total_chunks > 200:
+        return min(25, max_chunks * 5)  # Up to 25 chunks for very large docs
+    if total_chunks > 100:
+        return min(20, max_chunks * 4)  # Up to 20 chunks for large docs
+    if total_chunks > 50:
+        return min(10, max_chunks * 2)  # Up to 10 chunks for medium docs
+    return max_chunks  # Default (5) for small docs
+
+
+#: Reciprocal-rank-fusion constant: each list contributes
+#: ``relative_score / (k + rank)``. GAIA fuses short lists (5-25 chunks), not
+#: 1000-item TREC lists: with k = 60, rank 1 (1/61) and rank 25 (1/85) are
+#: nearly flat, so any weak deep-pool overlap (e.g. PDF headers/footers) scores
+#: ~1.7x higher than rank 1 on either channel. With k = 1, strong top-3
+#: consensus still beats a one-sided rank 1, while deep tail overlap cannot.
+_RRF_K = 1
+
+#: Rescale for fused scores: a chunk ranked first with peak strength in both
+#: lists scores 1 / (k + 1) from each, so multiplying by (k + 1) / 2 puts the
+#: fused score on a 0-1 scale (a chunk first in both lists scores 1.0). The
+#: factor is positive, so the ordering is unchanged; only the reported
+#: ``relevance_score`` stays in 0-1.
+_RRF_RESCALE = (_RRF_K + 1) / 2
+
+
+def _keyword_entries(
+    keyword: Sequence[Union[str, Tuple[str, float]]],
+) -> List[Tuple[str, Optional[float]]]:
+    """Normalize keyword items into ``(chunk, optional_strength)`` pairs."""
+    entries: List[Tuple[str, Optional[float]]] = []
+    for item in keyword:
+        if isinstance(item, tuple):
+            entries.append((item[0], float(item[1])))
+        else:
+            entries.append((item, None))
+    return entries
+
+
+def _fuse_dense_and_keyword(
+    dense: List[Tuple[str, float]],
+    keyword: Sequence[Union[str, Tuple[str, float]]],
+) -> List[Tuple[str, float]]:
+    """Fuse dense and keyword rankings by score-weighted reciprocal rank.
+
+    *dense* is ``(chunk, dense_score)`` pairs, best first; *keyword* is either
+    chunk texts or ``(chunk, strength)`` pairs in keyword-rank order. Each
+    ranking contributes ``relative_score / (k + rank)`` where
+    ``relative_score = score / top_score`` in ``(0, 1]`` (or ``1.0`` when
+    scores are absent or non-positive). Both channels peak at ``1 / (k + 1)``,
+    so top dense and top keyword matches still compete on equal terms and a
+    chunk both rankings strongly favor wins outright, while weak tail hits
+    (such as PDF running headers/footers in an expanded keyword pool) are
+    downweighted instead of burying rank-1 evidence.
+
+    Returns ``(chunk, fused_score)`` pairs, best first, with fused scores on
+    a 0-1 scale (a chunk ranked first by both lists scores 1.0). Ties break
+    toward the better dense score, then the better keyword rank.
+    """
+    fused: Dict[str, float] = {}
+    dense_scores: Dict[str, float] = {}
+    top_dense = max((score for _, score in dense), default=0.0)
+    for rank, (chunk, score) in enumerate(dense, start=1):
+        rel = max(0.0, score) / top_dense if top_dense > 0.0 else 1.0
+        fused[chunk] = fused.get(chunk, 0.0) + rel / (_RRF_K + rank)
+        dense_scores[chunk] = max(score, dense_scores.get(chunk, 0.0))
+
+    kw_entries = _keyword_entries(keyword)
+    ranks: Dict[str, int] = {}
+    top_kw = max(
+        (weight for _, weight in kw_entries if weight is not None),
+        default=0.0,
+    )
+    for rank, (chunk, weight) in enumerate(kw_entries, start=1):
+        if chunk in ranks:
+            continue
+        ranks[chunk] = rank
+        rel = max(0.0, weight) / top_kw if weight is not None and top_kw > 0.0 else 1.0
+        fused[chunk] = fused.get(chunk, 0.0) + rel / (_RRF_K + rank)
+
+    return sorted(
+        ((chunk, score * _RRF_RESCALE) for chunk, score in fused.items()),
+        key=lambda item: (
+            -item[1],
+            -dense_scores.get(item[0], 0.0),
+            ranks.get(item[0], len(kw_entries) + 1),
+        ),
+    )
+
+
+def _fuse_extra_scores(
+    dense_count: int,
+    extra: List[Tuple[str, float]],
+) -> List[Tuple[str, float]]:
+    """Per-file best chunks on the same fused scale as :func:`_fuse_dense_and_keyword`.
+
+    *extra* is ``(chunk, dense_score)`` pairs from per-file searches, best
+    first. Each keeps its dense order, ranked strictly after the global dense
+    list without adding a second keyword term: a chunk that missed the global
+    dense top-k and did not make the main top from its keyword score alone must
+    not be promoted above the main top as a per-document fallback.
+    Scores are rescaled to the same 0-1 scale as
+    :func:`_fuse_dense_and_keyword`.
+    """
+    scored = []
+    for position, (chunk, _score) in enumerate(extra):
+        fused = 1.0 / (_RRF_K + dense_count + 1 + position)
+        scored.append((chunk, fused * _RRF_RESCALE))
+    return sorted(scored, key=lambda item: item[1], reverse=True)
 
 
 def _left_out_note(left_out: Dict[str, Dict[str, Any]]) -> str:
@@ -1195,6 +1381,18 @@ class RAGToolsMixin:
         """
         return "No documents are currently indexed."
 
+    def _clear_document_restore_failure(self, file_path: str) -> None:
+        """Clear any restore warning for a document that is now indexed."""
+        restore_failures = getattr(self, "_document_restore_failures", None)
+        lock = getattr(self, "_restore_failure_lock", None)
+        if restore_failures is None or lock is None:
+            return
+        real_file_path = os.path.realpath(file_path)
+        with lock:
+            for failed_path in list(restore_failures):
+                if os.path.realpath(failed_path) == real_file_path:
+                    del restore_failures[failed_path]
+
     def _attach_indexed_document(self, file_path: str, result: Dict[str, Any]) -> str:
         """Record a successful index on the agent and its chat session.
 
@@ -1203,6 +1401,7 @@ class RAGToolsMixin:
         """
         _forget_evicted(self.indexed_files, result.get("evicted", []))
         self.indexed_files.add(file_path)
+        self._clear_document_restore_failure(file_path)
         save_warning = ""
         session = getattr(self, "current_session", None)
         if session and file_path not in session.indexed_documents:
@@ -1284,6 +1483,13 @@ class RAGToolsMixin:
                     if hasattr(self, "debug") and self.debug
                     else None
                 )
+                # Debug paths used rag.chunks.index(chunk) (O(n)) for every
+                # chunk they reported; one pass builds the same first-index
+                # lookup up front, so debug mode stays fast on big libraries.
+                chunk_index = {}
+                if debug_info:
+                    for _i, _text in enumerate(rag.chunks):
+                        chunk_index.setdefault(_text, _i)
 
                 # First, use embedding-based retrieval
                 embedding_errors: List[EmbeddingUnavailableError] = []
@@ -1303,13 +1509,9 @@ class RAGToolsMixin:
                             # Capture debug info with full chunk content and indices
                             if debug_info:
                                 # Get global indices for these chunks
-                                chunk_global_indices = []
-                                for chunk in chunks[:5]:
-                                    try:
-                                        idx = rag.chunks.index(chunk)
-                                        chunk_global_indices.append(idx)
-                                    except ValueError:
-                                        chunk_global_indices.append(-1)
+                                chunk_global_indices = [
+                                    chunk_index.get(chunk, -1) for chunk in chunks[:5]
+                                ]
 
                                 debug_info["embedding_retrieval"].append(
                                     {
@@ -1375,16 +1577,28 @@ class RAGToolsMixin:
                     rag, query, left_out
                 )
 
-                # HYBRID SEARCH: add the chunks that best match the query's words
+                # HYBRID SEARCH: the chunks that best match the query's words.
+                # Their ranking is fused with the dense ranking by rank below
+                # (reciprocal rank fusion), not by raw score: the old fixed
+                # 0.6-0.8 keyword boost outranked every dense score, so any
+                # keyword hit filled the slots ahead of the semantic matches.
+                # The pool covers every slot instead of stopping at 5.
                 keyword_boost_info = []
+                keyword_chunks = []
+                keyword_scored: List[Tuple[str, float]] = []
                 keywords = keyword_index(rag)
                 owners = dict(rag.chunk_to_file) if left_out else {}
-                for chunk_idx, boost_score, matching_terms in keywords.rank(query):
+                for chunk_idx, boost_score, matching_terms in keywords.rank(
+                    query,
+                    limit=_adaptive_max(len(rag.chunks), self.max_chunks),
+                ):
                     if owners.get(chunk_idx) in left_out:
                         continue
-                    # Deduplication below keeps a chunk's higher score.
-                    all_chunks.append(keywords.texts[chunk_idx])
-                    all_scores.append(boost_score)
+                    chunk_text = keywords.texts[chunk_idx]
+                    keyword_chunks.append(chunk_text)
+                    keyword_scored.append(
+                        (chunk_text, max(0.0, boost_score - _KEYWORD_MIN_SCORE))
+                    )
 
                     # Get source file for this chunk
                     source_file = rag.chunk_to_file.get(chunk_idx, "Unknown")
@@ -1416,23 +1630,23 @@ class RAGToolsMixin:
 
                 # Update debug info before deduplication - track which chunks before dedup
                 if debug_info:
-                    debug_info["total_chunks_before_dedup"] = len(all_chunks)
+                    debug_info["total_chunks_before_dedup"] = len(all_chunks) + len(
+                        keyword_chunks
+                    )
                     # Show which chunks were found before deduplication
-                    all_chunk_indices = []
-                    for chunk in all_chunks:
-                        try:
-                            idx = rag.chunks.index(chunk)
-                            all_chunk_indices.append(idx)
-                        except ValueError:
-                            all_chunk_indices.append(
-                                "keyword_context"
-                            )  # Keyword match, not a full chunk
+                    # (dense and keyword alike, matching the count above)
+                    all_chunk_indices = [
+                        chunk_index.get(chunk, "keyword_context")
+                        for chunk in list(all_chunks) + list(keyword_chunks)
+                    ]
                     debug_info["chunks_before_dedup_indices"] = all_chunk_indices
                     debug_info["deduplication_note"] = (
-                        "Removes chunks that appear in both embedding and keyword results, keeping the one with higher score"
+                        "Merges the embedding and keyword rankings by rank "
+                        "(reciprocal rank fusion); a chunk both rankings like "
+                        "scores from both"
                     )
 
-                if not all_chunks:
+                if not all_chunks and not keyword_chunks:
                     result = {
                         "status": "success",
                         "message": "No relevant information found in indexed documents.",
@@ -1451,64 +1665,51 @@ class RAGToolsMixin:
                         result["debug_info"] = debug_info
                     return result
 
-                # Remove duplicate chunks and keep best scores
-                # OPTIMIZED: Use hash-based deduplication instead of full text comparison
-                unique_chunks = {}  # {chunk_hash: (chunk_text, score)}
-
+                # Fuse the dense and keyword rankings by rank (reciprocal
+                # rank fusion). A chunk keeps its best dense score across
+                # search keys; keyword hits score from their rank alone, so
+                # they compete with the semantic matches instead of
+                # outranking all of them on a fixed 0.6-0.8 boost.
+                dense_best: Dict[str, float] = {}
                 for chunk, score in zip(all_chunks, all_scores):
-                    # Use hash for O(1) lookup instead of O(N) string comparison
-                    chunk_hash = hash(chunk)
-
-                    if (
-                        chunk_hash not in unique_chunks
-                        or unique_chunks[chunk_hash][1] < score
-                    ):
-                        unique_chunks[chunk_hash] = (chunk, score)
+                    if score > dense_best.get(chunk, -1.0):
+                        dense_best[chunk] = score
+                dense_ranked = sorted(
+                    dense_best.items(), key=lambda item: item[1], reverse=True
+                )
+                sorted_items = _fuse_dense_and_keyword(dense_ranked, keyword_scored)
 
                 # Update debug info after deduplication - track which chunks remain
                 if debug_info:
-                    debug_info["total_chunks_after_dedup"] = len(unique_chunks)
+                    debug_info["total_chunks_after_dedup"] = len(sorted_items)
                     debug_info["duplicates_removed"] = debug_info[
                         "total_chunks_before_dedup"
-                    ] - len(unique_chunks)
+                    ] - len(sorted_items)
                     # Show which chunks remain after deduplication
-                    dedup_chunk_indices = []
-                    for chunk_text, score in unique_chunks.values():
-                        try:
-                            idx = rag.chunks.index(chunk_text)
-                            dedup_chunk_indices.append(idx)
-                        except ValueError:
-                            dedup_chunk_indices.append("keyword_context")
+                    dedup_chunk_indices = [
+                        chunk_index.get(chunk_text, "keyword_context")
+                        for chunk_text, _score in sorted_items
+                    ]
                     debug_info["chunks_after_dedup_indices"] = dedup_chunk_indices
 
-                # Sort by score and take top chunks
-                sorted_items = sorted(
-                    unique_chunks.values(), key=lambda x: x[1], reverse=True
-                )
-
                 # Adaptive max_chunks: use more chunks for larger documents
-                # With 32K context, we can afford to retrieve more chunks for better coverage
-                total_chunks = len(rag.chunks)
-                if total_chunks > 200:
-                    adaptive_max = min(
-                        25, self.max_chunks * 5
-                    )  # Up to 25 chunks for very large docs (200+ pages)
-                elif total_chunks > 100:
-                    adaptive_max = min(
-                        20, self.max_chunks * 4
-                    )  # Up to 20 chunks for large docs (100+ pages)
-                elif total_chunks > 50:
-                    adaptive_max = min(
-                        10, self.max_chunks * 2
-                    )  # Up to 10 chunks for medium docs
-                else:
-                    adaptive_max = self.max_chunks  # Default (5) for small docs
+                adaptive_max = _adaptive_max(len(rag.chunks), self.max_chunks)
 
                 # A twin chunk in a left-out file must not be cited.
                 positions = _chunk_positions(rag, left_out)
+                # Per-document best passages, on the same fused scale, added
+                # after the top so no document the search ranked is pushed out.
+                extra_fused = _fuse_extra_scores(
+                    len(dense_ranked),
+                    sorted(
+                        zip(per_doc_chunks, per_doc_scores),
+                        key=lambda item: item[1],
+                        reverse=True,
+                    ),
+                )
                 spread, keep = _spread_over_documents(
                     sorted_items,
-                    list(zip(per_doc_chunks, per_doc_scores)),
+                    extra_fused,
                     positions,
                     rag,
                     adaptive_max,
@@ -1681,6 +1882,13 @@ class RAGToolsMixin:
                     if hasattr(self, "debug") and self.debug
                     else None
                 )
+                # Debug paths used rag.chunks.index(chunk) (O(n)) for every
+                # chunk they reported; one pass builds the same first-index
+                # lookup up front, so debug mode stays fast on big libraries.
+                chunk_index = {}
+                if debug_info:
+                    for _i, _text in enumerate(rag.chunks):
+                        chunk_index.setdefault(_text, _i)
 
                 auto_indexed = False
                 save_warning = ""
@@ -1830,13 +2038,9 @@ class RAGToolsMixin:
                             # Capture debug info with full chunk content and indices
                             if debug_info:
                                 # Get global indices for these chunks
-                                chunk_global_indices = []
-                                for chunk in chunks[:5]:
-                                    try:
-                                        idx = rag.chunks.index(chunk)
-                                        chunk_global_indices.append(idx)
-                                    except ValueError:
-                                        chunk_global_indices.append(-1)
+                                chunk_global_indices = [
+                                    chunk_index.get(chunk, -1) for chunk in chunks[:5]
+                                ]
 
                                 debug_info["embedding_retrieval"].append(
                                     {
@@ -1891,7 +2095,15 @@ class RAGToolsMixin:
                         return _embedding_error(embedding_errors[-1])
                     raise key_failures[-1]
 
-                # HYBRID SEARCH: add the chunks that best match the query's words
+                # HYBRID SEARCH: the chunks that best match the query's words.
+                # Their ranking is fused with the dense ranking by rank below
+                # (reciprocal rank fusion), not by raw score: the old fixed
+                # 0.6-0.8 keyword boost outranked every dense score, so any
+                # keyword hit filled the slots ahead of the semantic matches.
+                # The pool covers every slot instead of stopping at 5.
+                file_keyword_info = []
+                keyword_chunks = []
+                keyword_scored: List[Tuple[str, float]] = []
                 if (
                     str(target_file) in rag.file_metadata
                     and "full_text" in rag.file_metadata[str(target_file)]
@@ -1899,15 +2111,17 @@ class RAGToolsMixin:
                     file_chunk_indices = rag.file_to_chunk_indices.get(
                         str(target_file), []
                     )
-                    file_keyword_info = []
                     keywords = keyword_index(rag)
                     for chunk_idx, boost_score, matching_terms in keywords.rank(
                         query,
                         [i for i in file_chunk_indices if i < len(keywords)],
+                        limit=_adaptive_max(len(rag.chunks), self.max_chunks),
                     ):
-                        # Deduplication below keeps a chunk's higher score.
-                        all_chunks.append(keywords.texts[chunk_idx])
-                        all_scores.append(boost_score)
+                        chunk_text = keywords.texts[chunk_idx]
+                        keyword_chunks.append(chunk_text)
+                        keyword_scored.append(
+                            (chunk_text, max(0.0, boost_score - _KEYWORD_MIN_SCORE))
+                        )
                         file_keyword_info.append(
                             {
                                 "chunk_index": chunk_idx,
@@ -1931,23 +2145,23 @@ class RAGToolsMixin:
 
                 # Update debug info before deduplication - track which chunks before dedup
                 if debug_info:
-                    debug_info["total_chunks_before_dedup"] = len(all_chunks)
+                    debug_info["total_chunks_before_dedup"] = len(all_chunks) + len(
+                        keyword_chunks
+                    )
                     # Show which chunks were found before deduplication
-                    all_chunk_indices = []
-                    for chunk in all_chunks:
-                        try:
-                            idx = rag.chunks.index(chunk)
-                            all_chunk_indices.append(idx)
-                        except ValueError:
-                            all_chunk_indices.append(
-                                "keyword_context"
-                            )  # Keyword match context, not a full indexed chunk
+                    # (dense and keyword alike, matching the count above)
+                    all_chunk_indices = [
+                        chunk_index.get(chunk, "keyword_context")
+                        for chunk in list(all_chunks) + list(keyword_chunks)
+                    ]
                     debug_info["chunks_before_dedup_indices"] = all_chunk_indices
                     debug_info["deduplication_note"] = (
-                        "Removes duplicate chunks found by both embedding and keyword search, keeping the version with higher score"
+                        "Merges the embedding and keyword rankings by rank "
+                        "(reciprocal rank fusion); a chunk both rankings like "
+                        "scores from both"
                     )
 
-                if not all_chunks:
+                if not all_chunks and not keyword_chunks:
                     result = {
                         "status": "success",
                         "message": (
@@ -1961,54 +2175,35 @@ class RAGToolsMixin:
                         result["debug_info"] = debug_info
                     return result
 
-                # Remove duplicates and sort using hash-based deduplication
-                unique_chunks = {}  # {chunk_hash: (chunk_text, score)}
-
+                # Fuse the dense and keyword rankings by rank (reciprocal
+                # rank fusion). A chunk keeps its best dense score across
+                # search keys; keyword hits score from their rank alone, so
+                # they compete with the semantic matches instead of
+                # outranking all of them on a fixed 0.6-0.8 boost.
+                dense_best: Dict[str, float] = {}
                 for chunk, score in zip(all_chunks, all_scores):
-                    chunk_hash = hash(chunk)
-                    if (
-                        chunk_hash not in unique_chunks
-                        or unique_chunks[chunk_hash][1] < score
-                    ):
-                        unique_chunks[chunk_hash] = (chunk, score)
+                    if score > dense_best.get(chunk, -1.0):
+                        dense_best[chunk] = score
+                dense_ranked = sorted(
+                    dense_best.items(), key=lambda item: item[1], reverse=True
+                )
+                sorted_items = _fuse_dense_and_keyword(dense_ranked, keyword_scored)
 
                 # Update debug info after deduplication - track which chunks remain
                 if debug_info:
-                    debug_info["total_chunks_after_dedup"] = len(unique_chunks)
+                    debug_info["total_chunks_after_dedup"] = len(sorted_items)
                     debug_info["duplicates_removed"] = debug_info[
                         "total_chunks_before_dedup"
-                    ] - len(unique_chunks)
+                    ] - len(sorted_items)
                     # Show which chunks remain after deduplication
-                    dedup_chunk_indices = []
-                    for chunk_text, score in unique_chunks.values():
-                        try:
-                            idx = rag.chunks.index(chunk_text)
-                            dedup_chunk_indices.append(idx)
-                        except ValueError:
-                            dedup_chunk_indices.append("keyword_context")
+                    dedup_chunk_indices = [
+                        chunk_index.get(chunk_text, "keyword_context")
+                        for chunk_text, _score in sorted_items
+                    ]
                     debug_info["chunks_after_dedup_indices"] = dedup_chunk_indices
 
-                sorted_items = sorted(
-                    unique_chunks.values(), key=lambda x: x[1], reverse=True
-                )
-
                 # Adaptive max_chunks: use more chunks for larger documents
-                # With 32K context, we can afford to retrieve more chunks for better coverage
-                total_chunks = len(rag.chunks)
-                if total_chunks > 200:
-                    adaptive_max = min(
-                        25, self.max_chunks * 5
-                    )  # Up to 25 chunks for very large docs (200+ pages)
-                elif total_chunks > 100:
-                    adaptive_max = min(
-                        20, self.max_chunks * 4
-                    )  # Up to 20 chunks for large docs (100+ pages)
-                elif total_chunks > 50:
-                    adaptive_max = min(
-                        10, self.max_chunks * 2
-                    )  # Up to 10 chunks for medium docs
-                else:
-                    adaptive_max = self.max_chunks  # Default (5) for small docs
+                adaptive_max = _adaptive_max(len(rag.chunks), self.max_chunks)
 
                 kept = top_or_whole_index(
                     sorted_items,
@@ -2354,7 +2549,7 @@ class RAGToolsMixin:
 
         @tool(
             # Indexing a large PDF (parse + chunk + embed) can run past the
-            # default per-tool cap; it also writes to the shared FAISS index, so
+            # default per-tool cap; it also writes to the shared vector index, so
             # abandoning it mid-write must not happen on a legitimate operation.
             timeout=600,
         )
@@ -2634,7 +2829,7 @@ class RAGToolsMixin:
         )
         def summarize_document(
             file_path: str,
-            summary_type: str = "detailed",
+            summary_type: SummaryType = "detailed",
             max_words_per_section: int = 20000,
         ) -> Dict[str, Any]:
             """
@@ -2645,6 +2840,11 @@ class RAGToolsMixin:
             2. Split into manageable sections based on word count
             3. Summarize each section with the LLM
             4. Combine section summaries into a final comprehensive summary
+
+            Args:
+                file_path: Name or path of an indexed document to summarize
+                summary_type: Only 'brief', 'detailed', or 'bullets'
+                max_words_per_section: Maximum words per section (default: 20000)
             """
             try:
                 if not self.rag:
@@ -2666,11 +2866,10 @@ class RAGToolsMixin:
                 target_file = matching_files[0]
 
                 # Validate summary type
-                valid_types = ["brief", "detailed", "bullets"]
-                if summary_type not in valid_types:
+                if summary_type not in SUMMARY_TYPES:
                     return {
                         "status": "error",
-                        "error": f"Invalid summary_type '{summary_type}'. Valid types: {', '.join(valid_types)}",
+                        "error": f"Invalid summary_type '{summary_type}'. Valid types: {', '.join(SUMMARY_TYPES)}",
                     }
 
                 # Keep the tool's real styles aligned with summarize/SKILL.md.
@@ -2812,6 +3011,24 @@ class RAGToolsMixin:
                     f"Document has {total_words} words, {len(pages)} pages, grouped into {len(sections)} sections"
                 )
 
+                if len(sections) > SUMMARY_MAX_SECTIONS:
+                    return {
+                        "status": "error",
+                        "error": (
+                            f"{Path(target_file).name} is too long to summarize "
+                            f"whole: {total_words:,} words in {len(sections)} "
+                            f"sections, more than the {SUMMARY_MAX_SECTIONS} one "
+                            "summary can cover before it times out."
+                        ),
+                        "hint": (
+                            "Ask the user which chapters or topics matter, then "
+                            "answer from query_documents on those, or summarize "
+                            "a shorter document."
+                        ),
+                        "sections_total": len(sections),
+                        "total_words": total_words,
+                    }
+
                 # If document is small enough (single section), summarize in one pass
                 if len(sections) <= 1:
                     prompt = f"""{summary_instruction}
@@ -2860,9 +3077,24 @@ heading/template that conflicts with the requested style.
 
                 logger.info(f"Processing {num_sections} sections for summarization")
 
+                started = time.monotonic()
                 for section_num, section_text in enumerate(sections, 1):
                     # An abandoned summary must stop, not keep the model busy.
                     raise_if_cancelled()
+                    elapsed = time.monotonic() - started
+                    if section_summaries and (
+                        elapsed + elapsed / len(section_summaries)
+                        > SUMMARY_TIME_BUDGET_S
+                    ):
+                        return _partial_summary(
+                            target_file,
+                            summary_type,
+                            total_words,
+                            sections,
+                            section_summaries,
+                            f"out of time after {elapsed:.0f}s",
+                            planted,
+                        )
                     logger.info(
                         f"Summarizing section {section_num}/{num_sections} ({count_units(section_text)} words)"
                     )
@@ -2880,8 +3112,26 @@ Generate a summary of this section:"""
 
                     # Each section stands alone: carried history put every
                     # earlier section into the next request and overflowed. A
-                    # failed section fails the summary rather than vanishing from it.
-                    segment_summary = _summary_text(self.rag.chat, section_prompt)
+                    # failed section ends the summary with its gap stated.
+                    try:
+                        segment_summary = _summary_text(self.rag.chat, section_prompt)
+                    except ToolCancelled:
+                        raise
+                    except Exception as e:
+                        if not section_summaries:
+                            raise
+                        logger.error(
+                            "Section %d/%d failed: %s", section_num, num_sections, e
+                        )
+                        return _partial_summary(
+                            target_file,
+                            summary_type,
+                            total_words,
+                            sections,
+                            section_summaries,
+                            f"section {section_num} failed: {e}",
+                            planted,
+                        )
                     section_summaries.append(
                         {"section": section_num, "summary": segment_summary}
                     )
@@ -3072,7 +3322,7 @@ references from the section summaries.
         @tool(
             atomic=True,
             # Bulk ingest of a whole directory (many files, each parsed + embedded
-            # into the shared FAISS index) routinely runs minutes; don't abandon a
+            # into the shared vector index) routinely runs minutes; don't abandon a
             # legitimate ingest mid-write at the default cap.
             timeout=900,
         )
