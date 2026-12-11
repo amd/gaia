@@ -17,7 +17,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { everyPhrase, kindLabel } from './settings/AutomationsSettings';
 import { automationRepeatPhrase } from '../utils/automationSchedule';
 import type { Automation } from '../services/automationsApi';
-import { REMOVE_UNDO_MS } from './DocumentLibrary';
+import { REMOVE_UNDO_MS } from '../utils/undo';
 import './ScheduleManager.css';
 
 const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
@@ -416,7 +416,15 @@ export function ScheduleManager() {
     }, [deleteSchedule, removeAutomation]);
     const flushOnClose = useRef(commitPendingDelete);
     flushOnClose.current = commitPendingDelete;
-    useEffect(() => () => flushOnClose.current(), []);
+    // Unmount may not run on a reload or quit, so pagehide commits too.
+    useEffect(() => {
+        const flush = () => flushOnClose.current();
+        window.addEventListener('pagehide', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, []);
     const askDelete = useCallback((pending: PendingDelete) => {
         commitPendingDelete();
         pendingDeleteRef.current = pending;

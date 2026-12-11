@@ -9408,6 +9408,22 @@ for (const locale of ['ar', 'en']) {
             await checkMemory(page, locale, 'profile-review');
         });
 
+        test('reinitialize asks in the shared dialog', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            await page.locator('.memory-dashboard-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+            await page.getByRole('button', { name: locale === 'ar' ? /إعادة التهيئة/ : /^Re-initialize$/ }).click();
+            const sheet = page.getByRole('alertdialog');
+            await expect(sheet).toBeVisible();
+            await expect(sheet).toContainText(locale === 'ar' ? 'إعادة تهيئة الذاكرة' : 'Re-initialize memory');
+            await shot(page, `memory-reinit-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await page.keyboard.press('Escape');
+            await expect(sheet).toHaveCount(0);
+            await expect(page.locator('.memory-dashboard-page')).toBeVisible();
+        });
+
         test('advanced, with stats, tables and settings', async ({ page }) => {
             await openMemory(page, locale);
             await memoryTab(page, /Advanced/);

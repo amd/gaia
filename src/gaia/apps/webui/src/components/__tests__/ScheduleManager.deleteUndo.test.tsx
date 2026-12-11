@@ -141,6 +141,19 @@ describe('Deleting a scheduled task', () => {
         await waitFor(() => expect(cardFor('news')).toBeNull());
     });
 
+    it('commits on pagehide, so a reload or quit cannot lose the delete', () => {
+        vi.mocked(scheduleApi.deleteSchedule).mockResolvedValue(undefined);
+        show();
+
+        deleteCard('news');
+        expect(scheduleApi.deleteSchedule).not.toHaveBeenCalled();
+
+        fireEvent(window, new Event('pagehide'));
+
+        expect(scheduleApi.deleteSchedule).toHaveBeenCalledWith('news');
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
     it('does the same for an automation set up in chat', async () => {
         vi.useFakeTimers();
         vi.mocked(automationsApi.removeAutomation).mockResolvedValue(automation);
