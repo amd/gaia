@@ -31,6 +31,7 @@ from gaia.ui import whats_new
 from gaia.web.client import _DDG_CHALLENGE_MARKERS, SEARCH_BLOCK_STATUSES
 
 REPO = Path(__file__).resolve().parents[2]
+_COMPACTION = "src/gaia/agents/base/history_compaction.py"
 
 # gaiacpp's changesItsOperands is the Python agent's _PATH_MUTATORS and
 # _PATH_DELETERS together, plus these. The Python agent reads every operand of
@@ -240,6 +241,63 @@ MIRRORS = [
         "gaia.ui.whats_new.MAX_RELEASES",
         lambda: whats_new.MAX_RELEASES,
     ),
+    Mirror(
+        "chat summary: requests header",
+        "cpp/src/history_summary.cpp",
+        r"kRequestsHeader =(" + _C_LITERALS + r");",
+        c_text,
+        "the first line _render_summary writes in history_compaction.py",
+        lambda: _source(_COMPACTION, r'lines = \["(What the user asked[^"]*)"\]'),
+    ),
+    Mirror(
+        "chat summary: notes header",
+        "cpp/src/history_summary.cpp",
+        r"kNotesHeader =(" + _C_LITERALS + r");",
+        c_text,
+        "the notes heading in history_compaction.py",
+        lambda: _source(_COMPACTION, r'lines \+= \["", "([^"]+)", notes\.strip\(\)'),
+    ),
+    Mirror(
+        "chat summary: empty-notes line",
+        "cpp/src/history_summary.cpp",
+        r'written\.empty\(\) \? ("[^"]*") : written',
+        c_text,
+        "the empty-notes line in history_compaction.py",
+        lambda: _source(_COMPACTION, r'notes\.strip\(\) or "([^"]+)"\]'),
+    ),
+    Mirror(
+        "chat summary: notes-cut line",
+        "cpp/src/history_summary.cpp",
+        r'return kept \+ ("[^"]*");',
+        c_text,
+        "the notes-cut line in history_compaction.py",
+        lambda: "\n"
+        + _source(_COMPACTION, r'return "\\n"\.join\(kept\) \+ "\\n([^"]+)"'),
+    ),
+    Mirror(
+        "chat summary: transcript opening fence",
+        "cpp/src/history_summary.cpp",
+        r"kTranscriptOpen =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction._TRANSCRIPT_OPEN",
+        lambda: history_compaction._TRANSCRIPT_OPEN,
+    ),
+    Mirror(
+        "chat summary: transcript closing fence",
+        "cpp/src/history_summary.cpp",
+        r"kTranscriptClose =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction._TRANSCRIPT_CLOSE",
+        lambda: history_compaction._TRANSCRIPT_CLOSE,
+    ),
+    Mirror(
+        "memory context header",
+        "cpp/src/history_summary.cpp",
+        r"kMemoryHeader =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history.MEMORY_CONTEXT_HEADER and its line break",
+        lambda: history.MEMORY_CONTEXT_HEADER + "\n",
+    ),
 ]
 
 
@@ -257,3 +315,49 @@ def test_the_named_mutator_differences_are_real():
     """A name listed as one side's only must not have reached the other."""
     python = _PATH_MUTATORS | _PATH_DELETERS
     assert not GAIACPP_ONLY_MUTATORS & python
+
+
+def _cpp_summary_prompt(words: int) -> str:
+    """gaiacpp's summaryPrompt for empty notes and an empty transcript, read from source."""
+    body = _source(
+        "cpp/src/history_summary.cpp",
+        r"std::string summaryPrompt\([^)]*\) \{.*?\n    return (.*?);\n\}",
+    )
+    parts = {
+        "kTranscriptOpen": history_compaction._TRANSCRIPT_OPEN,
+        "kTranscriptClose": history_compaction._TRANSCRIPT_CLOSE,
+        "fence(transcript)": "",
+        "std::to_string(words)": str(words),
+    }
+    rendered = []
+    # A term is one run of string literals or one expression, split at top-level "+".
+    for term in re.split(r"\s\+\s*", " ".join(body.split())):
+        term = term.strip()
+        if term.startswith('"'):
+            rendered.append(c_text(term))
+        elif "notes.empty()" in term:
+            rendered.append("(none)")
+        else:
+            assert (
+                term in parts
+            ), f"summaryPrompt has a part this test doesn't know: {term!r}"
+            rendered.append(parts[term])
+    return "".join(rendered)
+
+
+def test_gaiacpp_summarizer_prompt_is_pythons():
+    assert _cpp_summary_prompt(120) == history_compaction._summary_prompt(
+        "", "", 120
+    ), (
+        "cpp/src/history_summary.cpp summaryPrompt differs from "
+        "history_compaction._summary_prompt; change both together."
+    )
+
+
+def test_gaiacpp_reads_back_the_empty_notes_line_it_writes():
+    text = (REPO / "cpp/src/history_summary.cpp").read_text(encoding="utf-8")
+    written = _source(_COMPACTION, r'notes\.strip\(\) or "([^"]+)"\]')
+    assert text.count(f'"{written}"') == 2, (
+        "history_summary.cpp writes the empty-notes line and compares against it "
+        "when reading a summary back; both must be history_compaction's line."
+    )
