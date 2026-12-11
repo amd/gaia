@@ -3627,7 +3627,7 @@ const messages: Messages = {
     'connectors.mcp-notion.description': 'Busca, lee y edita las páginas y bases de datos de Notion que compartas con GAIA.',
     'connectors.mcp-brave-search.description': 'Búsqueda web y local a través de la API de Brave Search.',
     'connectors.mcp-cloudish.description': 'Despliega un proyecto en el alojamiento de Cloudish y luego consulta su estado y sus registros. «Despliega esta app ./folder/app en Cloudish», «dame los registros de esta app»',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Clave de API de Cloudish',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Clave de API de Cloudish (opcional, guardada en el llavero)',
     'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'Crea una clave en [cloudish.ai](https://cloudish.ai), o deja el campo vacío para generar una aquí. La clave gratuita alcanza para probar un despliegue.',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.label': 'Token de acceso personal de GitHub',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.help': 'Crea un [token clásico](https://github.com/settings/tokens) con los permisos `repo` y `workflow`.',

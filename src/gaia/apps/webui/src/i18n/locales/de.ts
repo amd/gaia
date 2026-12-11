@@ -4990,7 +4990,7 @@ const messages: Messages = {
     'guide.cloudish.storage': 'Optional: Daten über Neustarts hinweg behalten',
     'guide.cloudish.storageBody': 'Bitte um persistenten Speicher, damit eine Datenbank oder Uploads einen Neustart überstehen.',
     'connectors.mcp-cloudish.description': 'Ein Projekt auf dem Cloudish-Hosting bereitstellen und dann Status und Logs prüfen. „Stelle diese App ./folder/app auf Cloudish bereit“, „gib mir die Logs dieser App“',
-    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Cloudish-API-Schlüssel',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Cloudish-API-Schlüssel (optional, im Schlüsselbund gespeichert)',
     'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'Erstelle einen Schlüssel auf [cloudish.ai](https://cloudish.ai), oder lass das Feld leer und erzeuge hier einen. Der kostenlose Schlüssel reicht für einen Bereitstellungsversuch.',
     'settings.connectors.generateKey': 'Neuen Schlüssel erzeugen',
     'settings.connectors.revealTitle': 'Dein neuer {name}-Schlüssel',

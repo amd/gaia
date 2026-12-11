@@ -466,7 +466,9 @@ describe('MCP connector configure panel', () => {
         mocked.getConnector.mockResolvedValue({ ...row, configured: true });
         await openTile(row);
 
-        expect(screen.getByLabelText('Cloudish API key')).toBeInTheDocument();
+        expect(
+            screen.getByLabelText('Cloudish API key (optional, saved in keyring)'),
+        ).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Generate a new key' }));
 
         expect(await screen.findByText('cld_minted')).toBeInTheDocument();
@@ -518,7 +520,7 @@ describe('MCP connector configure panel', () => {
 
 const cloudishKeyField = {
     key: 'CLOUDISH_API_KEY',
-    label: 'Cloudish API key',
+    label: 'Cloudish API key (optional, saved in keyring)',
     kind: 'secret' as const,
     required: true,
     placeholder: 'cld_…',

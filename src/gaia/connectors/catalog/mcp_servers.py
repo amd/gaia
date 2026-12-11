@@ -291,7 +291,7 @@ _CLOUDISH = ConnectorSpec(
     config_schema=(
         ConfigField(
             key="CLOUDISH_API_KEY",
-            label="Cloudish API key",
+            label="Cloudish API key (optional, saved in keyring)",
             kind="secret",
             placeholder="cld_…",
             prefix="cld_",
