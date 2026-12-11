@@ -429,7 +429,8 @@ def deferred_notice_still_current() -> bool:
     """
     try:
         inst = attach()
-    except Exception:
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
         inst = None
     if inst is None or runs_replaced_install(inst) is None:
         _set_deferred_notice(None)
