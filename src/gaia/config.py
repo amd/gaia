@@ -370,9 +370,9 @@ class GaiaConfig:
             normal speed (50-200).
         read_aloud_auto: Read every finished reply aloud without being asked.
         dynamic_tools: Start a flagship session on its most-used tools, in short
-            form, and move to every tool at most once, so the first reply reads
-            less and the prompt cache survives. Applies to new sessions.
-            ``GAIA_DYNAMIC_TOOLS`` overrides it.
+            form, and add the few each request needs, so the first reply reads
+            less. ``GAIA_TOOL_LIST=jump`` instead moves to every tool at most
+            once. Applies to new sessions. ``GAIA_DYNAMIC_TOOLS`` overrides it.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
