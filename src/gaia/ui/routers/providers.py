@@ -558,6 +558,7 @@ def _suggested_local_models() -> set:
 def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
     from gaia.installer import model_choice
+    from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
         NPU_MODEL_LADDER,
         _model_ids_match,
@@ -582,6 +583,9 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
+    experimental, saved = (
+        _untested_engines_offered() if provider == LOCAL else (True, [])
+    )
     out: List[Dict[str, Any]] = []
     for m in listed:
         model_id = str(m.get("id") or "")
@@ -599,6 +603,13 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 _model_ids_match(model_id, k) for k in npu_kept
             ):
                 continue
+            # Setup's rule: an untested engine only when asked for, or already chosen.
+            if not model_choice.is_chat_catalog_entry(
+                m,
+                experimental=experimental
+                or any(_model_ids_match(model_id, k) for k in saved),
+            ):
+                continue
         elif not model_id.startswith(f"{provider}."):
             continue
         ranked = rank(model_id)
@@ -609,6 +620,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "downloaded": bool(m.get("downloaded")) or is_cloud,
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
+                "backend_untested": provider == LOCAL and recipe_untested(m),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -632,6 +644,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "labels": [],
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
+                    "backend_untested": False,
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,
@@ -697,6 +710,22 @@ def _last_local_model() -> List[str]:
         logger.warning("Listing models without the one last used: %s", e)
         return []
     return [last] if last else []
+
+
+def _untested_engines_offered() -> Tuple[bool, List[str]]:
+    """The Experimental backends switch, and the models the user already chose.
+
+    An unreadable config.json offers neither: the active view reports it.
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.installer import model_choice
+    from gaia.llm.backend_support import experimental_backends_on
+
+    try:
+        return experimental_backends_on(), model_choice.saved_chat_models()
+    except GaiaConfigError as e:
+        logger.warning("Listing only tested engines: %s", e)
+        return False, []
 
 
 def _added_models() -> List[Dict[str, Any]]:

@@ -148,6 +148,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the "
         "file at start and removes the variable from its shells' environment",
     ),
+    "GAIA_HISTORY_COMPACTION": EnvVar(
+        "on",
+        "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),

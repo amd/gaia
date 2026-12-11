@@ -3,6 +3,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
+#include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
@@ -12,19 +13,23 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
-#include "text_util.h"
+#include "retry_after.h"
 #include "settings.h"
+#include "sha256.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <thread>
 #include <deque>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -721,6 +726,13 @@ struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
+std::string cloudProviderPhrase(const std::string& provider) {
+    if (provider == "amd") return "the AMD LLM Gateway";
+    if (provider == "fireworks") return "Fireworks AI";
+    return provider;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -926,13 +938,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
+                // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
+                // provider: say that, not "no such model" (CloudProviderDisconnectedError).
+                if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
+                                         " (it may have restarted), so `" + cfg.modelId +
+                                         "` isn't available. Reconnect " + where +
+                                         " in the TUI provider settings, then send your message again.");
+                }
                 // Full-featured's words (LemonadeUnknownModelError); the Agent UI swaps the TUI hint.
                 throw ModelNotListed("There is no model called `" + cfg.modelId +
                                      "` to download: the model server doesn't list it. Check the name for a "
                                      "typo. Pick another model with /model in the TUI.");
             }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
-                            e.certificateRejected());
+                            e.certificateRejected(), e.retryAfter());
         }
     }
 
@@ -954,7 +974,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     }
     if (thinking.has_value()) {
-        requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
+        // A summary call wants its few hundred tokens of notes, not a reasoning run.
+        requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};
     }
 
     json msgArray = json::array();
@@ -990,8 +1011,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                   << std::endl;
     }
 
-    const int timeoutSec =
+    int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
+    if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -1203,6 +1225,13 @@ namespace {
 
 // The least time a reply of `limit` tokens can take: no hosted model decodes 2000 tokens a second.
 double minSecondsToFill(int limit) { return limit / 2000.0; }
+
+// A fresh draw per wait, so runs that started together do not retry in step.
+double randomFraction() {
+    thread_local std::mt19937 rng(std::random_device{}());
+    thread_local std::uniform_real_distribution<double> dist(0.0, 1.0);
+    return dist(rng);
+}
 
 // Transient: the request may succeed unchanged if sent again.
 bool isTransientLlmFailure(const std::exception& e) {
@@ -1547,25 +1576,285 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
+            if (http && http->status() == 429) ++turnRateLimited_;
             if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
                 !remedy.empty()) {
                 throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
                                          cfg.reasoningEffort + "\". " + remedy);
             }
-            const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
-            if (attempt >= retries || !isTransientLlmFailure(e)) throw;
+            const int allowed = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
+            if (attempt >= allowed || !isTransientLlmFailure(e)) throw;
             ++attempt;
-            const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            ++turnLlmRetries_;
+            std::optional<int> retryAfter;
+            if (http && (http->status() == 429 || http->status() == 503)) {
+                retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
+            }
+            const int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
-                                   std::to_string(retries) + " in " +
-                                   std::to_string(waitSec) + "s");
-            for (int i = 0; i < waitSec * 10 && !cancelRequested(); ++i) {
+                                   std::to_string(allowed) + " in " +
+                                   std::to_string((waitMs + 999) / 1000) + "s" +
+                                   (retryAfter ? " (Retry-After)" : ""));
+            for (int slept = 0; slept < waitMs && !cancelRequested(); slept += 100) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             if (cancelRequested()) throw;
         }
     }
+}
+
+// ---- History summaries ----
+
+namespace {
+
+namespace hs = history_summary;
+
+// Below this history budget (a window under about 8K) a summary and a turn or two fill it.
+constexpr long kMinSummaryBudget = 4096;
+constexpr double kFoldFraction = 0.9;
+constexpr double kTargetFraction = 0.5;
+constexpr double kRequestsShare = 0.4;
+// One summary call's transcript takes at most this share of the window.
+constexpr double kSummaryInputShare = 0.35;
+constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
+// Reply room for a model that reasons before it writes.
+constexpr int kSummaryReplyHeadroom = 2048;
+constexpr int kSummaryTimeoutSeconds = 300;
+
+size_t bytesBetween(const std::vector<Message>& messages, size_t from, size_t to) {
+    return historyBytes(std::vector<Message>(messages.begin() + static_cast<std::ptrdiff_t>(from),
+                                             messages.begin() + static_cast<std::ptrdiff_t>(to)));
+}
+
+std::string prefixHash(const std::vector<Message>& messages, size_t count) {
+    Sha256 digest;
+    for (size_t i = 0; i < count && i < messages.size(); ++i) {
+        const std::string one = messages[i].toJson().dump(-1, ' ', false, json::error_handler_t::replace);
+        digest.update(one.data(), one.size());
+        digest.update("\x1e", 1);
+    }
+    return digest.hex();
+}
+
+// `block` (a rendered summary, or a note) put at the very start of `m`.
+void openWith(Message& m, const std::string& block) {
+    if (!m.parts) {
+        m.content = block + m.content;
+        return;
+    }
+    for (auto& part : *m.parts) {
+        if (part.kind == ContentPart::Kind::TEXT) {
+            part.text = block + part.text;
+            return;
+        }
+    }
+    m.parts->insert(m.parts->begin(), ContentPart::makeText(block));
+}
+
+std::string openingText(const Message& m) {
+    if (m.parts) {
+        for (const auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) return part.text;
+        }
+    }
+    return m.content;
+}
+
+// `m` without the summary block or hidden-turns note GAIA put at its start.
+void stripOpening(Message& m) {
+    if (m.parts) {
+        for (auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                part.text = hs::withoutSummary(part.text);
+                return;
+            }
+        }
+    }
+    m.content = hs::withoutSummary(m.content);
+}
+
+// Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
+// the newest turn is always kept, and nothing at or after `limit` is ever cut.
+size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>& starts, double goalBytes,
+                size_t limit) {
+    size_t keep = messages.size();
+    double kept = 0;
+    for (size_t t = starts.size(); t-- > 0;) {
+        const size_t to = t + 1 < starts.size() ? starts[t + 1] : messages.size();
+        const double cost = static_cast<double>(bytesBetween(messages, starts[t], to));
+        if (keep < messages.size() && kept + cost > goalBytes) break;
+        kept += cost;
+        keep = starts[t];
+    }
+    return std::min(keep, limit);
+}
+
+}  // namespace
+
+long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const {
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
+}
+
+std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+    AgentConfig sc = cfg;
+    sc.streaming = false;
+    sc.nativeToolCalls = NativeToolCalls::Never;
+    sc.maxTokens = notesCap + kSummaryReplyHeadroom;
+    sc.maxTokensFromWindow = false;
+    sc.temperature = 0.2;
+    sc.cardSampling = false;
+    sc.reasoningEffort.clear();
+    struct SideCall {
+        int& timeout;
+        ~SideCall() { timeout = 0; }
+    } sideCall{sideCallTimeoutSec_};
+    sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    Message ask;
+    ask.role = MessageRole::USER;
+    ask.content = prompt;
+    const LlmResult r = callLlm({ask}, hs::kSummarySystem, sc, false);
+    const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
+                            (std::max)(r.usage.completionTokens, 0);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    std::string notes = stripReasoning(r.content);
+    while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
+    if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
+    return hs::fitNotes(notes, notesCap);
+}
+
+bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
+                           size_t overheadBytes, size_t& removed) {
+    long budget = historyBudget(cfg, window, overheadBytes);
+    if (budget < kMinSummaryBudget) {
+        if (!toldSummaryFloor_) {
+            toldSummaryFloor_ = true;
+            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
+                      << " tokens of history, under the " << kMinSummaryBudget
+                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
+                         "context window to summarize them."
+                      << std::endl;
+        }
+        return false;
+    }
+    // A host that re-sent the whole chat gets back the summary it was given last turn.
+    const std::vector<Message> raw(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(turnStart));
+    size_t rawOffset = 0;
+    if (foldedPrefix_ && !raw.empty() && !hs::carriesSummary(openingText(raw.front())) &&
+        foldedPrefix_->count <= turnStart && startsTurn(messages[foldedPrefix_->count]) &&
+        prefixHash(raw, foldedPrefix_->count) == foldedPrefix_->hash) {
+        rawOffset = foldedPrefix_->count;
+        messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(rawOffset));
+        openWith(messages.front(), foldedPrefix_->block);
+        turnStart -= rawOffset;
+        removed += rawOffset;
+    }
+
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    const double used = static_cast<double>(historyBytes(messages)) * perByte;
+    if (used <= budget * kFoldFraction) return true;
+    if (!cfg.maxTokensFromWindow) {
+        // Another program may have loaded the model with a larger window than the configured one.
+        const LemonadeHealth h = lemonade_.healthCheck();
+        if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
+            window = h.contextSize;
+            budget = historyBudget(cfg, window, overheadBytes);
+            if (used <= budget * kFoldFraction) return true;
+        }
+    }
+    if (summaryBackoff_ && used <= budget) return true;
+
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        if (startsTurn(messages[i])) starts.push_back(i);
+    }
+    if (starts.size() < 2) return true;
+    const int cap = hs::summaryCap(budget);
+    const size_t keep = keepFrom(messages, starts, (budget * kTargetFraction - cap) / perByte, turnStart);
+    if (keep == 0 || keep >= messages.size() || !startsTurn(messages[keep])) return true;
+    int foldedTurns = 0;
+    for (size_t i = 0; i < keep; ++i) foldedTurns += startsTurn(messages[i]) ? 1 : 0;
+
+    std::vector<std::string> requests;
+    std::string notes;
+    if (const auto previous = hs::readSummary(openingText(messages.front()))) {
+        requests = previous->requests;
+        notes = previous->notes;
+    }
+    console_->printInfo("Summarizing " + std::to_string(foldedTurns) + " earlier " +
+                        (foldedTurns == 1 ? "turn" : "turns") +
+                        " so this conversation fits the model's context window.");
+    try {
+        for (size_t i = 0; i < keep; ++i) {
+            if (!startsTurn(messages[i])) continue;
+            const std::string words = hs::userWords(openingText(messages[i]));
+            if (words.find_first_not_of(" \t\r\n") != std::string::npos) requests.push_back(hs::requestLine(words));
+        }
+        const int notesCap = cap - static_cast<int>(cap * kRequestsShare);
+        const size_t roomBytes = static_cast<size_t>(
+            (std::max)(1024L, static_cast<long>(window * kSummaryInputShare) - notesCap) * 3);
+        // Split into calls that each fit: fewer turns per call before shorter excerpts.
+        std::vector<size_t> bounds{0};
+        for (const size_t s : starts) {
+            if (s > 0 && s < keep) bounds.push_back(s);
+        }
+        bounds.push_back(keep);
+        for (size_t from = 0; from + 1 < bounds.size();) {
+            size_t to = bounds.size() - 1;
+            size_t excerpt = kExcerptChars;
+            std::string transcript;
+            for (;;) {
+                const std::vector<Message> slice(messages.begin() + static_cast<std::ptrdiff_t>(bounds[from]),
+                                                 messages.begin() + static_cast<std::ptrdiff_t>(bounds[to]));
+                transcript = hs::transcriptOf(slice, excerpt);
+                if (transcript.size() <= roomBytes) break;
+                if (to - from > 1) {
+                    to = from + (to - from) / 2;
+                } else if (excerpt > kMinExcerptChars) {
+                    excerpt = (std::max)(kMinExcerptChars, excerpt / 2);
+                } else {
+                    transcript = hs::clipMiddle(transcript, roomBytes / 3);
+                    break;
+                }
+            }
+            notes = writeSummaryNotes(hs::summaryPrompt(notes, transcript, static_cast<int>(notesCap * 0.7)), cfg,
+                                      notesCap);
+            from = to;
+        }
+    } catch (const std::exception& e) {
+        if (cancelRequested()) return true;  // the turn is stopping; the next one summarizes
+        summaryBackoff_ = true;
+        const std::string reason = utf8Clip(e.what(), 300);
+        std::cerr << "gaia: could not summarize " << foldedTurns << " earlier turn(s): " << reason << std::endl;
+        if (used <= budget) return true;  // they still fit: nothing is dropped, and the next overflow tries again
+        const size_t drop = keepFrom(messages, starts, (budget * 3.0 / 4) / perByte, turnStart);
+        if (drop == 0 || drop >= messages.size()) return true;
+        int dropped = 0;
+        for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
+        // The summary of turns before these still holds; the note says some are missing after it.
+        const std::string oldBlock = hs::blockOf(openingText(messages.front()));
+        messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+        turnStart -= drop;
+        removed += drop;
+        stripOpening(messages.front());
+        openWith(messages.front(), oldBlock + hs::kHiddenTurnsNote + "\n\n");
+        foldedPrefix_.reset();
+        console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
+                               std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
+                               " no longer sent to the model. Repeat what it should still know.");
+        return true;
+    }
+    summaryBackoff_ = false;
+    const std::string block = hs::renderBlock(hs::composeSummary(requests, notes, cap));
+    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(keep));
+    turnStart -= keep;
+    removed += keep;
+    stripOpening(messages.front());
+    openWith(messages.front(), block);
+    foldedPrefix_ = FoldedPrefix{rawOffset + keep, prefixHash(raw, rawOffset + keep), block};
+    return true;
 }
 
 // ---- Tool output store ----
@@ -2854,6 +3143,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
     turnStep_ = 0;
+    turnLlmRetries_ = 0;
+    turnRateLimited_ = 0;
 
     // Reset cancel flag at the start of each query.
     cancelled_.store(false);  // cancelCheck_ is the caller's and stays
@@ -2928,12 +3219,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // A page and its envelope must fit the result limit, or the page itself is clipped.
     readPageChars_ = (std::max)(256, resultCharLimit("read_tool_output", cfg) - 256);
-    const bool hostedModel = runsOnHostedProvider(cfg);
-    const int evictWindow = turnWindow(cfg, hostedModel);
+    const bool hostedAtStart = runsOnHostedProvider(cfg);
+    const int evictWindow = turnWindow(cfg, hostedAtStart);
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
-    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedModel)) {
+    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
         evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
         evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
     }
@@ -2990,7 +3281,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     } turnEndGuard{this};
     prepareTurnMessages(turnMessages);
 
-    const size_t turnStart = messages.size();
+    size_t turnStart = messages.size();
     // Append caller-supplied user messages verbatim (may contain image parts).
     for (const auto& m : turnMessages) {
         messages.push_back(m);
@@ -3011,13 +3302,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                std::to_string(window) + "-token context window; replies are capped at " +
                                std::to_string(window / 2) + ". Raise --ctx-size to allow more.");
     }
+    // A hosted model has its provider's window, not a local one.
+    const auto hostedModel = [this, &cfg] { return runsOnHostedProvider(cfg); };
+    size_t removedFront = 0;  // history messages folded or dropped from the front this turn
+    size_t promptOverheadBytes = 0;
+    bool foldsHistory = false;
+    if (cfg.historyCompaction) {
+        promptOverheadBytes = composeSystemPromptFor(cfg).size() +
+                              (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        foldsHistory = foldOlderTurns(messages, turnStart, cfg, hostedModel() ? std::max(window, 131072) : window,
+                                      promptOverheadBytes, removedFront);
+    }
 
     int stepsTaken = 0;
     std::string finalAnswer;
     int errorCount = 0;
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
-                                          const UsageStats& u) {
+                                          const LlmResult& r, int retries, int rateLimited) {
+        const UsageStats& u = r.usage;
         // A server's negative count must not refill the budget.
         const long long spent =
             static_cast<long long>((std::max)(u.promptTokens, 0)) + (std::max)(u.completionTokens, 0);
@@ -3031,7 +3334,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               {"wall_s", std::round(wall * 1000) / 1000},
                               {"input_tokens", u.promptTokens},
                               {"cached_tokens", u.cachedTokens},
-                              {"output_tokens", u.completionTokens}});
+                              {"output_tokens", u.completionTokens},
+                              {"llm_retries", retries},
+                              {"rate_limited", rateLimited}});
         // Only a streamed call has a first piece to time; any other stays unmeasured.
         if (requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_) {
             llmCallLog.back()["ttft_s"] =
@@ -3283,6 +3588,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!cfg.streaming) console_->startProgress("Thinking");
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
+        const int retriesBefore = turnLlmRetries_;
+        const int rateLimitedBefore = turnRateLimited_;
         try {
             const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
             lastLimit = stepCfg.replyTokenLimit();
@@ -3299,7 +3606,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
-                stepLogger_({{"kind", "llm_error"}, {"step", stepsTaken}, {"error", llmError.substr(0, 600)}});
+                stepLogger_({{"kind", "llm_error"},
+                             {"step", stepsTaken},
+                             {"error", llmError.substr(0, 600)},
+                             {"llm_retries", turnLlmRetries_ - retriesBefore},
+                             {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
             }
             // A reply the agent could not use, after work was done: ask once for a
             // closing answer. A server or window failure would only fail again.
@@ -3320,7 +3631,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
-        logLlmCall(stepsTaken, llmStarted, llmResult.usage);
+        logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
+                   turnRateLimited_ - rateLimitedBefore);
 
         // Debug: show response
         if (cfg.showPrompts) {
@@ -3799,13 +4111,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             messages.push_back(closing);
             try {
                 const auto closingStarted = std::chrono::steady_clock::now();
+                const int closingRetriesBefore = turnLlmRetries_;
+                const int closingRateLimitedBefore = turnRateLimited_;
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, composeSystemPromptFor(cfg), closingCfg, false);
                 totalUsage += closingResult.usage;
-                logLlmCall(stepsTaken, closingStarted, closingResult.usage);
+                logLlmCall(stepsTaken, closingStarted, closingResult,
+                           turnLlmRetries_ - closingRetriesBefore,
+                           turnRateLimited_ - closingRateLimitedBefore);
                 std::string text = closingResult.content;
                 const ParsedResponse p = parseLlmResponse(text);
                 if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -3920,6 +4236,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    const size_t beforePrune = messages.size();
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
         droppedTurns += eraseOldest(messages, messages.size() - static_cast<size_t>(cfg.maxHistoryMessages));
@@ -3932,11 +4249,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
             if (counted > 0) tokens = counted + restoredTokens;
+            if (counted > 0 && foldsHistory) {
+                // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
+                tokensPerByte_ = std::clamp(static_cast<double>(counted + restoredTokens) /
+                                                static_cast<double>(bytes + promptOverheadBytes),
+                                            0.05, 1.0);
+            }
         }
         // Asked again: the first model call can reveal a hosted provider.
         int window = cfg.budgetWindow();
-        if (runsOnHostedProvider(cfg)) window = std::max(window, 131072);
-        if (window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
+        if (hostedModel()) window = std::max(window, 131072);
+        // A chat that summarizes folds its older turns at the next turn's start instead.
+        if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
             if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
@@ -3974,6 +4298,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
         }
     }
+    removedFront += beforePrune - messages.size();
+    removedLastTurn_ = removedFront;
     repairToolCallPairing(messages);
     const bool budgetStopped = budgetStop != RunBudget::Stop::None;
     const bool stopped = !budgetStopped && userCancelRequested();
@@ -3996,7 +4322,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                    : "success"},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
-        {"llm_calls", llmCallLog.size()}
+        {"llm_calls", llmCallLog.size()},
+        {"llm_retries", turnLlmRetries_},
+        {"rate_limited", turnRateLimited_}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";

@@ -126,6 +126,10 @@ add_compile_definitions(
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
 )
+# cpp-httplib needs the Windows 10 API; MSVC's SDK headers default to it, MinGW's do not.
+if(WIN32 AND NOT CMAKE_CXX_FLAGS MATCHES "_WIN32_WINNT" AND NOT CMAKE_C_FLAGS MATCHES "_WIN32_WINNT")
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+endif()
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
 # Kept out of the public headers: skill.h exposes nlohmann::json blobs, never
@@ -266,6 +270,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gaia_core
     src/types.cpp
+    src/env_var.cpp
     src/settings.cpp
     src/model_registry.cpp
     src/image.cpp
@@ -282,6 +287,7 @@ add_library(gaia_core
     src/planted_instructions.cpp
     src/agent.cpp
     src/context_eviction.cpp
+    src/history_summary.cpp
     src/agent_events.cpp
     src/run_budget.cpp
     src/secure_random.cpp
@@ -502,6 +508,24 @@ endif()
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
+if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
+    # GAIA's voice rules: the Python agent's always-on gaia-voice skill, compiled in.
+    set(GAIA_VOICE_SKILL "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md")
+    if(NOT EXISTS "${GAIA_VOICE_SKILL}")
+        message(FATAL_ERROR "gaiacpp's system prompt is built from ${GAIA_VOICE_SKILL}, which is missing. "
+                            "Build from a full GAIA checkout.")
+    endif()
+    set(_gaia_voice_source "${CMAKE_CURRENT_BINARY_DIR}/gaia_voice_skill.cpp")
+    add_custom_command(
+        OUTPUT "${_gaia_voice_source}"
+        COMMAND ${CMAKE_COMMAND} "-DIN=${GAIA_VOICE_SKILL}" "-DOUT=${_gaia_voice_source}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedGaiaVoice.cmake"
+        DEPENDS "${GAIA_VOICE_SKILL}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedGaiaVoice.cmake"
+        COMMENT "Embedding GAIA's voice rules"
+        VERBATIM)
+    add_library(gaiacpp_voice STATIC agents/gaiacpp/gaia_voice.cpp "${_gaia_voice_source}")
+    target_include_directories(gaiacpp_voice PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/agents/gaiacpp")
+endif()
 if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
@@ -569,7 +593,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         set(GAIA_MIN_LEMONADE_VERSION "2026.44.1" CACHE STRING "Minimum Lemonade Server version gaiacpp requires")
     endif()
     target_compile_definitions(gaiacpp PRIVATE GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")
-    target_link_libraries(gaiacpp PRIVATE gaia::gaia_core)
+    target_link_libraries(gaiacpp PRIVATE gaia::gaia_core gaiacpp_voice)
     if(httplib_FOUND)
         target_link_libraries(gaiacpp PRIVATE httplib::httplib)
     else()
@@ -586,7 +610,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -646,6 +670,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_vlm.cpp
         tests/test_agent_events.cpp
         tests/test_utf8.cpp
+        tests/test_retry_after.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
@@ -656,6 +681,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_resilience.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
+        tests/test_history_summary.cpp
         tests/test_run_budget.cpp
         tests/test_secure_random.cpp
         tests/test_web_text.cpp
@@ -670,6 +696,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
+        tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
@@ -733,10 +760,14 @@ if(GAIA_BUILD_TESTS)
     endif()
     target_link_libraries(tests_mock PRIVATE
         gaia::gaia_core
+        gaiacpp_voice
         gaia::gaia_testing
         GTest::gtest_main
         GTest::gmock
     )
+    if(WIN32)
+        target_link_libraries(tests_mock PRIVATE advapi32)
+    endif()
     # The larger test files exceed COFF's default section limit in a Debug build.
     if(MSVC)
         target_compile_options(tests_mock PRIVATE /bigobj)
@@ -767,6 +798,8 @@ if(GAIA_BUILD_TESTS)
         # test_skill_sets.cpp parses cpp/agents/vlm/gaia-agent.yaml to prove a
         # real shipped manifest that declares no skills stays empty and falsy.
         GAIA_CPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        # test_gaia_voice.cpp proves the compiled-in voice rules still match the file.
+        GAIA_VOICE_SKILL="${GAIA_VOICE_SKILL}"
     )
     target_include_directories(tests_mock PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
@@ -815,6 +848,14 @@ if(GAIA_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(tests_mock)
+
+    # A build without the voice rules must stop, never ship a gaiacpp without them.
+    add_test(NAME GaiaVoiceEmbed.AMissingFileStopsTheBuild
+        COMMAND ${CMAKE_COMMAND} "-DIN=${CMAKE_CURRENT_BINARY_DIR}/no-such-dir/SKILL.md"
+                "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/gaia_voice_missing.cpp"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedGaiaVoice.cmake")
+    set_tests_properties(GaiaVoiceEmbed.AMissingFileStopsTheBuild PROPERTIES
+        PASS_REGULAR_EXPRESSION "CMake Error.*no GAIA voice rules at")
 endif()
 
 # ---------------------------------------------------------------------------

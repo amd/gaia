@@ -245,6 +245,10 @@ public:
 
     /// The user message kept in conversation history for a `/research` turn.
     static std::string researchMessage(const std::string& notes, const std::string& topic);
+
+    /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
+    /// Empty when skills are off (`--no-skills`).
+    std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -487,6 +491,7 @@ private:
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
+        int llmRetries = 0, rateLimited = 0;
         UsageStats usage;
         double wallSeconds = 0.0;
     };
