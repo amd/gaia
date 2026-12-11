@@ -2115,14 +2115,21 @@ class InitCommand:
             # the model pickers without a separate profile.
             if not has_backend_install and self.profile in HARDWARE_CHAT_PROFILES:
                 self._enable_npu_if_present()
-            self._component("backend", "active")
-            if self._ensure_llamacpp_backend():
-                self._component("backend", "done")
+            if self._memory_turned_off():
+                self._print(
+                    "   Skipping the llama.cpp backend: chat runs in the cloud and "
+                    "memory and document search are off, so nothing runs on this "
+                    "PC. Turn them on later in Settings → Agent & model."
+                )
             else:
-                self._component("backend", "failed")
-                if not self.skip_chat_model:
-                    return self._fail_before_agent(has_hub_agent_check)
-                self._continue_without_local_models("the llama.cpp backend")
+                self._component("backend", "active")
+                if self._ensure_llamacpp_backend():
+                    self._component("backend", "done")
+                else:
+                    self._component("backend", "failed")
+                    if not self.skip_chat_model:
+                        return self._fail_before_agent(has_hub_agent_check)
+                    self._continue_without_local_models("the llama.cpp backend")
 
             # Step 3+: Download models (unless skipped)
             if not self.skip_models:
@@ -2272,6 +2279,25 @@ class InitCommand:
 
                 traceback.print_exc()
             return 1
+
+    def _memory_turned_off(self) -> bool:
+        """True when a cloud-chat setup has skipped every embedding model it declares.
+
+        Then nothing runs on this PC, so the llama.cpp backend is not fetched.
+        """
+        if not self.skip_chat_model or self.skip_models or self.extra_models:
+            return False
+        from gaia.llm.lemonade_client import LemonadeClient
+
+        profile_config = INIT_PROFILES[self.profile]
+        if profile_config["models"]:
+            model_ids = list(profile_config["models"])
+        else:
+            client = LemonadeClient(verbose=self.verbose)
+            model_ids = client.get_required_models(profile_config["agent"])
+        embedders = [m for m in model_ids if is_embedding_model_id(m)]
+        kept, _ = model_choice.split_skipped(embedders, self._skip_list())
+        return bool(embedders) and not kept
 
     def _continue_without_local_models(self, missing: str) -> None:
         """Warn that a setup with no local chat model goes on without *missing*.
