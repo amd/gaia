@@ -48,6 +48,26 @@ func TestFormatGB(t *testing.T) {
 	}
 }
 
+func TestFormatBytes(t *testing.T) {
+	for _, tc := range []struct {
+		n    int64
+		want string
+	}{
+		{0, "0 B"},
+		{500, "500 B"},
+		{1023, "1023 B"},
+		{1024, "1.0 KB"},
+		{2048, "2.0 KB"},
+		{1024*1024 - 1, "1024.0 KB"},
+		{5 * 1024 * 1024, "5.0 MB"},
+		{3 << 30, "3072.0 MB"},
+	} {
+		if got := FormatBytes(tc.n); got != tc.want {
+			t.Errorf("FormatBytes(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
+
 func TestLastLine(t *testing.T) {
 	for in, want := range map[string]string{
 		"Traceback\n  File x\nValueError: bad\n\n": "ValueError: bad",
