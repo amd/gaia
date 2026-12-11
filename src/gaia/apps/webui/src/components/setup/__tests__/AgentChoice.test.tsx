@@ -66,6 +66,15 @@ describe('AgentChoice', () => {
         expect(screen.queryByText(/beta/i)).not.toBeInTheDocument();
     });
 
+    it('recommends gaiapy where this release has no gaiacpp to offer', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp('no build for this PC'));
+        render(<AgentChoice />);
+        const cpp = await radio(/gaiacpp/);
+        expect(within(cpp).queryByText('Recommended')).not.toBeInTheDocument();
+        expect(within(cpp).getByText('Not installed')).toBeVisible();
+        expect(within(await radio(/gaiapy/)).getByText('Recommended')).toHaveClass('setup-choice-tag');
+    });
+
     it('lists what changes on gaiacpp, not just "fewer features"', async () => {
         render(<AgentChoice />);
         await radio(/gaiacpp/);

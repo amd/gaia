@@ -19,11 +19,10 @@ interface Option {
     id: FlagshipAgent;
     label: MessageKey;
     more: MessageKey;
-    tag?: MessageKey;
 }
 
 const OPTIONS: Option[] = [
-    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore', tag: 'setup.offer.recommended' },
+    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore' },
     { id: 'gaiapy', label: 'setup.agent.gaiapy', more: 'setup.agent.gaiapyMore' },
 ];
 
@@ -196,6 +195,8 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     };
 
     const cpp = program('gaiacpp');
+    // The default where this release has no gaiacpp to offer is gaiapy, so that is the one recommended.
+    const recommended: FlagshipAgent = off(cpp) ? 'gaiapy' : 'gaiacpp';
     const oldNote = !outdated(cpp) ? null
         : cpp?.version && cpp.release_version ? t('setup.agent.outdated', { name: 'gaiacpp', found: cpp.version, expected: cpp.release_version })
             : t('setup.agent.outdatedNoVersion', { name: 'gaiacpp' });
@@ -238,7 +239,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                         <bdi dir="ltr" className="agent-choice-name">{o.id}</bdi>
                                         {p?.size_bytes != null && <bdi dir="ltr" className="agent-choice-size">{formatBytes(p.size_bytes)}</bdi>}
                                     </span>
-                                    {o.tag && <span className="setup-choice-tag">{t(o.tag)}</span>}
+                                    {o.id === recommended && <span className="setup-choice-tag">{t('setup.offer.recommended')}</span>}
                                     {unavailable && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.notInstalled')}</span>}
                                     {old && !updateShown && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.outOfDate')}</span>}
                                     {p && !installed(p) && !unavailable && !inSettings && (
