@@ -176,10 +176,14 @@ class AutoReviewer:
         args: Optional[Dict[str, Any]],
         risk: Optional[str] = None,
         truncated: bool = False,
+        on_check: Optional[Callable[[], None]] = None,
+        stopped: Optional[Callable[[], bool]] = None,
     ) -> Verdict:
         """Decide whether *tool* may run with *args* without asking.
 
         *truncated* says the caller already cut the arguments short.
+        *on_check* is called just before the model is asked, so the caller can
+        say GAIA is deciding; *stopped* ends the check between its two passes.
         """
         args = args if isinstance(args, dict) else {}
         if tool in ALWAYS_ASKED_TOOLS:
@@ -202,7 +206,9 @@ class AutoReviewer:
                 or "Auto mode has no model it may use to check this chat's actions.",
             )
         try:
-            verdict = self._check(ask_model, tool, args, risk)
+            if on_check is not None:
+                on_check()
+            verdict = self._check(ask_model, tool, args, risk, stopped)
         except AutoCheckError as exc:
             logger.warning("Auto mode couldn't check %s: %s", tool, exc)
             return Verdict(
@@ -248,11 +254,14 @@ class AutoReviewer:
         tool: str,
         args: Dict[str, Any],
         risk: Optional[str],
+        stopped: Optional[Callable[[], bool]] = None,
     ) -> Verdict:
         material = self.prompt(tool, args, risk)
         first = _reply_text(ask_model(f"{material}\n\n{_FIRST_PASS}", 16))
         if _first_word(first) == "ALLOW":
             return Verdict(True, checked=True)
+        if stopped is not None and stopped():
+            raise AutoCheckError("the turn was stopped")
         second = _reply_text(ask_model(f"{material}\n\n{_SECOND_PASS}", 400))
         return _parse_second(second)
 

@@ -448,6 +448,7 @@ export const enMessages = {
     'live.fullAccessAuto': 'Full access is on, so GAIA didn\'t ask first. {action}',
     'live.acceptEditsAuto': 'Accept edits is on, so GAIA didn\'t ask first. {action}',
     'live.autoModeAuto': 'Auto mode is on, so GAIA didn\'t ask first. {action}',
+    'live.autoChecking': 'Checking whether this needs your OK…',
     'live.toolAction': '{action}: {detail}',
     'live.readingPage': 'Reading page {page} of {total}…',
     'live.queued': 'Waiting for the GPU — {place} in line',

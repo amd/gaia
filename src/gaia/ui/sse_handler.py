@@ -2630,6 +2630,10 @@ class SSEOutputHandler(OutputHandler):
             tool_args if isinstance(tool_args, dict) else {},
             risk,
             truncated=truncated,
+            on_check=lambda: self.report_phase(
+                "auto_check", "Checking whether this needs your OK…"
+            ),
+            stopped=self.cancelled.is_set,
         )
 
     def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:

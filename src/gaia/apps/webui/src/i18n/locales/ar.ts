@@ -447,6 +447,7 @@ const messages: Messages = {
     'live.fullAccessAuto': 'الوصول الكامل مفعّل، لذا لم يسأل GAIA أولًا. {action}',
     'live.acceptEditsAuto': 'قبول التعديلات مفعّل، لذا لم يسأل GAIA أولًا. {action}',
     'live.autoModeAuto': 'الوضع التلقائي مفعّل، لذا لم يسأل GAIA أولًا. {action}',
+    'live.autoChecking': 'يتحقق GAIA مما إذا كان هذا يحتاج إلى موافقتك…',
     'live.toolAction': '{action}: {detail}',
     'live.readingPage': 'جارٍ قراءة الصفحة {page} من {total}…',
     'live.queued': 'بانتظار معالج الرسومات — رقم {place} في الدور',

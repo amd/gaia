@@ -420,6 +420,7 @@ const messages: Messages = {
     'live.fullAccessAuto': 'Acceso total está activado, así que GAIA no preguntó antes. {action}',
     'live.acceptEditsAuto': 'Aceptar ediciones está activado, así que GAIA no preguntó antes. {action}',
     'live.autoModeAuto': 'El modo automático está activado, así que GAIA no preguntó antes. {action}',
+    'live.autoChecking': 'Revisando si esto necesita tu aprobación…',
     'live.toolAction': '{action}: {detail}',
     'live.readingPage': 'Leyendo la página {page} de {total}…',
     'live.queued': 'Esperando la GPU: {place} en la fila',

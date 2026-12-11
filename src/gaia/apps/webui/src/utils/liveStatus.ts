@@ -59,6 +59,7 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Reading your request': 'live.readingRequest',
     'Reading the tool results': 'live.readingResults',
     'Reasoning': 'live.reasoning',
+    'Checking whether this needs your OK…': 'live.autoChecking',
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',

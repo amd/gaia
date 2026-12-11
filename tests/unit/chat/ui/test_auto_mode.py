@@ -213,6 +213,29 @@ class TestCheck:
             checked=True,
         )
 
+    def test_says_it_is_checking_only_when_it_asks_the_model(self, tmp_path):
+        seen = []
+        r = reviewer(tmp_path, ScriptedModel("ALLOW"))
+        r.review(
+            "run_shell_command", {"command": "pytest"}, on_check=lambda: seen.append(1)
+        )
+        r.review("install_cli", {}, on_check=lambda: seen.append(2))
+        r.review(
+            "write_file",
+            {"file_path": str(tmp_path / "a.txt")},
+            on_check=lambda: seen.append(3),
+        )
+        assert seen == [1]
+
+    def test_stop_ends_the_check_between_its_passes(self, tmp_path):
+        model = ScriptedModel("CHECK", '{"decision": "allow", "reason": ""}')
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "x"}, stopped=lambda: True
+        )
+        assert verdict.allow is False
+        assert "the turn was stopped" in verdict.reason
+        assert len(model.prompts) == 1
+
     def test_an_unexpected_error_asks_and_names_it(self, tmp_path):
         model = ScriptedModel(RuntimeError("slot table missing"))
         verdict = reviewer(tmp_path, model).review(
@@ -295,9 +318,14 @@ class FixedReviewer:
         self.verdict = verdict
         self.calls = []
 
-    def review(self, tool, args, risk=None, truncated=False):
+    def review(
+        self, tool, args, risk=None, truncated=False, on_check=None, stopped=None
+    ):
         self.calls.append((tool, args, risk))
         self.truncated = truncated
+        self.stopped = stopped
+        if on_check is not None:
+            on_check()
         return self.verdict
 
 
@@ -326,6 +354,16 @@ class TestInProcessGate:
             if e["type"] == "status" and e["message"].startswith(AUTO_RAN)
         ] == ["warning"]
         assert handler.auto_reviewer.calls[0][2] == "execute"
+
+    def test_the_live_line_says_gaia_is_checking(self):
+        handler = auto_handler(Verdict(True, checked=True))
+        handler.confirm_tool_execution(
+            "run_shell_command", {"command": "pytest"}, timeout=0.2
+        )
+        checking = [e for e in _events(handler) if e.get("phase") == "auto_check"]
+        assert checking[0]["message"] == "Checking whether this needs your OK…"
+        handler.cancelled.set()
+        assert handler.auto_reviewer.stopped() is True
 
     def test_a_flagged_call_asks_with_the_reason(self):
         handler = auto_handler(Verdict(False, "Deletes your Documents.", checked=True))
