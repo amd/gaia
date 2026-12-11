@@ -19,9 +19,11 @@ from gaia.mcp.client.mcp_client import MCPTool
 class _Console:
     def __init__(self):
         self.warnings = []
+        self.structured = []
 
-    def print_warning(self, message):
+    def print_warning(self, message, key=None, params=None):
         self.warnings.append(message)
+        self.structured.append((key, params))
 
     def print_info(self, message):
         pass
@@ -119,6 +121,12 @@ def test_config_load_failure_names_the_servers(configured_home):
     [warning] = agent.console.warnings
     assert "github, slack" in warning
     assert "pipe closed" in warning
+    assert agent.console.structured == [
+        (
+            "chat.mcpLoadFailed",
+            {"namesSuffix": ": github, slack", "error": "pipe closed"},
+        )
+    ]
 
 
 def test_tool_limit_skip_names_each_server_and_count(configured_home):
@@ -135,6 +143,16 @@ def test_tool_limit_skip_names_each_server_and_count(configured_home):
     assert "55 tools, over the limit of 50" in warning
     assert "Settings > Connectors" in warning
     assert "gaia " not in warning  # no CLI command as the remedy
+    assert agent.console.structured == [
+        (
+            "chat.mcpOverLimit",
+            {
+                "servers": "github (30 tools), slack (25 tools)",
+                "total": "55",
+                "limit": "50",
+            },
+        )
+    ]
 
 
 def test_a_server_that_fails_to_start_is_named(configured_home):

@@ -972,6 +972,8 @@ class ChatAgent(
     _mcp_unavailable_error: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
+    _mcp_dropped_key: Optional[str] = None
+    _mcp_dropped_params: Optional[dict] = None
     # Set once the agent has warned that search_tools is withheld.
     _search_withheld_warned: bool = False
     # Set when this agent registers search_tools; another agent's is dropped.
@@ -2990,7 +2992,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 # The error is already a sentence; wrapping it doubled its brackets.
                 self._set_mcp_dropped_notice(
                     "Your MCP servers are unavailable this session. "
-                    f"{self._mcp_unavailable_error.rstrip()}"
+                    f"{self._mcp_unavailable_error.rstrip()}",
+                    key="chat.mcpUnavailable",
+                    params={"error": self._mcp_unavailable_error.rstrip()},
                 )
             return
         try:
@@ -3018,7 +3022,13 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     f"MCP servers not loaded: {servers}. Together they add "
                     f"{total} tools, over the limit of {limit}. Turn some of "
                     "them off for this agent in Settings > Connectors so the "
-                    "rest fit."
+                    "rest fit.",
+                    key="chat.mcpOverLimit",
+                    params={
+                        "servers": servers,
+                        "total": str(total),
+                        "limit": str(limit),
+                    },
                 )
                 return
             before = len(_TOOL_REGISTRY)
@@ -3037,7 +3047,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 reasons = "; ".join(f"{srv} ({err})" for srv, err in failed.items())
                 self._set_mcp_dropped_notice(
                     f"MCP servers that could not start: {reasons}. "
-                    f"{_where_mcp_servers_are_set_up(list(failed), _mcp_config_path)}"
+                    f"{_where_mcp_servers_are_set_up(list(failed), _mcp_config_path)}",
+                    key="chat.mcpFailed",
+                    params={
+                        "reasons": reasons,
+                        "where": _where_mcp_servers_are_set_up(
+                            list(failed), _mcp_config_path
+                        ),
+                    },
                 )
                 return
             self._set_mcp_dropped_notice(None)
@@ -3046,14 +3063,24 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             names = ", ".join(self._mcp_manager.config.get_servers())
             self._set_mcp_dropped_notice(
                 f"MCP servers not loaded{f': {names}' if names else ''}. "
-                f"Loading them failed: {e}"
+                f"Loading them failed: {e}",
+                key="chat.mcpLoadFailed",
+                params={"namesSuffix": f": {names}" if names else "", "error": str(e)},
             )
 
-    def _set_mcp_dropped_notice(self, notice: Optional[str]) -> None:
-        """Record why MCP servers are missing; ``None`` once they all load."""
+    def _set_mcp_dropped_notice(
+        self, notice: Optional[str], key=None, params=None
+    ) -> None:
+        """Record why MCP servers are missing; ``None`` once they all load.
+
+        ``key``/``params`` name the notice for the Agent UI's translation
+        (#7116); the English ``notice`` stays what the TUI and logs show.
+        """
         if notice and notice != self._mcp_dropped_notice:
             logger.warning(notice)
         self._mcp_dropped_notice = notice
+        self._mcp_dropped_key = key
+        self._mcp_dropped_params = params
         if notice is None:
             self._mcp_dropped_notice_shown = None
 
@@ -3071,7 +3098,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         target = getattr(self, "console", None)
         if target is None or isinstance(target, SilentConsole):
             return False
-        target.print_warning(notice)
+        target.print_warning(
+            notice, key=self._mcp_dropped_key, params=self._mcp_dropped_params
+        )
         self._mcp_dropped_notice_shown = notice
         return True
 

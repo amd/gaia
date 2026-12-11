@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { getLocale, type MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/translator';
 import { PROGRESS_TICK_PREFIX } from './constants';
 import type { StreamEvent, AgentStep } from '../types';
@@ -20,7 +21,24 @@ export function statusText(event: StreamEvent, t: Translate): string {
     if (event.phase === 'reasoning' && typeof event.words === 'number') {
         return t.plural('chat.reasoningWords', event.words, { n: event.words.toLocaleString('en-US') });
     }
-    return (event.message || '').trim();
+    // A structured warning (#7116): render its key in the user's language, and
+    // fall back to the backend's English sentence for a key this build lacks.
+    return warningText(event.key, event.params, (event.message || '').trim(), t);
+}
+
+/** A structured warning's text: its key in the user's language when this build
+ * knows it, otherwise the backend's English sentence. Shared by the live
+ * stream (`statusText`) and saved steps drawn from history alike. */
+export function warningText(
+    key: string | undefined,
+    params: Record<string, string> | undefined,
+    fallback: string,
+    t: Translate,
+): string {
+    if (key && key in getLocale(t.locale).messages) {
+        return t(key as MessageKey, params);
+    }
+    return fallback;
 }
 
 function queueText(queue: NonNullable<StreamEvent['queue']>, t: Translate): string {

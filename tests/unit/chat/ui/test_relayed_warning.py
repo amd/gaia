@@ -83,3 +83,47 @@ async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
         ("tool", "Using search_file", True),
     ]
     assert not any(s["active"] for s in steps)
+
+
+_PARAMS = {"namesSuffix": ": weatherbox", "error": "bad JSON"}
+
+
+def test_the_translator_keeps_a_warnings_key_and_params():
+    source = SSEOutputHandler()
+    source.print_warning(_NOTICE, key="chat.mcpLoadFailed", params=_PARAMS)
+    [event] = _drain(source)
+
+    translator = CanonicalTranslator(run_id="run-1", agent_id="gaia")
+    assert translator.translate(event) == [
+        {
+            "type": "status",
+            "message": _NOTICE,
+            "level": "warning",
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        }
+    ]
+
+
+def test_the_relay_keeps_a_warnings_key_and_params():
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": _NOTICE,
+            "level": "warning",
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        },
+        GAIA_PROFILE,
+    )
+    assert _drain(handler) == [
+        {
+            "type": "status",
+            "status": "warning",
+            "message": _NOTICE,
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        }
+    ]

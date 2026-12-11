@@ -65,6 +65,10 @@ export interface StreamEvent {
     // Agent-specific fields
     status?: string;
     message?: string;
+    /** On a structured `status` warning: the locale key to render instead of `message` (#7116). */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
