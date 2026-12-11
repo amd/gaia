@@ -77,6 +77,7 @@
         "history_used",
         "turns_in_view",
         "turns_hidden",
+        "turns_summarized",
         "at_risk",
         "at_risk_tokens",
         "used"

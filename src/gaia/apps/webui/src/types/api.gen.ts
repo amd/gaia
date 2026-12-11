@@ -35,6 +35,7 @@ export interface ApiSchemas {
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
+  CompactRequest: CompactRequest;
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
@@ -562,6 +563,9 @@ export interface CommitRequest {
   confirmed?: boolean;
   message: string;
   root: string;
+}
+export interface CompactRequest {
+  ctx_size: number;
 }
 export interface ConfigureRequest {
   config?: {

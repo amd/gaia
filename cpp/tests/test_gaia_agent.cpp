@@ -4771,6 +4771,25 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
     }
 }
 
+// A run nobody watches is told to write files early and to work from what is there: in
+// Terminal-Bench a model drafted whole files in its reasoning, and one fetched the upstream source
+// of the code it was asked to fix (fix-ocaml-gc).
+TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
+    Workdir w;
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("ok"));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery("hi");
+        const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+        EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("Don't download the project's own source") != std::string::npos, headless) << headless;
+        EXPECT_NE(system.find("## Safety and honesty"), std::string::npos) << "the rest of the prompt follows";
+    }
+}
+
 // ---- analyze_image on a model that reasons first, or can't read images at all -----------------
 // From Terminal-Bench (chess-best-move): two calls, 9 s each, both failed with the whole 2048-token
 // reply spent reasoning, and the model kept trying.
