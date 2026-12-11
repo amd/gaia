@@ -563,6 +563,13 @@ class AgentListResponse(BaseModel):
 MAX_SESSION_TITLE_CHARS = 200
 
 
+class NewChatWorktree(BaseModel):
+    """A new branch, checked out beside the repository, for one chat."""
+
+    repo: str = Field(..., min_length=1)
+    branch: str = Field(..., min_length=1, max_length=200)
+
+
 class CreateSessionRequest(BaseModel):
     """Request to create a new chat session."""
 
@@ -578,6 +585,8 @@ class CreateSessionRequest(BaseModel):
     mail_provider: Optional[str] = Field(None, pattern=r"^(google|microsoft)$")
     # Folders the chat may read and write from its first message.
     folders: List[str] = Field(default_factory=list)
+    # Start the chat on a new branch in its own git worktree of this repository.
+    worktree: Optional[NewChatWorktree] = None
 
 
 class UpdateSessionRequest(BaseModel):

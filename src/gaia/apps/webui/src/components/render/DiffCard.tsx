@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { UnsupportedCard } from './UnsupportedCard';
-import { isOptionalString, lineClass } from './primitiveShared';
+import { isOptionalString } from './primitiveShared';
+import { DiffLines } from './DiffLines';
 import { visibleName } from '../CalendarApproval';
 
 interface DiffPayload {
@@ -26,17 +27,6 @@ function isDiffPayload(value: unknown): value is DiffPayload {
         && typeof v.unified === 'string';
 }
 
-const HUNK_GAP = '⋯';
-
-/** The changed lines: no file headers, and a gap mark between hunks instead of their line ranges. */
-function bodyLines(unified: string): string[] {
-    // A CRLF file's diff lines end in \r; drawn as-is it shows as a stray glyph.
-    const lines = unified.replace(/\n$/, '').split('\n').map((l) => l.replace(/\r$/, ''));
-    const firstHunk = lines.findIndex((l) => l.startsWith('@@'));
-    if (firstHunk === -1) return lines;
-    return lines.slice(firstHunk + 1).map((l) => (l.startsWith('@@') ? HUNK_GAP : l));
-}
-
 /** *path* with a break opportunity after each separator, so it wraps between folders. */
 function wrappablePath(path: string) {
     return path.split(/(?<=[\\/])/).map((part, i) => (
@@ -48,7 +38,6 @@ export function DiffCard({ data }: { data: unknown }) {
     if (!isDiffPayload(data)) {
         return <UnsupportedCard variant="invalid" render="diff" data={data} />;
     }
-    const lines = bodyLines(data.unified);
     const title = data.title ?? (data.path ? data.path.split(/[\\/]/).filter(Boolean).pop() : undefined);
     return (
         <div className="render-diff">
@@ -61,16 +50,9 @@ export function DiffCard({ data }: { data: unknown }) {
             {data.path && <div className="render-diff__path" dir="ltr">{wrappablePath(visibleName(data.path))}</div>}
             {data.note && <div className="render-diff__note">{data.note}</div>}
             {data.unified && (
-                <pre className="render-diff__body">
-                    {lines.map((line, i) => (
-                        <div
-                            className={line === HUNK_GAP ? 'render-diff__line render-diff__line--hunk' : lineClass(line)}
-                            key={i}
-                        >
-                            {visibleName(line)}
-                        </div>
-                    ))}
-                </pre>
+                <div className="render-diff__body">
+                    <DiffLines unified={data.unified} />
+                </div>
             )}
         </div>
     );

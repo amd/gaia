@@ -4,7 +4,7 @@
 /** "Undo this turn" / "Review changes" under an answer (#5225). */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TurnChanges } from '../TurnChanges';
 import { ChangesReview } from '../ChangesReview';
 import { DiffCard } from '../render/DiffCard';
@@ -49,12 +49,61 @@ describe('TurnChanges', () => {
         expect(container).toBeEmptyDOMElement();
     });
 
+    it('lists each changed file with the lines it added and removed', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({
+            turns: [turn({ turn_id: 'counted', files: [
+                { path: 'C:\\work\\a.txt', change: 'edited', tool: 'edit_file' },
+                { path: 'C:\\work\\b.txt', change: 'created', tool: 'write_file' },
+                { path: 'C:\\work\\c.png', change: 'edited', tool: 'write_file' },
+                { path: 'C:\\work\\d.txt', change: 'deleted', tool: 'run_shell_command' },
+            ] })],
+        });
+        const file = (path: string, unified: string, binary = false) => ({
+            path, change: 'edited' as const, unified, binary, too_large: false, truncated: false, before_size: 1, after_size: 1,
+        });
+        vi.spyOn(api, 'getTurnDiff').mockResolvedValue({
+            turn_id: 'counted',
+            files: [
+                file('C:\\work\\a.txt', '--- a\n+++ b\n@@ -1,2 +1,3 @@\n ctx\n-old\n+new\n+more'),
+                file('C:\\work\\b.txt', '--- a\n+++ b\n@@ -0,0 +1 @@\n+hello'),
+                file('C:\\work\\c.png', '', true),
+                file('C:\\work\\d.txt', '--- a\n+++ b\n@@ -1 +0,0 @@\n-bye'),
+            ],
+        });
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        const list = await screen.findByRole('list', { name: 'Files this answer changed' });
+        // Three files show; the fourth waits behind "Show 1 more".
+        expect(within(list).getAllByRole('button').map((b) => b.querySelector('.turn-card-name')?.textContent)).toEqual(['a.txt', 'b.txt', 'c.png']);
+        // Each row names its change in words, so colour is never the only signal.
+        expect(await within(list).findByRole('button', { name: 'Created: b.txt, 1 lines added, 0 removed' })).toBeInTheDocument();
+        expect(await within(list).findByLabelText('2 lines added, 1 removed')).toBeInTheDocument();
+        expect(within(list).getByLabelText('1 lines added, 0 removed')).toBeInTheDocument();
+        // A binary file has a name and no invented count.
+        expect(within(list).getByTitle('C:\\work\\c.png').querySelector('.turn-card-stat')).toBeNull();
+        expect(screen.getByLabelText('3 lines added, 2 removed')).toBeInTheDocument();
+        // A removal of nothing shows no "−0".
+        expect(within(list).getByLabelText('1 lines added, 0 removed')).toHaveTextContent(/^\+1$/);
+        fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }));
+        expect(within(list).getByTitle('C:\\work\\d.txt')).toHaveAccessibleName('Deleted: d.txt, 0 lines added, 1 removed');
+        // A file that only lost lines shows no "+0".
+        expect(within(list).getByTitle('C:\\work\\d.txt').querySelector('.turn-card-stat')).toHaveTextContent(/^−1$/);
+    });
+
+    it('still lists the files when their diff cannot be read', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn({ turn_id: 'unread' })] });
+        vi.spyOn(api, 'getTurnDiff').mockRejectedValue(new Error('gone'));
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        const list = await screen.findByRole('list', { name: 'Files this answer changed' });
+        expect(within(list).getByTitle('C:\\work\\a.txt')).toBeInTheDocument();
+        expect(list.querySelector('.turn-card-stat')).toBeNull();
+    });
+
     it('shows the count and both actions for a turn that changed files', async () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn()] });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         expect(await screen.findByText('Changed 2 files')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /Review changes/ })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'View changes' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Undo this turn' })).toBeInTheDocument();
     });
 
     it('fetches one listing for every message in a chat', async () => {
@@ -112,7 +161,7 @@ describe('TurnChanges', () => {
             turns: [turn({ incomplete: true, untracked: [{ kind: 'shell', detail: 'npm run build', paths: [] }] })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const full = "GAIA also ran 1 command. Undo only restores files GAIA edited itself, so anything it changed or installed stays.";
+        const full = "GAIA also ran 1 command. Undo can't reverse its effects.";
         const chip = await screen.findByRole('button', { name: '1 command outside Undo' });
         // Collapsed by default: the sentence is on hover, not printed under every turn.
         expect(chip).toHaveAttribute('aria-expanded', 'false');
@@ -127,13 +176,13 @@ describe('TurnChanges', () => {
         expect(screen.queryByRole('note')).not.toBeInTheDocument();
     });
 
-    it('sits in the same row as Review and Undo', async () => {
+    it('sits in the card footer beside Undo', async () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({
             turns: [turn({ incomplete: true, untracked: Array(107).fill({ kind: 'shell', detail: 'ls', paths: [] }) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         const chip = await screen.findByRole('button', { name: '107 commands outside Undo' });
-        expect(chip.closest('.turn-changes-row')).toBe(screen.getByRole('button', { name: /Undo this turn/ }).closest('.turn-changes-row'));
+        expect(chip.closest('.turn-card-foot')).toBe(screen.getByRole('button', { name: /Undo this turn/ }).closest('.turn-card-foot'));
     });
 
     it('groups identical snippets into one line', async () => {
@@ -145,7 +194,7 @@ describe('TurnChanges', () => {
         const chip = await screen.findByRole('button', { name: '7 Python snippets outside Undo' });
         fireEvent.click(chip);
         expect(screen.getByRole('note')).toHaveTextContent(
-            "GAIA ran 7 Python snippets. Undo only restores files GAIA edited itself, so anything they changed or installed stays.",
+            "GAIA ran 7 Python snippets. Undo can't reverse their effects.",
         );
         expect(screen.getAllByRole('listitem')).toHaveLength(1);
         expect(screen.getByText('Python: reads incident logs, counts errors by hour ×7')).toBeInTheDocument();
@@ -212,7 +261,7 @@ describe('TurnChanges', () => {
         try {
             render(<TurnChanges sessionId="s1" messageId={7} />);
             expect(await screen.findByText(/الملفات المُغيَّرة: 2/)).toBeInTheDocument();
-            expect(screen.getByRole('button', { name: /مراجعة التغييرات/ })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /عرض التغييرات/ })).toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', { name: /التراجع عن هذا الدور/ }));
             expect(screen.getByRole('group')).toHaveTextContent('إعادة الملفات إلى ما كانت عليه قبل هذا الدور؟');
             fireEvent.click(screen.getByRole('button', { name: /\(Undo\)/ }));
@@ -252,7 +301,7 @@ describe('TurnChanges', () => {
             ],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: /Review changes/ }));
+        fireEvent.click(await screen.findByRole('button', { name: 'View changes' }));
         expect(await screen.findByRole('dialog', { name: 'Review changes' })).toBeInTheDocument();
         await waitFor(() => expect(diff).toHaveBeenCalledWith('s1', 't1'));
         expect(await screen.findByText('-old')).toHaveClass('render-diff__line--removed');

@@ -84,6 +84,7 @@ from .routers import connectors as connectors_router_mod
 from .routers import documents as documents_router_mod
 from .routers import environment as environment_router_mod
 from .routers import files as files_router_mod
+from .routers import git as git_router_mod
 from .routers import goals as goals_router_mod
 from .routers import gpu_memory as gpu_memory_router_mod
 from .routers import harness as harness_router_mod
@@ -940,6 +941,7 @@ def create_app(
     app.include_router(retention_router_mod.router)
     app.include_router(chat_router_mod.router)
     app.include_router(changes_router_mod.router)
+    app.include_router(git_router_mod.router)
     app.include_router(artifacts_router_mod.router)
     app.include_router(environment_router_mod.router)
     app.include_router(documents_router_mod.router)

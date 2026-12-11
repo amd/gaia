@@ -10,9 +10,9 @@
  *   npm run test:rtl
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOFIX_OFF, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -1436,7 +1436,7 @@ async function withUntrackedCommands(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`the undo footer says what Undo cannot reverse, in the UI language (${locale})`, async ({ page }, info) => {
+    test(`the undo footer keeps what Undo cannot reverse quiet, behind a chip, in the UI language (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
@@ -1445,7 +1445,7 @@ for (const locale of ['ar', 'en']) {
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();
         const warning = page.locator('.turn-changes');
-        await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
+        await expect(warning).toContainText(locale === 'en' ? "GAIA ran 2 commands. Undo can't reverse" : 'لا يستطيع التراجع');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
@@ -1477,6 +1477,18 @@ async function withFullAccessWrite(page: Page): Promise<void> {
             },
         }),
     );
+    // The row lists the file with its lines, counted from the turn's diff.
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes/t1/diff`, (route) =>
+        route.fulfill({
+            json: {
+                turn_id: 't1',
+                files: [{
+                    path: 'C:\\Users\\me\\notes.txt', change: 'created', binary: false, too_large: false, truncated: false,
+                    before_size: 0, after_size: 24, unified: '--- a/notes.txt\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+first\n+second',
+                }],
+            },
+        }),
+    );
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
             json: {
@@ -1494,14 +1506,14 @@ for (const locale of ['ar', 'en']) {
     test(`the Full access notice and the changed-files row follow the UI language (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
-        await expect(answer.locator('.turn-changes-row')).toBeVisible();
+        await expect(answer.locator('.turn-card')).toBeVisible();
         // One quiet chip for the calls Full access ran without asking, not a warning line each.
         await expect(answer.locator('.flow-auto-approved .quiet-note-chip')).toBeVisible();
         await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-assistant')).toEqual([]);
-        await page.locator('.turn-changes-btn', { hasText: locale === 'en' ? 'Undo this turn' : 'التراجع عن هذا الدور' }).click();
+        await page.locator('.turn-card-undo').click();
         await expect(answer.locator('.turn-changes-confirm')).toBeVisible();
         await shot(page, `full-access-write-confirm-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -3676,6 +3688,103 @@ const CONTEXT_USED = {
     at_risk: [], categories: [], model: 'Gemma-4-E4B-it-GGUF', tokenizer: { exact: true, model: 'Gemma-4-E4B-it-GGUF' },
 };
 
+/** A branch in a worktree, with work by GAIA and by the user, one commit to push and a pull request in trouble. */
+const KESTREL = {
+    root: '/home/you/projects/kestrel.worktrees/fix-flaky-upload',
+    name: 'kestrel',
+    branch: 'fix/flaky-upload',
+    detached: false,
+    initial: false,
+    head: '4be21a7',
+    upstream: 'origin/fix/flaky-upload',
+    published: 'origin/fix/flaky-upload',
+    ahead: 1,
+    behind: 2,
+    base: { ref: 'origin/main', branch: 'main', ahead: 4, behind: 11 },
+    on_base: false,
+    remotes: [{ name: 'origin', slug: 'acme/kestrel' }, { name: 'fork', slug: 'you/kestrel' }],
+    push_remote: 'fork',
+    github: 'you/kestrel',
+    gh: true,
+    operation: null as string | null,
+    worktree: { linked: true, main_root: '/home/you/projects/kestrel', managed: true },
+    last_commit: { sha: '4be21a7', subject: 'Make the upload retry wait for the lock', at: 1764547200 },
+    files: [
+        { path: 'src/upload.ts', old_path: null, change: 'modified', staged: false, unstaged: true, additions: 14, deletions: 6, from_chat: true },
+        { path: 'tests/upload.test.ts', old_path: null, change: 'untracked', staged: false, unstaged: true, additions: 42, deletions: 0, from_chat: true },
+        { path: 'docs/تحميل.md', old_path: null, change: 'modified', staged: true, unstaged: false, additions: 3, deletions: 1, from_chat: false },
+        { path: 'assets/logo.png', old_path: null, change: 'deleted', staged: false, unstaged: true, additions: null, deletions: null, from_chat: false },
+    ],
+    more: 0,
+    totals: { files: 4, additions: 59, deletions: 7, from_chat: 2, conflicted: 0 },
+    pr_seen: null,
+};
+
+const KESTREL_PR = {
+    number: 318,
+    title: 'Fix the flaky upload test by waiting for the lock before each retry',
+    url: 'https://github.com/acme/kestrel/pull/318',
+    repo: 'acme/kestrel',
+    state: 'open',
+    review: 'changes_requested',
+    conflicts: true,
+    merge_state: 'dirty',
+    head: 'fix/flaky-upload',
+    head_sha: '4be21a7',
+    author: 'you',
+    base: 'main',
+    additions: 131,
+    deletions: 24,
+    files: 6,
+    updated_at: '2026-12-01T10:00:00Z',
+    checks: {
+        state: 'fail',
+        counts: { fail: 1, pending: 1, pass: 2, neutral: 0, skipped: 3 },
+        items: [
+            { name: 'unit-tests (windows-latest, a-very-long-matrix-leg-name-that-must-not-push-the-row-wide)', workflow: 'CI', state: 'fail', url: 'https://github.com/acme/kestrel/runs/2' },
+            { name: 'e2e', workflow: 'CI', state: 'pending', url: 'https://github.com/acme/kestrel/runs/3' },
+            { name: 'lint', workflow: 'CI', state: 'pass', url: 'https://github.com/acme/kestrel/runs/1' },
+            { name: 'build', workflow: 'CI', state: 'pass', url: null },
+            { name: 'docs', workflow: 'CI', state: 'skipped', url: null },
+            { name: 'deploy-preview', workflow: 'CD', state: 'skipped', url: null },
+            { name: 'release', workflow: 'CD', state: 'skipped', url: null },
+        ],
+    },
+};
+
+/** Review comments on KESTREL_PR: a maintainer's line comment, a question in Arabic, and one already handled. */
+const KESTREL_FEEDBACK = [
+    {
+        id: 'c1', kind: 'thread', author: 'maya-reviewer', trusted: true,
+        body: 'This retry still races the lock when two uploads share a name. Wait on `lock.ready` before each send, not only the first one.\n\nThe timeout should come from config too, so CI can raise it.',
+        path: 'src/upload.ts', line: 121, url: 'https://github.com/acme/kestrel/pull/318#discussion_r1', at: '2026-12-01T09:00:00Z', handled: false,
+    },
+    {
+        id: 'c2', kind: 'comment', author: 'sara-k', trusted: false, body: 'هل يمكن إضافة اختبار لحالة انتهاء المهلة؟',
+        path: null, line: null, url: 'https://github.com/acme/kestrel/pull/318#issuecomment-2', at: '2026-12-01T09:30:00Z', handled: false,
+    },
+    {
+        id: 'c3', kind: 'review', author: 'coverage-bot', trusted: true, body: 'Coverage dropped by 0.4%.',
+        path: null, line: null, url: 'https://github.com/acme/kestrel/pull/318#pullrequestreview-3', at: '2026-12-01T08:00:00Z', handled: true,
+    },
+];
+
+const UPLOAD_DIFF = [
+    'diff --git a/src/upload.ts b/src/upload.ts',
+    '--- a/src/upload.ts',
+    '+++ b/src/upload.ts',
+    '@@ -118,7 +118,9 @@ export async function upload(file: File, attempt = 0): Promise<Receipt> {',
+    '     const lock = await locks.acquire(file.name);',
+    '     try {',
+    '-        return await send(file);',
+    '+        // انتظر القفل قبل كل محاولة',
+    '+        await lock.ready;',
+    '+        return await send(file, { timeoutMs: 30_000, retries: MAX_RETRIES - attempt, onProgress: report });',
+    '     } finally {',
+    '         lock.release();',
+    '     }',
+].join('\n');
+
 async function withCodingPanel(page: Page): Promise<void> {
     await page.route(`**/api/sessions/${ANSWER_SESSION}/environment`, json({
         session_id: ANSWER_SESSION,
@@ -3698,13 +3807,15 @@ async function withCodingPanel(page: Page): Promise<void> {
         ],
         totals: { files: 2, additions: 56, deletions: 6, uncounted: 0 }, turns: 1, pending: false, untracked: [], incomplete: false,
     }));
-    await page.route(`**/api/sessions/${ANSWER_SESSION}/changes/git`, json({
-        available: true,
-        repos: [{
-            root: '/home/you/projects/kestrel', branch: 'fix/flaky-upload', remote: 'origin', default_branch: 'main', gh: true,
-            files: ['src/upload.ts', 'tests/upload.test.ts'], uncommitted: ['src/upload.ts', 'tests/upload.test.ts'], ignored: [],
-            draft: { title: 'Fix the flaky upload test', body: '' }, pr_blocked: null,
-        }],
+    await page.route(`**/api/sessions/${ANSWER_SESSION}/git/status`, json({ available: true, reason: null, repos: [KESTREL] }));
+    await page.route(`**/api/sessions/${ANSWER_SESSION}/git/pr*`, json({ available: true, reason: null, pr: KESTREL_PR, feedback: KESTREL_FEEDBACK, autofix: AUTOFIX_OFF }));
+    await page.route('**/api/git/summary', json({
+        sessions: {
+            [ANSWER_SESSION]: {
+                root: KESTREL.root, name: 'kestrel', branch: KESTREL.branch, detached: false, linked: true,
+                pr: { number: 318, state: 'open', checks: 'fail', conflicts: true, url: KESTREL_PR.url },
+            },
+        },
     }));
     await page.route(`**/api/sessions/${ANSWER_SESSION}/capabilities`, json({
         session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [{ name: 'coding', how: 'model' }],
@@ -3817,6 +3928,684 @@ expect(await forcedLeftToRight(page)).toEqual([]);
             await shot(page, `session-panel-${useCase.name}-${locale}`);
         });
     }
+}
+
+// Git: the header chip, the Git section with a pull request in trouble, the review dialog and its comments.
+for (const locale of ['ar', 'en'] as const) {
+    test(`a coding chat shows its branch, uncommitted work and pull request (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const chip = page.locator('.git-chip');
+        await expect(chip).toContainText('fix/flaky-upload');
+        await expect(chip).toContainText('#318');
+        // Counts and the branch read left to right in every language.
+        await expect(chip.locator('.git-stat')).toHaveText('+59 −7');
+        const git = page.locator('.session-panel [data-section="git"]');
+        await expect(git.locator('.git-file')).toHaveCount(4);
+        await expect(git.locator('.git-pr-number')).toHaveText('#318');
+        // Only the failure is listed; the count stands for the rest.
+        await expect(git.locator('.git-check')).toHaveCount(1);
+        await expect(git.locator('.git-check').first()).toHaveClass(/is-fail/);
+        // The chat list names the branch and the pull request too.
+        await expect(page.locator('.sb-git').first()).toContainText('fix/flaky-upload');
+        // A file name sits beside its glyph, on the row's starting edge.
+        const edges = await git.locator('.git-file').first().evaluate((row) => {
+            const letter = row.querySelector('.git-file-slot')!.getBoundingClientRect();
+            // The path's own text, not its box, which fills the row.
+            const range = document.createRange();
+            range.selectNodeContents(row.querySelector('.git-path-label')!);
+            const text = range.getBoundingClientRect();
+            return getComputedStyle(row).direction === 'rtl' ? letter.left - text.right : text.left - letter.right;
+        });
+        expect(edges, 'gap between the glyph and the file name').toBeLessThan(16);
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        await shot(page, `git-section-${locale}`);
+    });
+
+    test(`reviewing changes numbers each line and takes comments for GAIA (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/diff/file*`, json({ path: 'src/upload.ts', unified: UPLOAD_DIFF, binary: false, truncated: false }));
+        });
+        await page.locator('.session-panel .git-review-btn').click();
+        const review = page.locator('.git-review');
+        await expect(review.locator('.git-review-file')).toHaveCount(4);
+        const first = review.locator('.git-review-file').first();
+        await expect(first.locator('.diff-row.is-added')).toHaveCount(3);
+        // Code is never mirrored: its line numbers stay on the left of the code.
+        const order = await first.locator('.diff-row.is-added').first().evaluate((row) => {
+            const no = row.querySelector('.diff-no')!.getBoundingClientRect();
+            const code = row.querySelector('.diff-code')!.getBoundingClientRect();
+            return no.left < code.left;
+        });
+        expect(order, 'line numbers left of the code').toBe(true);
+        await first.locator('.diff-row.is-added').nth(1).hover();
+        await first.locator('.diff-row.is-added .diff-comment-btn').nth(1).click();
+        await first.locator('.diff-note textarea').fill(locale === 'ar' ? 'استخدم مهلة أقصر هنا.' : 'Use a shorter timeout here.');
+        await first.locator('.diff-note .sp-action').first().click();
+        await expect(review.locator('.git-note-count')).toHaveCount(1);
+        await expect(review.locator('.git-review-footer .btn-primary')).toBeEnabled();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-review-${locale}`);
+    });
+
+    test(`the Git section holds a long branch name, a detached HEAD and many files (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            const files = Array.from({ length: 200 }, (_, i) => ({
+                path: `packages/app/src/features/very/deeply/nested/module-${String(i).padStart(3, '0')}/component.implementation.tsx`,
+                old_path: null, change: i % 7 === 0 ? 'untracked' : 'modified', staged: false, unstaged: true,
+                additions: i * 3, deletions: i, from_chat: i % 2 === 0,
+            }));
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/status`, json({
+                available: true,
+                reason: null,
+                repos: [{
+                    ...KESTREL,
+                    branch: 'feature/a-branch-name-long-enough-to-run-well-past-the-width-of-the-panel-and-the-header-chip',
+                    operation: 'rebase',
+                    files,
+                    more: 240,
+                    totals: { files: 440, additions: 59700, deletions: 19900, from_chat: 100, conflicted: 0 },
+                }],
+            }));
+        });
+        const git = page.locator('.session-panel [data-section="git"]');
+        await expect(git.locator('.git-file')).toHaveCount(5);
+        await git.locator('.git-show-more').click();
+        await expect(git.locator('.git-file')).toHaveCount(200);
+        // The list scrolls inside itself; it never pushes the panel's other sections off.
+        const height = await git.locator('.git-files').evaluate((el) => el.getBoundingClientRect().height);
+        expect(height).toBeLessThan(300);
+        // An operation in progress takes the primary action away.
+        await expect(git.locator('.git-primary')).toHaveCount(0);
+        await expect(git.locator('.git-operation')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-section-stress-${locale}`);
+    });
+
+    test(`a new chat in a git folder offers its own worktree (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/onboarding/start', json({
+                cards: [], working_folder: { path: '/home/you/projects/gaia', name: 'gaia', gaia_folder: false, choosable: true },
+            }));
+            await p.route('**/api/git/inspect', json({
+                repo: { root: '/home/you/projects/gaia', name: 'gaia', branch: 'main', detached: false, linked: false },
+            }));
+        });
+        const option = page.locator('.new-chat-worktree').first();
+        await expect(option).toContainText('main');
+        await option.locator('input[type="checkbox"]').check();
+        await expect(option.locator('input[type="text"]')).toHaveValue(/^gaia\//);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `new-chat-worktree-${locale}`);
+    });
+}
+
+// The Git section and its dialogs in the other two interface languages: nothing left in English, nothing cut.
+for (const locale of ['pt-BR', 'es-419'] as const) {
+    test(`the Git section, its More menu and review are translated (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/diff/file*`, json({ path: 'src/upload.ts', unified: UPLOAD_DIFF, binary: false, truncated: false }));
+        });
+        const git = page.locator('.session-panel [data-section="git"]');
+        await expect(git.locator('.git-file')).toHaveCount(4);
+        // The words a developer reads first are in the chosen language.
+        const words = locale === 'pt-BR'
+            ? { resolve: 'Resolver conflitos', pr: 'Pull request', review: 'Revisar', changes: 'Alterações solicitadas' }
+            : { resolve: 'Resolver conflictos', pr: 'Pull request', review: 'Revisar', changes: 'Cambios solicitados' };
+        // The pull request's conflicts come first.
+        await expect(git.locator('.git-primary')).toHaveText(words.resolve);
+        await expect(git.locator('.git-badge.is-review-changes_requested')).toHaveText(words.changes);
+        for (const english of ['Commit 4 files', 'uncommitted', 'Changes requested', 'Ask GAIA', 'New branch', 'Checked']) {
+            await expect(git, `"${english}" left in English`).not.toContainText(english);
+        }
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-section-${locale}`);
+
+        await git.locator('.git-more-btn').click();
+        const menu = page.locator('.git-more-menu');
+        await expect(menu).toBeVisible();
+        for (const english of ['New branch', 'Push', 'never force', 'Remove worktree', 'Address']) {
+            await expect(menu, `"${english}" left in English`).not.toContainText(english);
+        }
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-more-menu-${locale}`);
+        await page.keyboard.press('Escape');
+
+        await git.locator('.git-review-btn').click();
+        const review = page.locator('.git-review');
+        await expect(review.locator('.diff-row.is-added').first()).toBeVisible();
+        for (const english of ['Review changes', 'Uncommitted', 'Whole branch', 'Send comments', 'Modified']) {
+            await expect(review, `"${english}" left in English`).not.toContainText(english);
+        }
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-review-${locale}`);
+    });
+}
+
+// ── Git, at rest and on demand ──────────────────────────────────────────
+// At rest the section shows one focal point (the next step); the rest opens in
+// bubbles, the More menu and the folded lists. Each scene opens one of them.
+
+const gitSection = (page: Page) => page.locator('.session-panel [data-section="git"]');
+
+/** The text of each element that wraps onto three lines or more. */
+const wrappedThrice = (loc: Locator) => loc.evaluateAll((els) => els.filter((el) => {
+    const style = getComputedStyle(el);
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.3;
+    return el.getBoundingClientRect().height > line * 2.5;
+}).map((el) => el.textContent));
+
+/** The pull request read with review comments and Auto-fix as given. */
+const withPrRead = (autofix: Record<string, unknown>, feedback: unknown[] = KESTREL_FEEDBACK) => async (p: Page) => {
+    await withCodingPanel(p);
+    await p.route(`**/api/sessions/${ANSWER_SESSION}/git/pr*`, json({ available: true, reason: null, pr: KESTREL_PR, feedback, autofix: { ...AUTOFIX_OFF, ...autofix } }));
+};
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const theme of ['light', 'dark'] as const) {
+        test(`the Git section at rest has one focal point (${locale}, ${theme})`, async ({ page }) => {
+            await withPanelOpen(page);
+            await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel, theme);
+            const git = gitSection(page);
+            await expect(git.locator('.git-file')).toHaveCount(4);
+            // One primary button; everything else is quiet until asked for.
+            await expect(git.locator('.btn-primary')).toHaveCount(1);
+            await expect(git.locator('.git-more-btn')).toHaveCount(1);
+            // The branch is said once, on its own line, not again in the open section's heading.
+            await expect(git.locator('.sp-section-summary')).toHaveCount(0);
+            await expect(git.locator('.git-branch-line .git-sync bdi')).toHaveCount(2);
+            // Checkboxes wait until the user chooses files.
+            const boxOpacity = await git.locator('.git-file-slot input').first().evaluate((el) => getComputedStyle(el).opacity);
+            expect(boxOpacity).toBe('0');
+            // Only the failing check is listed; the count says the rest.
+            await expect(git.locator('.git-check')).toHaveCount(1);
+            await expect(git.locator('.git-cluster-part')).toHaveCount(3);
+            await expect(git.locator('.git-diffbar > span')).toHaveCount(5);
+            // The commit-history line and the "Pull request" heading are gone from rest.
+            await expect(git.locator('.git-last, .git-pr-head')).toHaveCount(0);
+            // No sentence in the section runs onto three lines.
+            expect(await wrappedThrice(git.locator('p, .git-autofix-status, .git-select'))).toEqual([]);
+            // The Changes section lists the same files, so it starts folded.
+            await expect(page.locator('.session-panel [data-section="changes"] .sp-section-head')).toHaveAttribute('aria-expanded', 'false');
+            expect(await audit(page)).toEqual([]);
+            // The PR's title, its checks' names and the product's name are the user's and GitHub's words.
+            if (locale === 'ar') expect(await untranslated(page, '.session-panel [data-section="git"]', '.git-pr-name, .git-check-name, .sp-section-title')).toEqual([]);
+            await shot(page, `git-rest-${locale}-${theme}`);
+        });
+    }
+
+    test(`the branch line's bubble holds its sync, base, upstream and last commit (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        await gitSection(page).locator('.git-branch-line').focus();
+        const bubble = page.locator('.info-bubble');
+        await expect(bubble).toBeVisible();
+        await expect(bubble).toContainText('4be21a7');
+        await expect(bubble).toContainText('origin/fix/flaky-upload');
+        await expect(bubble).toContainText('main');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-branch-bubble-${locale}`);
+        await page.keyboard.press('Escape');
+        await expect(bubble).toHaveCount(0);
+    });
+
+    test(`the pull request's bubble holds its base, size and when it was checked (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        await gitSection(page).locator('.git-pr-title').hover();
+        const bubble = page.locator('.info-bubble');
+        await expect(bubble).toBeVisible();
+        await expect(bubble).toContainText('+131');
+        await expect(bubble).toContainText('main');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-pr-bubble-${locale}`);
+    });
+
+    test(`the More menu holds every other step, each saying what happens (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        await gitSection(page).locator('.git-more-btn').click();
+        const menu = page.locator('.git-more-menu');
+        await expect(menu).toBeVisible();
+        // Resolving the conflicts leads, so: commit, push, pull, new branch, fix checks, address comments, remove worktree.
+        await expect(menu.locator('.popover-item')).toHaveCount(7);
+        await expect(menu.locator('.popover-item-note')).toHaveCount(7);
+        // Each note is one short line or two, never three.
+        expect(await wrappedThrice(menu.locator('.popover-item-note, .popover-item-title'))).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.git-more-menu')).toEqual([]);
+        await shot(page, `git-more-menu-${locale}`);
+    });
+
+    test(`the check count opens every check, each named by its icon (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const git = gitSection(page);
+        await git.locator('.git-check-cluster').click();
+        await git.locator('.git-checks').scrollIntoViewIfNeeded();
+        await expect(git.locator('.git-check')).toHaveCount(7);
+        await expect(git.locator('.git-check-state')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-checks-open-${locale}`);
+    });
+
+    test(`review comments open from one line, their text faded rather than cut (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const git = gitSection(page);
+        await git.locator('.git-fb > summary').click();
+        await git.locator('.git-fb').scrollIntoViewIfNeeded();
+        await expect(git.locator('.git-fb > .git-fb-list > .git-fb-item')).toHaveCount(2);
+        await expect(git.locator('.git-fb-handled > summary')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-comments-open-${locale}`);
+        // Handled ones unfold, with the way to send them again.
+        await git.locator('.git-fb-handled > summary').click();
+        await git.locator('.git-fb-reopen').scrollIntoViewIfNeeded();
+        await expect(git.locator('.git-fb-reopen')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-comments-handled-${locale}`);
+    });
+
+    test(`choosing files shows the checkboxes in the glyphs' place (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        // No pull request yet, so committing is the next step.
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/pr*`, json({ available: true, reason: null, pr: null, feedback: [], autofix: AUTOFIX_OFF }));
+        });
+        const git = gitSection(page);
+        await git.locator('.git-choose').click();
+        await expect(git.locator('.git-select')).toBeVisible();
+        await git.locator('.git-file-slot input').nth(2).uncheck();
+        await page.mouse.move(0, 0);
+        const boxOpacity = await git.locator('.git-file-slot input').first().evaluate((el) => getComputedStyle(el).opacity);
+        expect(boxOpacity).toBe('1');
+        await expect(git.locator('.git-primary')).toContainText('3');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-choose-files-${locale}`);
+    });
+
+    test(`turning on Auto-fix asks first and says what GAIA will do alone (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        await gitSection(page).locator('.git-autofix .sp-switch').click();
+        const dialog = page.locator('.sp-git-dialog');
+        await expect(dialog).toBeVisible();
+        await expect(dialog.locator('.git-dialog-list li')).toHaveCount(3);
+        // A lead, three short bullets and one line.
+        await expect(dialog.locator('.git-dialog-note p')).toHaveCount(2);
+        expect(await wrappedThrice(dialog.locator('.git-dialog-note p, .git-dialog-list li'))).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sp-git-dialog')).toEqual([]);
+        await shot(page, `git-autofix-confirm-${locale}`);
+    });
+
+    test(`Auto-fix on: the switch, its status and the header's mark (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withPrRead({ enabled: true, rounds: 1 }));
+        await expect(gitSection(page).locator('.git-autofix .sp-switch')).toHaveAttribute('aria-checked', 'true');
+        await gitSection(page).locator('.git-autofix').scrollIntoViewIfNeeded();
+        await expect(gitSection(page).locator('.git-autofix-status')).toBeVisible();
+        await expect(page.locator('.git-chip .git-autofix-mark')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-autofix-on-${locale}`);
+    });
+
+    test(`Auto-fix stopped at its limit offers to resume (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withPrRead({ enabled: true, paused: 'attempts', rounds: 6 }));
+        await gitSection(page).locator('.git-autofix').scrollIntoViewIfNeeded();
+        await expect(gitSection(page).locator('.git-autofix-resume')).toBeVisible();
+        await expect(gitSection(page).locator('.git-autofix-status')).toContainText('6');
+        // Still switched on, but nothing may say it is working.
+        await expect(gitSection(page).locator('.git-autofix.is-on')).toHaveCount(0);
+        await expect(page.locator('.git-chip .git-autofix-mark')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-autofix-paused-${locale}`);
+    });
+
+    test(`folded, the Git heading carries the branch and the pull request (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await page.addInitScript(() => window.localStorage.setItem('gaia.sessionPanel.sections', JSON.stringify({ git: false })));
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const head = gitSection(page).locator('.sp-section-summary');
+        await expect(head).toContainText('fix/flaky-upload');
+        await expect(head).toContainText('#318');
+        // A heading's +N −N reads left to right in Arabic: inside a <bdi> or a left-to-right isolate, never loose.
+        const loose = await page.locator('.session-panel .sp-section-summary').evaluateAll((els) => els.flatMap((el) => {
+            const out: string[] = [];
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+                const rest = (n.textContent ?? '').replace(/\u2066[^\u2069]*\u2069/g, '');
+                if (/[+\u2212]\d/.test(rest) && !n.parentElement?.closest('bdi')) out.push(rest.trim());
+            }
+            return out;
+        }));
+        if (locale === 'ar') expect(loose, 'line counts outside an isolate').toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-folded-${locale}`);
+    });
+
+    test(`a step handed to GAIA says so, then shows GAIA at work (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            // The reply never ends, so the busy state holds for the screenshot.
+            await p.route('**/api/chat/send', () => undefined);
+        });
+        const primary = gitSection(page).locator('.git-primary');
+        await primary.click();
+        await expect(primary).toHaveClass(/is-(sent|working)/);
+        await expect(primary.locator('svg')).toHaveCount(1);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-handoff-${locale}`);
+    });
+
+    test(`a pull request that settles changes in place: checks pass, then it merges (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        const git = gitSection(page);
+        await expect(git.locator('.git-conflict-mark')).toBeVisible();
+        await shot(page, `git-settle-before-${locale}`);
+        const passed = { ...KESTREL_PR, state: 'merged', conflicts: false, review: 'approved', checks: { state: 'pass', counts: { fail: 0, pending: 0, pass: 4, neutral: 0, skipped: 3 }, items: KESTREL_PR.checks.items.map((c) => ({ ...c, state: c.state === 'skipped' ? 'skipped' : 'pass' })) } };
+        await page.route(`**/api/sessions/${ANSWER_SESSION}/git/pr*`, json({ available: true, reason: null, pr: passed, feedback: [], autofix: AUTOFIX_OFF }));
+        await git.locator('.git-pr-refresh').click();
+        await expect(git.locator('.git-pr-icon.is-merged')).toBeVisible();
+        // A merged pull request needs nothing: no conflict mark, no Auto-fix, no comment line.
+        await expect(git.locator('.git-conflict-mark, .git-autofix, .git-fb')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-settle-after-${locale}`);
+    });
+
+    test(`discarding lines in the review asks first, and says why it was refused (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/diff/file*`, json({ path: 'src/upload.ts', unified: UPLOAD_DIFF, binary: false, truncated: false }));
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/discard`, (route) => route.fulfill({
+                status: 409, json: { detail: 'Nothing was discarded: src/upload.ts changed since this diff was shown. Reopen the review.' },
+            }));
+        });
+        await gitSection(page).locator('.git-review-btn').click();
+        const first = page.locator('.git-review .git-review-file').first();
+        await first.locator('.diff-row.is-hunk').first().hover();
+        await first.locator('.diff-discard-btn').first().click();
+        const confirm = first.locator('.diff-discard-confirm');
+        await expect(confirm).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-discard-confirm-${locale}`);
+        await confirm.locator('.sp-action.is-danger').click();
+        await expect(confirm).toContainText('changed since this diff was shown');
+        // A long message once widened the row and an Arabic page scrolled the code to its far end, hiding the line numbers.
+        const numbersHidden = await first.locator('.git-review-diff').evaluate((el) => {
+            const no = el.querySelector('.diff-row:not(.is-hunk) .diff-no');
+            return !!no && no.getBoundingClientRect().left < el.getBoundingClientRect().left - 1;
+        });
+        expect(numbersHidden, 'line numbers scrolled out of view').toBe(false);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-discard-refused-${locale}`);
+    });
+}
+
+// ── Git, only in context and only what applies ───────────────────────────
+
+/** The Git status and pull request a scene stands on, over the coding chat's other answers. */
+const withGit = (repo: Record<string, unknown>, pr: unknown, autofix: Record<string, unknown> = {}, feedback: unknown[] = []) => async (p: Page) => {
+    await withCodingPanel(p);
+    await p.route(`**/api/sessions/${ANSWER_SESSION}/git/status`, json({ available: true, reason: null, repos: [{ ...KESTREL, ...repo }], untrusted: [] }));
+    await p.route(`**/api/sessions/${ANSWER_SESSION}/git/pr*`, json({ available: true, reason: null, pr, feedback, autofix: { ...AUTOFIX_OFF, ...autofix } }));
+};
+
+const CLEAN_TREE = { files: [], totals: { files: 0, additions: 0, deletions: 0, from_chat: 0, conflicted: 0 } };
+const KESTREL_PR_CLEAN = {
+    ...KESTREL_PR, review: null, conflicts: false, merge_state: 'clean',
+    checks: { state: 'pass', counts: { fail: 0, pending: 0, pass: 2, neutral: 0, skipped: 0 }, items: KESTREL_PR.checks.items.slice(2, 4).map((c) => ({ ...c, state: 'pass' })) },
+};
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a chat outside a repository, or with no folder, shows no git anywhere (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        // The fixture's chat folder is not a repository: the status lists none.
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await expect(page.locator('.session-panel')).toBeVisible();
+        await expect(page.locator('.git-chip, .session-panel [data-section="git"], .sb-git, .sb-group-repo')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-none-chat-${locale}`);
+    });
+
+    test(`a new chat in a folder that is not a repository offers no worktree and no branch (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        await expect(page.locator('.new-chat-folder').first()).toBeVisible();
+        await expect(page.locator('.new-chat-worktree')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-none-new-chat-${locale}`);
+    });
+
+    test(`a new chat with no folder of its own offers no worktree and no branch (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route('**/api/onboarding/start', json({
+            cards: [], working_folder: { path: '/home/you/.gaia/workspace', name: 'workspace', gaia_folder: true, choosable: true },
+        })));
+        await expect(page.locator('.new-chat-folder').first()).toBeVisible();
+        await expect(page.locator('.new-chat-worktree')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a clean, up-to-date branch with no pull request is just its branch line (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withGit({
+            ...CLEAN_TREE, ahead: 0, behind: 0, base: { ...KESTREL.base, ahead: 0, behind: 0 },
+            worktree: { linked: false, main_root: KESTREL.root, managed: false },
+        }, null));
+        const git = gitSection(page);
+        await expect(git.locator('.git-branch-line')).toBeVisible();
+        await expect(git.locator('.git-files-block, .git-pr, .git-actions, .git-autofix, .btn-primary, .git-pr-why')).toHaveCount(0);
+        await git.locator('.git-more-btn').click();
+        // Only what makes sense here: no push, pull, pull request or worktree.
+        await expect(page.locator('.git-more-menu .popover-item')).toHaveCount(1);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-clean-${locale}`);
+    });
+
+    test(`an open pull request with nothing for GAIA to do has no button, and ⋯ ends the branch line (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withGit({ ...CLEAN_TREE, ahead: 0, behind: 0 }, KESTREL_PR_CLEAN));
+        const git = gitSection(page);
+        await expect(git.locator('.git-pr-title')).toBeVisible();
+        await expect(git.locator('.btn-primary, .git-actions')).toHaveCount(0);
+        // No "Open pull request" button: the title is the link, marked with its external-link icon.
+        await expect(git.locator('.git-pr-title .git-ext')).toHaveCount(1);
+        const ends = await git.locator('.git-head-row').evaluate((row) => {
+            const more = row.querySelector('.git-more-btn')!.getBoundingClientRect();
+            const box = row.getBoundingClientRect();
+            return getComputedStyle(row).direction === 'rtl' ? more.left - box.left : box.right - more.right;
+        });
+        expect(ends, '⋯ sits at the end of the branch line').toBeLessThan(4);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-pr-quiet-${locale}`);
+    });
+
+    test(`Auto-fix at work keeps its label on one line, the status fading if cut (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withGit({ ...CLEAN_TREE, ahead: 0, behind: 0 }, { ...KESTREL_PR, conflicts: false }, { enabled: true, next: { kind: 'checks', keys: ['4be21a7:unit'] } })(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/autofix/claim`, json({ claimed: true, rounds: 1, keys: ['4be21a7:unit'] }));
+            // The round's reply never ends, so GAIA stays busy for the screenshot.
+            await p.route('**/api/chat/send', () => undefined);
+        });
+        const git = gitSection(page);
+        const status = git.locator('.git-autofix-status');
+        await expect(status).toContainText('1/6');
+        await git.locator('.git-autofix').scrollIntoViewIfNeeded();
+        const lines = await git.locator('.git-autofix-name').evaluate((el) => {
+            const style = getComputedStyle(el);
+            return el.getBoundingClientRect().height / (parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.3);
+        });
+        expect(lines, 'Auto-fix label lines').toBeLessThan(1.5);
+        // The fix step is on the card, so "⋯" ends the branch line rather than standing on a row alone.
+        await expect(git.locator('.git-actions')).toHaveCount(0);
+        await expect(git.locator('.git-head-row .git-more-btn')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-autofix-running-${locale}`);
+    });
+
+    test(`a published branch with no tracking ref says only where it is published (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withGit({ ahead: null, behind: null, upstream: null }, KESTREL_PR));
+        await gitSection(page).locator('.git-branch-line').focus();
+        const bubble = page.locator('.info-bubble');
+        await expect(bubble).toContainText(locale === 'en' ? 'Published to origin/fix/flaky-upload' : 'منشور في');
+        await expect(bubble).not.toContainText(locale === 'en' ? 'Up to date' : 'مطابق للمستودع البعيد');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-published-bubble-${locale}`);
+    });
+
+    test(`the Changes section keeps what Undo all cannot reverse behind an ⓘ (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/changes/total`, json({
+                files: [{
+                    path: '/home/you/projects/kestrel/src/upload.ts', change: 'edited', unified: '', binary: false, too_large: false,
+                    truncated: false, additions: 14, deletions: 6, before_size: 900, after_size: 1100, message_ids: [2], changed_since: null,
+                }],
+                totals: { files: 1, additions: 14, deletions: 6, uncounted: 0 }, turns: 1, pending: false, incomplete: true,
+                untracked: [{ kind: 'shell', detail: 'git push -u fork fix/flaky-upload', paths: [] }, { kind: 'shell', detail: 'gh pr create --fill', paths: [] }],
+            }));
+        });
+        const changes = page.locator('.session-panel [data-section="changes"]');
+        await changes.locator('.sp-section-head').click();
+        const icon = changes.locator('.sp-changes-total .info-bubble-icon');
+        await expect(icon).toBeVisible();
+        await expect(changes.locator('.sp-warn-text')).toHaveCount(0);
+        // A file's line counts read left to right in Arabic too ("+14 −6", never "6− 14+").
+        await expect(changes.locator('.sp-change .sp-meta bdi[dir="ltr"]')).toHaveText('+14 −6');
+        await icon.hover();
+        await expect(page.locator('.info-bubble')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `changes-caveat-${locale}`);
+    });
+}
+
+// ── The answer's changed-files card ─────────────────────────────────────
+
+const CARD_ROOT = 'C:\\code\\kestrel\\';
+const CARD_FILES: Array<[string, 'edited' | 'created' | 'deleted', number, number]> = [
+    ['src\\upload.ts', 'edited', 14, 6],
+    ['tests\\upload.test.ts', 'created', 303, 0],
+    ['docs\\تحميل.md', 'edited', 3, 1],
+    ['src\\legacy\\retry-helper.ts', 'deleted', 0, 12],
+    ['src\\features\\a-component-name-long-enough-that-it-cannot-fit-in-the-card.tsx', 'created', 88, 0],
+    ['package.json', 'edited', 2, 2],
+    ['README.md', 'edited', 9, 0],
+    ['CHANGELOG.md', 'edited', 4, 0],
+];
+
+const unifiedOf = (add: number, del: number) => ['--- a/f', '+++ b/f', `@@ -1,${del} +1,${add} @@`,
+    ...Array.from({ length: del }, (_, i) => `-old ${i}`), ...Array.from({ length: add }, (_, i) => `+new ${i}`)].join('\n');
+
+async function withTurnCard(page: Page): Promise<void> {
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) => route.fulfill({
+        json: {
+            turns: [{
+                turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(), finished_at: NOW.toISOString(),
+                restored_at: null, incomplete: true,
+                untracked: [{ kind: 'shell', detail: 'npm install --save-dev vitest', paths: [] }],
+                files: CARD_FILES.map(([p, change]) => ({ path: CARD_ROOT + p, change, tool: 'write_file' })),
+            }],
+        },
+    }));
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes/t1/diff`, (route) => route.fulfill({
+        json: {
+            turn_id: 't1',
+            files: CARD_FILES.map(([p, change, add, del]) => ({
+                path: CARD_ROOT + p, change, binary: false, too_large: false, truncated: false, before_size: 10, after_size: 20, unified: unifiedOf(add, del),
+            })),
+        },
+    }));
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const theme of ['light', 'dark'] as const) {
+        test(`an answer's changed files read as one card (${locale}, ${theme})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, withTurnCard, theme);
+            const card = page.locator('.msg-assistant .turn-card');
+            await expect(card).toBeVisible();
+            await expect(card.locator('.turn-card-file')).toHaveCount(3);
+            await expect(card.locator('.turn-card-stat').first()).toHaveText('+14 −6');
+            // No status letters: the name's colour and its label say the change.
+            await expect(card.locator('.turn-changes-mark, .git-letter')).toHaveCount(0);
+            // The total: 423 added, 21 removed.
+            await expect(card.locator('.turn-card-foot .turn-card-stat')).toHaveText('+423 −21');
+            // A name sits on the row's starting edge, next to its glyph, in either direction.
+            const gap = await card.locator('.turn-card-file').first().evaluate((row) => {
+                const glyph = row.querySelector('.git-file-glyph')!.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(row.querySelector('.turn-card-name')!);
+                const text = range.getBoundingClientRect();
+                return getComputedStyle(row).direction === 'rtl' ? glyph.left - text.right : text.left - glyph.right;
+            });
+            expect(gap, 'gap between the glyph and the file name').toBeLessThan(16);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.turn-card')).toEqual([]);
+            await shot(page, `turn-card-${locale}-${theme}`);
+            await card.locator('.turn-card-more').click();
+            await expect(card.locator('.turn-card-file')).toHaveCount(8);
+            await card.locator('.quiet-note-chip').click();
+            await expect(card.locator('.quiet-note-detail')).toBeVisible();
+            expect(await audit(page)).toEqual([]);
+            await shot(page, `turn-card-open-${locale}-${theme}`);
+        });
+    }
+}
+
+// ── The chat list's repository groups ───────────────────────────────────
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`chats in a repository sit together, with a branch line only when it says something (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/git/summary', json({
+                sessions: {
+                    [SESSIONS[0].id]: { root: '/home/you/projects/kestrel', name: 'kestrel', branch: 'main', detached: false, linked: false, pr: null },
+                    [SESSIONS[2].id]: {
+                        root: KESTREL.root, name: 'kestrel', branch: KESTREL.branch, detached: false, linked: true,
+                        pr: { number: 318, state: 'open', checks: 'fail', conflicts: true, url: KESTREL_PR.url },
+                    },
+                    [SESSIONS[3].id]: { root: '/home/you/projects/gaia', name: 'gaia', branch: 'main', detached: false, linked: false, pr: null },
+                },
+            }));
+        });
+        const sidebar = page.locator('.sb-group-repo').first().locator('xpath=ancestor::*[contains(@class, "sb-group")]/..');
+        await expect(page.locator('.sb-group-repo')).toHaveCount(2);
+        // Only the work branch with its pull request earns a second line.
+        await expect(sidebar.locator('.sb-git')).toHaveCount(1);
+        await expect(sidebar.locator('.sb-git')).toContainText('#318');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `sidebar-repo-groups-${locale}`);
+    });
+}
+
+// ── Command timing in the session panel ─────────────────────────────────
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the commands section counts what finished and failed, with each duration (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCommandsPanel);
+        const section = page.locator('.session-panel [data-section="commands"]');
+        await expect(section.locator('.sp-cmd-summary')).toHaveClass(/has-failed/);
+        await expect(section.locator('.sp-cmd-summary')).toContainText('2');
+        await expect(section.locator('.sp-cmd-time')).toHaveText('42 s');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.session-panel [data-section="commands"]', 'code')).toEqual([]);
+        await shot(page, `commands-timing-${locale}`);
+    });
 }
 
 /** The plan's lines in the interface language, as the agent writes them. */

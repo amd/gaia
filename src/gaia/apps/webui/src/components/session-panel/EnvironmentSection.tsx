@@ -8,9 +8,9 @@
  */
 
 import { RadioGroup } from '../RadioGroup';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
+    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -33,7 +33,7 @@ import { PanelSection } from './PanelSection';
 import { Switch } from './Switch';
 import { useAppear } from './appear';
 import type { ContextUsage, LocalModelStatus, PermissionMode, TunnelStatus } from '../../types';
-import type { ScopeEntry, ScopeSource, SessionGit } from '../../types/sessionPanel';
+import type { ScopeEntry, ScopeSource } from '../../types/sessionPanel';
 import type { MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
@@ -89,7 +89,6 @@ export function EnvironmentSection({ sessionId, busy, usage, hideDocuments = fal
                 <RunsOn sessionId={sessionId} busy={busy} usage={usage ?? null} />
                 <ContextRow usage={usage ?? null} />
                 <Mailbox sessionId={sessionId} />
-                <Project sessionId={sessionId} busy={busy} />
                 <Folders sessionId={sessionId} hideDocuments={hideDocuments} />
                 <Permission sessionId={sessionId} />
                 <Internet sessionId={sessionId} />
@@ -133,64 +132,6 @@ function Mailbox({ sessionId }: { sessionId: string }) {
     const key = provider ? MAILBOX[provider] : undefined;
     if (!key) return null;
     return <Row icon={<Mail size={ICON} />} label={t(key)} title={t('env.mailboxTitle')} />;
-}
-
-/** A repository is named by its folder, whichever way its path's slashes lean. */
-const repoName = baseName;
-
-/** The git repository and branch holding the chat's changes, once it has changed files. */
-function Project({ sessionId, busy }: { sessionId: string; busy: boolean }) {
-    const t = useT();
-    const changed = useSessionPanelStore((s) => s.signals[sessionId]?.changedFiles ?? 0);
-    const [git, setGit] = useState<SessionGit | null>(null);
-    const appear = useAppear();
-
-    // Reads can overlap (a turn ending while one is out); only the latest may set the row.
-    const latest = useRef(0);
-    const load = useCallback(() => {
-        const read = ++latest.current;
-        if (changed === 0) {
-            setGit(null);
-            return;
-        }
-        Promise.resolve()
-            .then(() => api.getSessionGit(sessionId))
-            .then((res) => {
-                if (read === latest.current) setGit(expectShape(res, (r) => Array.isArray(r.repos), 'git state'));
-            })
-            // The Changes section reports a failed read; this row just isn't shown.
-            .catch((err) => {
-                log.ui.warn(`Could not read the git state of session=${sessionId}`, err);
-                if (read === latest.current) setGit(null);
-            });
-    }, [changed, sessionId]);
-    useEffect(() => {
-        load();
-        // Leaving (or a new chat) retires any read still out.
-        return () => { latest.current += 1; };
-    }, [load]);
-    useTurnEnd(busy, load);
-
-    if (!git || git.repos.length === 0) return null;
-    return (
-        <>
-            {git.repos.map((repo) => (
-                <div key={repo.root} className={`sp-row${appear}`}>
-                    <div className="sp-row-line" title={t('env.branchTitle')}>
-                        <span className="sp-row-icon" aria-hidden="true"><GitBranch size={ICON} /></span>
-                        <span className="sp-row-label" dir="ltr">
-                            {repoName(repo.root)} <span className="sp-quiet">{repo.branch}</span>
-                        </span>
-                        {repo.uncommitted.length > 0 && (
-                            <span className="sp-row-end sp-quiet">
-                                {t.plural('env.uncommitted', repo.uncommitted.length, { n: repo.uncommitted.length })}
-                            </span>
-                        )}
-                    </div>
-                </div>
-            ))}
-        </>
-    );
 }
 
 interface RowProps {

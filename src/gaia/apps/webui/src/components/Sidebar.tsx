@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, BookMarked, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -36,6 +36,8 @@ import { requestErrorText } from '../utils/requestErrors';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
 import './Sidebar.css';
+import { useGitHeads, useGitStore } from '../stores/gitStore';
+import { GitRowLine, headIsWorthALine, useGitHeadLabel } from './git/GitRowLine';
 import { markStrayDirection } from './CalendarApproval';
 
 interface SidebarProps {
@@ -53,6 +55,7 @@ const STATUS_LABEL: Record<RowStatus, MessageKey> = {
 };
 
 const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
+    Repository: 'sidebar.group.repository',
     'Needs you': 'sidebar.group.needsYou',
     Pinned: 'sidebar.group.pinned',
     Today: 'sidebar.group.today',
@@ -172,6 +175,10 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
+    const head = useGitStore((s) => s.heads[session.id]);
+    const headLabel = useGitHeadLabel();
+    // The main branch with no pull request adds a line and says little: it lives in the title.
+    const git = head && headIsWorthALine(head) ? head : null;
 
     return (
         <li
@@ -218,14 +225,15 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
                     aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
-                    title={shownTitle}
+                    title={head && !git ? `${shownTitle} · ${headLabel(head)}` : shownTitle}
                 >
                     {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
                     {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet || note ? (
+                    {snippet || note || git ? (
                         <span className="sb-row-text">
                             {title}
                             {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
+                            {git && <GitRowLine head={git} />}
                             {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
                             {note && (
                                 <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
@@ -341,6 +349,8 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
 export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
+    useGitHeads(sessions.map((s) => s.id));
+    const gitHeads = useGitStore((s) => s.heads);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
     const queuedSessionIds = useChatStore((s) => s.queuedSessionIds);
@@ -458,8 +468,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         const list = q
             ? sessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
             : sessions;
-        return groupSessionsForList(list, live, { showAutomated, now: today });
-    }, [sessions, q, contentHits, live, showAutomated, today]);
+        return groupSessionsForList(list, live, { showAutomated, now: today, repoOf: (id) => gitHeads[id]?.name });
+    }, [sessions, q, contentHits, live, showAutomated, today, gitHeads]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -722,8 +732,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
-                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
-                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
+                        <section key={g.repo ? `repo:${g.repo}` : g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
+                            <h2 className="sb-group-label">
+                                {g.repo
+                                    ? <span className="sb-group-repo" title={t(GROUP_LABEL[g.label])}><BookMarked size={12} aria-hidden="true" /> <bdi dir="ltr">{g.repo}</bdi></span>
+                                    : t(GROUP_LABEL[g.label])}
+                            </h2>
                             <ul>
                                 {g.sessions.map((s) => (
                                     <SessionRow

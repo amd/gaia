@@ -8,7 +8,8 @@
  * tokens, not markup. The folder picker also opens from the new-chat page.
  */
 .task-view,
-.sp-picker {
+.sp-picker,
+.git-review {
     --sp-top: 48px;
     --sp-fs-title: 12px;
     --sp-fs: 12.5px;
@@ -233,6 +234,9 @@
     max-width: 70%;
     margin-inline-start: auto;
 }
+
+/* Three choices are wider than 70% in a longer language: they drop to their own line instead of running off. */
+.sp-row-end:has(.sp-segmented) { max-width: 100%; }
 
 /* Detail under a row lines up with its label, not its icon. */
 .sp-row-sub { padding-inline-start: calc(var(--sp-icon-col) + var(--sp-space-2)); }
@@ -475,6 +479,20 @@
 
 .sp-changes { display: flex; flex-direction: column; gap: var(--sp-space-2); }
 .sp-changes-total { margin: 0; }
+.sp-changes-total .info-bubble-icon { width: 20px; height: 20px; vertical-align: middle; }
+
+/* Read aloud, never drawn: the caveat its ⓘ shows. */
+.sp-changes .visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
 
 .sp-git {
     display: flex;
@@ -828,3 +846,9 @@ button.sp-row-line { width: 100%; }
 .sp-cmd-icon.is-ok { color: var(--accent-green); }
 .sp-cmd-icon.is-failed { color: var(--danger); }
 .sp-cmd-icon.is-running { color: var(--accent); }
+
+/* How long a command took, at the end of its row; digits line up down the list. */
+.sp-cmd-time { flex-shrink: 0; margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The counts say it in the interface language; the English twin would wrap the heading. */
+.sp-cmd-summary .i18n-gloss.i18n-gloss { display: none; }
