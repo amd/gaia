@@ -30,6 +30,14 @@ inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:133
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
 inline constexpr size_t      LEMONADE_MAX_REPLY_BYTES    = 64u << 20; // one chat reply, as received
+inline constexpr const char* LEMONADE_CHAT_LLAMACPP_ARGS =
+    "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0";
+inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
+    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
+inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
+    "--override-tensor token_embd=Vulkan0";
 
 // ---- Config ----
 
@@ -163,10 +171,11 @@ public:
     /// Mirrors Python get_model_details().
     json getModelDetails(const std::string& modelId);
 
-    /// Unload the currently loaded model from the server.
-    /// Clears the stored model_ name on success.
+    /// Unload a specific model (when modelName is non-empty) or all loaded models.
+    /// When ignoreIfNotLoaded is true and modelName is set, a 404 "not loaded"
+    /// response is treated as a no-op. Clears stored model_ when it was unloaded.
     /// Mirrors Python unload_model().
-    void unloadModel();
+    void unloadModel(const std::string& modelName = "", bool ignoreIfNotLoaded = false);
 
     /// True when /health lists the model as in memory, not merely downloaded. Names
     /// are compared without case and without a leading "user.".
@@ -289,11 +298,15 @@ public:
 
     int contextSize() const { return contextSize_; }
     /// modelId's recipe as the server last reported it ("flm", "llamacpp"), or "" if not yet seen.
-    std::string recipeOf(const std::string& modelId) const {
-        return modelId == recipeModel_ ? loadedRecipe_ : std::string();
-    }
+    std::string recipeOf(const std::string& modelId) const;
     void setContextSize(int ctx) { contextSize_ = ctx; }
 
+    /// Bounds how long ensureModelLoaded() waits for /health to confirm an
+    /// unloaded model disappeared before reloading it at a larger ctx_size.
+    void setUnloadSettleTimeoutMs(int timeoutMs, int pollIntervalMs = 50) {
+        if (timeoutMs > 0) unloadSettleTimeoutMs_ = timeoutMs;
+        if (pollIntervalMs > 0) unloadSettlePollMs_ = pollIntervalMs;
+    }
     /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
     /// keeps the window its owner gave it and is never reloaded, whatever that window is.
     bool usersServer() const { return usersServer_; }
@@ -350,12 +363,17 @@ private:
                            std::function<bool(const char*, size_t)> receiver,
                            int timeoutSec);
 
+    /// Poll /health until modelName is no longer listed in all_models_loaded.
+    void waitUntilModelUnloaded(const std::string& modelName);
+
     std::string baseUrl_;
     std::string model_;
     int contextSize_ = 0;
     bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
+    int unloadSettleTimeoutMs_ = 120000;
+    int unloadSettlePollMs_ = 200;
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call

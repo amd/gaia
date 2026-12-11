@@ -675,7 +675,7 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 
 std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
     namespace fs = std::filesystem;
-    // gaiapy's _CREDENTIAL_READERS, plus what a shell sources.
+    // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
         "cat", "type", "more", "less", "head", "tail", "nl", "tac", "strings", "xxd", "od", "base64", "base32",
         "grep", "egrep", "fgrep", "rg", "findstr", "get-content", "gc", "select-string", "sls", "awk", "gawk",

@@ -324,13 +324,18 @@ struct Release {
 class SlowStreamServer {
 public:
     SlowStreamServer() {
-        server_.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
-            res.set_content(bench::kHealthOk, "application/json");
+        server_.Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            res.set_content(loaded_.load() ? bench::kHealthOk : bench::kHealthNoModel, "application/json");
         });
         server_.Get("/api/v1/models", [](const httplib::Request&, httplib::Response& res) {
             res.set_content(bench::kModelsList, "application/json");
         });
-        server_.Post("/api/v1/load", [](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(false);
+            res.set_content(R"({"status":"ok"})", "application/json");
+        });
+        server_.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
         server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
@@ -361,6 +366,7 @@ private:
     httplib::Server server_;
     std::thread thread_;
     int port_ = 0;
+    std::atomic<bool> loaded_{true};
     std::atomic<int> sent_{0};
 };
 

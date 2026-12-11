@@ -4,6 +4,7 @@
 #include "gaia/file_tools.h"
 
 #include "path_utils.h"
+#include "settings.h"
 #include "sha256.h"
 #include "windows_name.h"
 
@@ -1416,7 +1417,7 @@ std::string writeBlockOf(const fs::path& p) {
             return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
         }
     }
-    const std::string settings = paths::trim(paths::envValue("GAIACPP_CONFIG"));
+    const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
     if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Parsing and framing of ``/<skill-name>`` commands (gaia.skills.command)."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from gaia.skills.command import (
@@ -174,3 +177,29 @@ def test_failure_relays_the_reason_and_forbids_the_task():
 def test_an_arabic_request_is_kept_whole():
     command = parse("/pdf لخّص هذا الملف في صفحة واحدة")
     assert command == SkillCommand(name="pdf", request="لخّص هذا الملف في صفحة واحدة")
+
+
+_SHARED_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "skill_command_cases.json"
+    ).read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("case", _SHARED_CASES, ids=[c["id"] for c in _SHARED_CASES])
+def test_the_cases_shared_with_gaiacpp_the_agent_ui_and_the_tui(case):
+    found = parse_skill_command(case["text"], set(case["installed"]))
+
+    if case["name"] is None:
+        assert found is None
+    else:
+        assert found == SkillCommand(
+            name=case["name"], request=case["request"], lead=case["lead"]
+        )
+
+
+def test_the_shared_cases_are_named_once_each_and_cover_both_outcomes():
+    ids = [case["id"] for case in _SHARED_CASES]
+    assert len(ids) == len(set(ids))
+    assert any(case["name"] is None for case in _SHARED_CASES)
+    assert any(case["name"] for case in _SHARED_CASES)

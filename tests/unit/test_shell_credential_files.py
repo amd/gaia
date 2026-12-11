@@ -132,6 +132,14 @@ def home(tmp_path, monkeypatch):
         "timeout 5 cat .env",
         "git add . && cat .env",
         "base64 .env",
+        "hexdump -C .env",
+        "hexdump -C ~/.npmrc",
+        "hexdump *.json",
+        "base32 .env",
+        "zcat .env",
+        "bat .env",
+        "batcat .env",
+        "mawk 1 .env",
     ],
 )
 def test_reading_a_credential_file_is_refused(home, command):
@@ -241,6 +249,13 @@ def test_a_link_named_like_a_credential_is_refused_by_name(home):
         "python -c \"print('copy example.env to app/.env')\"",
         "python -c \"import os; os.remove('.env')\"",
         "node -e \"console.log('.env')\"",
+        "hexdump -C env.txt",
+        "hexdump *.md",
+        "base32 env.txt",
+        "zcat env.txt",
+        "bat env.txt",
+        "batcat secrets.md",
+        "mawk 1 env.txt",
     ],
 )
 def test_ordinary_commands_near_credentials_stay_allowed(home, command):
