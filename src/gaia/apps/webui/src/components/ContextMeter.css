@@ -172,8 +172,14 @@ button.context-meter:hover {
     }
 }
 
-.context-meter-details {
+.context-meter-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
     margin-top: 10px;
+}
+
+.context-meter-details {
     padding: 0;
     color: var(--accent);
     font-size: 12px;

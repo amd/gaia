@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -3817,6 +3817,89 @@ expect(await forcedLeftToRight(page)).toEqual([]);
             await shot(page, `session-panel-${useCase.name}-${locale}`);
         });
     }
+}
+
+/** A long chat on a 128K window: at 32K its history no longer fits, so the panel asks first. */
+async function withContextSizeGuard(page: Page, summaries: { available: boolean; blocker: string | null }): Promise<void> {
+    await page.route(`**/api/chat/context/${ANSWER_SESSION}`, json({ ...CONTEXT_USED, window: 131072, history: 52000, used: 66900 }));
+    await page.route((url) => url.pathname === `/api/chat/context-fit/${ANSWER_SESSION}`, (route) => {
+        const size = new URL(route.request().url()).searchParams.get('ctx_size');
+        return route.fulfill({
+            json: {
+                model: 'Gemma-4-E4B-it-GGUF', local: true, window: 131072, turns: 40, history_tokens: 52000, history_budget: 65536,
+                overhead_measured: true, summaries,
+                ...(size ? { fit: { ctx_size: Number(size), history_budget: 12000, fits: false, turns_hidden: 31 } } : {}),
+            },
+        });
+    });
+    await page.route('**/api/providers/local/context*', json({
+        model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: 131072, automatic: 65536, min: 32768,
+        max_fit: 1048576, options: [32768, 65536, 131072, 262144, 524288, 1048576], loaded_ctx: 131072,
+        memory_source: 'AMD iGPU', note: null,
+    }));
+}
+
+for (const [name, summaries] of [
+    ['summarize first', { available: true, blocker: null }],
+    ['summaries off', { available: false, blocker: 'off' }],
+] as const) {
+    for (const locale of ['ar', 'en'] as const) {
+        test(`the session panel asks before shrinking the context below the chat's history: ${name} (${locale})`, async ({ page }) => {
+            await withPanelOpen(page);
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withContextSizeGuard(p, summaries));
+            const panel = page.locator('.session-panel');
+            await panel.locator('[data-section="context"] .sp-section-head').click();
+            const select = panel.locator('.cs-select');
+            await expect(select).toHaveValue('131072');
+            await expect(select.locator('option')).toHaveCount(7);
+            await select.selectOption('32768');
+            const guard = panel.locator('.cs-guard');
+            await expect(guard).toBeVisible();
+            await expect(guard.locator('button')).toHaveCount(summaries.available ? 2 : 3);
+            // Nothing was switched while the user decides.
+            await expect(select).toHaveValue('131072');
+            expect(await audit(page)).toEqual([]);
+            expect(await forcedLeftToRight(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.cs-box')).toEqual([]);
+            await shot(page, `session-panel-context-size-${name.replace(' ', '-')}-${locale}`);
+        });
+    }
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the session panel drops its reload note once the model is back at the new size (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withContextSizeGuard(p, { available: true, blocker: null });
+            const base = {
+                model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', automatic: 65536, min: 32768,
+                max_fit: 1048576, options: [32768, 65536, 131072, 262144, 524288, 1048576], memory_source: 'AMD iGPU', note: null,
+            };
+            let reloads = 0;
+            await p.route('**/api/providers/local/context*', (route) => {
+                if (route.request().method() === 'PUT') {
+                    reloads += 1;
+                    return route.fulfill({ json: { ...base, chosen: 1048576, loaded_ctx: 131072, reload: { started: true, reason: null } } });
+                }
+                // The first check after the reload finds the model back at 1M.
+                return route.fulfill({ json: { ...base, chosen: reloads ? 1048576 : 131072, loaded_ctx: reloads ? 1048576 : 131072 } });
+            });
+        });
+        const panel = page.locator('.session-panel');
+        await panel.locator('[data-section="context"] .sp-section-head').click();
+        const select = panel.locator('.cs-select');
+        await expect(select).toHaveValue('131072');
+        await select.selectOption('1048576');
+        const notice = panel.locator('.cs-ok');
+        await expect(notice).toBeVisible();
+        await expect(notice).toBeHidden({ timeout: 10_000 });
+        await expect(select).toHaveValue('1048576');
+        await expect(panel.locator('.cs-box .cp-note').nth(1)).toContainText('1M');
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.cs-box')).toEqual([]);
+        await shot(page, `session-panel-context-size-reloaded-${locale}`);
+    });
 }
 
 /** The plan's lines in the interface language, as the agent writes them. */
@@ -8613,6 +8696,51 @@ for (const locale of ['ar', 'en']) {
             expect(await untranslated(page, '.context-warning')).toEqual([]);
         }
     });
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the context meter counts summarized turns apart from hidden ones (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route(`**/api/chat/context/${ANSWER_SESSION}`, json({
+            ...MEASURED_CONTEXT, turns_in_view: 2, turns_hidden: 0, turns_summarized: 3, at_risk: [], at_risk_tokens: 0,
+        })));
+        await page.locator('button.context-meter').click();
+        const note = page.locator('.context-meter-note');
+        await expect(note).toBeVisible();
+        await expect(note).toContainText(locale === 'ar' ? 'والأقدم الملخَّصة: 3' : '3 older are summarized');
+        await expect(note).not.toContainText(locale === 'ar' ? 'خارج نطاق الرؤية' : 'out of view');
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.context-meter-panel')).toEqual([]);
+        await shot(page, `context-meter-summarized-${locale}`);
+    });
+}
+
+// The warning tells the truth about the oldest turns: summarized where the chat summarizes, dropped where it can't.
+for (const summarizes of [true, false]) {
+    for (const locale of ['ar', 'en'] as const) {
+        const name = summarizes ? 'summarized' : 'dropped';
+        test(`the context warning says older turns will be ${name} (${locale})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withMeasuredContext(p);
+                await p.route((url) => url.pathname === `/api/chat/context-fit/${ANSWER_SESSION}`, json({
+                    ...CHAT_CONTEXT_FIT,
+                    summaries: { available: summarizes, blocker: summarizes ? null : 'off' },
+                }));
+            });
+            const warning = page.locator('.context-warning');
+            await expect(warning).toBeVisible();
+            const said = locale === 'ar'
+                ? (summarizes ? 'سيلخّص GAIA أقدم أدوارها' : 'ستخرج أقدم أدوارها')
+                : (summarizes ? 'GAIA will soon summarize its oldest turns' : "drop out of GAIA's view");
+            await expect(warning).toContainText(said);
+            expect((await warning.boundingBox())!.height).toBeLessThan(60);
+            await warning.getByRole('button', { expanded: false }).click();
+            expect(await audit(page)).toEqual([]);
+            expect(await forcedLeftToRight(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.context-warning')).toEqual([]);
+            await shot(page, `context-warning-${name}-${locale}`);
+        });
+    }
 }
 
 for (const locale of ['ar', 'en']) {
