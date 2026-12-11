@@ -15,7 +15,7 @@ import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 from urllib.parse import unquote, urlparse
 
 from gaia.agents.base.text_task import instruction_part
@@ -417,7 +417,23 @@ _CODE_NAME = re.compile(r"^[_-]|[()=<>]|::")
 _DATE_OR_FRACTION = re.compile(r"\d{1,4}(?:/\d{1,4}){1,2}")
 
 
-def _path_token(match: re.Match) -> str | None:
+def _bare_name(value: str) -> bool:
+    """A single name with no extension and no folder part: `notes`, `c04033ed`."""
+    return not any(sep in value for sep in "/\\") and "." not in value
+
+
+def _path_token(
+    match: re.Match,
+    bare_names: Collection[str] | None = None,
+    allow_bare: bool = False,
+) -> str | None:
+    """The path *match* names, or None.
+
+    *bare_names* decides a backticked name with no extension and no folder: None
+    accepts every one (a request naming a folder), a set accepts only those
+    (an answer, where an automation id is not a file), plus any name the
+    caller marks *allow_bare* because a place preposition made it a destination.
+    """
     value = next(g for g in match.groups() if g is not None).strip()
     value = value.lstrip("([（「【《*")
     value = value.rstrip(".,;:)]?!؟،؛。？！，；：、」）】》*")
@@ -433,7 +449,16 @@ def _path_token(match: re.Match) -> str | None:
     abbreviation = all(len(part) == 1 for part in value.split("."))
     if (
         # A quoted code name is not a destination: `_daemon_alive`, `run()`.
-        (quoted and not _CODE_NAME.search(value))
+        (
+            quoted
+            and not _CODE_NAME.search(value)
+            and (
+                bare_names is None
+                or allow_bare
+                or not _bare_name(value)
+                or os.path.normcase(value) in bare_names
+            )
+        )
         or "/" in value
         or "\\" in value
         or (
@@ -447,11 +472,18 @@ def _path_token(match: re.Match) -> str | None:
     return None
 
 
-def _scan_paths(text: str, immediate: bool, modifiers: bool = False) -> list[str]:
+def _scan_paths(
+    text: str,
+    immediate: bool,
+    modifiers: bool = False,
+    bare_names: Collection[str] | None = None,
+    allow_bare: bool = False,
+) -> list[str]:
     """Paths listed in *text*; with *immediate*, only when they open it.
 
     A bare name followed by a plain word modifies that word ("a Node.js app");
     that is checked unless a destination preposition already anchored *text*.
+    *bare_names* is passed to :func:`_path_token`.
     """
     lead = ""
     if immediate:
@@ -459,7 +491,7 @@ def _scan_paths(text: str, immediate: bool, modifiers: bool = False) -> list[str
         lead, text = text[:end], text[end:]
     paths = []
     for match in _TARGET.finditer(text):
-        path = _path_token(match)
+        path = _path_token(match, bare_names, allow_bare)
         if (
             path is not None
             and (modifiers or not immediate)
@@ -483,13 +515,13 @@ def _scan_paths(text: str, immediate: bool, modifiers: bool = False) -> list[str
     return paths
 
 
-def mentioned_paths(text: str) -> list[str]:
+def mentioned_paths(text: str, bare_names: Collection[str] | None = None) -> list[str]:
     """Every path *text* names, whether it is read from or written to."""
     return list(
         dict.fromkeys(
             path
             for match in _TARGET.finditer(text)
-            if (path := _path_token(match)) is not None
+            if (path := _path_token(match, bare_names)) is not None
         )
     )
 
@@ -516,8 +548,25 @@ def claimed_clause(sentence: str, claims: Callable[[str], bool]) -> str:
     return sentence
 
 
-def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> list[str]:
-    """Read a destination noun phrase, stopping at the next action."""
+def _bare_after(preposition: str) -> bool:
+    """Whether a bare name after *preposition* is a destination, not an identifier.
+
+    "saved in `outbox`" names a place; "set up as `c04033ed`" names the thing
+    itself, and an automation id there is not a file to write.
+    """
+    return preposition.strip().lower() in {"in", "at", "into", "to", "→", "->", "=>"}
+
+
+def destination_paths(
+    text: str,
+    prepositions: re.Pattern = _DESTINATION,
+    bare_names: Collection[str] | None = None,
+    allow_bare: bool = False,
+) -> list[str]:
+    """Read a destination noun phrase, stopping at the next action.
+
+    *bare_names* is passed to :func:`_path_token`.
+    """
     # A later 'email it to me' must not replace the save's destination.
     clause = _CLAUSE_BREAK.split(text, maxsplit=1)[0]
     destinations = [
@@ -528,12 +577,28 @@ def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> lis
     if not destinations:
         if prepositions is not _DESTINATION:
             return []
-        return list(dict.fromkeys(_scan_paths(clause, immediate=False)))
+        return list(
+            dict.fromkeys(
+                _scan_paths(
+                    clause,
+                    immediate=False,
+                    bare_names=bare_names,
+                    allow_bare=allow_bare,
+                )
+            )
+        )
     # Every named output counts: "the tracker as a.xlsx and the email as b.md".
     hits = [
         (destination.group().strip().lower(), paths, index)
         for index, destination in enumerate(destinations)
-        if (paths := _scan_paths(clause[destination.end() :], immediate=True))
+        if (
+            paths := _scan_paths(
+                clause[destination.end() :],
+                immediate=True,
+                bare_names=bare_names,
+                allow_bare=_bare_after(destination.group()),
+            )
+        )
     ]
     # "the notes in notes.txt as out.md": a place that runs straight into
     # another target is where the content is read from.
@@ -541,23 +606,37 @@ def destination_paths(text: str, prepositions: re.Pattern = _DESTINATION) -> lis
         paths
         for preposition, paths, index in hits
         if preposition not in {"in", "at"}
-        or not _leads_into_target(clause, destinations, index)
+        or not _leads_into_target(clause, destinations, index, bare_names)
     ]
     return list(dict.fromkeys(path for paths in kept for path in paths))
 
 
-def _leads_into_target(clause: str, destinations: list, index: int) -> bool:
+def _leads_into_target(
+    clause: str,
+    destinations: list,
+    index: int,
+    bare_names: Collection[str] | None = None,
+) -> bool:
     """Whether only paths sit between *index*'s preposition and another target."""
     if index + 1 >= len(destinations):
         return False
     following = destinations[index + 1]
     after = clause[following.end() :]
-    if not (_scan_paths(after, immediate=True) or _UNNAMED_TARGET.match(after)):
+    if not (
+        _scan_paths(
+            after,
+            immediate=True,
+            bare_names=bare_names,
+            allow_bare=_bare_after(following.group()),
+        )
+        or _UNNAMED_TARGET.match(after)
+    ):
         return False  # "in notes.txt in the morning" names no other target
     between = clause[destinations[index].end() : following.start()]
     between = between[_LEAD.match(between).end() :]
     return all(
-        _path_token(match) is not None
+        _path_token(match, bare_names, _bare_after(destinations[index].group()))
+        is not None
         or match.group().lower().strip(",") in {"and", "or", "file", ""}
         for match in _TARGET.finditer(between)
     )
@@ -600,18 +679,30 @@ _EDIT_NOUN = re.compile(
 )
 
 
-def _cited_paths(sentence: str) -> set[str]:
+def _cited_paths(sentence: str, bare_names: Collection[str] | None = None) -> set[str]:
     """Paths *sentence* names once, and only as where its content sits."""
     named = [
-        path for match in _TARGET.finditer(sentence) if (path := _path_token(match))
+        path
+        for match in _TARGET.finditer(sentence)
+        if (path := _path_token(match, bare_names))
     ]
     cited = []
     for match in _CITED_NOUN.finditer(sentence):
         if match["intro"].lower() == "with" and _EDIT_NOUN.search(match["noun"]):
             continue
-        cited += _scan_paths(sentence[match.end() :], immediate=True)
+        cited += _scan_paths(
+            sentence[match.end() :],
+            immediate=True,
+            bare_names=bare_names,
+            allow_bare=True,
+        )
     for match in _CITED_PLACE.finditer(sentence):
-        cited += _scan_paths(sentence[match.end() :], immediate=True)
+        cited += _scan_paths(
+            sentence[match.end() :],
+            immediate=True,
+            bare_names=bare_names,
+            allow_bare=True,
+        )
     return {path for path in cited if named.count(path) == 1}
 
 
@@ -893,6 +984,23 @@ class CompletionEvidence:
     def _typed_only(self, path: str) -> bool:
         """A relative path no named folder ties down: shown as the user typed it."""
         return bool(self._relative_parts(path)) and self._request_path(path) == path
+
+    def _bare_names(self) -> set[str]:
+        """Bare names an answer may treat as a path: the request's and this turn's.
+
+        A backticked identifier with no extension and no folder is otherwise
+        just a word, such as an automation id, not a file the answer claims.
+        Folder names of files already touched count the same way.
+        """
+        names = {
+            os.path.normcase(ntpath.basename(path)) for path in self.requested if path
+        }
+        for path in list(self.requested) + list(self.files):
+            if not path:
+                continue
+            for part in _parts(path):
+                names.add(os.path.normcase(part))
+        return names
 
     def _stamp(self, path: str) -> tuple | None | object:
         try:
@@ -1556,6 +1664,7 @@ class CompletionEvidence:
         admitted = bool(_ADMITS_UNSAVED.search(answer.replace("’", "'")))
         checkable = self.instructed or self.disk_tool_ran
         prose = _drop_refused_quotes(_FENCES.sub("", answer))
+        bare_names = self._bare_names()
         for sentence in re.split(r"(?<=[.!?])\s+|\n", prose):
             if _EARLIER.search(sentence):
                 continue
@@ -1564,18 +1673,20 @@ class CompletionEvidence:
             )
             if not claims_file_write(sentence):
                 continue
-            named = destination_paths(claimed_clause(sentence, claims_file_write))
+            named = destination_paths(
+                claimed_clause(sentence, claims_file_write), bare_names=bare_names
+            )
             # A write tool's own backup is its by-product, not a claimed output.
             paths = [path for path in named if not self._is_backup(path)]
             if named and not paths:
                 continue
             # "Saved report.json with the errors in app.log": the log it read,
             # but only beside a save this run really made.
-            cited = _cited_paths(sentence) & set(paths)
+            cited = _cited_paths(sentence, bare_names) & set(paths)
             if cited:
                 saved = [
                     path
-                    for path in mentioned_paths(sentence)
+                    for path in mentioned_paths(sentence, bare_names)
                     if path not in cited and self._wrote(path)
                 ]
                 if saved:
@@ -1841,6 +1952,7 @@ class CompletionEvidence:
     def cleanup_gaps(self, answer: str) -> list[str]:
         """A deletion claim needs a concrete path observed disappearing."""
         gaps = []
+        bare_names = self._bare_names()
         for sentence in re.split(r"(?<=[.!?])\s+|\n", _FENCES.sub("", answer)):
             if re.search(
                 r"\b(?:not|never|unable|couldn't|didn't|would|should|if)\b",
@@ -1869,16 +1981,22 @@ class CompletionEvidence:
                 continue
             first = _TARGET.search(tail)
             # A terse "Deleted x" report must name a path, not a category.
-            if terse and (not first or first.start() or _path_token(first) is None):
+            if terse and (
+                not first
+                or first.start()
+                or _path_token(first, bare_names, True) is None
+            ):
                 continue
             is_file = re.match(
                 r"(?:the |all |my |temporary |scratch |temp )*(?:files?|artifacts?)\b",
                 tail,
                 re.I,
             )
-            if not is_file and (not first or _path_token(first) is None):
+            if not is_file and (
+                not first or _path_token(first, bare_names, True) is None
+            ):
                 continue
-            if first and first.group(4) and _path_token(first):
+            if first and first.group(4) and _path_token(first, bare_names, True):
                 after = tail[first.end() :].split(None, 1)
                 # "removed README.md references": the path modifies another noun.
                 if after and after[0].strip(".,;:!?").lower() not in {
@@ -1893,7 +2011,7 @@ class CompletionEvidence:
                     "too",
                 }:
                     continue
-            paths = destination_paths(tail)
+            paths = destination_paths(tail, bare_names=bare_names, allow_bare=True)
             if not paths:
                 gaps.append(
                     "The cleanup claim names no concrete files whose removal can be verified. Name the removed paths or omit that claim."
