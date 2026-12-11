@@ -96,7 +96,8 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
+    /// Whether a pre-approved run may run this shell command: one that would run without a card
+    /// for a person too, so read-only, checkable, inside the folders and off credential files.
     bool preApprovableShellCommand(const std::string& command) const;
 
     /// The folder of GAIA's own or of the system that a shell command would write, make, move
@@ -508,6 +509,7 @@ private:
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_

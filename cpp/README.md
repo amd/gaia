@@ -195,6 +195,7 @@ whose sidecar mode runs under the GAIA daemon.
 |---|---|---|---|
 | `FIREWORKS_API_KEY` | gaiacpp | - | Key for `--provider fireworks` |
 | `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
+| `GAIA_AGENT_CHILD` | library | - | Not read. gaiacpp sets it to `1` for every process a tool starts, except with full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run under it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
 | `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |

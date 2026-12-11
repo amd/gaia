@@ -1311,6 +1311,23 @@ TEST(ReadOnlyShellCommandTest, ACredentialFileIsNotReadWithoutAsking) {
     EXPECT_FALSE(isReadOnlyShellCommand("type keys\\id_rsa", false));
 }
 
+TEST(ReadOnlyShellCommandTest, ADotFileOrDotFolderIsNotReadWithoutAsking) {
+    for (const char* read : {"cat .env.staging", "cat .git-credentials", "head -3 ./.env.staging", "ls .config",
+                             "cat .config/app.txt", "cat sub/.hidden/x", "cd .config", "echo .hidden",
+                             "grep .ello notes.txt", "du .cache", "stat .npmrc"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    for (const char* read : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a", "cat a.b.txt",
+                             "grep -e x --include=.x notes.txt", "echo 1.5"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type .env.staging", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("dir .config", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("type .\\notes.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("dir .", false));
+}
+
 TEST(InternetRefusalTest, QuotedProgramNamesAndAttachedProxyFlagsAreCaught) {
     ToolInfo sh;
     sh.name = "bash_execute";

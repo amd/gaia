@@ -574,6 +574,9 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
+    shellReadStaysInside_ = readStaysInside;
+    // As on the Python agent: what a tool starts is marked as an agent's, except with full access.
+    if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
@@ -685,13 +688,33 @@ void GaiaAgent::registerTools() {
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string asRun =
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
-            const std::string secret = shellCredentialReadRefusal(
-                asRun, shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+            const std::string folder =
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
+            const std::string secret = shellCredentialReadRefusal(asRun, folder);
             if (!secret.empty()) {
                 return json{{"status", "error"},
                             {"error", secret},
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
+            }
+            // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
+            const std::string swept = ws ? shellCredentialReadRefusal(asRun, folder, /*folderWide=*/true) : "";
+            if (!swept.empty()) {
+                return json{{"status", "error"},
+                            {"error", swept},
+                            {"executed", false},
+                            {"hint", "Name the files to read or search, or search with file_search, which leaves "
+                                     "credential files out. Ask the user to open a credential file themselves."}};
+            }
+            const std::string userOnly = ws ? humanOnlyShellCommand(asRun) : "";
+            if (!userOnly.empty()) {
+                return json{{"status", "error"},
+                            {"error", humanOnlyRefusal(asRun, userOnly)},
+                            {"executed", false},
+                            {"hint", "Tell the user plainly what was asked for and the exact command, so they can "
+                                     "decide whether to run it themselves. Nothing ran, and no approval can change "
+                                     "that: GAIA will not run this command as written, so never ask the user to "
+                                     "approve it."}};
             }
         }
         if (!ws) return std::nullopt;
@@ -771,8 +794,7 @@ void GaiaAgent::registerTools() {
                 }
             }
             // Pre-approval answers prompts; it does not widen the shell past its read-only commands.
-            if (why.empty() && hasCommand && preApprovalActive() && !(readStaysInside && readStaysInside(asRun)) &&
-                !preApprovableShellCommand(asRun)) {
+            if (why.empty() && hasCommand && preApprovalActive() && !preApprovableShellCommand(asRun)) {
                 const std::string command = args["command"].get<std::string>();
                 size_t cut = std::min<size_t>(command.size(), 80);
                 while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
@@ -1102,6 +1124,8 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
 }
 
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
+    // The same proof a person's card is skipped on: read-only, and every path inside the folders.
+    if (shellReadStaysInside_) return shellReadStaysInside_(command);
     return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
 }
 

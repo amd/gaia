@@ -73,6 +73,9 @@ thread_local const std::function<bool()>* t_cancelled = nullptr;
 
 bool cancelRequestedHere() { return t_cancelled && *t_cancelled && (*t_cancelled)(); }
 
+// The variables of the ChildEnvScope alive on this thread, if any.
+thread_local const std::map<std::string, std::string>* t_childEnv = nullptr;
+
 #ifdef _WIN32
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
 using detail::narrow;
@@ -764,6 +767,18 @@ CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
 bool CommandCancelScope::requested() { return cancelRequestedHere(); }
 
+ChildEnvScope::ChildEnvScope(std::map<std::string, std::string> vars) : vars_(std::move(vars)), previous_(t_childEnv) {
+    if (previous_) vars_.insert(previous_->begin(), previous_->end());
+    t_childEnv = &vars_;
+}
+
+ChildEnvScope::~ChildEnvScope() { t_childEnv = previous_; }
+
+const std::map<std::string, std::string>& ChildEnvScope::current() {
+    static const std::map<std::string, std::string> none;
+    return t_childEnv ? *t_childEnv : none;
+}
+
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
 // ---------------------------------------------------------------------------
@@ -772,8 +787,12 @@ ProcessResult ProcessRunner::run(
         const std::string& command,
         int timeoutMs,
         const std::string& cwd,
-        const std::map<std::string, std::string>& env,
+        const std::map<std::string, std::string>& callEnv,
         size_t maxOutputBytes) {
+
+    // A ChildEnvScope's variables win: the call's own can't clear one.
+    std::map<std::string, std::string> env = ChildEnvScope::current();
+    env.insert(callEnv.begin(), callEnv.end());
 
     // A name holding '=' or a NUL anywhere would set some other variable in the child.
     for (const auto& kv : env) {
@@ -1131,15 +1150,17 @@ struct ShellSession::Impl {
     /// editor, `sudo`, `npm login`) would otherwise sit until the timeout.
     std::string buildScript(const std::string& commandFile,
                             const std::string& stateFile) const {
+        // What a ChildEnvScope gives the shell is the scope's to set, not the session's.
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         std::ostringstream s;
         if (posixScript) {
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "unset " << name << "\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << kv.first << "=" << posixQuote(kv.second) << "; export "
                   << kv.first << "\n";
             }
@@ -1166,11 +1187,11 @@ struct ShellSession::Impl {
             s << "cd /d \"" << batchQuote(cwd) << "\"\r\n";
             s << "if errorlevel 1 exit /b 127\r\n";
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "set \"" << name << "=\"\r\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << "set \"" << kv.first << "=" << batchQuote(kv.second)
                   << "\"\r\n";
             }
@@ -1234,17 +1255,18 @@ struct ShellSession::Impl {
                                           : parseEnvLines(envText);
         if (captured.empty()) return;
 
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         overrides.clear();
         unset.clear();
         for (const auto& kv : captured) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             auto base = baselineEnv.find(kv.first);
             if (base == baselineEnv.end() || base->second != kv.second) {
                 overrides[kv.first] = kv.second;
             }
         }
         for (const auto& kv : baselineEnv) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             if (captured.find(kv.first) == captured.end()) {
                 unset.insert(kv.first);
             }
@@ -1402,8 +1424,9 @@ ProcessResult ShellSession::run(const std::string& command,
         if (marker != std::string::npos) {
             size_t envStart = marker + std::strlen(kEnvMarker);
             while (envStart < state.size() && (state[envStart] == '\n' || state[envStart] == '\r')) ++envStart;
-            const auto own = impl_->posixScript ? parseEnvRecordsNul(state.substr(envStart))
-                                                : parseEnvLines(state.substr(envStart));
+            auto own = impl_->posixScript ? parseEnvRecordsNul(state.substr(envStart))
+                                          : parseEnvLines(state.substr(envStart));
+            for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
             if (!own.empty()) {
                 impl_->baselineEnv = own;
                 impl_->baselineFromShell = true;

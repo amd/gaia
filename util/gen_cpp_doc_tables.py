@@ -84,6 +84,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
     ),
+    "GAIA_AGENT_CHILD": EnvVar(
+        "-",
+        "Not read. gaiacpp sets it to `1` for every process a tool starts, except with "
+        "full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run "
+        "under it",
+    ),
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
     ),

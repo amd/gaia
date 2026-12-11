@@ -174,8 +174,8 @@ TEST(CredentialReadGuards, EverySpellingThatReachesACredentialFileAsks) {
     fs::remove_all(dir);
 }
 
-// Asking is the whole change: once approved, the command check lets these run.
-TEST(CredentialReadGuards, ACommandThatAsksIsNotRefused) {
+// The folder check has nothing against these; the credential check refuses them, full access aside.
+TEST(CredentialReadGuards, TheCredentialCheckRefusesWhatTheFolderCheckLetsBy) {
     const fs::path dir = projectWithCredentials("approved");
     const Workspace ws(std::vector<std::string>{dir.u8string()});
     const std::string cwd = dir.u8string();
@@ -184,6 +184,11 @@ TEST(CredentialReadGuards, ACommandThatAsksIsNotRefused) {
                             "cat sub/*"}) {
         ASSERT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
         EXPECT_TRUE(ws.judgeCommand(cmd, true, cwd).refusal.empty()) << cmd;
+        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd), "") << cmd;
+        EXPECT_NE(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
+    }
+    for (const char* cmd : {"cat notes.txt", "cat src/main.cpp notes.txt", "grep -r hello docs", "ls *", "cp * docs"}) {
+        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
     }
     fs::remove_all(dir);
 }

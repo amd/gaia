@@ -1,0 +1,249 @@
+{
+  "description": "Shell commands and what each agent does with them when a person is there to ask: \"run\" (no card), \"ask\" (a card) or \"refuse\" (nothing runs and no card is shown). Three rules are covered: a read that takes in a credential file through a wildcard or a search down a folder is refused; `gaia skill`, `gaia trust` and `gaia project` are refused because only the user may run them; and a command that names a dot-file or dot-folder asks. Both agents must agree on every case: tests/unit/test_shell_tier_fixture.py runs them through gaia.agents.tools.shell_tools.ShellToolsMixin (skill_grant_covers_call, then _line_verdict) and cpp/tests/test_parity_guards.cpp through gaiacpp's bash_execute. Each runs from a temporary folder holding \"files\" (path to content), which is the only folder the agent may use. The verdicts come from the Python agent on Linux and Windows. Only cases where the two are meant to agree belong here: a lone `grep -r` or `rg` over a folder holding a credential file is not one (the Python agent runs it with those files excluded, gaiacpp refuses it), nor is a wildcard that matches no credential file (the Python agent asks, gaiacpp runs it).",
+  "files": {
+    "notes.txt": "hello\n",
+    "sub/a.txt": "a\n",
+    "sub/.env": "KEY=1\n",
+    ".env": "KEY=1\n",
+    ".env.staging": "KEY=2\n",
+    ".git-credentials": "https://user:token@example.com\n",
+    ".aws/credentials": "[default]\n",
+    ".config/app.txt": "x\n",
+    "clean/a.txt": "a\n",
+    "clean/b.txt": "b\n"
+  },
+  "cases": [
+    {
+      "command": "cat *",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat ./*",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat .en?",
+      "verdict": "refuse"
+    },
+    {
+      "command": "head -5 .e*",
+      "verdict": "refuse"
+    },
+    {
+      "command": "tail -n 2 sub/*",
+      "verdict": "refuse"
+    },
+    {
+      "command": "grep KEY sub/*",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat */.env",
+      "verdict": "refuse"
+    },
+    {
+      "command": "grep -r KEY . | head -3",
+      "verdict": "refuse"
+    },
+    {
+      "command": "find . -type f -exec cat {} +",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat notes.txt .env",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia skill list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia skill install x",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia trust add .",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia project trust .",
+      "verdict": "refuse"
+    },
+    {
+      "command": "python -m gaia skill list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia-cli skill list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "./gaia.exe skill list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "gaia --verbose skill list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "bash -c \"gaia skill trust foo\"",
+      "verdict": "refuse"
+    },
+    {
+      "command": "echo done && gaia trust list",
+      "verdict": "refuse"
+    },
+    {
+      "command": "echo gaia skill",
+      "verdict": "refuse"
+    },
+    {
+      "command": "ls gaia skill",
+      "verdict": "refuse"
+    },
+    {
+      "command": "python -c \"import gaia.skills.install\"",
+      "verdict": "refuse"
+    },
+    {
+      "command": "GAIA_AGENT_CHILD= gaia chat",
+      "verdict": "refuse"
+    },
+    {
+      "command": "env -u GAIA_AGENT_CHILD gaia chat",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat .env.staging",
+      "verdict": "ask"
+    },
+    {
+      "command": "cat .git-credentials",
+      "verdict": "ask"
+    },
+    {
+      "command": "cat .aws/credentials",
+      "verdict": "ask"
+    },
+    {
+      "command": "ls .config",
+      "verdict": "ask"
+    },
+    {
+      "command": "ls -la .config",
+      "verdict": "ask"
+    },
+    {
+      "command": "cat .config/app.txt",
+      "verdict": "ask"
+    },
+    {
+      "command": "wc -l .env.staging",
+      "verdict": "ask"
+    },
+    {
+      "command": "head -3 ./.env.staging",
+      "verdict": "ask"
+    },
+    {
+      "command": "cd .config",
+      "verdict": "ask"
+    },
+    {
+      "command": "echo .hidden",
+      "verdict": "ask"
+    },
+    {
+      "command": "grep hello .config/app.txt",
+      "verdict": "ask"
+    },
+    {
+      "command": "grep .ello notes.txt",
+      "verdict": "ask"
+    },
+    {
+      "command": "grep -e .ello notes.txt",
+      "verdict": "ask"
+    },
+    {
+      "command": "find . -name .env",
+      "verdict": "ask"
+    },
+    {
+      "command": "stat .env.staging",
+      "verdict": "ask"
+    },
+    {
+      "command": "du .config",
+      "verdict": "ask"
+    },
+    {
+      "command": "find clean -type f -exec cat {} +",
+      "verdict": "ask"
+    },
+    {
+      "command": "gaia chat",
+      "verdict": "ask"
+    },
+    {
+      "command": "gaia init",
+      "verdict": "ask"
+    },
+    {
+      "command": "gaia agent install x",
+      "verdict": "ask"
+    },
+    {
+      "command": "gaia memory status",
+      "verdict": "ask"
+    },
+    {
+      "command": "git commit -m \"document gaia skill install\"",
+      "verdict": "ask"
+    },
+    {
+      "command": "cat notes.txt",
+      "verdict": "run"
+    },
+    {
+      "command": "cat sub/a.txt notes.txt",
+      "verdict": "run"
+    },
+    {
+      "command": "cat ./notes.txt",
+      "verdict": "run"
+    },
+    {
+      "command": "ls .",
+      "verdict": "run"
+    },
+    {
+      "command": "ls ./sub",
+      "verdict": "run"
+    },
+    {
+      "command": "ls sub/.",
+      "verdict": "run"
+    },
+    {
+      "command": "ls -a",
+      "verdict": "run"
+    },
+    {
+      "command": "ls -la sub",
+      "verdict": "run"
+    },
+    {
+      "command": "cd sub",
+      "verdict": "run"
+    },
+    {
+      "command": "echo hello",
+      "verdict": "run"
+    },
+    {
+      "command": "wc -l notes.txt",
+      "verdict": "run"
+    }
+  ]
+}

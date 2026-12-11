@@ -59,6 +59,8 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// no flag that writes or runs code (ls, cat, grep, find without
 /// -exec/-delete...), piped or chained, no expansion, no network share, and no
 /// redirection except discarding output to that shell's own null device.
+/// A word that names a dot-file or dot-folder (.env.staging, .config/x) is false:
+/// no list of credential names keeps up with them. `.` and `./x` are plain.
 /// Under cmd.exe (`posixShell` false) only the built-ins dir, type, cd and
 /// echo. It says nothing about where the command reads; see
 /// Workspace::readsStayInside(). Anything uncertain is false.
@@ -68,9 +70,25 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 /// Counts a file given to a program that prints, searches, copies, encodes or uploads it
 /// (cat, grep, sed, cp, base64, openssl, Get-Content, curl -F x=@f...), one read with `<`,
 /// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
-/// word counts only when that file exists, since grep's pattern is no file. A wildcard
-/// is left to the workspace check, which asks. No approval lifts this refusal.
-GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+/// word counts only when that file exists, since grep's pattern is no file. With
+/// `folderWide`, a wildcard that matches a credential file and a search down a folder that
+/// holds one (grep -r, rg, find -exec) are refused too, as is one too large to check;
+/// without it they are left to the workspace check, which asks. No approval lifts this refusal.
+GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd,
+                                                bool folderWide = false);
+
+/// Set to "1" in every process an agent's tool starts, and inherited by what that starts.
+/// `gaia skill`, `gaia trust` and `gaia project` refuse to run under it (gaia.skills.human_only).
+inline constexpr const char* kAgentChildEnvVar = "GAIA_AGENT_CHILD";
+
+/// The `gaia` command in `command` that only the user may run from their own terminal:
+/// "gaia skill", "gaia trust" or "gaia project", however `gaia` is spelled (a path, a shim,
+/// python -m gaia) and inside a script handed to an interpreter; kAgentChildEnvVar when the
+/// line names that variable; "" otherwise. An early check: the commands refuse an agent too.
+GAIA_API std::string humanOnlyShellCommand(const std::string& command);
+
+/// The refusal for `command`, which runs what humanOnlyShellCommand() gave as `spelled`.
+GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::string& spelled);
 
 struct ToolInfo;
 

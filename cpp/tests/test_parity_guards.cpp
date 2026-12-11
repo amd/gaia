@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -23,6 +24,7 @@
 #include <gaia/media_tools.h>
 #include <gaia/memory_store.h>
 #include <gaia/planted_instructions.h>
+#include <gaia/process.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
@@ -697,6 +699,238 @@ TEST(ShellCredentialTest, FullAccessRefusesWithoutRunningOrAsking) {
     EXPECT_EQ(r.dump().find("API_KEY=abc"), std::string::npos);
     EXPECT_EQ(asked, 0);
     fs::remove_all(work);
+}
+
+// ---- 6b. The shell's three answers: run, ask, refuse ------------------------------------
+
+namespace {
+
+enum class Mode { Ask, PreApproved, NobodyAnswers, FullAccess };
+
+// An agent whose one folder holds the shared fixture's files, with a shell standing in it.
+struct TierRig {
+    TempHome home;
+    fs::path work = home.dir / "work";
+    testsupport::EnvGuard marker{kAgentChildEnvVar};
+    bench::MockLlmServer mock;
+    std::shared_ptr<ShellSession> shell;
+    std::unique_ptr<GaiaAgent> agent;
+    int asked = 0;
+    ToolConfirmResult answer = ToolConfirmResult::DENY;
+
+    explicit TierRig(Mode mode = Mode::Ask) {
+        std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "shell_tier_cases.json");
+        if (!in) throw std::runtime_error("tests/fixtures/shell_tier_cases.json is missing");
+        fixture = json::parse(in);
+        for (const auto& [name, text] : fixture["files"].items()) put(work / fs::u8path(name), text.get<std::string>());
+        // A stand-in for the gaia CLI that says what it was given and whether an agent started it.
+        put(work / "gaia", "#!/bin/sh\necho \"gaia ran: $1 [$GAIA_AGENT_CHILD]\"\n");
+        fs::permissions(work / "gaia", fs::perms::owner_exec, fs::perm_options::add);
+        put(work / "show.sh", "echo \"marker=[$GAIA_AGENT_CHILD]\"\n");
+        put(work / "clear.sh", "unset GAIA_AGENT_CHILD\n");
+        testsupport::unsetEnv(kAgentChildEnvVar);
+        GaiaAgent::Options o = optionsFor(work, mode == Mode::FullAccess);
+        o.unattended = mode == Mode::NobodyAnswers;
+        shell = std::make_shared<ShellSession>(work.u8string(), BashTools::detectShell());
+        o.shell = shell;
+        agent = std::make_unique<GaiaAgent>(cfgFor(mock), o);
+        if (mode == Mode::PreApproved) agent->setPreApproval([] { return true; });
+        // A run nobody answers approves what it is asked, as --dangerously-skip-permissions does.
+        if (mode != Mode::Ask) answer = ToolConfirmResult::ALLOW_ONCE;
+        if (mode == Mode::PreApproved) answer = ToolConfirmResult::UNATTENDED;
+        agent->toolRegistry().setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return answer;
+        });
+    }
+
+    json run(const std::string& command) {
+        asked = 0;
+        const json result = agent->toolRegistry().executeTool("bash_execute", {{"command", command}});
+        shell->setCwd(work.u8string());
+        return result;
+    }
+
+    // "run", "ask" or "refuse", as the fixture names them.
+    std::string verdict(const std::string& command) {
+        const json result = run(command);
+        if (asked > 0) return "ask";
+        return result.contains("exit_code") ? "run" : "refuse";
+    }
+
+    json fixture;
+};
+
+bool noBash() { return BashTools::detectShell().empty(); }
+
+}  // namespace
+
+// tests/unit/test_shell_tier_fixture.py holds the Python agent to the same cases.
+TEST(ShellTierTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    std::map<std::string, int> seen;
+    for (const auto& c : rig.fixture["cases"]) {
+        const std::string command = c["command"].get<std::string>();
+        EXPECT_EQ(rig.verdict(command), c["verdict"].get<std::string>()) << command;
+        ++seen[c["verdict"].get<std::string>()];
+    }
+    EXPECT_GT(seen["refuse"], 20);
+    EXPECT_GT(seen["ask"], 15);
+    EXPECT_GT(seen["run"], 8);
+}
+
+TEST(ShellTierTest, AWildcardOrASearchNeverTakesInACredentialFile) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved, Mode::NobodyAnswers}) {
+        TierRig rig(mode);
+        for (const char* command : {"cat *", "cat .en?", "head -5 .e*", "grep KEY sub/*", "grep -rh KEY",
+                                    "grep -r KEY sub", "rg KEY", "cat * | sort", "find . -type f -exec cat {} +"}) {
+            const json refused = rig.run(command);
+            EXPECT_EQ(refused.value("executed", true), false) << command << ": " << refused.dump();
+            EXPECT_NE(refused.value("error", "").find("even after approval"), std::string::npos)
+                << command << ": " << refused.dump();
+            EXPECT_EQ(refused.dump().find("KEY=1"), std::string::npos) << command;
+            EXPECT_EQ(rig.asked, 0) << command << ": a refusal never shows a card";
+        }
+    }
+}
+
+TEST(ShellTierTest, AFolderWithNoCredentialFileIsStillReadAndSearched) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved}) {
+        TierRig rig(mode);
+        for (const char* command : {"cat clean/*", "grep -r a clean", "cat notes.txt"}) {
+            const json ran = rig.run(command);
+            EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+            EXPECT_EQ(rig.asked, 0) << command;
+        }
+    }
+}
+
+// Stricter than the Python agent on a name spelled out, and no stricter than before on a wildcard.
+TEST(ShellTierTest, FullAccessKeepsItsOwnCredentialRule) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json named = rig.run("cat .env");
+    EXPECT_EQ(named.value("executed", true), false) << named.dump();
+    const json wildcard = rig.run("cat sub/.e*");
+    EXPECT_EQ(wildcard.value("exit_code", -1), 0) << wildcard.dump();
+    EXPECT_NE(wildcard.value("stdout", "").find("KEY=1"), std::string::npos) << wildcard.dump();
+}
+
+TEST(ShellTierTest, SkillAndTrustCommandsAreTheUsersToRun) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved, Mode::NobodyAnswers}) {
+        TierRig rig(mode);
+        for (const char* command : {"./gaia skill install x", "./gaia trust add .", "./gaia project trust .",
+                                    "sh -c \"./gaia skill list\"", "GAIA_AGENT_CHILD= ./gaia chat"}) {
+            const json refused = rig.run(command);
+            const std::string error = refused.value("error", "");
+            EXPECT_EQ(refused.value("executed", true), false) << command << ": " << refused.dump();
+            EXPECT_EQ(error.rfind("Not offered: `" + std::string(command) + "`", 0), 0u) << refused.dump();
+            EXPECT_NE(error.find("is not permitted for GAIA"), std::string::npos) << refused.dump();
+            EXPECT_NE(error.find("no approval lets the agent run it"), std::string::npos) << refused.dump();
+            EXPECT_EQ(refused.dump().find("gaia ran"), std::string::npos) << command;
+            EXPECT_EQ(rig.asked, 0) << command << ": a refusal never shows a card";
+        }
+    }
+}
+
+// What gets past the wording is stopped by the CLI itself, which reads the marker.
+TEST(ShellTierTest, EveryCommandIsMarkedAsStartedByAnAgent) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    rig.answer = ToolConfirmResult::ALLOW_ONCE;
+    const json first = rig.run("sh show.sh");
+    EXPECT_NE(first.value("stdout", "").find("marker=[1]"), std::string::npos) << first.dump();
+    const json wrapped = rig.run("sh -c ./gaia");
+    EXPECT_NE(wrapped.value("stdout", "").find("gaia ran:  [1]"), std::string::npos) << wrapped.dump();
+    // A command that unsets the marker in the shell does not unset it for the next one.
+    rig.run(". ./clear.sh");
+    const json later = rig.run("sh show.sh");
+    EXPECT_NE(later.value("stdout", "").find("marker=[1]"), std::string::npos) << later.dump();
+    EXPECT_EQ(rig.shell->environment().count(kAgentChildEnvVar), 0u) << "the marker is not the session's to keep";
+}
+
+// As on the Python agent: full access runs the line as asked, unmarked.
+TEST(ShellTierTest, FullAccessRunsThemUnmarked) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json ran = rig.run("./gaia skill list");
+    EXPECT_NE(ran.value("stdout", "").find("gaia ran: skill []"), std::string::npos) << ran.dump();
+    const json shown = rig.run("sh show.sh");
+    EXPECT_NE(shown.value("stdout", "").find("marker=[]"), std::string::npos) << shown.dump();
+}
+
+// A chat switched to full access keeps its shell: the marker must not stay behind in it.
+TEST(ShellTierTest, AShellSharedWithAFullAccessAgentLosesTheMarker) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    rig.answer = ToolConfirmResult::ALLOW_ONCE;
+    EXPECT_NE(rig.run("sh show.sh").value("stdout", "").find("marker=[1]"), std::string::npos);
+    GaiaAgent::Options o = optionsFor(rig.work, /*fullAccess=*/true);
+    o.shell = rig.shell;
+    GaiaAgent full(cfgFor(rig.mock), o);
+    full.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json shown = full.toolRegistry().executeTool("bash_execute", {{"command", "sh show.sh"}});
+    EXPECT_NE(shown.value("stdout", "").find("marker=[]"), std::string::npos) << shown.dump();
+    EXPECT_NE(rig.run("sh show.sh").value("stdout", "").find("marker=[1]"), std::string::npos)
+        << "and it is back for the agent that asks";
+}
+
+TEST(ShellTierTest, ADotFileAsksAndNothingElseDoes) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    for (const char* command : {"cat .env.staging", "cat .git-credentials", "ls .config", "cat .config/app.txt",
+                                "head -3 ./.env.staging", "cd .config"}) {
+        const json denied = rig.run(command);
+        EXPECT_EQ(rig.asked, 1) << command << ": " << denied.dump();
+        EXPECT_EQ(denied.dump().find("KEY=2"), std::string::npos) << command;
+    }
+    for (const char* command : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a"}) {
+        const json ran = rig.run(command);
+        EXPECT_EQ(rig.asked, 0) << command;
+        EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+    }
+}
+
+TEST(ShellTierTest, APreApprovedRunLeavesADotFileUnread) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::PreApproved);
+    for (const char* command : {"cat .env.staging", "cat .git-credentials", "cat .config/app.txt"}) {
+        const json refused = rig.run(command);
+        EXPECT_NE(refused.value("error", "").find("needs your approval"), std::string::npos)
+            << command << ": " << refused.dump();
+        EXPECT_FALSE(refused.contains("stdout")) << command << ": " << refused.dump();
+    }
+    const json plain = rig.run("cat notes.txt");
+    EXPECT_NE(plain.value("stdout", "").find("hello"), std::string::npos) << plain.dump();
+}
+
+TEST(ShellTierTest, FullAccessReadsADotFile) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json ran = rig.run("cat .env.staging");
+    EXPECT_NE(ran.value("stdout", "").find("KEY=2"), std::string::npos) << ran.dump();
+}
+
+TEST(ShellTierTest, OnlyTheUsersGaiaCommandsAreNamed) {
+    for (const char* line : {"gaia skill list", "GAIA skill list", "/usr/bin/gaia trust add .", "gaia.exe project trust .",
+                             "gaia-cli skill list", "python -m gaia skill list", "python -mgaia skill list",
+                             "gaia --verbose skill list", "gaia --config x.json trust list", "x=$(gaia skill list)",
+                             "echo ok && gaia trust list", "bash -c 'gaia skill trust foo'",
+                             "python -c \"import gaia.skills.install\"", "python -m gaia.skills.cli install x"}) {
+        EXPECT_NE(humanOnlyShellCommand(line), "") << line;
+    }
+    EXPECT_EQ(humanOnlyShellCommand("gaia trust add ."), "gaia trust");
+    EXPECT_EQ(humanOnlyShellCommand("env -u gaia_agent_child gaia chat"), kAgentChildEnvVar);
+    for (const char* line : {"gaia chat", "gaia init", "gaia agent install x", "gaia memory status", "gaia chat skill",
+                             "echo \"gaia skill\"", "git commit -m \"document gaia skill install\"",
+                             "cat gaia/skill/notes.md", "cd gaia && ls skill", "grep -r 'gaia skill' docs",
+                             "python -c \"import gaia.skills\"", "ls skills"}) {
+        EXPECT_EQ(humanOnlyShellCommand(line), "") << line;
+    }
 }
 
 // ---- 7. A cloned repository's skills wait for trust -------------------------------------

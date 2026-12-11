@@ -62,6 +62,10 @@ public:
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
+    /// Variables every process a tool's callback starts on its thread gets (see ChildEnvScope),
+    /// such as the marker that tells a program an agent started it. Empty sets none.
+    void setToolChildEnv(std::map<std::string, std::string> vars) { toolChildEnv_ = std::move(vars); }
+
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
 
@@ -247,6 +251,7 @@ private:
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
+    std::map<std::string, std::string> toolChildEnv_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
