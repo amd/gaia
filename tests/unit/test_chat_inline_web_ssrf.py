@@ -41,6 +41,7 @@ BLOCKED_URLS = [
     "http://100.64.0.1/",  # CGNAT (I49)
     "http://100.100.100.100/",  # Tailscale's MagicDNS address (CGNAT)
     "http://[::1]:8000/v1/models",
+    "http://[fec0::1]/",  # deprecated IPv6 site-local
     "file:///etc/passwd",
 ]
 
@@ -190,6 +191,31 @@ def test_cgnat_and_mapped_private_ranges_are_blocked(ip):
 @pytest.mark.parametrize("ip", ["100.63.255.255", "100.128.0.1", "93.184.216.34"])
 def test_neighbouring_public_ranges_stay_reachable(ip):
     assert not web_client._is_blocked_ip(ipaddress.ip_address(ip))
+
+
+@pytest.mark.parametrize("ip", ["fec0::1", "feff:ffff:ffff:ffff::1"])
+def test_ipv6_site_local_is_blocked(ip):
+    assert web_client._is_blocked_ip(ipaddress.ip_address(ip))
+
+
+@pytest.mark.parametrize("ip", ["2606:4700:4700::1111", "2a00:1450:4001::1"])
+def test_public_ipv6_stays_reachable(ip):
+    assert not web_client._is_blocked_ip(ipaddress.ip_address(ip))
+
+
+def test_validate_url_refuses_site_local_and_admits_a_public_ipv6():
+    client = WebClient()
+    try:
+        with pytest.raises(web_client.BlockedHostError):
+            client.validate_url("http://[fec0::1]/")
+        assert (
+            client.validate_url("http://[2606:4700:4700::1111]/")
+            == "http://[2606:4700:4700::1111]/"
+        )
+        # The private-LAN opt-in treats it like fc00::/7.
+        assert client.validate_url("http://[fec0::1]/", allow_private=True)
+    finally:
+        client.close()
 
 
 def test_inline_web_client_is_closed_during_agent_cleanup(full_profile_tools):
