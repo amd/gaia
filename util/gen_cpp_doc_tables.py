@@ -150,6 +150,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
+    "GAIA_FINAL_CHECK": EnvVar(
+        "`1`",
+        "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
+    ),
     "GAIA_GAIA_SIDECAR_TOKEN": EnvVar(
         "-", "Set by the GAIA daemon: the token that starts the sidecar"
     ),
@@ -213,6 +217,10 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
     ),
+    "GAIA_RESEND_REASONING": EnvVar(
+        "`1` under `-p`",
+        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+    ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
@@ -223,6 +231,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TIME_LIMIT": EnvVar(
+        "`0` (none)",
+        "The whole task's time limit in seconds, as `--time-limit`",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
