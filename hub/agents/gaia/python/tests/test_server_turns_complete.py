@@ -177,3 +177,26 @@ def test_ending_a_session_deletes_its_summary(client):
     assert store.path.exists()
     http.delete("/v1/gaia/sessions/chat4")
     assert not store.path.exists()
+
+
+def test_the_meter_counts_a_summary_the_agent_ui_stored(client, monkeypatch):
+    # Estimated counts: no model server to ask.
+    monkeypatch.setattr(
+        "gaia.ui.turn_insights.where_model_runs", lambda model_id: "cloud"
+    )
+    http, _ = client
+    turns = _turns(12)
+    folded = hc.compact_now(
+        SimpleNamespace(chat=_Chat(), _history_scope="session:chat5"), turns, BUDGET
+    )
+    assert folded.turns > 0
+    record = hc.SummaryStore("session:chat5").records()[-1]
+
+    events = _events(_post(http, session_id="chat5", turns=turns))
+
+    [live] = [e for e in events if e["type"] == "context_usage"]
+    [final] = [e for e in events if e["type"] == "final"]
+    for usage in (live, final["context"]):
+        assert usage["turns_summarized"] == record.boundary
+        assert usage["turns_hidden"] == 0
+        assert usage["history_used"] < BUDGET

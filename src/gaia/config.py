@@ -272,6 +272,10 @@ class GaiaConfig:
             project-local ``.env`` or a checked-in config must never be able to
             switch off another person's confirmation prompts. The TUI still
             shows its banner on every frame while it is on.
+        auto_mode: Start every new Agent UI chat in Auto, where GAIA decides
+            which gated calls need asking (``gaia.ui.auto_mode``). Off by
+            default; ``full_access`` wins when both are set. The terminal UI
+            has no Auto yet and starts in ask.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -366,9 +370,9 @@ class GaiaConfig:
             normal speed (50-200).
         read_aloud_auto: Read every finished reply aloud without being asked.
         dynamic_tools: Start a flagship session on its most-used tools, in short
-            form, and move to every tool at most once, so the first reply reads
-            less and the prompt cache survives. Applies to new sessions.
-            ``GAIA_DYNAMIC_TOOLS`` overrides it.
+            form, and add the few each request needs, so the first reply reads
+            less. ``GAIA_TOOL_LIST=jump`` instead moves to every tool at most
+            once. Applies to new sessions. ``GAIA_DYNAMIC_TOOLS`` overrides it.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
@@ -419,6 +423,7 @@ class GaiaConfig:
     default_model: Optional[str] = None
     vision_model: Optional[str] = None
     full_access: bool = False
+    auto_mode: bool = False
     last_provider: Optional[str] = None
     last_model: Optional[str] = None
     lemonade_mode: Optional[str] = None

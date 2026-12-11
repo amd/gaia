@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -136,6 +137,18 @@ public:
         sseQueue_.push_back(rawSse);
     }
 
+    /// Answer the next streamed request with an HTTP error instead of a stream.
+    void pushSseError(const std::string& body, int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSseErrorTag + std::to_string(status) + "\n" + body);
+    }
+
+    /// Answer each request the queue leaves unanswered with `fn(requestBody)`: a scripted model.
+    void setResponder(std::function<std::string(const std::string&)> fn) {
+        std::lock_guard<std::mutex> lk(mu_);
+        responder_ = std::move(fn);
+    }
+
     void clearQueue() {
         std::lock_guard<std::mutex> lk(mu_);
         responseQueue_.clear();
@@ -146,6 +159,8 @@ public:
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
 
+    /// Number of POSTs to /api/v1/unload seen so far.
+    int unloadRequestCount() const { return unloadCount_.load(); }
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
 
@@ -249,7 +264,16 @@ private:
             res.status = loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
             receivedLoadBodies_.push_back(req.body);
+            if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
+        });
+
+        server_->Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            ++unloadCount_;
+            std::lock_guard<std::mutex> lk(mu_);
+            reportModelLoaded_ = false;
+            health_.clear();
+            res.set_content(R"({"status":"ok"})", "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -281,6 +305,12 @@ private:
                                       sseQueue_.pop_front();
                                   }
                               }
+                              if (raw.rfind(kSseErrorTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
+                                  res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
                               if (!raw.empty()) {
                                   res.set_content(raw, "text/event-stream");
                                   return;
@@ -290,6 +320,7 @@ private:
                           }
 
                           QueuedResponse qr;
+                          std::function<std::string(const std::string&)> responder;
                           {
                               std::lock_guard<std::mutex> lk(mu_);
                               if (!responseQueue_.empty()) {
@@ -298,8 +329,10 @@ private:
                               } else {
                                   qr.body = kDefaultAnswer;
                                   qr.status = 200;
+                                  responder = responder_;
                               }
                           }
+                          if (responder) qr.body = responder(req.body);
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }
@@ -315,6 +348,8 @@ private:
     }
 
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
+    inline static const std::string kSseErrorTag = std::string("\x01status:");
+
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
         res.set_chunked_content_provider(
@@ -440,6 +475,7 @@ private:
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
+    std::function<std::string(const std::string&)> responder_;
     std::vector<std::string> receivedLoadBodies_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
@@ -448,6 +484,7 @@ private:
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };

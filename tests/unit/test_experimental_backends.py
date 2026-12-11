@@ -332,6 +332,52 @@ def test_tui_tested_engines_match_python():
     )
 
 
+def test_cpp_local_recipes_match_python():
+    import re
+    from pathlib import Path
+
+    from gaia.llm.local_only import LOCAL_RECIPES
+
+    rel = Path(__file__).resolve().parents[2] / "cpp/src/local_only.cpp"
+    body = re.findall(
+        r"static const std::set<std::string> local = \{([^}]*)\};",
+        rel.read_text(encoding="utf-8"),
+    )
+    assert len(body) == 1, f"{rel}: isLocalRecipe's set moved; update this pattern"
+    assert set(re.findall(r'"([^"]+)"', body[0])) == set(LOCAL_RECIPES), (
+        "cpp/src/local_only.cpp isLocalRecipe differs from "
+        "gaia.llm.local_only.LOCAL_RECIPES; change both together."
+    )
+
+
+def test_cpp_search_pacing_matches_python():
+    import re
+    from pathlib import Path
+
+    from gaia.web.client import _SEARCH_GATE
+
+    rel = Path(__file__).resolve().parents[2] / "cpp/src/web_tools.cpp"
+    text = rel.read_text(encoding="utf-8")
+    patterns = {
+        "interval_ms": r"std::chrono::milliseconds kSearchInterval\{(\d+)\};",
+        "burst": r"size_t kSearchBurst = (\d+);",
+        "window_s": r"std::chrono::seconds kSearchBurstWindow\{(\d+)\};",
+    }
+    cpp = {}
+    for name, pattern in patterns.items():
+        found = re.findall(pattern, text)
+        assert len(found) == 1, f"{rel}: {name} moved; update this pattern"
+        cpp[name] = int(found[0])
+    assert cpp == {
+        "interval_ms": round(_SEARCH_GATE.min_interval * 1000),
+        "burst": _SEARCH_GATE.burst,
+        "window_s": round(_SEARCH_GATE.window),
+    }, (
+        "cpp/src/web_tools.cpp search pacing differs from "
+        "gaia.web.client._SEARCH_GATE; change both together."
+    )
+
+
 def test_local_only_allows_loom_and_gufo():
     from gaia.llm.local_only import LOCAL_RECIPES
 

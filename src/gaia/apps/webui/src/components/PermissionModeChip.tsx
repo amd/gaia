@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, ShieldAlert, ShieldCheck, ShieldHalf } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -15,11 +15,19 @@ import { announcePermissionMode, usePermissionModeEvents } from '../utils/permis
 
 export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: MessageKey }> = [
     { mode: 'ask', label: 'perm.ask', note: 'perm.askNote' },
+    { mode: 'auto', label: 'perm.auto', note: 'perm.autoNote' },
     { mode: 'full_access', label: 'perm.full', note: 'perm.fullNote' },
 ];
 
+/** The note shown while a question is already waiting: a new mode only applies from the next step. */
+export function pendingNoteKey(mode: PermissionMode | null): MessageKey | null {
+    if (mode === 'full_access') return 'perm.fullPendingNote';
+    if (mode === 'auto') return 'perm.autoPendingNote';
+    return null;
+}
+
 /**
- * This chat's permission mode — the TUI's ask / full access. With no chat yet
+ * This chat's permission mode: ask, auto (GAIA decides what to ask about) or full access. With no chat yet
  * (the new-chat screen) the choice is held and applied when the chat is made.
  */
 export function PermissionModeChip({ sessionId, disabled }: { sessionId: string | null; disabled?: boolean }) {
@@ -66,7 +74,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 setMode(saved);
                 announcePermissionMode(sessionId, saved);
                 // Keep the menu up so the note about the question already waiting is seen.
-                if (!(saved === 'full_access' && promptWaiting)) setOpen(false);
+                if (!(pendingNoteKey(saved) && promptWaiting)) setOpen(false);
             } else {
                 setDraftMode(next);
                 setMode(next);
@@ -86,9 +94,11 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
     }, [confirming, promptWaiting, sessionId, setDraftMode]);
 
     const full = mode === 'full_access';
+    const auto = mode === 'auto';
     const unread = mode === null;
-    const Icon = full || (unread && error) ? ShieldAlert : ShieldCheck;
-    const chipLabel = full ? t('perm.full') : unread ? t(error ? 'perm.unknown' : 'perm.checking') : t('env.ask');
+    const Icon = full || (unread && error) ? ShieldAlert : auto ? ShieldHalf : ShieldCheck;
+    const chipLabel = full ? t('perm.full') : auto ? t('env.auto') : unread ? t(error ? 'perm.unknown' : 'perm.checking') : t('env.ask');
+    const pendingNote = pendingNoteKey(mode);
     return (
         <div className="composer-chip-wrap">
             <button
@@ -99,7 +109,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 disabled={disabled}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                aria-label={unread ? t('perm.chipAriaUnread', { state: chipLabel }) : t('perm.chipAria', { mode: ref(full ? 'perm.fullLower' : 'perm.askLower') })}
+                aria-label={unread ? t('perm.chipAriaUnread', { state: chipLabel }) : t('perm.chipAria', { mode: ref(full ? 'perm.fullLower' : auto ? 'perm.autoLower' : 'perm.askLower') })}
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{chipLabel}</span>
@@ -127,8 +137,8 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                         <button type="button" className="link-btn" onClick={() => apply('full_access')}>{t('env.turnOn')}</button>
                     </div>
                 )}
-                {full && promptWaiting && !confirming && (
-                    <div className="popover-message" role="status">{t('perm.fullPendingNote')}</div>
+                {pendingNote && promptWaiting && !confirming && (
+                    <div className="popover-message" role="status">{t(pendingNote)}</div>
                 )}
                 {error && <div className="popover-message is-error" role="alert">{error}</div>}
             </Popover>

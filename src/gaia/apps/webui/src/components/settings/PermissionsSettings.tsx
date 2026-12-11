@@ -9,10 +9,19 @@ import { useT } from '../../i18n/useT';
 import type { PermissionMode, SessionPermissions } from '../../types';
 import type { SavedGrant } from '../../services/chatTurnApi';
 import { announcePermissionMode } from '../../utils/permissionModeEvents';
+import { RadioGroup } from '../RadioGroup';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { visibleStrict } from '../CalendarApproval';
+import type { MessageKey } from '../../i18n/registry';
 
-/** Every chat with full access on or "always allow" grants, those kept for every chat, and the way to take them back. */
+/** The mode new chats start in, each with what it means for them. */
+const DEFAULT_MODES: Array<{ mode: PermissionMode; label: MessageKey; hint: MessageKey }> = [
+    { mode: 'ask', label: 'env.ask', hint: 'settings.permissions.off' },
+    { mode: 'auto', label: 'env.auto', hint: 'settings.permissions.autoOn' },
+    { mode: 'full_access', label: 'perm.full', hint: 'settings.permissions.on' },
+];
+
+/** The mode new chats start in, every chat not in ask or with "always allow" grants, those kept for every chat, and the way to take them back. */
 export function PermissionsSettings() {
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
@@ -52,10 +61,13 @@ export function PermissionsSettings() {
         await act(() => api.setDefaultPermissionMode(mode));
     }, [act]);
 
-    const onToggle = () => {
-        if (defaultMode === 'full_access') void saveDefault('ask');
-        else setConfirming((v) => !v);
+    // Full access only turns on from "Turn on", so a stray click can't choose it.
+    const choose = (mode: PermissionMode) => {
+        if (mode === defaultMode) return;
+        if (mode === 'full_access') setConfirming(true);
+        else void saveDefault(mode);
     };
+    const hint = DEFAULT_MODES.find((m) => m.mode === defaultMode)?.hint;
 
     const title = (id: string) => sessions.find((s) => s.id === id)?.title ?? id;
 
@@ -68,23 +80,25 @@ export function PermissionsSettings() {
                 <p className="settings-hint">{t('settings.permissions.perChat')}</p>
             </details>
             <section className="settings-card" aria-label={t('settings.permissions.newChats')}>
-                <label className="setting-row">
-                    <span className="settings-label">{t('settings.permissions.fullAccess')}</span>
-                    <span className="toggle-switch">
-                        <input
-                            type="checkbox"
-                            data-settings-target="full-access-default"
-                            checked={defaultMode === 'full_access'}
-                            onChange={onToggle}
-                            disabled={defaultMode === null}
-                            aria-label={t('settings.permissions.fullAccess')}
-                        />
-                        <span className="toggle-track" />
-                    </span>
-                </label>
-                <p className="settings-hint">
-                    {defaultMode === 'full_access' ? t('settings.permissions.on') : t('settings.permissions.off')}
-                </p>
+                <div className="settings-field">
+                    <span className="settings-label" id="permission-default-label">{t('settings.permissions.startIn')}</span>
+                    <RadioGroup manual className="segmented" aria-labelledby="permission-default-label" data-settings-target="full-access-default">
+                        {DEFAULT_MODES.map((m) => (
+                            <button
+                                key={m.mode}
+                                type="button"
+                                role="radio"
+                                aria-checked={defaultMode === m.mode}
+                                className={defaultMode === m.mode ? 'is-active' : ''}
+                                disabled={defaultMode === null}
+                                onClick={() => choose(m.mode)}
+                            >
+                                {t(m.label)}
+                            </button>
+                        ))}
+                    </RadioGroup>
+                </div>
+                {hint && <p className="settings-hint">{t(hint)}</p>}
                 {confirming && (
                     <div className="settings-warning" role="alert">
                         <p>{t('settings.permissions.warning')}</p>
@@ -142,7 +156,7 @@ export function PermissionsSettings() {
                     <section key={r.session_id} className="settings-field permission-chat" aria-label={title(r.session_id)}>
                         <div className="settings-row settings-row-between">
                             <bdi className="settings-label">{title(r.session_id)}</bdi>
-                            {r.mode === 'full_access' && (
+                            {r.mode !== 'ask' && (
                                 <button
                                     type="button"
                                     className="btn-secondary"
@@ -151,7 +165,7 @@ export function PermissionsSettings() {
                                         announcePermissionMode(r.session_id, saved);
                                     })}
                                 >
-                                    {t('settings.permissions.turnOff')}
+                                    {t(r.mode === 'auto' ? 'settings.permissions.turnOffAuto' : 'settings.permissions.turnOff')}
                                 </button>
                             )}
                         </div>

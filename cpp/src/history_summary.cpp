@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/history_summary.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -133,16 +134,12 @@ std::string fence(std::string transcript) {
     return transcript;
 }
 
-bool startsWith(const std::string& s, const std::string& prefix) { return s.rfind(prefix, 0) == 0; }
-
 }  // namespace
 
 std::optional<bool> envOverride() {
     const std::string raw = getEnvVar("GAIA_HISTORY_COMPACTION");
-    std::string value = strip(raw);
+    const std::string value = detail::lowerAscii(strip(raw));
     if (value.empty()) return std::nullopt;
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (value != "on" && value != "off") {
         throw std::invalid_argument("GAIA_HISTORY_COMPACTION must be on or off, got '" + raw +
                                     "'. Set it to on or off, or unset it to use history_compaction in "
@@ -156,7 +153,8 @@ long tokensOf(size_t bytes) { return static_cast<long>((bytes + 2) / 3); }
 int summaryCap(long budgetTokens) { return static_cast<int>(std::clamp<long>(budgetTokens / 8, 512, 2048)); }
 
 bool carriesSummary(const std::string& content) {
-    return startsWith(content, std::string(kSummaryOpen) + "\n") && content.find(breakAfterBlock()) != std::string::npos;
+    return detail::startsWith(content, std::string(kSummaryOpen) + "\n") &&
+           content.find(breakAfterBlock()) != std::string::npos;
 }
 
 std::string blockOf(const std::string& content) {
@@ -167,7 +165,7 @@ std::string blockOf(const std::string& content) {
 
 std::string withoutSummary(const std::string& content) {
     std::string rest = content.substr(blockOf(content).size());
-    if (startsWith(rest, kHiddenTurnsNote)) {
+    if (detail::startsWith(rest, kHiddenTurnsNote)) {
         rest.erase(0, std::string(kHiddenTurnsNote).size());
         rest.erase(0, rest.find_first_not_of('\n') == std::string::npos ? rest.size() : rest.find_first_not_of('\n'));
     }
@@ -188,7 +186,7 @@ std::optional<SummaryParts> readSummary(const std::string& content) {
     std::istringstream in(requests);
     std::string line;
     while (std::getline(in, line)) {
-        if (line.size() >= 4 && startsWith(line, "- \"") && line.back() == '"') {
+        if (line.size() >= 4 && detail::startsWith(line, "- \"") && line.back() == '"') {
             parts.requests.push_back(line.substr(3, line.size() - 4));
         }
     }
@@ -198,7 +196,7 @@ std::optional<SummaryParts> readSummary(const std::string& content) {
 
 std::string userWords(const std::string& content) {
     std::string text = withoutSummary(content);
-    if (startsWith(text, kMemoryHeader)) {
+    if (detail::startsWith(text, kMemoryHeader)) {
         // The footer ends in "]\n\n" whichever form frameTurnContext wrote.
         const size_t end = text.find("]\n\n", text.find("\n[End GAIA Memory Context"));
         if (text.find("\n[End GAIA Memory Context") != std::string::npos && end != std::string::npos) {
@@ -290,7 +288,7 @@ std::string transcriptOf(const std::vector<Message>& messages, size_t excerptCha
         const std::string text = textOf(m);
         switch (m.role) {
         case MessageRole::USER:
-            if (startsWith(text, "[Result from ")) {
+            if (detail::startsWith(text, "[Result from ")) {
                 add("Tool result: " + clipMiddle(text, excerptChars));
             } else {
                 add("User: " + clipMiddle(userWords(text), excerptChars));
