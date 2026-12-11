@@ -39,6 +39,10 @@ using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& arg
 /// and keeps the answer from saving an "always" grant.
 using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
 
+/// Runs just before a tool's callback, once every check and approval has passed. Throwing
+/// stops the call, and the message becomes the tool's error.
+using ToolRunObserver = std::function<void(const ToolInfo& tool, const json& args)>;
+
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
@@ -68,6 +72,9 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// Install (or clear, with {}) the observer told of each call that is about to run.
+    void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
@@ -252,6 +259,7 @@ private:
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
     std::map<std::string, std::string> toolChildEnv_;
+    ToolRunObserver runObserver_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

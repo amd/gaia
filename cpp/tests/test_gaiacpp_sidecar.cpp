@@ -2904,6 +2904,36 @@ TEST_F(GaiacppSidecar, FullAccessSaysInTheStepThatNobodyWasAsked) {
     EXPECT_TRUE(fs::exists(note));
 }
 
+// As on the Python agent: with nobody asked, the audit log is the record of what the shell ran.
+TEST_F(GaiacppSidecar, FullAccessWritesEachShellCommandToTheAuditLog) {
+    const fs::path auditLog = root_ / "home" / "cache" / "file_audit.log";
+    const std::string token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    mock().pushResponse(toolReply("bash_execute", {{"command", "echo asked-first > before.txt"}}));
+    mock().pushResponse(answerReply("Wrote it."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "echo " + token + " > audited.txt"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+    const json chat = {{"session_id", "chat-audit"}, {"allowed_paths", allowed}};
+    // Full access off: the user is asked, so the command is not this log's to record.
+    ASSERT_TRUE(runTurn(*this, port_, "run-audit-1", "chat-audit", allowed, "allow"));
+    EXPECT_FALSE(fs::exists(auditLog)) << readFile(auditLog);
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-audit/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass);
+    ASSERT_EQ(bypass->status, 200) << bypass->body;
+
+    Turn t(port_, queryBody("run-audit-2", "write the other file", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << t.describe();
+    ASSERT_TRUE(fs::exists(work_ / "audited.txt")) << t.describe();
+
+    const std::string written = readFile(auditLog);
+    EXPECT_NE(written.find(" | INFO | SHELL | bypass | cwd="), std::string::npos) << written;
+    EXPECT_NE(written.find(" | echo [redacted] > audited.txt | segments=[]"), std::string::npos) << written;
+    EXPECT_EQ(written.find(token), std::string::npos) << written;
+    EXPECT_EQ(written.find("before.txt"), std::string::npos) << written;
+}
+
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     mock().pushResponse(toolReply("web_fetch", {{"url", "https://example.com/"}}));
     mock().pushResponse(answerReply("Offline."));
