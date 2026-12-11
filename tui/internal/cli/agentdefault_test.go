@@ -32,15 +32,15 @@ func installBothAgents(t *testing.T) {
 	}
 }
 
-// With gaiacpp installed, a user who never chose an agent runs the Python one,
-// as the Agent UI and the daemon do. A saved choice, the variable and the flag
-// still run gaiacpp, and the variable still wins over the saved choice.
-func TestAnInstalledGaiacppRunsOnlyWhenChosen(t *testing.T) {
+// A user who never chose an agent runs the default, as the Agent UI and the
+// daemon do: gaiacpp on a PC a release builds it for. A saved gaiapy is kept,
+// and the variable and the flag still win over the saved choice.
+func TestNothingChosenRunsTheDefaultAndASavedChoiceIsKept(t *testing.T) {
 	cases := []struct {
 		name, saved, env, flag string
 		native                 bool
 	}{
-		{name: "nothing chosen"},
+		{name: "nothing chosen", native: catalog.DefaultFlagshipChoice() == catalog.NativeAgentBinary},
 		{name: "saved gaiapy", saved: "gaiapy"},
 		{name: "saved gaiacpp", saved: "gaiacpp", native: true},
 		{name: "variable gaiacpp", env: catalog.NativeAgentBinary, native: true},
