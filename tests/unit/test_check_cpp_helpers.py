@@ -67,6 +67,25 @@ def test_flags_a_setting_read_by_name():
     assert [f.line for f in found] == [1, 2]
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        'getEnvVar("GAIA_MODEL_ID")',
+        'readEnvVar("GAIA_MODEL_ID", value)',
+        'std::getenv("GAIA_MODEL_ID")',
+        '_wgetenv(L"GAIA_MODEL_ID")',
+        'paths::readEnv("GAIA_MODEL_ID", value)',
+        'paths::envValue("GAIA_MODEL_ID")',
+        'paths::isSet("GAIA_MODEL_ID")',
+    ],
+)
+def test_every_way_to_read_a_variable_by_name_is_flagged(read):
+    src = f"const auto v = {read};\n"
+    assert [f.line for f in chk.scan_settings("cpp/src/x.cpp", src, NAMES)] == [1]
+    other = src.replace("MODEL_ID", "HOME")
+    assert not chk.scan_settings("cpp/src/x.cpp", other, NAMES)
+
+
 def test_ignores_variables_outside_the_table():
     src = (
         'getEnvVar("HOME", ""); std::getenv("PATH"); getEnvVar("GAIA_MODEL_IDX", "");\n'
@@ -96,10 +115,11 @@ def _tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_homes_allowlist_and_public_headers_are_exempt(tmp_path):
+def test_homes_allowlist_and_public_headers_are_exempt(tmp_path, monkeypatch):
     root = _tree(tmp_path)
+    monkeypatch.setattr(chk, "ALLOWLIST", {"cpp/src/allowed.cpp"})
     copy = "static std::string trim(std::string s) {\n    return s;\n}\n"
-    (root / sorted(chk.ALLOWLIST)[0]).write_text(
+    (root / "cpp/src/allowed.cpp").write_text(
         copy + 'getEnvVar("GAIA_MODEL_ID", "");\n', encoding="utf-8"
     )
     (root / "cpp/include/gaia_pub.h").write_text(

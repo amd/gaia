@@ -102,11 +102,24 @@ describe('PermissionsSettings', () => {
     it('says when nothing is allowed', async () => {
         mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [] });
         render(<PermissionsSettings />);
-        expect(await screen.findByText(/No chat has full access/)).toBeInTheDocument();
+        expect(await screen.findByText(/Every chat asks before acting/)).toBeInTheDocument();
+    });
+
+    it('turns off Auto for a chat', async () => {
+        mockedApi.listAllPermissions.mockResolvedValue({
+            default_mode: 'ask', sessions: [{ session_id: 'chat-3', mode: 'auto', grants: [] }],
+        });
+        render(<PermissionsSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Turn off Auto' }));
+        await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledWith('chat-3', 'ask'));
     });
 
     describe('default for new chats', () => {
-        const TOGGLE = 'Start new chats in full access';
+        const choice = async (name: 'Ask' | 'Auto' | 'Full access') => {
+            const radio = await screen.findByRole('radio', { name });
+            await waitFor(() => expect(radio).toBeEnabled());
+            return radio;
+        };
 
         beforeEach(() => {
             mockedApi.setDefaultPermissionMode.mockResolvedValue({ default_mode: 'full_access' });
@@ -115,18 +128,19 @@ describe('PermissionsSettings', () => {
         it('shows the saved default', async () => {
             mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'full_access', sessions: [] });
             render(<PermissionsSettings />);
-            await waitFor(() => expect(screen.getByRole('checkbox', { name: TOGGLE })).toBeChecked());
+            await waitFor(async () => expect(await choice('Full access')).toHaveAttribute('aria-checked', 'true'));
+            expect(await choice('Ask')).toHaveAttribute('aria-checked', 'false');
+            expect(screen.getByText(/Every new chat runs commands and changes files without asking/)).toBeInTheDocument();
         });
 
         it('saves nothing until the risk is acknowledged', async () => {
             render(<PermissionsSettings />);
-            const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-            await waitFor(() => expect(toggle).toBeEnabled());
-            fireEvent.click(toggle);
+            const full = await choice('Full access');
+            fireEvent.click(full);
             const warning = await screen.findByRole('alert');
             expect(warning).toHaveTextContent(/without asking you first/);
             expect(warning).not.toHaveTextContent(/TUI|\/full-access/);
-            expect(toggle).not.toBeChecked();
+            expect(full).toHaveAttribute('aria-checked', 'false');
             expect(mockedApi.setDefaultPermissionMode).not.toHaveBeenCalled();
 
             fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -136,25 +150,36 @@ describe('PermissionsSettings', () => {
 
         it('turns it on after the explicit confirm, then reloads', async () => {
             render(<PermissionsSettings />);
-            const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-            await waitFor(() => expect(toggle).toBeEnabled());
-            fireEvent.click(toggle);
+            fireEvent.click(await choice('Full access'));
             fireEvent.click(screen.getByRole('button', { name: 'Turn on full access for new chats' }));
             await waitFor(() => expect(mockedApi.setDefaultPermissionMode).toHaveBeenCalledExactlyOnceWith('full_access'));
             await waitFor(() => expect(mockedApi.listAllPermissions).toHaveBeenCalledTimes(2));
         });
 
-        it('turns it off with one click', async () => {
+        it('chooses Auto with one click, no warning', async () => {
+            mockedApi.setDefaultPermissionMode.mockResolvedValue({ default_mode: 'auto' });
+            render(<PermissionsSettings />);
+            fireEvent.click(await choice('Auto'));
+            await waitFor(() => expect(mockedApi.setDefaultPermissionMode).toHaveBeenCalledExactlyOnceWith('auto'));
+            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        });
+
+        it('says what Auto means for new chats', async () => {
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'auto', sessions: [] });
+            render(<PermissionsSettings />);
+            expect(await screen.findByText(/ask before anything that could do lasting harm/)).toBeInTheDocument();
+        });
+
+        it('goes back to Ask with one click', async () => {
             mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'full_access', sessions: [] });
             mockedApi.setDefaultPermissionMode.mockResolvedValue({ default_mode: 'ask' });
             render(<PermissionsSettings />);
-            const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-            await waitFor(() => expect(toggle).toBeChecked());
-            fireEvent.click(toggle);
+            await waitFor(async () => expect(await choice('Full access')).toHaveAttribute('aria-checked', 'true'));
+            fireEvent.click(await choice('Ask'));
             await waitFor(() => expect(mockedApi.setDefaultPermissionMode).toHaveBeenCalledExactlyOnceWith('ask'));
         });
 
-        it('a saved change moves the new-chat mode at once, both ways', async () => {
+        it('a saved change moves the new-chat mode at once, every way', async () => {
             useChatStore.setState({
                 defaultPermissionMode: 'full_access', draftPermissionMode: 'full_access', draftPermissionModeChosen: false,
             });
@@ -164,28 +189,30 @@ describe('PermissionsSettings', () => {
                 return { default_mode: mode };
             });
             render(<PermissionsSettings />);
-            const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-            await waitFor(() => expect(toggle).toBeChecked());
+            await waitFor(async () => expect(await choice('Full access')).toHaveAttribute('aria-checked', 'true'));
 
-            fireEvent.click(toggle);
+            fireEvent.click(await choice('Ask'));
             await waitFor(() => expect(useChatStore.getState().draftPermissionMode).toBe('ask'));
             expect(useChatStore.getState().defaultPermissionMode).toBe('ask');
 
-            fireEvent.click(toggle);
+            fireEvent.click(await choice('Auto'));
+            await waitFor(() => expect(useChatStore.getState().draftPermissionMode).toBe('auto'));
+
+            fireEvent.click(await choice('Full access'));
             fireEvent.click(screen.getByRole('button', { name: 'Turn on full access for new chats' }));
             await waitFor(() => expect(useChatStore.getState().draftPermissionMode).toBe('full_access'));
             expect(useChatStore.getState().defaultPermissionMode).toBe('full_access');
         });
 
-        it('shows why saving failed and stays off', async () => {
+        it('shows why saving failed and keeps the saved choice', async () => {
             mockedApi.setDefaultPermissionMode.mockRejectedValue(new Error('config is read-only'));
             render(<PermissionsSettings />);
-            const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-            await waitFor(() => expect(toggle).toBeEnabled());
-            fireEvent.click(toggle);
+            const full = await choice('Full access');
+            fireEvent.click(full);
             fireEvent.click(screen.getByRole('button', { name: 'Turn on full access for new chats' }));
             expect(await screen.findByText('config is read-only')).toBeInTheDocument();
-            expect(toggle).not.toBeChecked();
+            expect(full).toHaveAttribute('aria-checked', 'false');
+            expect(await choice('Ask')).toHaveAttribute('aria-checked', 'true');
         });
     });
 

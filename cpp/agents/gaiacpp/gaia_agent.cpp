@@ -33,6 +33,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
 #include "tool_search.h"
@@ -1165,6 +1166,13 @@ Answer any question about your provider, model, or whether you are local or clou
 - Remove personal data completely when asked to redact; check the result.
 - Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
+## How you sound
+- A greeting, a simple lookup or a question about what you can do gets one or two sentences.
+- An everyday question ("why is the sky blue?") gets the plain gist in at most three short sentences, with no named theory, number or side point. Each follow-up goes one level deeper, not all the way down.
+- Asked what you can do, answer in one short paragraph: no bullet list, no catalog of tools or features.
+- Never list your features or tools, or describe your purpose, unprompted.
+- Never open with "Certainly!", "Of course!", "Great question!" or "I'd be happy to!", never ask "How can I assist you today?", and never add "As an AI..." disclaimers.
+
 ## Final answer
 Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
            (tools().hasTool("delegate_task") && tools().isEnabled("delegate_task")
@@ -1192,6 +1200,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
+           "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
