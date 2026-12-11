@@ -1129,6 +1129,36 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
     ASSERT_EQ(srv.loadBodies.size(), 3u);
     EXPECT_EQ(srv.loadBodies[2].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+
+    // Two GPUs: Vulkan0 may name the wrong one, so the tables stay where llama.cpp puts them.
+    {
+        std::lock_guard<std::mutex> lk(srv.mu);
+        srv.systemInfo["devices"] = {{"amd_igpu", {{"available", true}}}, {"amd_dgpu", json::array({json::object()})}};
+    }
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    ASSERT_EQ(srv.loadBodies.size(), 4u);
+    EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+    TempGaiaConfig cfg({{"lemonade_mode", "external"}, {"lemonade_base_url", srv.baseUrl()}});
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    LemonadeClient flagged(LemonadeClientConfig{srv.baseUrl()});
+    flagged.setUsersServer(true);
+    flagged.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    for (const auto& body : srv.loadBodies) {
+        EXPECT_EQ(body.value("llamacpp_args", "").find("--override-tensor"), std::string::npos) << body.dump();
+    }
 }
 
 TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSavedArgs) {

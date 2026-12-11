@@ -299,25 +299,31 @@ bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
            (mine.path.empty() ? true : theirs.path.rfind(mine.path + "/", 0) == 0);
 }
 
-bool gpuAvailableInDevices(const json& devices) {
-    if (!devices.is_object()) return false;
+// Mirrors model_fit.gpu_count(): available GPU entries; one with no "available" flag counts.
+int gpuCountInDevices(const json& devices) {
+    if (!devices.is_object()) return 0;
+    auto availableEntry = [](const json& entry) {
+        if (!entry.is_object()) return false;
+        const auto av = entry.find("available");
+        return av == entry.end() || (av->is_boolean() && av->get<bool>());
+    };
+    int count = 0;
     for (const char* key : {"amd_gpu", "amd_igpu", "amd_dgpu", "nvidia_gpu", "metal"}) {
         const auto it = devices.find(key);
         if (it == devices.end() || it->is_null()) continue;
-        auto availableEntry = [](const json& entry) {
-            if (!entry.is_object()) return false;
-            const auto av = entry.find("available");
-            return av == entry.end() || (av->is_boolean() && av->get<bool>());
-        };
         if (it->is_array()) {
-            for (const auto& entry : *it) {
-                if (availableEntry(entry)) return true;
-            }
+            for (const auto& entry : *it) count += availableEntry(entry) ? 1 : 0;
         } else if (availableEntry(*it)) {
-            return true;
+            ++count;
         }
     }
-    return false;
+    return count;
+}
+
+// Mirrors Python _is_local_url(): a Lemonade on this machine.
+bool isLocalServerUrl(const std::string& baseUrl) {
+    const ServerIdentity id = parseServerIdentity(baseUrl);
+    return id.valid && (id.host == "localhost" || id.host == "0.0.0.0" || id.host.rfind("127.", 0) == 0);
 }
 
 const json* findCatalogEntry(const json& catalog, const std::string& modelName) {
@@ -851,8 +857,10 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
 
     // Place token-embedding tables on Vulkan GPU only when Vulkan + GPU are active
     // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
+    // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (chosenBackend.empty() || chosenBackend == "vulkan") && !isCpuTokenEmbdModel(modelName)) {
+        (chosenBackend.empty() || chosenBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             const json info = getSystemInfo();
             std::string effectiveBackend = chosenBackend;
@@ -868,7 +876,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
             }
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
-                if (devices && gpuAvailableInDevices(*devices)) {
+                if (devices && gpuCountInDevices(*devices) == 1) {
                     llamacppArgs = withGpuTokenEmbd(llamacppArgs);
                 }
             }
