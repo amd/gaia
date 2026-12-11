@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <gaia/agent.h>
+#include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
 #include <httplib.h>
 
@@ -3425,6 +3426,109 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
+        EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+    }
+}
+
+// ---- turns_complete: the whole chat, with older turns folded into a summary ----
+
+TEST_F(GaiacppSidecar, TurnsCompleteNeedsTheTurnsAndTheChatsId) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const json& extra : {json{{"turns_complete", true}, {"session_id", "chat-1"}},
+                              json{{"turns_complete", true}, {"turns", json::array()}}}) {
+        auto r = client().Post("/v1/gaia/query", {{"Authorization", std::string("Bearer ") + kToken}},
+                               queryBody("run-tc", "hi", extra).dump(), "application/json");
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << extra.dump() << " -> " << r->body;
+        EXPECT_NE(r->body.find("turns_complete needs turns and session_id"), std::string::npos) << r->body;
+    }
+}
+
+TEST_F(GaiacppSidecar, AWholeChatIsSummarizedOnceAndTheTurnComesBackAsSaid) {
+    const auto isSummaryCall = [](const std::string& body) {
+        const json j = json::parse(body);
+        return j["messages"][0].value("content", "") == gaia::history_summary::kSummarySystem;
+    };
+    const auto summaryCalls = [&] {
+        size_t n = 0;
+        for (const auto& b : mock().receivedBodies()) n += isSummaryCall(b) ? 1 : 0;
+        return n;
+    };
+    // Twelve long turns: far more than a 64K window's history room.
+    json turns = json::array();
+    turns.push_back(json::array({{{"role", "user"}, {"content", "My locker code is 4719."}},
+                                 {{"role", "assistant"}, {"content", "Noted."}}}));
+    for (int i = 1; i < 12; ++i) {
+        turns.push_back(json::array(
+            {{{"role", "user"}, {"content", "Notes, part " + std::to_string(i) + ": " + std::string(20000, 'n')}},
+             {{"role", "assistant"}, {"content", "Read."}}}));
+    }
+    mock().pushResponse(reply("- The user gave a gym locker code, 4719."));
+    mock().pushResponse(answerReply("4719."));
+    mock().pushResponse(answerReply("Still 4719."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HISTORY_COMPACTION", std::nullopt}}));
+
+    const json extra = {{"session_id", "chat-fold"}, {"turns_complete", true}, {"ctx_size", 65536}};
+    json said;
+    std::string block;
+    {
+        json body = extra;
+        body["turns"] = turns;
+        Turn t(port_, queryBody("run-fold-1", "What is my locker code?", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        ASSERT_EQ(summaryCalls(), 1u) << t.describe();
+        said = events.back()["model_messages"];
+        ASSERT_TRUE(said.is_array() && said.size() >= 2) << said.dump().substr(0, 500);
+        const std::string first = said[0].value("content", "");
+        EXPECT_FALSE(gaia::history_summary::carriesSummary(first)) << "the turn as said, without the summary";
+        EXPECT_EQ(first.find("GAIA summary"), std::string::npos) << first;
+        EXPECT_NE(first.find("What is my locker code?"), std::string::npos) << first;
+        const auto bodies = mock().receivedBodies();
+        const json last = json::parse(bodies.back());
+        for (const auto& m : last["messages"]) {
+            if (m.value("role", "") != "user") continue;
+            block = gaia::history_summary::blockOf(m.value("content", ""));
+            break;
+        }
+        ASSERT_FALSE(block.empty()) << "the model reads the summary";
+        EXPECT_NE(block.find("\"My locker code is 4719.\""), std::string::npos) << block.substr(0, 600);
+    }
+    {
+        turns.push_back(said);
+        json body = extra;
+        body["turns"] = turns;
+        Turn t(port_, queryBody("run-fold-2", "And again?", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(summaryCalls(), 1u) << "the same turns reuse the summary";
+        const json last = json::parse(mock().receivedBodies().back());
+        std::string again;
+        for (const auto& m : last["messages"]) {
+            if (m.value("role", "") != "user") continue;
+            again = gaia::history_summary::blockOf(m.value("content", ""));
+            break;
+        }
+        EXPECT_EQ(again, block) << "byte for byte, so the prompt cache holds";
+    }
+}
+
+TEST_F(GaiacppSidecar, WithoutTurnsCompleteAFittedChatIsNeverSummarized) {
+    json turns = json::array();
+    for (int i = 0; i < 12; ++i) {
+        turns.push_back(json::array(
+            {{{"role", "user"}, {"content", "Notes, part " + std::to_string(i) + ": " + std::string(20000, 'n')}},
+             {{"role", "assistant"}, {"content", "Read."}}}));
+    }
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HISTORY_COMPACTION", std::nullopt}}));
+    Turn t(port_, queryBody("run-nofold", "next",
+                            {{"session_id", "chat-nofold"}, {"turns", turns}, {"ctx_size", 65536}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    for (const auto& b : mock().receivedBodies()) {
+        EXPECT_EQ(b.find("GAIA summary"), std::string::npos) << "a fitted chat is the app's to cut";
     }
 }
 
