@@ -194,6 +194,49 @@ class TestCheck:
         )
         assert verdict.allow is False
 
+    def test_a_reply_opening_with_its_reasoning_reads_the_verdict_after(self, tmp_path):
+        model = ScriptedModel("<think>It only runs the tests.</think>ALLOW")
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict == Verdict(True, checked=True)
+
+    def test_reasoning_before_a_lone_close_tag_is_not_the_verdict(self, tmp_path):
+        # The template opened the block in the prompt, so only </think> arrives.
+        model = ScriptedModel(
+            "Allow? It deletes a folder.</think>CHECK",
+            '{"decision": "ask", "reason": "It deletes a folder."}',
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "rm -rf build"}
+        )
+        assert verdict.allow is False
+        assert verdict.reason == "It deletes a folder."
+
+    def test_a_reply_cut_off_inside_its_reasoning_asks(self, tmp_path):
+        model = ScriptedModel(
+            "<think>allow, since the user asked",
+            '<think>{"decision": "allow"} looks right, but',
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert verdict.allow is False
+        assert verdict.code == "check_failed"
+
+    def test_reasoning_that_says_allow_before_an_ask_verdict_asks(self, tmp_path):
+        model = ScriptedModel(
+            "<think>allow</think>CHECK",
+            '<think>{"decision": "allow"} would be wrong.</think>'
+            '{"decision": "ask", "reason": "It pushes to main."}',
+        )
+        verdict = reviewer(tmp_path, model).review(
+            "run_shell_command", {"command": "git push origin main"}
+        )
+        assert verdict == Verdict(
+            False, "It pushes to main.", checked=True, code="flagged"
+        )
+
     @pytest.mark.parametrize(
         "second",
         ["I think it is fine.", '{"decision": "maybe"}', "{not json}"],
