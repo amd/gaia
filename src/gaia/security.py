@@ -22,16 +22,20 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from gaia.canonical_path import UncheckablePathError, canonical_path
 from gaia.home import chat_data_dirs
+from gaia.utils.sizes import format_size
 from gaia.utils.terminal import stdin_is_interactive
 
 logger = logging.getLogger(__name__)
 
 # Audit logger — separate from main logger for file operation tracking
 audit_logger = logging.getLogger("gaia.security.audit")
+
+# Old private name, still imported by tests.
+_format_size = format_size
 
 
 def ensure_audit_log_handler(cache_dir: Optional[Path] = None) -> None:
@@ -129,6 +133,10 @@ SENSITIVE_FILE_NAMES: Set[str] = {
     # gaia.ui.api_token.TOKEN_FILE_NAME: the Agent UI's API token.
     "agent-ui-token",
 }
+
+# Never written, but free to read at exactly this path: the world-readable
+# account list holds no secrets (password hashes live in ``shadow``).
+PUBLIC_SYSTEM_FILES: Tuple[str, ...] = ("/etc/passwd",)
 
 # Sensitive file extensions
 SENSITIVE_EXTENSIONS: Set[str] = {
@@ -552,6 +560,22 @@ def _is_os_file(path: Path) -> bool:
     return not _path_is_within(Path(normalized), Path.home())
 
 
+def is_public_system_file(path: str) -> bool:
+    """Whether *path* resolves to exactly a :data:`PUBLIC_SYSTEM_FILES` entry.
+
+    Only an absolute path counts, and never on Windows, which has no such file.
+    """
+    if os.name == "nt" or not os.path.isabs(path):
+        return False
+    try:
+        real = os.path.realpath(path)
+        public = {os.path.realpath(p) for p in PUBLIC_SYSTEM_FILES}
+    except (OSError, ValueError) as exc:
+        logger.debug("Not judged public (%s)", type(exc).__name__)
+        return False
+    return real in public
+
+
 def is_credential_file_name(name: str) -> bool:
     """Whether a file called *name* is one the read tools refuse by name.
 
@@ -605,7 +629,7 @@ def credential_file_read(word: str, cwd: str) -> Optional[str]:
         except (OSError, ValueError) as exc:
             logger.debug("Not a file on disk (%s)", type(exc).__name__)
             present, is_dir, real = False, False, ""
-        if is_dir:
+        if is_dir or (present and is_public_system_file(real)):
             continue
         if names_credential_file(spelling):
             return spelling
@@ -681,10 +705,12 @@ SCRATCH_PREFIX = "gaia-scratch-"
 
 
 def is_scratch_path(path: Path) -> bool:
-    """True when *path* lies in an agent scratch directory under the temp dir."""
+    """True when *path* lies in an agent scratch directory: under the temp
+    dir, or one GAIA made in a chat's folder."""
     temp = Path(tempfile.gettempdir()).resolve()
     return any(
-        parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX)
+        (parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX))
+        or (parent.name == FOLDER_SCRATCH_NAME and _made_by_gaia(parent))
         for parent in Path(path).resolve().parents
     )
 
@@ -844,6 +870,54 @@ def acquire_scratch_dir(anchor: str) -> Path:
     return path
 
 
+#: The scratch folder's name inside a chat's own folder.
+FOLDER_SCRATCH_NAME = ".gaia-scratch"
+
+
+#: What GAIA writes to ``.gitignore`` in a scratch folder it makes in a chat's
+#: folder: git ignores the folder, and GAIA knows the folder is its own.
+_FOLDER_SCRATCH_MARKER = (
+    "# Made by GAIA for throwaway files; removed when the chat closes.\n*\n"
+)
+
+
+def _made_by_gaia(path: Path) -> bool:
+    """Whether *path* is a scratch folder GAIA made, by its marker."""
+    try:
+        marker = (path / ".gitignore").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return marker == _FOLDER_SCRATCH_MARKER
+
+
+def _mark_as_gaias(path: Path) -> None:
+    (path / ".gitignore").write_text(_FOLDER_SCRATCH_MARKER, encoding="utf-8")
+
+
+def acquire_folder_scratch_dir(folder: str) -> Path:
+    """A scratch directory inside *folder*, counted as held like the temp one.
+
+    Throwaway files the agent writes in its chat's folder stay in scope, so
+    running or reading them later raises no "outside this chat" prompt. The
+    directory is ignored by git and removed when the last agent lets go of it
+    (:func:`release_scratch_dir`).
+
+    Raises:
+        OSError: If *folder* is missing, the directory cannot be made private,
+            or a ``.gaia-scratch`` GAIA didn't make is already there.
+    """
+    path = Path(folder).resolve() / FOLDER_SCRATCH_NAME
+    # It is deleted on close, so one GAIA didn't make is never taken over.
+    if (path.exists() or path.is_symlink()) and not _made_by_gaia(path):
+        raise OSError(f"{path} already exists and was not made by GAIA")
+    _make_private_dir(path)
+    _mark_as_gaias(path)
+    with _scratch_lock:
+        key = _scratch_key(path)
+        _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
+    return path
+
+
 def release_scratch_dir(path: Path) -> bool:
     """Give back one hold on *path*; True when no agent in this process holds it.
 
@@ -880,6 +954,8 @@ def ensure_scratch_dir(path: Path) -> bool:
     if path.is_dir() and not path.is_symlink():
         return False
     _make_private_dir(path)
+    if path.name == FOLDER_SCRATCH_NAME:
+        _mark_as_gaias(path)
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 
@@ -1030,7 +1106,9 @@ def read_block(path: str) -> Tuple[bool, str]:
         file_name = real_path.name.lower()
         file_ext = real_path.suffix.lower()
 
-        if file_name in {s.lower() for s in SENSITIVE_FILE_NAMES}:
+        if file_name in {
+            s.lower() for s in SENSITIVE_FILE_NAMES
+        } and not is_public_system_file(str(real_path)):
             return (
                 True,
                 f"Read blocked: '{real_path.name}' holds credentials, keys or "
@@ -1145,6 +1223,9 @@ class PathValidator:
         self.read_only_paths: Set[Path] = set()
         if self._env_scope is None:
             self.read_only_paths.add(Path(_scope_root(gaia_home() / "transcripts")))
+        # Readable folders whose scripts may also be run, e.g. a loaded skill's
+        # ``scripts/``. Never writable.
+        self.runnable_paths: Set[Path] = set()
         # Folders the user took away from this chat: refused, never prompted for.
         self.withheld_paths: Set[Path] = set()
         # Those that were files when withheld: a document taken off the chat.
@@ -1405,6 +1486,39 @@ class PathValidator:
         """
         self.read_only_paths.discard(Path(_real_path(path)))
 
+    def add_runnable_path(self, path: str) -> None:
+        """Let scripts under *path* be run, and read, without widening writes.
+
+        Args:
+            path: The folder holding the scripts.
+
+        Raises:
+            ValueError: *path* resolves to a drive root or covers the home folder.
+        """
+        self.add_read_only_path(path)
+        self.runnable_paths.add(Path(_real_path(path)))
+        logger.debug("Added runnable path: %s", path)
+
+    def remove_runnable_path(self, path: str) -> None:
+        """Withdraw a grant made by :meth:`add_runnable_path`, its read included."""
+        real = Path(_real_path(path))
+        if real in self.runnable_paths:
+            self.runnable_paths.discard(real)
+            self.read_only_paths.discard(real)
+
+    def is_runnable(self, path: str) -> bool:
+        """Whether *path* is a script under a :meth:`add_runnable_path` grant.
+
+        ``..`` and links are resolved first; a withheld or secret file is not.
+        """
+        try:
+            real = Path(_real_path(path))
+        except UncheckablePathError:
+            return False
+        if not any(_path_is_within(real, root) for root in self.runnable_paths):
+            return False
+        return self.validate_read(path, prompt_user=False)[0]
+
     def withhold_path(self, path: str, *, document: Optional[bool] = None) -> None:
         """Refuse everything under *path* until :meth:`release_path`.
 
@@ -1469,8 +1583,22 @@ class PathValidator:
         """Whether *real_path* itself, not a folder holding it, was granted."""
         return any(
             _path_is_within(real_path, granted) and _path_is_within(granted, real_path)
-            for granted in (Path(_scope_root(p)) for p in self.allowed_paths)
+            for granted in (
+                Path(_scope_root(p)) for p in self._grants_nearest_first(real_path)
+            )
         )
+
+    def _grants_nearest_first(self, real_path: Path) -> Iterator[Path]:
+        """Every grant, those naming *real_path* or a folder holding it first.
+
+        Grants are stored resolved, so the matching one is usually found by
+        spelling and a check need not canonicalise hundreds of file grants.
+        A miss still tries every grant.
+        """
+        grants = set(self.allowed_paths)
+        nearest = [p for p in (real_path, *real_path.parents) if p in grants]
+        yield from nearest
+        yield from (p for p in grants if p not in nearest)
 
     def _in_read_only_scope(self, path: str) -> bool:
         """Whether *path*, symlinks and ``..`` resolved, is under a read-only grant."""
@@ -1800,7 +1928,7 @@ class PathValidator:
             norm_real_path = _normalize_macos_symlinks(real_path_str)
 
             # Check if real path is within any allowed directory
-            for allowed_path in list(self.allowed_paths):
+            for allowed_path in self._grants_nearest_first(real_path):
                 try:
                     # Ensure allowed_path is also resolved to handle symlinks correctly
                     # IMPORTANT: Use str(allowed_path) as allowed_path might already be a Path object
@@ -2241,7 +2369,7 @@ class PathValidator:
             )
             return True
 
-        size_str = _format_size(existing_size)
+        size_str = format_size(existing_size)
         with self._prompt_guard():
             print(f"\n⚠️  File already exists: {path} ({size_str})")
 
@@ -2275,7 +2403,7 @@ class PathValidator:
             status: Result status (success, denied, error).
             detail: Additional detail about the operation.
         """
-        size_str = _format_size(size) if size > 0 else "N/A"
+        size_str = format_size(size) if size > 0 else "N/A"
         msg = f"{operation.upper()} | {status} | {path} | {size_str}"
         if detail:
             msg += f" | {detail}"
@@ -2379,15 +2507,3 @@ def _is_interactive() -> bool:
     inside the Agent UI server, API server, or any non-TTY context (CI, pipe).
     """
     return stdin_is_interactive()
-
-
-def _format_size(size_bytes: int) -> str:
-    """Format byte count to human-readable string."""
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    elif size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    elif size_bytes < 1024 * 1024 * 1024:
-        return f"{size_bytes / (1024 * 1024):.1f} MB"
-    else:
-        return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"

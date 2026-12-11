@@ -901,6 +901,43 @@ class TestLemonadeClientMock(unittest.TestCase):
             logger.setLevel(original_level)
 
     @responses.activate
+    def test_load_model_names_the_admin_key_when_lemonade_requires_it(self):
+        """Lemonade 2026.49+ with a separate admin key 403s GAIA's llama.cpp flags."""
+        logger = logging.getLogger("gaia.llm.lemonade_client")
+        original_level = logger.level
+        logger.setLevel(logging.CRITICAL)
+        try:
+            responses.add(
+                responses.POST,
+                f"{API_BASE}/load",
+                json={
+                    "error": "The request changes backend arguments or a "
+                    "collection manifest source without admin authorization",
+                    "code": "admin_required",
+                },
+                status=403,
+            )
+            with patch("gaia.llm.lemonade_client.time.sleep") as mock_sleep:
+                with self.assertRaises(LemonadeAuthError) as ctx:
+                    self.client.load_model(
+                        model_name=TEST_MODEL,
+                        llamacpp_args="--ubatch-size 2048",
+                        load_retries=2,
+                    )
+            message = str(ctx.exception)
+            self.assertIn("LEMONADE_ADMIN_API_KEY", message)
+            self.assertIn("LEMONADE_API_KEY", message)
+            # One refused /load: no retry, no auto-download, no repair.
+            loads = [c for c in responses.calls if c.request.url.endswith("/load")]
+            self.assertEqual(len(loads), 1)
+            self.assertFalse(any("/pull" in c.request.url for c in responses.calls))
+            sent = json.loads(loads[0].request.body)
+            self.assertIn("--ubatch-size 2048", sent["llamacpp_args"])
+            mock_sleep.assert_not_called()
+        finally:
+            logger.setLevel(original_level)
+
+    @responses.activate
     def test_load_model_retry_stops_when_error_turns_corrupt(self):
         """A retry error that turns corrupt stops the loop and enters repair."""
         logger = logging.getLogger("gaia.llm.lemonade_client")
@@ -1064,9 +1101,10 @@ class TestLemonadeClientMock(unittest.TestCase):
             ),
             patch.object(self.client, "list_models", return_value={"data": []}),
             patch.object(self.client, "load_model", return_value={"status": "success"}),
-            # Reading the saved context size takes the config file lock, whose
-            # clock would eat the fake monotonic values below.
-            patch("gaia.llm.lemonade_client._chosen_ctx_size", return_value=None),
+            # Sizing the window reads the config file lock and this PC's memory,
+            # whose clocks would eat the fake monotonic values below.
+            patch("gaia.llm.lemonade_client.resolve_ctx_size", return_value=65536),
+            patch("gaia.llm.lemonade_client.full_model_server_on", return_value=True),
             patch(
                 "gaia.llm.lemonade_client.time.monotonic",
                 side_effect=lambda: next(monotonic_values),
@@ -2323,6 +2361,41 @@ class TestLemonadeClientMock(unittest.TestCase):
             )
         finally:
             logging.disable(logging.NOTSET)
+
+    def _post_load(self, status, **body):
+        """POST /load answered with *status* and *body*; returns the raised error."""
+        responses.add(responses.POST, f"{API_BASE}/load", status=status, **body)
+        client = LemonadeClient(host=HOST, port=PORT, verbose=False)
+        with self.assertRaises(LemonadeClientError) as ctx:
+            client._send_request("post", f"{API_BASE}/load", {"model_name": "m"})
+        return ctx.exception
+
+    @responses.activate
+    def test_admin_required_is_read_from_every_lemonade_error_shape(self):
+        for shape in (
+            {"error": "needs admin authorization", "code": "admin_required"},
+            {"error": {"message": "x", "type": "x", "code": "admin_required"}},
+        ):
+            with self.subTest(shape=shape):
+                responses.reset()
+                error = self._post_load(403, json=shape)
+                self.assertIsInstance(error, LemonadeAuthError)
+                self.assertIn("LEMONADE_ADMIN_API_KEY", str(error))
+
+    @responses.activate
+    def test_only_a_403_with_the_admin_required_code_names_the_admin_key(self):
+        for status, body in (
+            (403, {"json": {"error": "Forbidden", "code": "forbidden"}}),
+            (400, {"json": {"error": "x", "code": "admin_required"}}),
+            (403, {"body": "proxy says admin_required"}),
+            (403, {"json": {"error": "x", "param": "admin_required"}}),
+        ):
+            with self.subTest(status=status, body=body):
+                responses.reset()
+                error = self._post_load(status, **body)
+                self.assertNotIsInstance(error, LemonadeAuthError)
+                self.assertNotIn("LEMONADE_ADMIN_API_KEY", str(error))
+                self.assertIn(f"status {status}", str(error))
 
     @patch("gaia.llm.lemonade_client.LemonadeClient._ensure_model_loaded")
     @patch("gaia.llm.lemonade_client.OpenAI")

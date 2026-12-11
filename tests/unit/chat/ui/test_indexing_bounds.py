@@ -28,8 +28,8 @@ class _SlowRag:
 
     steps = 40
     step_seconds = 0.05
-    # Seconds to go silent after the first step (a stalled extraction).
-    stall_seconds = 0.0
+    # Set to an event to go silent after the first step until it is set.
+    stall = None
     # Paths that wait on this event before their first step (big documents).
     hold = None
     hold_suffix = "big.pdf"
@@ -43,13 +43,14 @@ class _SlowRag:
             cls.running += 1
             cls.peak = max(cls.peak, cls.running)
             cls.threads.append(threading.current_thread().name)
+            cls.started.set()
         try:
             if cls.hold is not None and path.endswith(cls.hold_suffix):
                 cls.hold.wait(10)
             for done in range(cls.steps):
                 time.sleep(cls.step_seconds)
-                if done == 1 and cls.stall_seconds:
-                    time.sleep(cls.stall_seconds)
+                if done == 1 and cls.stall is not None:
+                    cls.stall.wait(10)
                 try:
                     if heartbeat is not None:
                         heartbeat()
@@ -75,6 +76,7 @@ def slow_rag(tmp_path):
             "stopped_early": 0,
             "threads": [],
             "lock": threading.Lock(),
+            "started": threading.Event(),
         },
     )
     doc = tmp_path / "doc.pdf"
@@ -103,13 +105,20 @@ async def test_only_a_few_documents_index_at_once_off_the_shared_pool(slow_rag):
 
 async def test_cancel_stops_the_work(slow_rag):
     rag, doc = slow_rag
+    rag.hold = threading.Event()
+    rag.hold_suffix = doc.name
     task = asyncio.create_task(helpers._index_document(doc))
-    await asyncio.sleep(0.3)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        assert await asyncio.to_thread(rag.started.wait, 5), "index did not start"
+    finally:
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            rag.hold.set()
+            await _until_idle(rag)
 
-    await _until_idle(rag)
     assert rag.running == 0, "the index kept running after Cancel"
     assert rag.stopped_early == 1
 
@@ -124,12 +133,22 @@ async def test_a_large_document_that_keeps_moving_is_not_stopped(slow_rag):
 
 async def test_a_stalled_index_ends_with_an_error_and_stops(slow_rag):
     rag, doc = slow_rag
-    rag.stall_seconds = 1.5
-    with patch.object(helpers, "_INDEX_TIMEOUT_S", 0.3):
-        with pytest.raises(RuntimeError, match="no progress"):
-            await asyncio.wait_for(helpers._index_document(doc), 5)
+    rag.stall = threading.Event()
+    # Setup before the indexer starts can outlast a short limit on a slow
+    # runner, so the limit drops only once the indexer is running.
+    with patch.object(helpers, "_INDEX_TIMEOUT_S", 60):
+        task = asyncio.create_task(helpers._index_document(doc))
+        try:
+            assert await asyncio.to_thread(rag.started.wait, 5), "index did not start"
+            with patch.object(helpers, "_INDEX_TIMEOUT_S", 0.3):
+                with pytest.raises(RuntimeError, match="no progress"):
+                    await asyncio.wait_for(task, 5)
+        finally:
+            rag.stall.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await _until_idle(rag)
 
-    await _until_idle(rag)
     assert rag.running == 0
     assert rag.stopped_early == 1
 
@@ -239,6 +258,7 @@ async def test_cancel_reaches_an_index_waiting_in_line_for_the_model(slow_rag):
     def queued_until_cancelled(self, path, progress_callback=None, heartbeat=None):
         # A broker wait: it reports and checks its cancel scope as it waits.
         try:
+            rag.started.set()
             for _ in range(100):
                 broker_client.notify_wait({"event": "queued", "scope": "daemon"})
                 broker_client.check_cancelled("the model slot")
@@ -249,8 +269,10 @@ async def test_cancel_reaches_an_index_waiting_in_line_for_the_model(slow_rag):
 
     rag.index_document = queued_until_cancelled
     task = asyncio.create_task(helpers._index_document(doc))
-    await asyncio.sleep(0.3)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        assert await asyncio.to_thread(rag.started.wait, 5), "index did not enter queue"
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
     assert await asyncio.to_thread(left_the_queue.wait, 1), "still waiting after Cancel"

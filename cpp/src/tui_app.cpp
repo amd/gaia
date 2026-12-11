@@ -17,19 +17,14 @@
 #include <ftxui/screen/screen.hpp>
 
 #include "gaia/agent.h"
+#include "gaia/console.h"
+#include "text_util.h"
 
 namespace gaia {
 
 using namespace ftxui;
 
 namespace {
-
-std::string trimCopy(const std::string& s) {
-    auto start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    auto end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end - start + 1);
-}
 
 constexpr int kScrollStep = 5;
 constexpr auto kTokenRedrawInterval = std::chrono::milliseconds(33);
@@ -68,7 +63,7 @@ void TuiConfirmBroker::setUiThread(std::thread::id id) {
     uiThread_ = id;
 }
 
-ToolConfirmResult TuiConfirmBroker::request(const std::string& toolName, const json& args) {
+ToolConfirmResult TuiConfirmBroker::request(const std::string& toolName, const json& args, bool allowAlways) {
     {
         // Checked before serialMutex_: the UI thread must not block there
         // either. Fail closed rather than hang - the UI thread cannot both
@@ -86,7 +81,7 @@ ToolConfirmResult TuiConfirmBroker::request(const std::string& toolName, const j
     {
         std::unique_lock<std::mutex> lock(mutex_);
         if (shutdown_) return ToolConfirmResult::DENY;
-        pending_ = Request{toolName, args};
+        pending_ = Request{toolName, args, allowAlways};
         pendingActive_ = true;
         pendingId_ = nextId_++;
         resolved_ = false;
@@ -188,9 +183,11 @@ TuiApp::TuiApp(Agent& agent, TuiAppOptions options)
     // over the screen and fights FTXUI for stdin. The contract is unchanged —
     // the modal still has to produce a decision.
     auto broker = broker_;
+    const ToolRegistry* tools = &agent_.tools();
     agent_.setToolConfirmCallback(
-        [broker](const std::string& toolName, const json& args) -> ToolConfirmResult {
-            return broker->request(toolName, args);
+        [broker, tools](const std::string& toolName, const json& args) -> ToolConfirmResult {
+            const ToolInfo* info = tools->findTool(toolName);
+            return broker->request(toolName, args, info && offersAlways(*info, args));
         });
     broker_->setNotifier([this] { postRedraw(TuiChange::STRUCTURAL); });
     broker_->setUiThread(std::this_thread::get_id());
@@ -384,6 +381,7 @@ bool TuiApp::onModalEvent(const Event& event) {
         return true;
     }
     if (event == Event::Character('a') || event == Event::Character('A')) {
+        if (!broker_->pending().allowAlways) return true;
         if (broker_->resolve(id, ToolConfirmResult::ALWAYS_ALLOW)) {
             transcript_->addSystemLine("[ok] always allowed - stored in the allowed-tools file");
         }
@@ -419,7 +417,7 @@ void TuiApp::recallHistory(int delta) {
 }
 
 void TuiApp::submit() {
-    std::string line = trimCopy(inputText_);
+    std::string line = detail::trim(inputText_);
     if (line.empty()) {
         inputText_.clear();
         cursorPos_ = 0;
@@ -534,7 +532,8 @@ bool TuiApp::waitForIdle(std::chrono::milliseconds timeout) {
 
 std::string TuiApp::keyHint() const {
     if (broker_->hasPending()) {
-        return "y allow once  |  a always allow  |  n or esc deny";
+        return broker_->pending().allowAlways ? "y allow once  |  a always allow  |  n or esc deny"
+                                              : "y allow once  |  n or esc deny";
     }
     if (cancelling_.load()) {
         return "cancel requested  |  ctrl-c again to quit";
@@ -575,13 +574,14 @@ Element TuiApp::buildModal() const {
         separatorCharacter("="),
         text("[!] tool confirmation required") | bold,
         separatorCharacter("-"),
-        paragraph("tool: " + request.toolName),
+        paragraph("tool: " + sanitizeTerminalText(request.toolName)),
     };
     for (std::size_t i = 0; i < lines.size(); ++i) {
         rows.push_back(text((i == 0 ? "args: " : "      ") + lines[i]));
     }
     rows.push_back(separatorCharacter("-"));
-    rows.push_back(text("[y] allow once   [a] always allow   [n] deny   [esc] deny"));
+    rows.push_back(text(request.allowAlways ? "[y] allow once   [a] always allow   [n] deny   [esc] deny"
+                                            : "[y] allow once   [n] deny   [esc] deny"));
     rows.push_back(separatorCharacter("="));
     return vbox(std::move(rows)) | size(WIDTH, LESS_THAN, 68) | size(HEIGHT, LESS_THAN, 17);
 }

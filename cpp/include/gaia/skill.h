@@ -257,6 +257,19 @@ GAIA_API Skill parseSkillFile(const std::string& path, const std::string& root =
 GAIA_API Skill parseSkillMetadata(const std::string& path, const std::string& root = "",
                                   bool readOnly = false);
 
+/// Parse a `.claude/skills` skill the way Claude Code reads it. A skill GAIA's schema
+/// accepts parses exactly as parseSkillFile; one it rejects still loads when Claude Code
+/// would load it: any-case or underscored name (normalised, need not match its directory),
+/// a missing description taken from the body's first paragraph, no description length cap,
+/// and a malformed version or metadata.gaia dropped.
+/// @throws SkillValidationError no frontmatter, no usable name, or no description and an empty body.
+GAIA_API Skill parseProjectSkillFile(const std::string& path, const std::string& root = "",
+                                     bool readOnly = true, bool checkDirectoryName = true);
+
+/// parseProjectSkillFile with the body dropped, like parseSkillMetadata.
+GAIA_API Skill parseProjectSkillMetadata(const std::string& path, const std::string& root = "",
+                                         bool readOnly = true, bool checkDirectoryName = true);
+
 // ---------------------------------------------------------------------------
 // Validation and serialization
 // ---------------------------------------------------------------------------

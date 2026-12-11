@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/components"
 )
 
@@ -99,6 +100,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				// The agent shows the address without its sign-in part; requests need the user's own setting.
+				if lemonade.SignInHidden(e.LemonadeBaseURL) {
+					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
+				}
 			}
 			// Keep the legacy flag in sync — renderClaudeChip is still the
 			// pre-first-event fallback (see renderModelChip).
@@ -231,7 +236,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		m.awaitApproval(e.Action)
 
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
-			WithRisk(e.Risk)
+			WithRisk(e.Risk).
+			WithRerunQuestion(e.RerunQuestion).
+			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
 			cm = cm.WithLiveChannel(e.ConfirmID, e.AlwaysScope)
 		}
@@ -395,6 +402,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalContextUsageEvent:
 		m.takeContextUsage(e)
+
+	case event.CanonicalDraftEvent:
+		// The Agent UI's file preview; the tool call that follows says what was written.
+	case event.CanonicalSpeedEvent:
+		// The Agent UI's speed meter; the TUI shows the measured speed once the answer ends.
 
 	case event.CanonicalUnsupportedEvent:
 		// Contract §7: a newer agent's event type is shown, never dropped.

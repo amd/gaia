@@ -176,6 +176,11 @@ class ExternalMCPService:
         return []
 
 
+#: Pinned so ``npx`` never fetches and runs a newer release unreviewed. 1.0.33 is
+#: the last release with the ``get-library-docs`` tool this service calls.
+CONTEXT7_PACKAGE = "@upstash/context7-mcp@1.0.33"
+
+
 class Context7Service(ExternalMCPService):
     """Context7 documentation search service with caching and rate protection.
 
@@ -196,7 +201,7 @@ class Context7Service(ExternalMCPService):
         api_key = api_key or os.getenv("CONTEXT7_API_KEY")
         env = {"CONTEXT7_API_KEY": api_key} if api_key else {}
 
-        super().__init__(command=["npx", "-y", "@upstash/context7-mcp"], env=env)
+        super().__init__(command=["npx", "-y", CONTEXT7_PACKAGE], env=env)
 
         # Use persistent cache instead of session cache
         from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter

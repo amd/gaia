@@ -51,6 +51,8 @@ Run both for defense in depth.
     UPSTREAM_URL=http://localhost:13305/api/v1 npm run proxy
     export LEMONADE_BASE_URL=http://127.0.0.1:13310/v1
     ```
+    [`gaiacpp`](/cpp/gaia-agent) reads the same variable, or takes the proxy
+    for one run with `gaiacpp --base-url http://127.0.0.1:13310/v1 -m <model>`.
     The proxy is upstream-agnostic — Lemonade, Ollama, or any OpenAI-compatible server.
   </Step>
   <Step title="(Optional) cover the MCP path">

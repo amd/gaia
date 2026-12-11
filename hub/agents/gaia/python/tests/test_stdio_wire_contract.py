@@ -253,12 +253,35 @@ def _translated_events():
             "risk": "read",
         },
         {
+            # A re-run of a declined call (#9855): the question lifted onto the
+            # event, a person's answer required, and no scope to grant.
+            "type": "permission_request",
+            "tool": "run_shell_command",
+            "args": {"command": "git fetch origin main"},
+            "confirm_id": "c2",
+            "rerun_question": (
+                "You declined `git fetch origin` earlier in this request. "
+                "My next step runs `git fetch origin main` another way:"
+                "\n\ngit fetch origin main\n\n"
+                "I stopped instead of running it. Allow it once?"
+            ),
+            "needs_person": True,
+            "risk": "write",
+        },
+        {
             "type": "user_input_request",
             "message": "Which repo?",
             "request_id": "r1",
             "options": [{"value": "a", "label": "A"}],
             "timeout_seconds": 30,
         },
+        {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "# Notes",
+            "target": "notes.md",
+        },
+        {"type": "speed", "tokens": 120, "ms": 3000},
     ]
     events = []
     for event in source:

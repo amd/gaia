@@ -23,18 +23,33 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
-from gaia.agents.base.console import Denial, OutputHandler, timeout_denial_message
+from gaia.agents.base.call_risk import (
+    NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
+    call_risk,
+)
+from gaia.agents.base.console import (
+    Denial,
+    OutputHandler,
+    timeout_denial_message,
+    unattended_denial_message,
+)
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
     get_tool_display_label,
     get_tool_metadata,
+    reasoning_progress_message,
     tool_call_progress_message,
 )
 from gaia.agents.base.turn_metrics import turn_log_path
 from gaia.agents.base.verification import EXECUTED_KEY, split_verification_scope
+from gaia.agents.tools.app_help import (
+    APP_HELP_CARD_KIND,
+    APP_HELP_TOOL,
+    app_card_in,
+)
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
@@ -52,6 +67,9 @@ from gaia.ui.event_narration import (
     derive_narration,
     format_count,
     grant_phrase,
+    is_private_memory_write,
+    sanitize_memory_args,
+    sanitize_memory_result,
     tool_phrase,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
@@ -744,6 +762,7 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_tool = None
         self._confirm_args = None
         self._tool_start_time: Optional[float] = None
+        self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
         # while a prompt or question waits on the user. None outside a chat run.
         self.turn_slot = None
@@ -998,6 +1017,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
         # to the legacy description map in this module when none is provided.
@@ -1017,6 +1037,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_complete(self):
         self._tool_start_time = None  # Reset in case tool_result was skipped
+        self._last_tool_sensitive = False
         success, self._last_tool_success = self._last_tool_success, True
         self._emit(
             {
@@ -1039,18 +1060,22 @@ class SSEOutputHandler(OutputHandler):
                     data,
                 )
                 data = {}
+            self._last_tool_sensitive = is_private_memory_write(
+                self._last_tool_name, data
+            )
+            safe_args = sanitize_memory_args(self._last_tool_name, data)
             # A call with no arguments keeps the tool_start label, not a blank.
             detail = (
-                _format_tool_args(self._last_tool_name, data)
-                if data
+                _format_tool_args(self._last_tool_name, safe_args)
+                if safe_args
                 else self._last_tool_label
             )
-            self.record_tool_args(data)
+            self.record_tool_args(safe_args)
             self._emit(
                 {
                     "type": "tool_args",
                     "tool": self._last_tool_name,
-                    "args": data,
+                    "args": safe_args,
                     "detail": detail,
                     "narration": derive_narration(self._last_tool_name, data),
                 }
@@ -1064,6 +1089,9 @@ class SSEOutputHandler(OutputHandler):
         # depending on the LLM echoing it into the final answer (the former
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
+
+        if self._last_tool_sensitive:
+            data = sanitize_memory_result(self._last_tool_name, data)
 
         # For tool results, provide a detailed summary
         summary = _summarize_tool_result(data)
@@ -1227,6 +1255,17 @@ class SSEOutputHandler(OutputHandler):
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
+        # Only GAIA's own help tool may put app controls in the chat.
+        elif self._last_tool_name == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": event.get("summary") or "",
+            }
+            event["result_data"] = app_card
+            event["render"] = APP_HELP_CARD_KIND
+            event["data"] = app_card
         # The render-map card (if any) is authoritative for a registered tool —
         # set last so it always wins over the generic result_data shapes above.
         elif render_card is not None:
@@ -1346,8 +1385,14 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
+
+    def report_speed(self, tokens: int, ms: int):
+        self._emit({"type": "speed", "tokens": tokens, "ms": ms})
 
     # === Structured-render map (#2109) ===
 
@@ -1825,7 +1870,7 @@ class SSEOutputHandler(OutputHandler):
         if tool is None and held:
             words = len(held.split())
             self.report_phase(
-                "reasoning", f"Reasoning — {words:,} words so far", words=words
+                "reasoning", reasoning_progress_message(words), words=words
             )
             return
         self.report_phase(
@@ -2315,6 +2360,15 @@ class SSEOutputHandler(OutputHandler):
                     unattended=True,
                 )
 
+        # A re-run of a call the user declined (#9855). What the card says is
+        # not an argument of the call, so it is lifted off ``args`` here and put
+        # on the request, where the front-end shows it as the card's own text.
+        # ``args`` is the caller's own dict: the agent builds it fresh for this
+        # call, as every other caller does, so taking the key off it is safe.
+        rerun_question: Optional[str] = None
+        if isinstance(tool_args, dict) and RERUN_QUESTION_ARG in tool_args:
+            rerun_question = str(tool_args.pop(RERUN_QUESTION_ARG) or "") or None
+
         # Before auto-approve: the eval runs with it on, and this is its only no.
         if scripted_user.declines(tool_name, tool_args):
             self._emit(
@@ -2378,6 +2432,19 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
+        # gaia -p: deny and let the agent go on, as the in-process console does.
+        if self.nobody_answers and self.approval_surface == "cli":
+            reason = unattended_denial_message(tool_name, "cli")
+            self._emit(
+                {
+                    "type": "tool_confirm_denied",
+                    "tool": tool_name,
+                    "reason": "unattended",
+                    "message": reason,
+                }
+            )
+            return self.deny_tool_execution(tool_name, reason, unattended=True)
+
         # Background mode: immediately deny — no semaphore hold, no waiting.
         if self.background_mode:
             unattended_message = (
@@ -2419,11 +2486,20 @@ class SSEOutputHandler(OutputHandler):
         }
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
+        if rerun_question is not None:
+            # The card says what was declined and what is stopped, and that the
+            # answer is a person's: a grant or Full access cannot give it.
+            request["rerun_question"] = rerun_question
+            request["needs_person"] = True
         # Present only when an "always" answer would create a grant, and it
         # names exactly what that grant covers. A front-end must not offer the
         # choice without it: an unqualified "always" is read as far broader
-        # than the invocation-scoped grant actually on offer.
-        scope = grant_scope(tool_name, tool_args)
+        # than the invocation-scoped grant actually on offer. A re-run of a
+        # call the user just declined is approved once or not at all, so it
+        # is never on offer there.
+        scope = (
+            None if rerun_question is not None else grant_scope(tool_name, tool_args)
+        )
         if scope is not None:
             request["always_scope"] = scope.label
             # ``always_scope`` is matched as-is by the MCP control; this is its wording.
@@ -2464,6 +2540,14 @@ class SSEOutputHandler(OutputHandler):
             return False
 
         if not answered:
+            self._emit(
+                {
+                    "type": "permission_resolved",
+                    "confirm_id": confirm_id,
+                    "approved": False,
+                    "timed_out": True,
+                }
+            )
             self._emit(
                 {
                     "type": "status",
@@ -2662,9 +2746,19 @@ class SSEOutputHandler(OutputHandler):
                 return False
             if always and self._confirm_tool:
                 self.grant_call_for_session(self._confirm_tool, self._confirm_args)
-            self._confirm_result = (approved or always) and not timed_out
+            resolved_id = self._confirm_id
+            approved_result = (approved or always) and not timed_out
+            self._confirm_result = approved_result
             self._confirm_timed_out = timed_out
             self._confirm_event.set()
+        if resolved_id is not None:
+            self._emit(
+                {
+                    "type": "permission_resolved",
+                    "confirm_id": resolved_id,
+                    "approved": approved_result,
+                }
+            )
         return True
 
     def close_active_relay_response(self) -> None:
@@ -2976,6 +3070,13 @@ class SSEOutputHandler(OutputHandler):
         else:
             decision = "allow" if approved else "deny"
         proxy.tool_decision(run_id, decision, confirm_id)
+        self._emit(
+            {
+                "type": "permission_resolved",
+                "confirm_id": confirm_id,
+                "approved": bool(approved or always) and not timed_out,
+            }
+        )
         return True
 
     def signal_done(self):
@@ -3012,6 +3113,7 @@ def _format_tool_args(  # pylint: disable=unused-argument
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
+    args = sanitize_memory_args(tool_name, args)
 
     parts = []
     for key, value in args.items():
@@ -3022,12 +3124,12 @@ def _format_tool_args(  # pylint: disable=unused-argument
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
         elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...")
+            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
         else:
-            parts.append(f"{key}: {value}")
+            parts.append(f"{key}: {value}".replace("\n", "\n  "))
 
     # A value that itself holds ", " would be split into fake rows by the UI.
-    one_line = len(parts) <= 2 and not any(", " in p for p in parts)
+    one_line = len(parts) <= 2 and not any(", " in p or "\n" in p for p in parts)
     return ", ".join(parts) if one_line else "\n".join(parts)
 
 
@@ -3147,6 +3249,27 @@ def _listing_summary(data: Dict[str, Any]) -> str:
     return f"{display_msg}\n{listed}" if display_msg else f"Found {found}:\n{listed}"
 
 
+def _truncate_summary(text: str, limit: int = 200) -> str:
+    """Shorten *text* to at most *limit* chars on a word boundary with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut and text[limit - 1] != " ":
+        head = cut.rsplit(" ", 1)[0].rstrip()
+        if head:
+            cut = head
+    return f"{cut}…"
+
+
+def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
+    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    for key in ("answer", "description"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _truncate_summary(" ".join(value.split()), _SUMMARY_CHAR_CAP)
+    return None
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3250,13 +3373,13 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         status = data["status"]
         # Written for the user; message may be written for the model.
         if data.get("display_message"):
-            return str(data["display_message"])[:200]
+            return _truncate_summary(str(data["display_message"]))
         msg = data.get("message", data.get("error", ""))
         if msg:
-            return f"{status}: {str(msg)[:200]}"
+            return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
-        return _count_summary(data) or str(status)
+        return _count_summary(data) or _seen_text_summary(data) or str(status)
 
     # Generic fallback - show more useful info
     keys = list(data.keys())[:6]
@@ -3331,10 +3454,14 @@ def _fix_double_escaped(text: str) -> str:
     return text
 
 
+_CODE_FENCE_RE = re.compile(r"^[ \t]*`{3,}", re.MULTILINE)
+
+
 def clean_reply_text(text: str) -> str:
     """Strip the LLM output artifacts a reply must not be stored with."""
     if not text:
         return text
+    original = text
     text = _strip_native_envelope(text)
     text = _TOOL_CALL_JSON_SUB_RE.sub("", text)
     # _clean_answer_json MUST run before _THOUGHT_JSON_SUB_RE, or a leaked
@@ -3347,6 +3474,7 @@ def clean_reply_text(text: str) -> str:
     text = _fix_double_escaped(text)
     # 3+ closing braces at the end are a leaked nested tool result.
     text = re.sub(r"\}{3,}\s*$", "", text).strip()
-    # A code fence left after JSON extraction, e.g. "}\n```".
-    text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
+    # A fence left by a removed JSON envelope, e.g. "}\n```"; a balanced one is the reply's own.
+    if text != original.strip() and len(_CODE_FENCE_RE.findall(text)) % 2:
+        text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
     return text

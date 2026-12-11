@@ -41,6 +41,13 @@ RISK_NOTE_ARG = "_risk_note"
 #: pre-approves tools still asks about it, and never shows the marker itself.
 NEEDS_PERSON_ARG = "_needs_person"
 
+#: Prompt argument carrying what a re-run card says (#9855): the call that was
+#: declined and the one now stopped. Display only. The console lifts it onto
+#: the permission request and never shows it as an argument of the call. Like a
+#: risk note, the call is approved once or not at all, so no "always" is
+#: offered and none can cover it.
+RERUN_QUESTION_ARG = "_rerun_question"
+
 #: Display-only prompt argument carrying the literal text a person is approving,
 #: such as a whole email. Every front-end shows it in full, never shortened.
 EXACT_TEXT_ARG = "_exact_text"
@@ -210,6 +217,63 @@ def _stricter(a: str, b: str) -> str:
 _GIT_VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
 
+#: `git restore` flags that overwrite the working tree instead of unstaging.
+#: A restore carrying one discards uncommitted work no prompt can bound.
+_RESTORE_WORKTREE_FLAGS = frozenset(
+    {"--worktree", "--ours", "--theirs", "--merge", "--conflict"}
+)
+_RESTORE_WORKTREE_SHORTS = frozenset({"W"})
+#: Short flags on `git restore` that take a value: the rest of the token is
+#: the value, never another flag.
+_RESTORE_VALUE_SHORTS = frozenset({"s"})
+
+
+def _restore_discards_unbounded(args: Tuple[str, ...], words: list[str]) -> bool:
+    """True when a `git restore` discards work no one-time prompt can bound.
+
+    The whole tree (`.`), paths read from a file (`--pathspec-from-file`,
+    any spelling of it — the file list stays hidden whatever the
+    abbreviation), and the flags that restore the working tree instead of
+    unstaging are destructive: even a user at the keyboard may not approve
+    them once. A restore that names its files on the line is a bounded
+    overwrite — the classifier still refuses it, so it comes back as
+    confirm-once: asked once with a risk note, refused when nobody is
+    there to answer.
+    """
+    if "." in words[1:]:
+        return True
+    for token in args[1:]:
+        if not token.startswith("-") or token == "-":
+            continue
+        if token.startswith("--"):
+            name = token.split("=", 1)[0]
+            if name in _RESTORE_WORKTREE_FLAGS or name.startswith("--pathspec"):
+                return True
+            continue
+        for letter in token[1:]:
+            if letter in _RESTORE_VALUE_SHORTS:
+                break
+            if letter in _RESTORE_WORKTREE_SHORTS:
+                return True
+    return False
+
+
+def _checkout_discards_unbounded(args: Tuple[str, ...], words: list[str]) -> bool:
+    """True when a `git checkout` discards work no one-time prompt can bound.
+
+    The whole tree (`.`) and a bare `--` restore with no revision named
+    before it are destructive. Naming the revision bounds the restore to
+    that revision's content, so `checkout <branch> -- <path>` is a bounded
+    overwrite the classifier refuses into confirm-once instead.
+    """
+    if "." in words[1:]:
+        return True
+    if "--" not in args:
+        return False
+    before = args[1 : args.index("--")]
+    return not any(not token.startswith("-") for token in before)
+
+
 def _git_risk(args: Tuple[str, ...]) -> str:
     rest = list(args)
     while rest and rest[0].startswith("-"):
@@ -241,7 +305,9 @@ def _git_risk(args: Tuple[str, ...]) -> str:
         return DESTRUCTIVE
     if sub == "stash" and len(words) > 1 and words[1] in ("drop", "clear"):
         return DESTRUCTIVE
-    if sub == "restore" or (sub == "checkout" and ("--" in args or "." in words[1:])):
+    if sub == "restore" and _restore_discards_unbounded(args, words):
+        return DESTRUCTIVE
+    if sub == "checkout" and _checkout_discards_unbounded(args, words):
         return DESTRUCTIVE
     if sub == "branch" and len(words) == 1:
         return READ
@@ -355,6 +421,21 @@ CODE_RISK_NOTE = (
 )
 
 
+#: The line a prompt shows for a tool gated for what it reads or where it goes,
+#: not for what it changes on disk.
+TOOL_NOTES = {
+    "take_screenshot": "Captures everything on your screens, on every monitor.",
+    "read_clipboard": "Reads whatever you last copied, such as a password.",
+    "write_clipboard": "Replaces what you paste next.",
+    "list_windows": "Reads the titles of your open windows and running programs.",
+    "open_url": "Opens the page in your own browser, signed in as you.",
+    "search_documentation": (
+        "Downloads and runs a documentation tool, and sends your query to "
+        "context7.com."
+    ),
+}
+
+
 def plain_risk_note(risk: Optional[str]) -> str:
     """One plain sentence for *risk* on a command prompt, or "" when none is due."""
     return _PLAIN_NOTES.get(risk or "", "")
@@ -367,9 +448,11 @@ __all__ = [
     "EXACT_TEXT_ARG",
     "NEEDS_PERSON_ARG",
     "READ",
+    "RERUN_QUESTION_ARG",
     "RISK_NOTE_ARG",
     "SCRIPT_ARG",
     "SHELL_TOOLS",
+    "TOOL_NOTES",
     "WRITE",
     "call_risk",
     "plain_risk_note",

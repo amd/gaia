@@ -14,19 +14,25 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "agent_events.h"
 #include "console.h"
 #include "json_utils.h"
 #include "lemonade_client.h"
 #include "mcp_client.h"
 #include "mcp_registry.h"
 #include "process.h"
+#include "run_budget.h"
 #include "security.h"
 #include "skill_sets.h"
 #include "tool_registry.h"
@@ -45,6 +51,12 @@ namespace gaia {
 ///   - Error recovery with loop detection
 /// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
 GAIA_API std::string stripReasoning(const std::string& text);
+
+/// `text` as the request and answer checks read it: at most `maxBytes` (the start
+/// and the end are kept) and no unbroken run of non-space bytes longer than
+/// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
+/// never see one. Cuts fall on UTF-8 character boundaries.
+GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
 class GAIA_API Agent {
 public:
@@ -88,13 +100,31 @@ public:
     /// tools are denied (fail-closed) until one is installed via
     /// setToolConfirmCallback() or the tool is pre-approved in AllowedToolsStore.
     ///
+    /// An optional "alwaysAllow" array of globs pre-approves the tools whose own
+    /// (unprefixed) names match, for this session only (ToolRegistry::preApprove).
+    /// A glob that matches none of the server's tools is a warning, not an error.
+    ///
     /// @param name Friendly name for the server
     /// @param config Config with "command" and optional "args"
     /// @return true if connection succeeded
+    /// @return true if connection succeeded; false, after printing why, if the server
+    ///         could not be started or reached
+    /// @throws std::invalid_argument naming the server and the key when the entry itself
+    ///         is wrong: "timeout", "alwaysAllow", "command", "args", "env", "type",
+    ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// Connect every server in `registry` that `active` accepts, skipping the
+    /// ones marked `"disabled": true`. A server that can't be configured or
+    /// reached doesn't stop the others.
+    /// @return Why each server that failed is not connected, by id.
+    /// @throws MCPRegistryError when the registry's files can't be read at all.
+    std::map<std::string, std::string> connectMcpServers(
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+
     /// Connect to an MCP server named by its configured id, resolving the
-    /// launch config through MCPRegistry (`$GAIA_CONFIG_DIR`, else `~/.gaia`).
+    /// launch config through MCPRegistry (`$GAIA_HOME`, else
+    /// `$GAIA_CONFIG_DIR`, else `~/.gaia`).
     /// This is what backs a skill declaring `mcp:connect:<id>`.
     ///
     /// Resolution failures throw rather than returning false: an id that
@@ -113,14 +143,19 @@ public:
     /// that keep their MCP config somewhere other than the config directory).
     bool connectMcpServerById(const std::string& id, const MCPRegistry& registry);
 
-    /// Disconnect from an MCP server.
+    /// Disconnect from an MCP server and remove its tools, their "alwaysAllow"
+    /// grants and its stored config: a server connected later under the same
+    /// name starts from its own config.
     void disconnectMcpServer(const std::string& name);
 
-    /// Disconnect from all MCP servers.
+    /// disconnectMcpServer() for every server.
     void disconnectAllMcp();
 
     /// Get the tool registry (for inspection/testing).
     const ToolRegistry& tools() const { return tools_; }
+
+    /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
+    void setUnattendedRemedy(std::string remedy) { tools_.setUnattendedRemedy(std::move(remedy)); }
 
     /// Set the confirmation callback for CONFIRM-policy tools.
     /// Delegates to ToolRegistry::setConfirmCallback().
@@ -155,7 +190,11 @@ public:
     void rebuildSystemPrompt();
 
     /// Clear conversation history (start a fresh topic).
-    void clearHistory() { conversationHistory_.clear(); }
+    void clearHistory() {
+        conversationHistory_.clear();
+        toldHistoryDropped_ = false;
+        tools_.forgetDeclinedCalls();
+    }
 
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
@@ -176,11 +215,87 @@ public:
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
     /// The flag is automatically reset at the start of the next processQuery().
-    void requestCancel() { cancelled_.store(true); }
+    void requestCancel() {
+        cancelled_.store(true);
+        std::lock_guard<std::mutex> lock(followupMutex_);
+        acceptingFollowups_ = false;
+        pendingFollowups_.clear();
+    }
+
+    /// Hand the running processQuery() turn a user follow-up to fold in at the
+    /// next step boundary (or before sealing a final answer). Returns false
+    /// when text is blank, the turn is cancelled, or no turn is accepting
+    /// follow-ups. Safe to call from any thread.
+    bool queueFollowup(const std::string& text);
+
+    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
+    void clearPendingFollowups();
+
+    /// Drain and return any queued mid-turn follow-ups that were never read.
+    /// Safe to call from any thread.
+    std::vector<std::string> takePendingFollowups();
+
+    /// Called with each follow-up text when the agent drains it into the
+    /// conversation (at a step boundary or before sealing a final answer).
+    void setFollowupTakenCallback(std::function<void(const std::string&)> cb) {
+        followupTakenCallback_ = std::move(cb);
+    }
+
+    /// Called when a turn ends with queued follow-ups that were never read.
+    void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
+        followupReturnedCallback_ = std::move(cb);
+    }
+
+    /// Number of queued mid-turn follow-ups waiting to be drained.
+    size_t pendingFollowupCount() const;
+
+    /// Framing prepended to each mid-turn follow-up so the model finishes the
+    /// work in progress before addressing the addition.
+    static const std::string FOLLOWUP_PREAMBLE;
+
+    // ---- Events: input from the host, not the user ----
+
+    /// Hand the agent an event from `source` (a finished job, a changed file,
+    /// fresh state). A running turn appends it at its next step boundary; an
+    /// idle agent holds it for processEvents(). It reaches the model as a
+    /// user-role message that says it is not from the user (EventInbox::frame).
+    /// Returns false when kMaxPending events are already waiting or the agent
+    /// is gone; throws std::invalid_argument for a malformed source. Safe from
+    /// any thread, from a tool, and from the ready callback.
+    bool postEvent(const std::string& source, const std::string& payload) {
+        // Its own reference: a ready callback may destroy this agent mid-post.
+        const std::shared_ptr<EventInbox> inbox = events_;
+        return inbox->post(source, payload);
+    }
+
+    /// Run a turn on the waiting events, with no user message. Returns
+    /// std::nullopt when none are waiting; throws like processQuery() when a
+    /// turn is already running.
+    ///
+    /// Any turn that throws, or returns without an answer (status other than
+    /// "success", or "incomplete" with a "stop_reason"), puts back every event
+    /// it took, ahead of newer ones. The ready callback does not fire for them:
+    /// the error or status is the signal, and eventInbox()->hasPending() says they wait.
+    std::optional<json> processEvents(int maxSteps = 0);
+
+    /// Take over the events waiting on `from`, an agent this one replaces (EventInbox::adopt).
+    void adoptEvents(Agent& from) { events_->adopt(*from.events_); }
+
+    /// See EventInbox::setReadyCallback: schedule processEvents() from it.
+    void setEventReadyCallback(std::function<void()> cb) { events_->setReadyCallback(std::move(cb)); }
+
+    /// For background work that may outlive this agent: posts to it after the
+    /// agent is destroyed return false.
+    std::shared_ptr<EventInbox> eventInbox() const { return events_; }
 
     /// Also stop when `check` returns true. Unlike requestCancel(), it isn't
     /// reset when a run starts, so a Stop that lands just before one holds.
     void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
+    /// One more check beside it. setCancelCheck() replaces only the check it set, never an added one.
+    /// With an `owner`, adding again for that owner replaces its check, and the check never runs
+    /// once the owner is destroyed (an owner already gone adds nothing). Safe from any thread,
+    /// including during a run.
+    void addCancelCheck(std::function<bool()> check, std::weak_ptr<const void> owner = {});
 
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
@@ -189,14 +304,30 @@ public:
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
-    /// Check whether a cancel has been requested.
+    /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
+
+    /// Why isCancelled() is true: "cancelled" (requestCancel() or the cancel check),
+    /// "token_limit_reached" or "time_limit_reached" (the run budget); "" while it is false.
+    /// The same name the turn's result will carry. Safe from any thread.
+    std::string stopReason() const;
+
+    /// For an agent a tool of `parent` runs inside its turn (a helper): this agent's model
+    /// calls also count toward that turn's maxTurnTokens. `parent` must outlive this agent.
+    void countTokensToward(Agent& parent) { paidBy_ = &parent.budget_; }
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
 
     /// Get the Lemonade client (for explicit model loading at startup).
     LemonadeClient& lemonade() { return lemonade_; }
+
+    /// Cloud provider reported by the server catalog for cfg's model ("" when local or unknown).
+    /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
+    std::string resolveCloudProvider(const AgentConfig& cfg);
+
+    /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
+    std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
     // ---- Skill sets ----
 
@@ -313,6 +444,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// What differs from one session to the next (the folder, the date). It goes
+    /// after the tool list, so a model server can reuse everything before it.
+    virtual std::string getSystemPromptTail() const { return ""; }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must
@@ -345,6 +480,10 @@ protected:
         return std::nullopt;
     }
 
+    /// What the turn already changed, in words for the user: files written, commands run.
+    /// Added under the reason when a turn fails, so the work done is not lost from view.
+    virtual std::string workSoFar() const { return ""; }
+
     /// What the final answer reports that no tool this turn shows, in words for the user,
     /// whether or not the answer was sent back. It is added under the answer and the turn
     /// ends incomplete; nullopt adds nothing.
@@ -356,8 +495,31 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Facts that change every turn (such as the clock), called once after
+    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// so the system prompt stays the same from turn to turn. Empty adds nothing.
+    virtual std::string turnContext() const { return ""; }
+
+    /// Called before userMessages are appended to conversation history and before
+    /// onTurnStart(). Override to rewrite slash commands (such as /research) into
+    /// their clean user message and per-turn prompt state.
+    virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
+
+    /// Called once when processQueryInternal exits (normal return or exception),
+    /// to clear any per-turn state installed by prepareTurnMessages().
+    virtual void onTurnEnd() {}
+
+    /// Called with each tool result once secrets are masked and before anything reads it, so a
+    /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
+    virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
+
+    /// For work a tool runs inside a turn (helpers): true once the turn's model calls, and
+    /// those of agents that countTokensToward() this one, reach maxTurnTokens, which then
+    /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
+    bool turnTokenBudgetSpent() const;
 
     /// One tool call made during the current query.
     struct ToolCallRecord {
@@ -370,12 +532,25 @@ protected:
         std::filesystem::file_time_type started{};
         /// The start of what the tool returned (for answer review), at most 20000 characters.
         std::string output;
+        /// Part of wallSeconds spent waiting on a person to answer an approval or folder prompt.
+        double approvalWaitSeconds = 0.0;
+        /// False when the call was stopped before reaching the tool (e.g. denied confirmation).
+        bool executed = true;
+        /// Failure message reported by the tool, empty on success.
+        std::string error;
     };
+
+    /// Called once after each tool execution finishes and is added to turnToolCalls().
+    virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
+
+    /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
+    void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
     /// Every tool call of the query in progress, in order (for answer review).
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
 
-    /// The user's request for the query in progress, as text (for answer review).
+    /// The user's request for the query in progress, as textForChecks() gives it
+    /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
 
     /// Keep text for read_tool_output and return its output_id.
@@ -391,10 +566,17 @@ private:
     /// conversation turn: concurrency guard, empty-input validation,
     /// ensureModelLoaded, history prepend, LLM loop, and end-of-turn
     /// history write (text-only; image parts stripped).
-    json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps);
+    /// `taken`: events this turn already holds (processEvents), put back if it isn't answered.
+    json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps,
+                              std::vector<AgentEvent> taken = {});
+
+    void applyFollowups(const std::deque<std::string>& batch, std::vector<Message>& messages,
+                        bool replacingDraft = false);
+    size_t drainFollowups(std::vector<Message>& messages);
+    bool drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinue);
 
     /// Whether to send native ``tools`` for cfg's model under the Auto policy:
-    /// the built-in table, else the ``tool-calling`` label in the server's catalog.
+    /// the built-in table, else ``tool-calling`` or cloud metadata in the server's catalog.
     bool autoNativeToolCalls(const AgentConfig& cfg);
 
     // ---- LLM Communication ----
@@ -407,6 +589,11 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reply carried reasoning text, whether or not it answered.
+        bool reasoned = false;
+        /// Set when the server reported a reply cut off at the limit as an error instead of a
+        /// "length" finish: what it said, so the user sees the server's own words.
+        std::string cutOffReport;
     };
 
     /// Send messages to the LLM and get a response with usage stats.
@@ -460,6 +647,10 @@ private:
 
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
+    void dropMcpServerTools(const std::string& name);
+
+    /// connectMcpServer(), with the reason for a failure in `why`.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -487,9 +678,47 @@ private:
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
     std::function<bool()> cancelCheck_;
+    struct AddedCancelCheck {
+        std::function<bool()> check;
+        std::weak_ptr<const void> owner;
+        bool owned = false;
+    };
+    // Copied on write: helper and MCP threads read it while an embedder may add to it.
+    mutable std::mutex addedCancelChecksMutex_;
+    std::shared_ptr<const std::vector<AddedCancelCheck>> addedCancelChecks_ =
+        std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
-    bool cancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
+    RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
+    RunBudget* paidBy_ = nullptr;  // countTokensToward()
+    void nameBudgetStop(json& toolResult) const;
+    bool userCancelRequested() const {
+        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        std::shared_ptr<const std::vector<AddedCancelCheck>> added;
+        {
+            std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
+            added = addedCancelChecks_;
+        }
+        for (const auto& entry : *added) {
+            // Held across the call, so a check never runs once its owner is gone.
+            std::shared_ptr<const void> owner;
+            if (entry.owned && !(owner = entry.owner.lock())) continue;
+            if (entry.check()) return true;
+        }
+        return false;
+    }
+    // A user's stop is checked first, so one seen at the same moment as the budget wins.
+    bool cancelRequested() const { return userCancelRequested() || budget_.stopped(); }
+
+    // Mid-turn follow-up queue guarded by followupMutex_.
+    mutable std::mutex followupMutex_;
+    std::deque<std::string> pendingFollowups_;
+    bool acceptingFollowups_ = false;
+    std::function<void(const std::string&)> followupTakenCallback_;
+    std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
+    /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
+    void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;
@@ -497,17 +726,32 @@ private:
     int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
+    struct ServerModelInfo {
+        bool toolCalling = false;
+        bool propsChecked = false;
+        bool cloud = false;
+        std::string cloudProvider;
+    };
+    std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
+
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
-    std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
+    mutable std::mutex serverModelInfoMutex_;
+    std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
+    std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
+    double toolApprovalWait_ = 0.0;
+    // The latest streamed request: when it went out and when its first piece arrived.
+    std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
     int nextToolOutputId_ = 1;
+    // Said once per conversation: the oldest turns no longer reach the model.
+    bool toldHistoryDropped_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

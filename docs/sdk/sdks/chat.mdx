@@ -35,7 +35,7 @@ class AgentConfig:
     logging_level: str = "INFO"
     use_claude: bool = False       # Use Claude API
     use_local_llm: bool = True     # Use local LLM
-    claude_model: str = "claude-sonnet-4-20250514"
+    claude_model: str = "claude-sonnet-5"
     base_url: Optional[str] = None # Lemonade server URL
     assistant_name: str = "gaia"
 ```
@@ -98,7 +98,7 @@ print(response)
 # With options
 response = quick_chat(
     "Explain quantum computing",
-    model="Qwen3.6-35B-A3B-GGUF",
+    model="Qwen4-35B-A3B-GGUF",
     system_prompt="You are a physics teacher."
 )
 print(response)
@@ -244,7 +244,7 @@ chat.add_document("troubleshooting.pdf")
 chat.disable_rag()
 ```
 
-With RAG enabled, `send()` and `send_stream()` raise `RAGContextError` instead of answering without your documents. It fires when retrieval fails, or when the model's window leaves under 500 tokens for document context after the system prompt, history, question and reply reserve. The message says what to shrink or what broke, and history is left as it was.
+With RAG enabled, `send()` and `send_stream()` raise `RAGContextError` instead of answering without your documents. It fires when retrieval fails, or when the model's window leaves under 500 tokens for document context after the system prompt, history, question and reply reserve. The window is the one the model runs in: Claude's own, a cloud model's as Lemonade's catalog lists it (131,072 when the catalog lists none), or a local model's loaded size. `max_context_tokens` caps a cloud window. The message says what to shrink or what broke, and history is left as it was.
 
 ```python
 from gaia.chat.sdk import AgentSDK, RAGContextError

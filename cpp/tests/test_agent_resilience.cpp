@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -137,6 +138,24 @@ TEST(AgentResilience, NoKeySendsNoAuthorization) {
     EXPECT_EQ(mock.receivedAuthorization()[0], "");
 }
 
+TEST(AgentResilience, AnUnsetKeyVariableFailsTheFirstModelCallNotTheConstructor) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("hi"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.apiKeyEnv = "GAIA_TEST_UNSET_KEY_VAR_9731";
+    std::unique_ptr<ResilienceAgent> agent;
+    ASSERT_NO_THROW(agent = std::make_unique<ResilienceAgent>(cfg));
+    agent->initForTest();
+    std::string failure;
+    try {
+        failure = agent->processQuery("hello").dump();
+    } catch (const std::exception& e) {
+        failure = e.what();
+    }
+    EXPECT_NE(failure.find("GAIA_TEST_UNSET_KEY_VAR_9731"), std::string::npos) << failure;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST(AgentResilience, TransientFailureIsRetried) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":"overloaded"})", 503);
@@ -220,6 +239,122 @@ TEST(AgentResilience, ClientErrorIsNotRetried) {
     json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+namespace {
+
+const std::string kSecret = "private-upstream-text";
+
+// The body Lemonade forwards when the AMD LLM Gateway's filter flags a prompt.
+std::string filterBody(const std::string& padding = "") {
+    const std::string inner =
+        "The request was filtered due to content filtering by AzureOpenAI. " + padding +
+        "| {\"choices\":[{\"finish_reason\":\"content_filter\",\"content_filter_results\":{\"error\":"
+        "{\"code\":\"content_filter\",\"message\":\"Response content blocked by label 'Jailbreak'. " +
+        kSecret + "\"}}}]}";
+    return json{{"error",
+                 {{"details", {{"response", {{"error", {{"code", "403"}, {"message", inner}}}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"},
+                  {"type", "backend_error"}}}}
+        .dump();
+}
+
+std::string denialBody(const std::string& message) {
+    return json{{"error",
+                 {{"details", {{"response", {{"statusCode", 403}, {"message", message}}}, {"status_code", 403}}},
+                  {"message", "cloud (amd) request failed"}}}}
+        .dump();
+}
+
+// Four of the same answer, so a retry would be seen in requestCount.
+void pushRefusals(bench::MockLlmServer& mock, const std::string& body, int status) {
+    for (int i = 0; i < 4; ++i) mock.pushResponse(body, status);
+}
+
+json runCloud(bench::MockLlmServer& mock, const std::string& model, bool streaming = false) {
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = model;
+    cfg.llmRetries = 3;
+    cfg.streaming = streaming;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    return agent.processQuery("go");
+}
+
+}  // namespace
+
+TEST(AgentResilience, AGatewayContentFilterRefusalSaysSoAndIsNotRetried) {
+    for (int status : {400, 403}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), status);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_NE(text.find("The AMD LLM Gateway's content filter blocked this request as a possible jailbreak (HTTP " +
+                            std::to_string(status) + ")"),
+                  std::string::npos)
+            << text;
+        EXPECT_NE(text.find("Reword the message"), std::string::npos) << text;
+        EXPECT_EQ(text.find(kSecret), std::string::npos) << "the provider's body is never shown: " << text;
+        EXPECT_EQ(text.find("AzureOpenAI"), std::string::npos) << text;
+        EXPECT_EQ(mock.requestCount(), 1) << "the same prompt is refused again, so it is sent once";
+    }
+}
+
+TEST(AgentResilience, AStreamedFilterRefusalCutAt512BytesIsStillRecognised) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, filterBody(std::string(600, '.')), 403);  // the label falls past the cut
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash", /*streaming=*/true);
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("content filter blocked this request (HTTP 403)"), std::string::npos) << text;
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentResilience, OtherCloudProvidersGetTheirOwnName) {
+    bench::MockLlmServer mock;
+    pushRefusals(mock, R"({"error":{"code":"content_filter","message":"content management policy"}})", 400);
+    const json r = runCloud(mock, "fireworks.some-model");
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("Fireworks AI's content filter blocked this request (HTTP 400)"), std::string::npos) << text;
+}
+
+TEST(AgentResilience, AKeyDenialIsNotMistakenForAFilterRefusal) {
+    // Adversarial: the word "Jailbreak" alone, outside a filter refusal, changes nothing.
+    for (const std::string& body : {denialBody("Forbidden."), denialBody("Access denied. Jailbreak detection is on.")}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, body, 403);
+        const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+        EXPECT_EQ(r["result"].get<std::string>().find("content filter"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentResilience, RequestTextEchoedInADenialIsNotReadAsAVerdict) {
+    // Adversarial: a relay that echoes the request beside a key denial must not
+    // turn a chat that mentions content_filter into "your key is fine".
+    const std::string body =
+        json{{"error", {{"code", "403"}, {"message", "Forbidden."}}},
+             {"request", {{"messages", json::array({{{"role", "user"}, {"content", "why did content_filter fire?"}}})},
+                          {"note", {{"message", "content filtering by AzureOpenAI"}}}}}}
+            .dump();
+    bench::MockLlmServer mock;
+    pushRefusals(mock, body, 403);
+    const json r = runCloud(mock, "amd.DeepSeek-V4.1-Flash");
+    EXPECT_EQ(r["result"].get<std::string>().find("content filter blocked"), std::string::npos) << r.dump();
+}
+
+TEST(AgentResilience, AFilterBodyOnA401OrFromALocalModelIsNotAVerdict) {
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 401);
+        EXPECT_EQ(runCloud(mock, "amd.DeepSeek-V4.1-Flash")["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
+    {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, filterBody(), 403);
+        EXPECT_EQ(runCloud(mock, kModel)["result"].get<std::string>().find("content filter blocked"),
+                  std::string::npos);
+    }
 }
 
 TEST(AgentResilience, LargeOutputIsClippedAndReadable) {
@@ -497,8 +632,204 @@ TEST(WebToolsTest, RefusesLocalAndPrivateAddresses) {
                             "http://[::1]:8080/"}) {
         json r = reg.executeTool("web_fetch", json{{"url", url}});
         EXPECT_EQ(r["status"], "error") << url;
-        EXPECT_NE(r["error"].get<std::string>().find("Refused"), std::string::npos) << url << r.dump();
+        const std::string err = r["error"].get<std::string>();
+        EXPECT_NE(err.find("Refused"), std::string::npos) << url << r.dump();
+        EXPECT_EQ(err.find("web_fetch"), std::string::npos) << url << r.dump();
+        EXPECT_EQ(err.find("GAIA_WEB_FETCH_ALLOW_PRIVATE"), std::string::npos) << url << r.dump();
     }
+}
+
+TEST(WebToolsTest, DnsFailureUsesPlainWordingWithoutEnvVarHint) {
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json r = reg.executeTool("web_fetch", json{{"url", "https://nonexistent.invalid/demo"}});
+    EXPECT_EQ(r["status"], "error");
+    const std::string err = r["error"].get<std::string>();
+    EXPECT_NE(err.find("nonexistent.invalid"), std::string::npos) << err;
+    EXPECT_EQ(err.find("web_fetch"), std::string::npos) << err;
+    EXPECT_EQ(err.find("GAIA_WEB_FETCH_ALLOW_PRIVATE"), std::string::npos) << err;
+}
+
+TEST(WebToolsTest, ParseSearchHtmlHandlesHtmlAndLiteAndDecodesEntities) {
+    const std::string ddgHtml = R"(
+<html><body>
+<div class="result result--ad">
+  <a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=ads.example">Sponsored Ad</a>
+  <a class="result__snippet">Skip this ad.</a>
+</div>
+<div class="result">
+  <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1&amp;rut=abc">
+    Alpha &amp; <b>Beta</b> &#x2014; Guide</a>
+  <a class="result__snippet">It&#39;s a <em>fast</em> guide &mdash; updated.</a>
+</div>
+<div class="result">
+  <a class="result__a" href="https://example.org/b">Second Hit</a>
+  <div class="result__snippet">Plain snippet.</div>
+</div>
+<div class="result">
+  <a class="result__a" href="https://example.org/b">Duplicate URL</a>
+  <div class="result__snippet">Ignored duplicate.</div>
+</div>
+</body></html>)";
+    const auto htmlHits = WebTools::parseSearchHtml(ddgHtml, 5);
+    ASSERT_EQ(htmlHits.size(), 2u);
+    EXPECT_EQ(htmlHits[0].title, "Alpha & Beta \xE2\x80\x94 Guide");
+    EXPECT_EQ(htmlHits[0].url, "https://example.com/a?x=1");
+    EXPECT_EQ(htmlHits[0].snippet, "It's a fast guide \xE2\x80\x94 updated.");
+    EXPECT_EQ(htmlHits[1].title, "Second Hit");
+    EXPECT_EQ(htmlHits[1].url, "https://example.org/b");
+    EXPECT_EQ(htmlHits[1].snippet, "Plain snippet.");
+
+    const std::string ddgLite = R"(
+<html><body><table>
+<tr><td>1.</td><td><a rel="nofollow" class="result-link"
+  href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Flite">Lite Hit</a></td></tr>
+<tr><td></td><td class="result-snippet">Lite snippet.</td></tr>
+<tr><td>2.</td><td><a rel="nofollow" class="result-link"
+  href="https://example.net/second">Second Lite</a></td></tr>
+</table></body></html>)";
+    const auto liteHits = WebTools::parseSearchHtml(ddgLite, 5);
+    ASSERT_EQ(liteHits.size(), 2u);
+    EXPECT_EQ(liteHits[0].title, "Lite Hit");
+    EXPECT_EQ(liteHits[0].url, "https://example.org/lite");
+    EXPECT_EQ(liteHits[0].snippet, "Lite snippet.");
+    EXPECT_EQ(liteHits[1].title, "Second Lite");
+    EXPECT_EQ(liteHits[1].url, "https://example.net/second");
+    EXPECT_EQ(liteHits[1].snippet, "");
+
+    EXPECT_EQ(WebTools::parseSearchHtml(ddgLite, 1).size(), 1u);
+}
+
+TEST(WebToolsTest, DetectsDuckDuckGoChallengePagesAndRejectsEmptyQuery) {
+    EXPECT_TRUE(WebTools::isDuckDuckGoChallenge(
+        "<html><body><div class=\"anomaly-modal__title\">Unfortunately, bots use DuckDuckGo too.</div></body></html>"));
+    EXPECT_TRUE(WebTools::isDuckDuckGoChallenge("<form id=\"challenge-form\"></form>"));
+    EXPECT_FALSE(WebTools::isDuckDuckGoChallenge("<div class=\"result\">anomaly detection</div>"));
+
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    json r = reg.executeTool("web_search", json{{"query", "   "}});
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_NE(r["error"].get<std::string>().find("empty"), std::string::npos);
+}
+
+TEST(WebToolsTest, OpenUrlAsksBeforeOpeningAPublicLinkAndRefusesTheRest) {
+    std::vector<std::string> opened;
+    bool browserStarts = true;
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl([&](const std::string& url) {
+        opened.push_back(url);
+        return browserStarts;
+    }));
+    EXPECT_EQ(reg.findTool("open_url")->policy, ToolPolicy::CONFIRM);
+
+    // No one to ask: nothing opens.
+    json unasked = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
+    EXPECT_NE(unasked["status"], "success") << unasked.dump();
+    EXPECT_TRUE(opened.empty());
+
+    int cards = 0;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return answer;
+    });
+    // Nobody at the screen (a headless run): asked, not opened.
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 1);
+
+    answer = ToolConfirmResult::DENY;
+    json declined = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/declined"}});
+    EXPECT_EQ(declined["status"], "denied") << declined.dump();
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 2);
+
+    answer = ToolConfirmResult::ALLOW_ONCE;
+    json r = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_EQ(opened[0], "https://93.184.216.34/page");
+    EXPECT_EQ(cards, 3);
+
+    for (const char* url : {"http://127.0.0.1:4200/", "file:///etc/passwd", "javascript:alert(1)",
+                            "https://example.com/a b"}) {
+        json refused = reg.executeTool("open_url", json{{"url", url}});
+        EXPECT_EQ(refused["status"], "error") << url;
+    }
+    EXPECT_EQ(opened.size(), 1u);
+
+    browserStarts = false;
+    json failed = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/other"}});
+    EXPECT_EQ(failed["status"], "error");
+    EXPECT_NE(failed["error"].get<std::string>().find("https://93.184.216.34/other"), std::string::npos);
+
+    ToolRegistry all;
+    WebTools::registerAll(all);
+    EXPECT_NE(all.findTool("open_url"), nullptr);
+}
+
+// A link the user typed this turn opens without a card; anything the model changed or made up asks.
+TEST(WebToolsTest, OpenUrlOpensALinkTheUserTypedWithoutAsking) {
+    std::vector<std::string> opened;
+    std::string typed = "Please open https://93.184.216.34/page.";
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl(
+        [&](const std::string& url) {
+            opened.push_back(url);
+            return true;
+        },
+        [&] { return typed; }));
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+
+    EXPECT_EQ(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 0);
+    for (const char* changed : {"https://93.184.216.34/page?d=secret", "https://93.184.216.34/pag",
+                                "https://93.184.216.34/page/../x", "http://93.184.216.34/page",
+                                "https://93.184.216.34/other"}) {
+        EXPECT_NE(reg.executeTool("open_url", json{{"url", changed}})["status"], "success") << changed;
+    }
+    EXPECT_EQ(cards, 5);
+    typed = "Thanks, that's all.";  // the next turn: the link is no longer the user's own words
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 6);
+    EXPECT_EQ(opened, std::vector<std::string>{"https://93.184.216.34/page"});
+}
+
+TEST(WebToolsTest, AUserTypedLinkMustAppearWhole) {
+    const std::string url = "https://a.example/p";
+    for (const char* text : {"https://a.example/p", "open https://a.example/p please", "(https://a.example/p)",
+                             "<https://a.example/p>", "\"https://a.example/p\"", "go to https://a.example/p, then",
+                             "is it https://a.example/p?", "see https://a.example/p.\nThanks"}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    for (const char* text : {"", "https://a.example/page", "https://a.example/p/next", "xhttps://a.example/p",
+                             "https://a.example/p?d=1", "https://a.example/p.evil.test", "https://a.example/p#frag",
+                             "evil.test/?u=https://a.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open https://a.example/p", ""));
+}
+
+// A link typed the way people write it still counts: no scheme, a trailing '/', a capitalised host.
+TEST(WebToolsTest, AUserTypedLinkMatchesAsAPersonWouldNameIt) {
+    for (const char* text : {"open a.example/p", "open a.example/p/", "open https://a.example/p/",
+                             "open HTTPS://A.Example/p", "go to (a.example/p)."}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, "https://a.example/p")) << text;
+    }
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example", "https://a.example/"));
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example/p", "http://a.example/p")) << "no scheme typed, either opens";
+    for (const char* text : {"open https://a.example/p", "open a.example/P", "open a.example/p/x", "open b.example/p",
+                             "open xa.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, "http://a.example/p")) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "ftp://a.example/p"));
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "a.example/p")) << "the model's link needs a scheme";
 }
 
 TEST(AgentResilience, EmptyReplyIsRetriedOnce) {
@@ -572,6 +903,43 @@ TEST(AgentStreaming, AStreamedAnswerReportsItsTokenUsage) {
     EXPECT_EQ(sent["stream_options"]["include_usage"], true);
 }
 
+TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"content", "Hel"}}), delta({{"content", "lo"}}, "stop"),
+                            {{"choices", json::array()},
+                             {"usage", {{"prompt_tokens", 900}, {"completion_tokens", 7}, {"total_tokens", 907}}}}}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const json& call = r["telemetry"]["llm_calls"].at(0);
+    ASSERT_TRUE(call.contains("ttft_s")) << call.dump();
+    EXPECT_GE(call["ttft_s"].get<double>(), 0.0);
+    EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
+}
+
+TEST(AgentStreaming, AStreamThatOpensWithAToolCallStillTimesItsFirstWord) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "Done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const json& call = r["telemetry"]["llm_calls"].at(0);
+    ASSERT_TRUE(call.contains("ttft_s")) << call.dump();
+    EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
+}
+
 TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -591,6 +959,55 @@ TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
     EXPECT_NE(why.find("reasoning used the whole limit"), std::string::npos) << why;
     EXPECT_NE(why.find("--max-tokens"), std::string::npos) << why;
     EXPECT_EQ(mock.requestCount(), 1) << "sending the same request again would hit the same limit";
+}
+
+namespace {
+class WorkingAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    std::string workSoFar() const override { return "Before it stopped, this turn had already:\n- Run add"; }
+};
+}  // namespace
+
+// A turn that did work and then ran out of reply limit while reasoning: the reason is the
+// limit (not an "LLM error"), the remedy is one this surface has, and the work done is listed.
+TEST(AgentStreaming, AReplyLimitAfterWorkSaysWhatWasDoneAndOffersARemedyTheSurfaceHas) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    const std::string thinking = sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")});
+    mock.pushSseStream(thinking);
+    mock.pushSseStream(thinking);  // the closing answer runs out too
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";  // a reasoning model keeps its full limit
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxTokens = 16384;
+    cfg.contextSize = 65536;
+    cfg.replyLimitRemedy = "Break the request into smaller steps";
+    WorkingAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "reply_limit") << r.dump();
+    const std::string why = r["result"].get<std::string>();
+    EXPECT_EQ(why.rfind("The model reached its reply limit of 16384 tokens", 0), 0u) << why;
+    EXPECT_EQ(why.find("LLM error"), std::string::npos) << "the server answered; the model ran out: " << why;
+    EXPECT_NE(why.find("Break the request into smaller steps or ask for a shorter answer."), std::string::npos) << why;
+    EXPECT_EQ(why.find("--max-tokens"), std::string::npos) << why;
+    EXPECT_EQ(why.find("--ctx-size"), std::string::npos) << why;
+    EXPECT_NE(why.find("Before it stopped, this turn had already:\n- Run add"), std::string::npos) << why;
+    ASSERT_EQ(agent.executed.size(), 1u);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(json::parse(bodies[1])["max_tokens"], 16384);
+    EXPECT_LE(json::parse(bodies[2])["max_tokens"].get<int>(), 4096)
+        << "a second full-size try after the limit costs minutes more";
 }
 
 TEST(AgentStreaming, AStreamWithReasoningButNoAnswerIsRetried) {
@@ -634,6 +1051,7 @@ TEST(AgentTelemetry, ResultCountsCallsCachedTokensAndPeakContext) {
     EXPECT_EQ(llm[1]["cached_tokens"], 900);
     EXPECT_EQ(llm[1]["output_tokens"], 20);
     EXPECT_GE(llm[1]["wall_s"].get<double>(), 0.0);
+    EXPECT_FALSE(llm[1].contains("ttft_s")) << "a call that was not streamed has no first word to time";
 
     const json& tools = r["telemetry"]["tool_calls"];
     ASSERT_EQ(tools.size(), 2u);
@@ -1038,13 +1456,17 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
 }
 
+// What Lemonade's cloud relay returns when the provider's reply has no content.
+const std::string kNullContent500 = R"({"error":"[json.exception.type_error.302] type must be string, but is null"})";
+
 TEST(AgentResilience, ACloudReplyCutOffWhileReasoningIsAskedAgainNotFailed) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
-    // What Lemonade's cloud relay returns when the provider's reply has no content.
-    mock.pushResponse(R"({"error":"[json.exception.type_error.302] type must be string, but is null"})", 500);
+    // It took as long as filling a 200-token limit takes (at least 0.1 s at 2000 tokens/s).
+    mock.pushDelayedResponse(kNullContent500, 500, 400);
     mock.pushResponse(answer("Done after all."));
     AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 200;
     cfg.llmRetries = 2;
     ResilienceAgent agent(cfg);
     agent.initForTest();
@@ -1053,6 +1475,92 @@ TEST(AgentResilience, ACloudReplyCutOffWhileReasoningIsAskedAgainNotFailed) {
     EXPECT_EQ(r["status"], "success");
     EXPECT_EQ(mock.requestCount(), 3) << "asked again once, not retried as a server fault";
     EXPECT_NE(lastUserText(mock.receivedBodies()[2]).find("hit the length limit"), std::string::npos);
+}
+
+// The same words, answered at once, cannot be a reply that filled a 4096-token limit: the
+// server failed, so it is retried as one and the model is not told it ran out of room.
+TEST(AgentResilience, AQuickNullContent500IsAServerFailureAndRetried) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(kNullContent500, 500);
+    mock.pushResponse(answer("Done after all."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 4096;  // at least 2 s to fill
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done after all.");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(mock.receivedBodies()[2], mock.receivedBodies()[1]) << "the same request, sent again";
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[2]).find("length limit"), std::string::npos);
+}
+
+TEST(AgentResilience, AQuickNullContent500ThatPersistsIsReportedAsTheServersError) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(kNullContent500, 500);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 4096;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("500"), std::string::npos) << result;
+    EXPECT_NE(result.find("type must be string"), std::string::npos) << "the server's words: " << result;
+    EXPECT_EQ(result.find("reply limit"), std::string::npos) << "not blamed on the limit: " << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "one try and one retry";
+}
+
+// Cut off twice in a row: the turn stops, naming the limit and how the server reported it.
+TEST(AgentResilience, RepeatedCutOffsReportedAsErrorsNameTheLimitAndTheServersWords) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushDelayedResponse(kNullContent500, 500, 300);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 200;
+    cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_NE(result.find("whole reply limit of 200 tokens"), std::string::npos) << result;
+    EXPECT_NE(result.find("HTTP 500"), std::string::npos) << result;
+    EXPECT_NE(result.find("type must be string"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "asked again once, then stopped";
+}
+
+// A server that can't be reached gets three retries at most, whatever llmRetries says, so a
+// wrong address fails in about 14 s rather than a minute and a half.
+TEST(AgentResilience, AnUnreachableServerGetsThreeRetriesAtMost) {
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9/v1";  // discard port: refused; /v1, so no Lemonade health check first
+    cfg.modelId = kModel;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 6;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    json r = agent.processQuery("go");
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_LT(secs, 30.0) << "2+4+8 s of waits, not 2+4+8+16+30+30";
+    EXPECT_GT(secs, 10.0) << "it still retried";
+}
+
+// A server that answers with a failure gets every retry.
+TEST(AgentResilience, AServerErrorGetsEveryRetry) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("ok"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 4;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "ok") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 5);
 }
 
 TEST(AgentResilience, FastFlowLmsFullWindowWordingIsRecoveredFrom) {
@@ -1300,6 +1808,26 @@ TEST(AgentStreaming, AStreamThatFailsAfterTextWasShownIsNotSentAgain) {
     EXPECT_NE(why.find("upstream overloaded"), std::string::npos) << why;
 }
 
+TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "Once upon"}}).dump() + "\n\n" +
+                       "data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n");
+    mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    const json messages = json::parse(mock.receivedBodies()[1])["messages"];
+    ASSERT_EQ(rolesOf(messages), (std::vector<std::string>{"system", "user", "assistant", "user"})) << messages.dump(2);
+    const std::string note = messages[2]["content"];
+    EXPECT_NE(note.find("This reply failed before it finished"), std::string::npos) << note;
+    EXPECT_NE(note.find("unless they ask again"), std::string::npos) << note;
+    EXPECT_EQ(note.find("Once upon"), std::string::npos) << "none of the failed reply is kept as an answer";
+}
+
 TEST(AgentResilience, ALoopWarningIsEarnedAgainAfterADifferentCallSucceeds) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 3; ++i) mock.pushResponse(call("a" + std::to_string(i), "add", R"({"a":1})"));
@@ -1447,7 +1975,7 @@ TEST(AgentResilience, ToolCallingIsReadFromTheModelsOwnEntryNotTheWholeCatalog) 
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
 
     AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port) + "/api/v1";
@@ -1560,8 +2088,7 @@ TEST(AgentResilience, StopEndsATurnThatIsStillWaitingForTheModel) {
     agent.initForTest();
 
     std::thread stopper([&] {
-        while (mock.requestCount() < 1) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
         agent.requestCancel();
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -1588,6 +2115,39 @@ TEST(AgentResilience, ATextToolCallWithWordsAfterItIsSentBackNotTakenForTheAnswe
     const auto bodies = mock.receivedBodies();
     ASSERT_GE(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("must be the last thing in a reply"), std::string::npos);
+}
+
+TEST(AgentResilience, ATextToolCallWithItsArgumentsBesideTheNameRunsWithThem) {
+    for (const char* reply :
+         {R"({"tool": "add", "a": 1, "b": 2})", "I'll add them.\n\n{\"tool\": \"add\", \"a\": 1, \"b\": 2}"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer("The sum is 3."));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        json r = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"add"})) << reply;
+        EXPECT_EQ(r["result"], "The sum is 3.") << reply;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u) << reply;
+        EXPECT_EQ(bodies[1].find("no arguments"), std::string::npos) << "the arguments were dropped: " << reply;
+    }
+}
+
+TEST(AgentResilience, AWholeRunWrittenOutInOneReplyIsSentBackNotTakenForTheAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I'll add them.\n\n{\"tool\": \"add\", \"a\": 1, \"b\": 2}\n\nThat gave 3. Checking again.\n\n"
+                             "{\"tool\": \"add\", \"a\": 2, \"b\": 1}\n\nBoth runs gave 3, so the sum is 3."));
+    mock.pushResponse(answer(R"({"tool": "add", "tool_args": {"a": 1, "b": 2}})"));
+    mock.pushResponse(answer("The sum is 3."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 1 and 2");
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"add"}));
+    EXPECT_EQ(r["result"], "The sum is 3.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("held several tool calls and none of them ran"), std::string::npos);
 }
 
 TEST(AgentResilience, APlanWithNoCallAndNoAnswerIsSentBack) {
@@ -1641,4 +2201,169 @@ TEST(AgentResilience, ATagToolCallShownWithItsExplanationIsNotRun) {
     second.initForTest();
     second.processQuery("add 1 and 2");
     EXPECT_EQ(second.executed, (std::vector<std::string>{"add"})) << "a call that ends the reply still runs";
+}
+
+// ---- History that outgrows the window ----
+
+namespace {
+
+struct NoticeConsole : SilentConsole {
+    std::vector<std::string>* warnings;
+    explicit NoticeConsole(std::vector<std::string>* w) : warnings(w) {}
+    void printWarning(const std::string& m) override { warnings->push_back(m); }
+};
+
+std::string answerUsing(const std::string& text, int promptTokens) {
+    return json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})},
+                {"usage", {{"prompt_tokens", promptTokens}, {"completion_tokens", 10}}}}
+        .dump();
+}
+
+size_t userTurns(const Agent& agent) {
+    size_t n = 0;
+    for (const auto& m : agent.history()) n += m.role == MessageRole::USER ? 1 : 0;
+    return n;
+}
+
+}  // namespace
+
+// The terminal modes capped history at 40 messages whatever the window; nothing said so.
+TEST(AgentHistoryWindow, HistoryIsKeptWhileItFitsTheWindowTheModelIsLoadedWith) {
+    bench::MockLlmServer mock;
+    // Another program loaded the model at 256K; this agent is configured for 32K.
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                   R"("recipe_options":{"ctx_size":262144}}]})");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    cfg.maxTokens = 16384;
+    cfg.maxHistoryMessages = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<std::string> warnings;
+    agent.setOutputHandler(std::make_unique<NoticeConsole>(&warnings));
+
+    for (int turn = 1; turn <= 30; ++turn) {
+        mock.pushResponse(answerUsing("reply " + std::to_string(turn), 1500 * turn));  // 45K tokens by the end
+        agent.processQuery("question " + std::to_string(turn) + " " + std::string(2000, 'q'));
+    }
+    EXPECT_EQ(userTurns(agent), 30u) << "45K tokens fit a 256K window: nothing may be dropped";
+    EXPECT_TRUE(warnings.empty()) << warnings.front();
+}
+
+TEST(AgentHistoryWindow, DroppingTheOldestTurnsIsSaidOncePerConversation) {
+    bench::MockLlmServer mock;  // reports the model loaded at 16384
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 16384;
+    cfg.maxTokens = 4096;
+    cfg.maxHistoryMessages = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<std::string> warnings;
+    agent.setOutputHandler(std::make_unique<NoticeConsole>(&warnings));
+
+    size_t kept = 0;
+    for (int turn = 1; turn <= 12; ++turn) {
+        mock.pushResponse(answerUsing("reply " + std::to_string(turn), 2000 * turn));
+        agent.processQuery("question " + std::to_string(turn) + " " + std::string(6000, 'q'));
+        if (turn == 5) {
+            EXPECT_EQ(userTurns(agent), 5u) << "10K tokens still fit";
+            EXPECT_TRUE(warnings.empty());
+        }
+        kept = userTurns(agent);
+    }
+    EXPECT_LT(kept, 12u) << "24K tokens cannot stay in a 16K window";
+    EXPECT_GE(kept, 1u);
+    // The newest turn is never the one dropped, and a turn is dropped whole.
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.front().role, MessageRole::USER);
+    EXPECT_EQ(history.back().content, "reply 12");
+    ASSERT_EQ(warnings.size(), 1u) << "said once, not every turn";
+    EXPECT_NE(warnings[0].find("the oldest turns are no longer sent to the model"), std::string::npos) << warnings[0];
+
+    // A cleared chat is a new conversation: it is told again if it happens again.
+    agent.clearHistory();
+    for (int turn = 1; turn <= 12; ++turn) {
+        mock.pushResponse(answerUsing("again " + std::to_string(turn), 2000 * turn));
+        agent.processQuery("question " + std::to_string(turn) + " " + std::string(6000, 'q'));
+    }
+    EXPECT_EQ(warnings.size(), 2u);
+}
+
+TEST(AgentHistoryWindow, AMessageCapStillAppliesAndIsSaidToo) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxHistoryMessages = 4;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<std::string> warnings;
+    agent.setOutputHandler(std::make_unique<NoticeConsole>(&warnings));
+    for (int turn = 1; turn <= 4; ++turn) {
+        mock.pushResponse(answer("reply " + std::to_string(turn)));
+        agent.processQuery("question " + std::to_string(turn));
+    }
+    EXPECT_EQ(agent.history().size(), 4u);
+    EXPECT_EQ(warnings.size(), 1u);
+}
+
+TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* url : {"http://example.com:80@10.1.2.3/", "http://user:pw-example@example.com/",
+                            "https://localhost@example.com/page"}) {
+        json r = reg.executeTool("web_fetch", json{{"url", url}});
+        EXPECT_EQ(r["status"], "error") << url;
+        EXPECT_NE(r["error"].get<std::string>().find("user:password@"), std::string::npos) << url << r.dump();
+    }
+}
+
+TEST(AgentResilience, MalformedCallsAfterAResultAreAnsweredFromIt) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("The sum is 5."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_EQ(r["result"], "The sum is 5.") << r.dump();
+    EXPECT_EQ(r["stop_reason"], "tool_call_format");
+    ASSERT_EQ(mock.receivedBodies().size(), 5u);
+    // Every advertised call is answered before the closing call, or the server refuses it.
+    const json closing = json::parse(mock.receivedBodies()[4]);
+    int calls = 0, replies = 0;
+    for (const auto& m : closing["messages"]) {
+        if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+            calls += static_cast<int>(m["tool_calls"].size());
+        }
+        replies += m["role"] == "tool";
+    }
+    EXPECT_EQ(calls, replies);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[4]).find("tool calls could not be read"), std::string::npos);
+}
+
+TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("never asked for"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 4);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
 }

@@ -976,8 +976,15 @@ def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
     _write_config({"last_model": "fireworks.glm-5p3-flash"})
     keys["ensure_result"] = False
     body = client.get("/api/providers/active").json()
-    assert body["restore"]["status"] == "failed"
-    assert "Fireworks AI has no working key" in body["restore"]["message"]
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    # Names the provider once, and sends the parts the Agent UI words itself.
+    assert restore["message"] == (
+        "Couldn't restore your last model, glm-5p3-flash · Fireworks AI: "
+        "it has no working key. Pick a model to continue."
+    )
+    assert restore["model"] == "glm-5p3-flash · Fireworks AI"
+    assert restore["reason_code"] == "no_key"
     assert db.get_setting("custom_model") is None
 
 
@@ -1046,7 +1053,7 @@ def test_restore_stops_waiting_for_a_key_that_never_lists_models(
     clock["now"] += providers.KEY_SETTLE_SECONDS + 1
     late = client.get("/api/providers/active").json()["restore"]
     assert late["status"] == "failed"
-    assert "Fireworks AI has no working key" in late["message"]
+    assert "it has no working key" in late["message"]
 
 
 def test_a_key_whose_models_are_listed_fails_at_once(client, lemonade, keys, db):
@@ -1059,7 +1066,7 @@ def test_a_key_whose_models_are_listed_fails_at_once(client, lemonade, keys, db)
     keys["ensure_result"] = False
     late = client.get("/api/providers/active").json()["restore"]
     assert late["status"] == "failed"
-    assert "Fireworks AI has no working key" in late["message"]
+    assert "it has no working key" in late["message"]
 
 
 def test_the_settle_window_ends_exactly_at_its_limit(
@@ -2031,6 +2038,9 @@ def test_select_remembers_the_model_and_keeps_other_config(client, lemonade, key
         "written_by_tui": {"x": 1},
         "last_provider": "fireworks",
         "last_model": "fireworks.aa-model",
+        # The run mode follows the model, and remembers a non-default pick.
+        "run_mode": "cloud",
+        "run_profiles": {"cloud": {"chat": "fireworks.aa-model"}},
     }
     assert keys["ensure"] == ["fireworks"]
 
@@ -2105,6 +2115,7 @@ def npu_blocked(lemonade, monkeypatch):
     """Fedora with a Ryzen AI NPU whose locked-memory limit is still 8 MB."""
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     lemonade.models = [
         *_CATALOG,
         {"id": _NPU, "downloaded": True, "recipe": "flm", "labels": ["tool-calling"]},
@@ -2156,7 +2167,7 @@ def test_a_loaded_npu_model_is_never_reported_unrunnable(npu_blocked):
     assert providers.local_unavailable_reason(_NPU) is None
 
 
-_QWEN_35B = "Qwen3.6-35B-A3B-GGUF"
+_QWEN_35B = "Qwen4-35B-A3B-GGUF"
 _PC_16GB = {
     "Physical Memory": "16.00 GB",
     "devices": {},
@@ -3145,3 +3156,151 @@ def test_a_malformed_model_list_ends_a_switch_or_restore_with_one_full_stop(
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"].endswith("points at Lemonade.")
     assert ".." not in restore["message"] + resp.json()["detail"]
+
+
+# ── Adding and removing an OpenAI-compatible provider ──────────────────────
+
+ADD_BODY = {
+    "name": "Venice",
+    "base_url": "https://api.venice.ai/api/v1/",
+    "api_key": KEY,
+}
+
+
+def _saved_config():
+    path = config_mod.GAIA_CONFIG_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def test_add_registers_connects_and_keeps_it(client, lemonade, keys):
+    resp = client.post("/api/providers", json=ADD_BODY)
+    assert resp.status_code == 200, resp.text
+    view = resp.json()
+    assert view["id"] == "venice"
+    assert view["custom"] is True
+    assert view["models_discovered"] is True
+    assert KEY not in resp.text
+    assert lemonade.call("POST", "install")["json"] == {
+        "backend": "cloud",
+        "provider": "venice",
+        "wire_format": "openai",
+        "base_url": "https://api.venice.ai/api/v1",
+        "auth_header_name": "Authorization",
+        "auth_header_prefix": "Bearer ",
+    }
+    assert lemonade.call("POST", "cloud/auth")["json"] == {
+        "provider": "venice",
+        "api_key": KEY,
+    }
+    assert keys["remembered"] == [("venice", KEY)]
+    assert [e["id"] for e in _saved_config()["cloud_providers"]] == ["venice"]
+
+    listed = client.get("/api/providers").json()["providers"]
+    venice = next(p for p in listed if p["id"] == "venice")
+    assert venice["name"] == "Venice"
+    assert "api.venice.ai" in venice["privacy_notice"]
+    assert [p["id"] for p in listed] == ["local", "fireworks", "amd", "venice"]
+
+
+def test_a_key_that_lists_no_models_keeps_nothing(client, lemonade, keys):
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    resp = client.post("/api/providers", json=ADD_BODY)
+    assert resp.status_code == 401
+    assert "listed no models" in resp.json()["detail"]
+    assert lemonade.call("POST", "uninstall")["json"] == {
+        "backend": "cloud",
+        "provider": "venice",
+    }
+    assert "cloud_providers" not in _saved_config()
+    assert keys["remembered"] == []
+
+
+def test_add_refuses_a_name_already_in_the_list(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    again = client.post("/api/providers", json={**ADD_BODY, "name": "venice"})
+    assert again.status_code == 409
+    assert "already in the list" in again.json()["detail"]
+
+
+def test_add_refuses_a_plain_http_address_before_calling_lemonade(
+    client, lemonade, keys
+):
+    resp = client.post(
+        "/api/providers", json={**ADD_BODY, "base_url": "http://api.venice.ai/v1"}
+    )
+    assert resp.status_code == 422
+    assert "https://" in resp.json()["detail"]
+    assert lemonade.calls == []
+
+
+def test_add_is_refused_under_local_only(client, lemonade, keys, monkeypatch):
+    monkeypatch.setattr(providers, "cloud_blocked", lambda: True)
+    resp = client.post("/api/providers", json=ADD_BODY)
+    assert resp.status_code == 409
+    assert lemonade.calls == []
+    assert "cloud_providers" not in _saved_config()
+
+
+def test_add_needs_the_ui_header(client, lemonade, keys):
+    resp = client.post("/api/providers", json=ADD_BODY, headers={"X-Gaia-UI": ""})
+    assert resp.status_code == 403
+    assert lemonade.calls == []
+
+
+def test_remove_unregisters_forgets_and_moves_chat_off_it(
+    client, lemonade, keys, db, monkeypatch
+):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    db.set_setting("custom_model", "venice.qwen3-6-35b-a3b")
+    db.set_setting(providers.PICKED_MODEL_SETTING, "venice.qwen3-6-35b-a3b")
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    resp = client.delete("/api/providers/venice")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["removed"] == "venice"
+    assert "cloud/auth/venice" in lemonade.paths("DELETE")
+    assert lemonade.call("POST", "uninstall")["json"]["provider"] == "venice"
+    assert "venice" not in keys["stored"]
+    assert "cloud_providers" not in _saved_config()
+    assert not (db.get_setting("custom_model") or "").startswith("venice.")
+    assert db.get_setting(providers.PICKED_MODEL_SETTING) is None
+    ids = [p["id"] for p in client.get("/api/providers").json()["providers"]]
+    assert ids == ["local", "fireworks", "amd"]
+
+
+def test_a_built_in_provider_cannot_be_removed(client, lemonade, keys):
+    resp = client.delete("/api/providers/fireworks")
+    assert resp.status_code == 422
+    assert "built in" in resp.json()["detail"]
+    assert lemonade.calls == []
+
+
+def test_a_custom_header_sends_its_prefix_as_typed(client, lemonade, keys):
+    """An API that takes the bare key must not get "Bearer " put back."""
+    resp = client.post(
+        "/api/providers",
+        json={**ADD_BODY, "auth_header_name": "x-api-key", "auth_header_prefix": ""},
+    )
+    assert resp.status_code == 200, resp.text
+    install = lemonade.call("POST", "install")["json"]
+    assert install["auth_header_name"] == "x-api-key"
+    assert install["auth_header_prefix"] == ""
+
+
+def test_no_models_from_an_added_provider_names_its_address(client, lemonade, keys):
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    lemonade.answers[("POST", "uninstall")] = (200, {"status": "success"})
+    resp = client.post("/api/providers", json=ADD_BODY)
+    assert resp.status_code == 401
+    assert "https://api.venice.ai/api/v1" in resp.json()["detail"]
+
+
+def test_a_failed_add_says_what_it_could_not_take_back(client, lemonade, keys):
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    lemonade.answers[("POST", "uninstall")] = (500, {"error": {"message": "boom"}})
+    resp = client.post("/api/providers", json=ADD_BODY)
+    assert resp.status_code == 401
+    detail = resp.json()["detail"]
+    assert "its registration in Lemonade" in detail
+    # The other steps still ran.
+    assert "cloud_providers" not in _saved_config()

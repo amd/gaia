@@ -84,3 +84,36 @@ func TestADownReportFromThePingRendersDownEvenOnARemoteModel(t *testing.T) {
 		t.Errorf("a Claude session hides that Lemonade is down: %q", got)
 	}
 }
+
+// The agent shows the address without its sign-in part; the TUI's own requests
+// must use the user's setting, which still has it.
+func TestAMaskedAddressFromThePingIsReplacedByTheUsersSetting(t *testing.T) {
+	const full = "http://user:pw-example@127.0.0.1:13305/api/v1"
+	t.Setenv("LEMONADE_BASE_URL", full)
+	t.Setenv("GAIA_LEMONADE_EMBEDDED", "")
+	up := true
+	next, _, _ := ChatModel{}.handleCanonicalEvent(event.CanonicalStatusEvent{
+		Type:              "status",
+		ModelID:           "Gemma-4-E4B-it-GGUF",
+		ModelBackend:      "lemonade",
+		LemonadeReachable: &up,
+		LemonadeBaseURL:   "http://***@127.0.0.1:13305/api/v1",
+	})
+	if next.lemonadeBaseURL != full {
+		t.Errorf("requests would go to the masked address %q", next.lemonadeBaseURL)
+	}
+}
+
+func TestAnUnmaskedAddressFromThePingIsKept(t *testing.T) {
+	up := true
+	next, _, _ := ChatModel{}.handleCanonicalEvent(event.CanonicalStatusEvent{
+		Type:              "status",
+		ModelID:           "Gemma-4-E4B-it-GGUF",
+		ModelBackend:      "lemonade",
+		LemonadeReachable: &up,
+		LemonadeBaseURL:   "http://localhost:13305/api/v1",
+	})
+	if next.lemonadeBaseURL != "http://localhost:13305/api/v1" {
+		t.Errorf("the reported address was replaced: %q", next.lemonadeBaseURL)
+	}
+}

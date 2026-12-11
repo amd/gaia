@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..scheduler import DuplicateScheduleName, Scheduler
+from ..security import require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,14 @@ async def parse_schedule(request: ParseScheduleRequest):
     )
 
 
-@router.post("/api/schedules", response_model=ScheduleResponse)
+# A schedule keeps running unattended, so creating, editing, resuming or
+# running one is for the PC running GAIA; pausing, cancelling and deleting
+# stay open to mobile access.
+@router.post(
+    "/api/schedules",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
 async def create_schedule(
     request: CreateScheduleRequest,
     scheduler: Scheduler = Depends(get_scheduler),
@@ -267,9 +275,12 @@ async def get_schedule(
 async def update_schedule(
     name: str,
     request: UpdateScheduleRequest,
+    http_request: Request,
     scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Update a scheduled task (pause, resume, cancel)."""
+    if request.status == "active":
+        require_local_pc(http_request)
     try:
         if request.status == "paused":
             return await scheduler.pause_task(name)
@@ -288,7 +299,11 @@ async def update_schedule(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.patch("/api/schedules/{name:path}", response_model=ScheduleResponse)
+@router.patch(
+    "/api/schedules/{name:path}",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
 async def edit_schedule(
     name: str,
     request: EditScheduleRequest,
@@ -305,7 +320,11 @@ async def edit_schedule(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.post("/api/schedules/{name:path}/run", response_model=ScheduleResponse)
+@router.post(
+    "/api/schedules/{name:path}/run",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
 async def run_schedule_now(
     name: str,
     scheduler: Scheduler = Depends(get_scheduler),

@@ -16,6 +16,6 @@
     "Agent UI is the primary user interface — launch with 'gaia --ui' for privacy-first desktop chat with document Q&A",
     "All new features require tests in tests/ and documentation in docs/ (.mdx format for Mintlify)",
     "Use 'uv pip install -e .[dev]' for development setup",
-    "The code index (gaia.code_index) provides semantic search over repositories using local FAISS + Lemonade embeddings"
+    "The code index (gaia.code_index) provides semantic search over repositories using exact local vector search + Lemonade embeddings"
   ]
 }

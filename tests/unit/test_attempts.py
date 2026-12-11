@@ -576,11 +576,14 @@ def test_attempt_that_prints_no_result_is_an_error_record(tmp_path, monkeypatch)
     assert seen["input"].startswith("the task")
     assert "take no action outside this folder" in seen["input"]
     assert not any("the task" in a for a in seen["argv"])
-    assert seen["argv"][:5] == [
+    # Attempts are the Python agent's; plain `gaia -p` would start gaiacpp.
+    assert seen["argv"][:7] == [
         sys.executable,
         "-c",
         attempts._CHILD_MAIN,
         "-p",
+        "--harness",
+        "gaiapy",
         "--output-format",
     ]
     assert seen["argv"][-1] == "--full-access" and seen["cwd"] == tmp_path

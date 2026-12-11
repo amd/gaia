@@ -65,10 +65,15 @@ dynamically linked and replaceable, which LGPL permits. Each is reported on ever
 `check_bundle_licenses.py` (`REVIEWED_LGPL`). Flag any LGPL library not on this list:
 
 - **FFmpeg** (LGPL-2.1-or-later) inside Electron, in every desktop installer.
-- **libquadmath** (LGPL-2.1-or-later), vendored by the numpy and faiss-cpu Linux wheels.
-- **libasound / ALSA** (LGPL-2.1-or-later), vendored by the sherpa-onnx Linux wheel.
-- **libkeyutils** (LGPL-2.1-or-later), from the Linux build container's system
-  OpenSSL/Kerberos.
+
+**libasound / ALSA is not shipped.** The sherpa-onnx Linux wheel vendors it; the freeze
+relinks sherpa-onnx to the host's `libasound.so.2` instead, and `check_bundle_licenses.py`
+fails the build if any copy is bundled. Flag a change that brings it back.
+
+**libquadmath / libgfortran are not shipped.** Older numpy Linux wheels and faiss-cpu
+vendor them; the freeze lanes pin `numpy>=2.5.5`, vector search is plain numpy, and
+`check_bundle_licenses.py` fails the build if either is bundled. Flag a change that
+re-adds faiss-cpu or drops the pin.
 
 `.github/workflows/license-check.yml` enforces this on everything GAIA ships. A PR that adds
 an entry to `REVIEWED` in `util/check_licenses.py` must show the evidence that the licence

@@ -33,6 +33,12 @@ name: Build flagship sidecar
 
 on:
   workflow_call:
+    inputs:
+      platforms:
+        description: 'Space-separated platforms to freeze: win32-x64 darwin-arm64 linux-x64 darwin-x64. Empty freezes all four.'
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -41,6 +47,8 @@ on:
       - 'pyproject.toml'
       - 'hub/agents/gaia/python/pyproject.toml'
       - 'hub/agents/gaia/python/packaging/**'
+      # How sherpa-onnx is loaded depends on freeze.py's ALSA relink.
+      - 'src/gaia/audio/diarize.py'
       - '.github/workflows/build_gaiapy.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -55,7 +63,9 @@ env:
 jobs:
   freeze:
     name: Freeze sidecar (${{ matrix.key }})
-    runs-on: ${{ matrix.os }}
+    # A leg nobody asked for only reports so, on a cheap runner: it must not wait
+    # for an Intel Mac runner that may never come.
+    runs-on: ${{ (!inputs.platforms || contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key))) && matrix.os || 'ubuntu-latest' }}
     if: >-
       (github.event_name != 'schedule' || github.repository == 'amd/gaia') &&
       (github.event.action != 'labeled' || github.event.label.name == 'ready_for_ci') &&
@@ -64,8 +74,10 @@ jobs:
        contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
     # Job-level: a workflow-level group would take the caller's name under
     # workflow_call. Only a PR's newer push cancels; release builds never do.
+    # want/skip keeps publish.yml's two calls apart: one call's skipped leg must
+    # not queue behind the other's Intel Mac freeze.
     concurrency:
-      group: flagship-freeze-${{ matrix.key }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+      group: flagship-freeze-${{ matrix.key }}-${{ (!inputs.platforms || contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key))) && 'want' || 'skip' }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # Empty for every row but linux-x64, which builds on the glibc floor.
     container: ${{ matrix.container }}
@@ -80,7 +92,9 @@ jobs:
     # REQUIRED platforms. A miss is announced LOUDLY (::warning:: + job summary)
     # and Intel users still fail loudly at install — never silent.
     continue-on-error: ${{ !matrix.required }}
-    timeout-minutes: ${{ matrix.required && 40 || 60 }}
+    # About twice a healthy freeze, so a dead runner fails in minutes: the Intel
+    # Mac leg freezes in 10-12 minutes and has hung for 49 with no log.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       # Never let one slow/stuck leg cancel the others — each platform freezes
       # independently and `publish` reconciles whatever arrived.
@@ -93,22 +107,29 @@ jobs:
             artifact: gaia-agent-win32-x64.exe
             frozen: gaia-agent.exe
             required: true
+            timeout: 40
+            # Speaker separation relaunches the .exe; prove it runs there.
+            smoke_args: --diarize
           - os: macos-15
             platform: darwin-arm64
             key: darwin-arm64
             artifact: gaia-agent-darwin-arm64
             frozen: gaia-agent
             required: true
+            timeout: 40
           - os: ubuntu-latest
             platform: linux-x64
             key: linux-x64
             artifact: gaia-agent-linux-x64
             frozen: gaia-agent
             required: true
+            timeout: 40
             # The glibc floor -- see the header. glibc_floor must match the
             # image's glibc: check_glibc.py holds the binary to it.
             container: rockylinux/rockylinux:9
             glibc_floor: '2.34'
+            # The container has no alsa-lib, so speaker labelling must name it.
+            smoke_args: --alsa missing
           # darwin-x64 (Intel) BEST-EFFORT — see the job-level comment above.
           - os: macos-26-intel
             platform: darwin-x64
@@ -116,13 +137,20 @@ jobs:
             artifact: gaia-agent-darwin-x64
             frozen: gaia-agent
             required: false
+            timeout: 25
     steps:
+      # Job-level `if` can't see the matrix, so each leg checks it was asked for.
+      - name: Is this platform wanted
+        id: want
+        shell: bash
+        run: echo "build=${{ (!inputs.platforms || contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key))) }}" >> "$GITHUB_OUTPUT"
+
       # Before checkout, which needs git to clone. setup-python's interpreters
       # are built for Ubuntu, so the container uses the distro's python3.12
       # (and only it: UV_PYTHON_PREFERENCE). binutils is for PyInstaller and
       # check_glibc.py; the compilers are for any dependency without a wheel.
       - name: Prepare the glibc-floor container
-        if: matrix.container
+        if: steps.want.outputs.build == 'true' && matrix.container
         shell: bash
         run: |
           set -euo pipefail
@@ -136,17 +164,31 @@ jobs:
           ldd --version | sed -n 1p
 
       - uses: actions/checkout@v7
+        if: steps.want.outputs.build == 'true'
 
       - name: Set up Python
-        if: ${{ !matrix.container }}
+        if: steps.want.outputs.build == 'true' && !matrix.container
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
+      # setup-uv has no retry, and its "fetch failed" has failed the macOS legs;
+      # pip retries a dropped connection itself.
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        if: steps.want.outputs.build == 'true' && !matrix.container
+        shell: bash
+        run: python -m pip install --disable-pip-version-check uv
+
+      - name: Install uv (glibc-floor container)
+        if: steps.want.outputs.build == 'true' && matrix.container
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
       - name: Install deps + PyInstaller (frozen-binary env)
+        if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -157,7 +199,7 @@ jobs:
           # `rag` is required, not optional, in THIS lane: the agent's own
           # pyproject leaves it out because a wheel gets it from `gaia init`
           # into the active interpreter (#2358), and a frozen binary has no
-          # interpreter to install into. Without it faiss/pypdf are absent, the
+          # interpreter to install into. Without it pypdf/pypdfium2 are absent, the
           # RAG tools still register, and document Q&A fails on every call.
           #
           # `anthropic` backs `--use-claude` and `/model`, which the TUI passes
@@ -170,16 +212,24 @@ jobs:
           #
           # tiktoken is named rather than left to arrive through tavily-python:
           # freeze.py bundles its cl100k_base data and fails the build without it.
-          uv pip install --python .venv-freeze \
-            -e ".[api,rag,diarize,browser]" \
-            -e hub/agents/gaia/python \
-            anthropic \
-            pandas \
-            matplotlib \
-            tiktoken \
-            pyinstaller
+          #
+          # numpy>=2.5.5: older Linux wheels vendor libgfortran and libquadmath,
+          # which check_bundle_licenses.py fails the build on.
+          #
+          # patchelf (a build tool, never bundled) lets freeze.py relink
+          # sherpa-onnx to the host's ALSA instead of shipping the LGPL copy
+          # its Linux wheel vendors.
+          #
+          # All of the above comes from the hashed lock, which
+          # `python util/freeze_lock.py` writes from packaging/requirements-freeze.in;
+          # lint fails when it is stale. The checkouts then install resolving nothing.
+          uv pip install --python .venv-freeze --require-hashes -r "${PACKAGING}/requirements-freeze.txt"
+          uv pip install --python .venv-freeze --no-deps --no-build-isolation \
+            -e . \
+            -e hub/agents/gaia/python
 
       - name: Freeze one-file binary
+        if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -187,8 +237,10 @@ jobs:
           "$PY" "${PACKAGING}/freeze.py" --onefile
 
       # GAIA must not ship GPL/AGPL code: PyInstaller's own package, GNU
-      # Readline, GNU dbm, or PyMuPDF. Read off the built archive itself.
+      # Readline, GNU dbm, or PyMuPDF; nor LGPL libkeyutils, which the stdlib
+      # nis module drags in. Read off the built archive itself.
       - name: Check the binary bundles no copyleft code
+        if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -196,7 +248,7 @@ jobs:
           "$PY" "${PACKAGING}/check_bundle_licenses.py" "${FREEZE_DIST}/${{ matrix.frozen }}"
 
       - name: Check the binary runs on glibc ${{ matrix.glibc_floor }}
-        if: matrix.glibc_floor
+        if: steps.want.outputs.build == 'true' && matrix.glibc_floor
         shell: bash
         run: |
           set -euo pipefail
@@ -208,13 +260,15 @@ jobs:
       # missed, a package-data file that didn't get collected) fails here rather
       # than on a user's machine after the tag is immutable.
       - name: Smoke-test the frozen binary
+        if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           PY=.venv-freeze/$([ "$RUNNER_OS" = "Windows" ] && echo Scripts || echo bin)/python
-          "$PY" "${PACKAGING}/smoke_test.py" "${FREEZE_DIST}/${{ matrix.frozen }}"
+          "$PY" "${PACKAGING}/smoke_test.py" "${FREEZE_DIST}/${{ matrix.frozen }}" ${{ matrix.smoke_args }}
 
       - name: Stage artifact + compute SHA-256 / size
+        if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -238,6 +292,7 @@ jobs:
           PY
 
       - name: Upload platform artifact
+        if: steps.want.outputs.build == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: gaia-agent-${{ matrix.key }}
@@ -248,10 +303,12 @@ jobs:
 
   # The Linux binary on the distros it has to run on, oldest glibc first, plus
   # the newest LTS for regression. Containers are bare, so each installs the
-  # harness's Python and the CA store a desktop already has.
+  # harness's Python and the CA store a desktop already has. The smoke test
+  # makes a verified HTTPS request from inside the binary on each of them.
   distro-smoke:
     name: Smoke-test linux-x64 on ${{ matrix.name }}
     needs: freeze
+    if: ${{ !inputs.platforms || contains(format(' {0} ', inputs.platforms), ' linux-x64 ') }}
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     timeout-minutes: 30
@@ -259,16 +316,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: RHEL 9 (Rocky 9), image: 'rockylinux/rockylinux:9', pkg: dnf}
-          - {name: Ubuntu 22.04, image: 'ubuntu:22.04', pkg: apt}
-          - {name: Debian 12, image: 'debian:12', pkg: apt}
-          - {name: Ubuntu 24.04, image: 'ubuntu:24.04', pkg: apt}
+          - {name: RHEL 9 (Rocky 9), image: 'rockylinux/rockylinux:9', pkg: dnf, alsa: alsa-lib}
+          - {name: Ubuntu 22.04, image: 'ubuntu:22.04', pkg: apt, alsa: libasound2}
+          - {name: Debian 12, image: 'debian:12', pkg: apt, alsa: libasound2}
+          - {name: Ubuntu 24.04, image: 'ubuntu:24.04', pkg: apt, alsa: libasound2t64}
     steps:
       - name: Install the harness's Python
         shell: sh
         run: |
           set -eu
           if [ "${{ matrix.pkg }}" = apt ]; then
+            # Use the Azure mirror for Ubuntu package sources on GitHub-hosted runners.
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+              [ -f "$f" ] && sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$f"
+            done
             apt-get -o Acquire::Retries=5 update
             DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y \
               --no-install-recommends python3 ca-certificates git
@@ -298,9 +359,29 @@ jobs:
           name: gaia-agent-linux-x64
           path: agent
 
-      - name: Smoke-test the frozen binary
+      # The bare image has no ALSA: the agent must still start, and speaker
+      # labelling must name the package to install.
+      - name: Smoke-test the frozen binary (no system ALSA)
         shell: bash
         run: |
           set -euo pipefail
           chmod +x agent/gaia-agent-linux-x64
-          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64
+          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --alsa missing
+
+      - name: Install the system ALSA library
+        shell: sh
+        run: |
+          set -eu
+          if [ "${{ matrix.pkg }}" = apt ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y \
+              --no-install-recommends "${{ matrix.alsa }}"
+          else
+            dnf install -y --setopt=install_weak_deps=False "${{ matrix.alsa }}"
+          fi
+
+      # The binary ships no ALSA, so this diarizes against the host's copy.
+      - name: Diarize with the system ALSA library
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --speakers-only --diarize

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/process.h>
 
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <string>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 #ifndef _WIN32
@@ -133,25 +135,20 @@ TEST(ProcessRunnerTest, TimeoutKillsWhatTheCommandStarted) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20))
         << "the call waited for what the command had started";
 
-    bool gone = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 #ifdef _WIN32
-    while (!gone && std::chrono::steady_clock::now() < deadline) {
+    const auto gone = [&] {
         std::error_code ec;
         tfs::remove(dir / "held.txt", ec);
-        gone = !ec;  // a sharing violation while a process still has it open
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+        return !ec;  // a sharing violation while a process still has it open
+    };
 #else
     long pid = 0;
     std::ifstream(dir / "pid.txt") >> pid;
     ASSERT_GT(pid, 0);
-    while (!gone && std::chrono::steady_clock::now() < deadline) {
-        gone = kill(static_cast<pid_t>(pid), 0) != 0;
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    const auto gone = [&] { return kill(static_cast<pid_t>(pid), 0) != 0; };
 #endif
-    EXPECT_TRUE(gone) << "the process the command started outlived the timeout";
+    EXPECT_TRUE(testsupport::waitUntil(gone, "the process the command started to exit"))
+        << "the process the command started outlived the timeout";
     std::error_code ec;
     tfs::remove_all(dir, ec);
 }
@@ -635,18 +632,10 @@ TEST_F(ShellSessionTest, TimeoutKillsTheWholeProcessTree) {
         static_cast<pid_t>(std::atoi(result.stdout_output.c_str() + marker + 4));
     ASSERT_GT(child, 0);
 
-    // Poll briefly: the pid lingers as a zombie until its new parent reaps it.
-    // A survivor would still be sleeping 971 seconds, so a short bound
-    // separates the two cases cleanly.
-    bool alive = true;
-    for (int attempt = 0; attempt < 40 && alive; ++attempt) {
-        if (kill(child, 0) != 0) {
-            alive = false;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    EXPECT_FALSE(alive) << "orphaned child " << child << " survived the timeout";
+    // Poll: the pid lingers as a zombie until its new parent reaps it. A survivor
+    // would still be sleeping 971 seconds, so the wait separates the two cases cleanly.
+    EXPECT_TRUE(testsupport::waitUntil([&] { return kill(child, 0) != 0; }, "the orphaned grandchild to exit"))
+        << "orphaned child " << child << " survived the timeout";
 #else
     GTEST_SKIP() << "POSIX form of the check; ProcessRunnerTest.TimeoutKillsWhatTheCommandStarted covers Windows";
 #endif
@@ -708,22 +697,21 @@ size_t ownSessionTempFiles() {
     return count;
 }
 
-// True once nothing holds `held` open any more (Windows), or `pidFile`'s process is gone (POSIX).
-bool treeIsGone(const fs::path& dir) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < deadline) {
+// Succeeds once nothing holds `held` open any more (Windows), or `pidFile`'s process is gone (POSIX).
+::testing::AssertionResult treeIsGone(const fs::path& dir) {
+    return testsupport::waitUntil(
+        [&] {
 #ifdef _WIN32
-        std::error_code ec;
-        fs::remove(dir / "held.txt", ec);
-        if (!ec) return true;
+            std::error_code ec;
+            fs::remove(dir / "held.txt", ec);
+            return !ec;
 #else
-        long pid = 0;
-        std::ifstream(dir / "pid.txt") >> pid;
-        if (pid > 0 && kill(static_cast<pid_t>(pid), 0) != 0) return true;
+            long pid = 0;
+            std::ifstream(dir / "pid.txt") >> pid;
+            return pid > 0 && kill(static_cast<pid_t>(pid), 0) != 0;
 #endif
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
+        },
+        "what the command started to exit");
 }
 
 #ifdef _WIN32
@@ -824,6 +812,54 @@ TEST_F(ShellSessionTest, CommandsRunWhenTheTempFolderNameHoldsAnAmpersand) {
     }
 }
 
+#ifdef _WIN32
+// batchQuote doubles every % so cmd.exe leaves it alone. A folder name or value
+// holding a %NAME% pair is the case that matters: undoubled, the session's cd
+// line and an exported value would both be read as expansions of that variable.
+TEST_F(ShellSessionTest, CommandsRunWhenTheFolderOrValueHoldsAPercentPair) {
+    const fs::path odd = dirB_ / "100%TEMP%";
+    fs::create_directories(odd);
+    {
+        // The session's own folder holds the pair: the cd line has to keep it literal,
+        // and the state file beside the command has to come back.
+        ShellSession session(dirB_.string());
+        EXPECT_TRUE(session.setCwd(odd.u8string()));
+        const auto result = session.run("cd && set GAIA_PERCENT_VAR=absorbed", 30000);
+        EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
+        EXPECT_NE(result.stdout_output.find("100%TEMP%"), std::string::npos) << result.stdout_output;
+        // The runner's temp folder can arrive as an 8.3 short path (RUNNER~1)
+        // while the shell reports the long form (runneradmin). Compare the
+        // files, not the spellings.
+        std::error_code cwdEc;
+        EXPECT_TRUE(fs::equivalent(fs::u8path(session.cwd()), odd, cwdEc))
+            << session.cwd() << ": " << cwdEc.message();
+        EXPECT_EQ(session.environment().count("GAIA_PERCENT_VAR"), 1u) << "the state file was read back";
+    }
+    {
+        // An exported value holds the pair: set literally, not expanded when it is set.
+        ShellSession session(dirB_.string());
+        session.setEnv("GAIA_PERCENT_VALUE", "keep 100%TEMP% here");
+        const auto out = session.run("echo %GAIA_PERCENT_VALUE%", 30000);
+        EXPECT_EQ(out.exitCode, 0) << out.stderr_output;
+        EXPECT_NE(out.stdout_output.find("keep 100%TEMP% here"), std::string::npos) << out.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, AFolderGitBashRenamesIsReportedByItsWindowsPath) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        // Git Bash calls %TEMP% /tmp, which is no folder to Windows.
+        const fs::path base = freshDir("gaia-tmp-mount-");
+        fs::create_directories(base / "sub");
+        ShellSession session(base.u8string(), shell);
+        ASSERT_EQ(session.run("cd sub", 30000).exitCode, 0) << shell;
+        std::error_code ec;
+        EXPECT_TRUE(fs::is_directory(fs::u8path(session.cwd()), ec)) << shell << ": " << session.cwd();
+        EXPECT_TRUE(fs::equivalent(fs::u8path(session.cwd()), base / "sub", ec)) << shell << ": " << session.cwd();
+    }
+}
+#endif
+
 TEST_F(ShellSessionTest, CommandsRunInFoldersWithNonAsciiNames) {
     for (const std::string& shell : sessionShells()) {
         const fs::path base = freshDir("gaia-utf8-");
@@ -908,6 +944,53 @@ TEST(ShellSessionTempFiles, LeftoversOfDeadProcessesAreRemovedAndNothingElse) {
         EXPECT_TRUE(fs::exists(tmp / name)) << name;
         std::error_code ec;
         fs::remove(tmp / name, ec);
+    }
+}
+
+// grep's exit 1 is "no match" and diff's is "they differ": answers, not failures.
+TEST(BashToolsTest, AnswerExitNamesADocumentedExitOne) {
+    EXPECT_EQ(BashTools::answerExit("grep foo .", 1), "grep exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("grep -rn \"a|b\" src 2>&1", 1), "grep exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("cat log.txt | grep -i error", 1), "grep exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("/usr/bin/diff a.txt b.txt", 1), "diff exits 1 when the inputs differ");
+    EXPECT_EQ(BashTools::answerExit("FINDSTR.EXE /s needle *.txt", 1), "findstr exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("git diff --quiet", 1), "git diff --exit-code exits 1 when there are differences");
+    EXPECT_EQ(BashTools::answerExit("git grep TODO", 1), "git grep exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("which shellcheck", 1), "not found: shellcheck (which exits 1 for that)");
+    EXPECT_EQ(BashTools::answerExit("test -f out.txt", 1), "test -f out.txt is false (exit 1 is its answer)");
+}
+
+TEST(BashToolsTest, AnswerExitLeavesRealFailuresFailed) {
+    EXPECT_EQ(BashTools::answerExit("grep foo missing.txt", 2), "");
+    EXPECT_EQ(BashTools::answerExit("grep foo .", 0), "");
+    EXPECT_EQ(BashTools::answerExit("ls missing", 1), "");
+    EXPECT_EQ(BashTools::answerExit("grep foo | wc -l", 1), "");
+    EXPECT_EQ(BashTools::answerExit("git diff", 1), "");
+    // A list's exit 1 may come from an earlier command, not the grep.
+    EXPECT_EQ(BashTools::answerExit("make && grep ok log", 1), "");
+    EXPECT_EQ(BashTools::answerExit("false || grep ok log", 1), "");
+    EXPECT_EQ(BashTools::answerExit("cd build; grep ok log", 1), "");
+    EXPECT_EQ(BashTools::answerExit("grep $(cat pattern) log", 1), "");
+    EXPECT_EQ(BashTools::answerExit("echo \"x | grep y", 1), "");
+}
+
+TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
+    const fs::path dir = freshDir("gaia-answer-exit");
+    std::ofstream(dir / "notes.txt") << "nothing to see\n";
+    const bool posix = !BashTools::detectShell().empty();
+    const auto session = BashTools::newSession(dir.string());
+    const nlohmann::json miss = BashTools::bashExecute(session).callback(
+        {{"command", posix ? "grep needle notes.txt" : "findstr needle notes.txt"}});
+    const nlohmann::json fail =
+        posix ? BashTools::bashExecute(session).callback({{"command", "false"}}) : nlohmann::json::object();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(miss.value("exit_code", -1), 1) << miss.dump();
+    EXPECT_NE(miss.value("expected_exit", "").find("exits 1 when nothing matches"), std::string::npos) << miss.dump();
+    if (posix) {
+        EXPECT_EQ(fail.value("exit_code", -1), 1) << fail.dump();
+        EXPECT_FALSE(fail.contains("expected_exit")) << fail.dump();
     }
 }
 

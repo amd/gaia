@@ -7,6 +7,7 @@ import type { TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 
+export * from './files';
 export * from './setup';
 export * from './stream';
 
@@ -112,10 +113,9 @@ export interface AgentInfo {
      */
     consumes_mcp_servers?: boolean;
     /**
-     * Opaque grant-ledger key. Built-ins are `builtin:<id>`, custom agents
-     * are `custom:<sha256-prefix>:<id>`, installed agents are
-     * `installed:<id>`, and native agents are `native:<id>`. Pass this to
-     * the grants endpoint.
+     * Opaque grant-ledger key. Installed agents are `installed:<id>`,
+     * native agents are `native:<id>`, and custom agents are
+     * `custom:<sha256-prefix>:<id>`. Pass this to the grants endpoint.
      */
     namespaced_agent_id?: string;
     category?: string;
@@ -166,6 +166,11 @@ export interface ConnectorRow {
     docs_url: string | null;
     configured: boolean;
     /**
+     * An MCP server the user added to ``mcp_servers.json`` themselves. It can
+     * be switched on or off, but has no setup form and is removed in that file.
+     */
+    custom?: boolean;
+    /**
      * ``false`` when the connector cannot be instantiated as configured —
      * for example, an ``oauth_pkce`` provider whose required environment
      * variables (``GAIA_GOOGLE_CLIENT_ID`` etc.) aren't set. The UI uses
@@ -196,10 +201,11 @@ export interface ConnectorRow {
     scopes: string[];
     /**
      * Per-agent MCP-tool-visibility activation snapshot (issue #1005).
-     * Keys are namespaced agent ids (``builtin:chat``,
-     * ``custom:<hash>:<id>``, …), values are ``true`` when the agent is
-     * explicitly activated. Absence means inactive — activations are
-     * opt-in. Populated only for ``type === 'mcp_server'`` connectors;
+     * Keys are namespaced agent ids (``installed:gaia``,
+     * ``custom:<hash>:<id>``, …), values are ``true`` when the agent can
+     * see the server's tools and ``false`` once turned off. Absence means
+     * inactive, except that a ``custom`` server reports ``installed:gaia``
+     * as ``true`` until turned off. Populated only for ``type === 'mcp_server'`` connectors;
      * OAuth connectors always return ``{}`` because activation writes
      * are rejected for them at the API layer.
      */
@@ -303,7 +309,8 @@ export interface InferenceStats {
     steps?: number | null;
     /** The model that wrote the answer; absent on answers saved before it was recorded. */
     model?: string | null;
-    /** Set when the answer came from Retry with…: how long its model took, loading included. */
+    /** How long the answer took, from the turn's opening message less `waiting_seconds`; absent on
+     *  answers saved before it was recorded. From Retry with…: how long its model took, loading included. */
     seconds?: number | null;
     /** True only for an answer kept from Retry with…. */
     retried?: boolean | null;
@@ -407,6 +414,9 @@ export interface TurnPerformance {
     unknown?: Partial<Record<'first_token_seconds' | 'prefill_tokens_per_second' | 'generation_tokens_per_second' | 'tokens' | 'tokens_cached' | 'time', string>>;
 }
 
+/** A turn's performance as saved on its answer, before the API adds the message's id and time. */
+export type TurnPerformanceRecord = Omit<TurnPerformance, 'message_id' | 'created_at'>;
+
 export interface ChatPerformance {
     /** The newest answer's id; the last turn is unknown when `turns` has no record of it. */
     latest_message_id: number | null;
@@ -492,10 +502,15 @@ export interface Message {
     stopError?: string;
     /** Client-side: this reply stands in for a turn that failed before answering. */
     failed?: boolean;
+    /** Client-side: GAIA never started this turn in time. Shown as an error, but the
+     *  run may still finish server-side, so it offers no Try again. */
+    stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
     /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
     failure?: string;
+    /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
+    agentProgram?: string;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -534,7 +549,7 @@ export interface Document {
     sessions_using: number;
     indexing_status?: 'pending' | 'indexing' | 'complete' | 'failed' | 'cancelled' | 'missing';
     last_error?: string | null;
-    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index) or unsupported_workbook (.xls or password-protected). */
+    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index), unsupported_workbook (.xls or password-protected) or workbook_too_large (past the .xlsx size, row or cell caps). */
     error_kind?: string | null;
 }
 
@@ -585,8 +600,12 @@ export interface AgentProgram {
     unavailable_reason: string | null;
     /** Set when the reason is one the UI has its own words for; any other reason is shown as it is. */
     unavailable_code?: 'no_release' | 'unreachable' | 'unverifiable' | null;
-    /** A newer build is offered; not shown yet. */
+    /** The gaiacpp on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
     update_available?: boolean;
+    /** The version of the copy on this PC; null when it couldn't be read. */
+    version?: string | null;
+    /** The version this GAIA release's copy has; null on a development build. */
+    release_version?: string | null;
 }
 
 /** `GET /api/agent-programs`: both agent programs and any running download. */
@@ -600,12 +619,37 @@ export interface AgentPrograms {
 export interface Settings {
     custom_model: string | null;
     model_status: ModelStatus | null;
-    /** Persisted context window size override (tokens). null = use default 32768. */
-    context_size: number | null;
     /** Dynamic tool loading. Effective value: GAIA_DYNAMIC_TOOLS wins when set, else config.json. */
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Summarize a long chat's older turns instead of dropping them: GAIA_HISTORY_COMPACTION when set, else config.json. */
+    history_compaction: boolean;
+    /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
+    history_compaction_locked: boolean;
+    /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
+    developer_mode: boolean;
+    /** True when GAIA_DEVELOPER_MODE sets it. */
+    developer_mode_locked: boolean;
+    /** Why it is not running for a new chat: the chat model, the agent program, or nothing (''). */
+    developer_mode_blocked_by: '' | 'model' | 'harness';
+    /** The model a new chat starts on. */
+    developer_mode_chat_model: string | null;
+    /** The model the Developer pane offers to switch to. */
+    developer_mode_recommended_model: string;
+    /** Why a saved developer setting cannot be used, or ''. */
+    developer_settings_error: string;
+    /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
+    feature_tier: '' | 'full' | 'compact';
+    /** True when GAIA_FEATURE_TIER sets it. */
+    feature_tier_locked: boolean;
+    /** Who does a developer-mode fix. */
+    developer_coder: 'gaia' | 'claude-code';
+    /** The model GAIA fixes on when it is the coder, and the ones it may use. */
+    developer_coder_model: string;
+    developer_coder_models: string[];
+    /** False when the Claude Code CLI is not on this PC's PATH. */
+    developer_coder_claude_code_installed: boolean;
     /** Background agent behaviour; a legacy stored "autonomous" is migrated to "goal_driven". */
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
@@ -680,6 +724,8 @@ export interface SystemStatus {
     model_labels: string[] | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    /** Every available GPU, the one gpu_name names first. */
+    gpu_names?: string[];
     tokens_per_second: number | null;
     time_to_first_token: number | null;
     processor_name: string | null;
@@ -731,6 +777,7 @@ export interface PreflightReport {
     npu_detected: boolean | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    gpu_names?: string[];
     lemonade_running: boolean;
     /** Present when the Lemonade system-info query failed. */
     lemonade_error?: string | null;
@@ -742,47 +789,6 @@ export interface PreflightReport {
     compatible: boolean;
     blockers: string[];
     warnings: string[];
-}
-
-// ── File Browser Types ───────────────────────────────────────────────────
-
-/** A single file or folder entry returned by the browse endpoint. */
-export interface FileEntry {
-    name: string;
-    path: string;
-    type: 'file' | 'folder';
-    size: number;
-    extension: string | null;
-    modified: string | null;
-}
-
-/** A quick-access link (Desktop, Documents, Downloads, etc.). */
-export interface QuickLink {
-    name: string;
-    path: string;
-    icon: string;
-}
-
-/** Response from the /files/browse endpoint. */
-export interface BrowseResponse {
-    current_path: string;
-    parent_path: string | null;
-    entries: FileEntry[];
-    quick_links: QuickLink[];
-    /** Why a chat can't be given this folder; absent when it can. */
-    folder_refusal?: string | null;
-}
-
-/** Response from the /documents/index-folder endpoint. */
-export interface IndexFolderResponse {
-    indexed: number;
-    failed: number;
-    /** Files in the folder of a type GAIA doesn't index. */
-    skipped?: number;
-    /** Images in the folder; GAIA reads an image only when it is added on its own. */
-    skipped_images?: number;
-    documents: Document[];
-    errors: string[];
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────
@@ -937,6 +943,8 @@ export interface AgentStep {
     refused?: boolean;
     /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
     autoDeclined?: boolean;
+    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
+    skipped?: boolean;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */
@@ -984,13 +992,16 @@ export interface McpOutput {
 
 // ── AI providers (GET /api/providers) ─────────────────────────────────────
 
-export type ProviderId = 'local' | 'fireworks' | 'amd';
+/** Built-in providers, or the id of one the user added (`custom` in its info). */
+export type ProviderId = 'local' | 'fireworks' | 'amd' | (string & {});
 
 export interface ProviderInfo {
     id: ProviderId;
     name: string;
     remote: boolean;
     privacy_notice: string;
+    /** A provider the user added, rather than one built in; it can be removed. */
+    custom?: boolean;
     registered?: boolean;
     /** Where Lemonade's key comes from; null when none is configured. */
     key_source?: 'environment' | 'lemonade' | 'stored' | null;
@@ -1045,8 +1056,59 @@ export interface ActiveModel {
     inference_description?: string | null;
     /** `pending` while the model server is still starting; ask again. */
     /** `retry`: a failed cloud restore the backend checks again on the next read. */
-    restore?: { status: 'restored' | 'failed' | 'none' | 'pending'; message: string | null; retry?: boolean };
+    restore?: {
+        status: 'restored' | 'failed' | 'none' | 'pending';
+        message: string | null;
+        retry?: boolean;
+        /** The saved model that failed to restore; absent for a config error. */
+        model_id?: string;
+        /** A failed restore's parts, so the UI can word it in the user's language. */
+        model?: string;
+        reason?: string;
+        reason_code?: string | null;
+    };
 }
+
+/** Where GAIA runs: everything on this PC, or chat in the cloud. */
+export type RunModeId = 'local' | 'cloud';
+
+/** A capability other than chat, and what serves it in a run mode. */
+export interface RunModeCapability {
+    id: 'vision' | 'speech_to_text' | 'read_aloud' | 'images' | 'documents';
+    place: 'local';
+    /** Null when the capability is off here; `unavailable` says why. */
+    model: string | null;
+    /** The model's name as a person reads it. */
+    display_name: string | null;
+    unavailable: 'platform' | 'npu' | 'chat_model' | null;
+    /** Why Cloud leaves it on this PC; null in Local. */
+    cloud_note: 'not_offered' | 'not_tested' | null;
+    /** The settings section that changes it, when one does. */
+    settings: 'voice' | 'images' | null;
+}
+
+export interface RunMode {
+    id: RunModeId;
+    active: boolean;
+    chat: {
+        model: string;
+        display_name: string;
+        provider: ProviderId;
+        provider_name: string | null;
+        default_model: string;
+        default_display_name: string;
+        /** The chat model differs from this mode's default. */
+        customized: boolean;
+    };
+    capabilities: RunModeCapability[];
+}
+
+export interface RunModesView {
+    active: RunModeId;
+    modes: RunMode[];
+}
+
+export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];
@@ -1169,6 +1231,16 @@ export interface ContextChoice {
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
 }
 
+/** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
+export interface ThinkingChoice {
+    model: string;
+    display_name: string;
+    chosen: string | null;
+    /** A saved level the model no longer takes; chat refuses it until it is reset. */
+    stale?: string | null;
+    options: string[];
+}
+
 /** GET /api/providers/local/status — the sidebar pill's popover. */
 export interface LocalModelStatus {
     state: 'loaded' | 'warming' | 'idle' | 'stopped';
@@ -1212,6 +1284,65 @@ export interface CloudPriceList {
     note: string | null;
 }
 
+/** Answers and their token counts; `uncounted` answers didn't report every count. */
+export interface UsageTokens {
+    answers: number;
+    tokens_in: number;
+    tokens_cached: number;
+    /** Read by answers whose server didn't say how much it reused. */
+    tokens_reuse_unknown: number;
+    tokens_out: number;
+    uncounted: number;
+}
+
+/** Average seconds per answer; null when no answer was timed. */
+export interface UsageTimeSplit {
+    answers: number;
+    loading: number | null;
+    model: number | null;
+    tools: number | null;
+    other: number | null;
+}
+
+export interface UsageModel extends UsageTokens {
+    model: string | null;
+    local: boolean;
+    place: string | null;
+    tokens_per_second: number | null;
+    first_token_seconds: number | null;
+    /** A cloud model's cost at list price; null for a model on this PC. */
+    usd: number | null;
+    unpriced: number;
+    time: UsageTimeSplit;
+}
+
+/** A local model's median writing speed per day, compared within one prompt size. */
+export interface UsageSpeedSeries {
+    model: string;
+    prompt_band: 'short' | 'medium' | 'long';
+    days: Array<{ date: string; tokens_per_second: number; answers: number; slower: boolean }>;
+}
+
+/** A cloud model's list price per million tokens. */
+export interface RateCard {
+    model: string;
+    input: number;
+    cached: number;
+    output: number;
+}
+
+/** GET /api/usage: the last `days` days of answers on this PC and in the cloud. */
+export interface UsageReport {
+    days: number;
+    since: string;
+    by_day: Array<{ date: string; local: UsageTokens; cloud: UsageTokens }>;
+    totals: { local: UsageTokens; cloud: UsageTokens & { usd: number; unpriced: number } };
+    models: UsageModel[];
+    speed_by_day: UsageSpeedSeries[];
+    rate_cards: RateCard[];
+    price_source: string;
+}
+
 /** GET /api/spending: this month's cloud chats at list price, and the limit. */
 export interface SpendingReport {
     month: string;
@@ -1225,6 +1356,8 @@ export interface SpendingReport {
     state: 'no_limit' | 'ok' | 'near' | 'reached' | 'allowed_over';
     by_model: Array<{ model: string; provider: string; turns: number; usd: number; unpriced_turns: number; unreported_turns: number }>;
     price_source: string;
+    /** False over mobile access: the limit can only be lowered there. */
+    may_raise: boolean;
 }
 
 /** GET /api/spending/chat/{session_id}: this chat's and today's cloud answers at list price. */
@@ -1241,6 +1374,14 @@ export interface ChatSpending {
     };
     today: { usd: number; answers: number; unpriced_answers: number; chats: number; since: string };
     price_source: string;
+}
+
+export interface AddProviderBody {
+    name: string;
+    base_url: string;
+    api_key: string;
+    auth_header_name?: string;
+    auth_header_prefix?: string;
 }
 
 export interface ConnectProviderBody {
@@ -1278,59 +1419,7 @@ export interface SkillInfo {
     source?: SkillSource | null;
 }
 
-// ── Resource usage (GET /api/system/resources) ────────────────────────────
-
-/** One CPU, memory, GPU, NPU or network reading; histories are oldest first, one per interval. */
-export interface CpuUsage {
-    percent: number;
-    ghz: number | null;
-    history: number[];
-}
-
-export interface MemoryUsage {
-    used_bytes: number;
-    total_bytes: number;
-    percent: number;
-    history: number[];
-}
-
-export interface DeviceUsage {
-    id: string;
-    name: string;
-    kind: 'gpu' | 'npu';
-    percent: number;
-    memory_used_bytes: number | null;
-    history: number[];
-}
-
-export interface NetworkUsage {
-    id: string;
-    /** The connection's name, such as "Ethernet 3". */
-    name: string;
-    /** The adapter's hardware name. */
-    description: string;
-    kind: 'ethernet' | 'wifi' | 'network';
-    send_bps: number;
-    recv_bps: number;
-    send_history: number[];
-    recv_history: number[];
-}
-
-export interface ResourceUsage {
-    interval_ms: number;
-    /** False until the first sample is in. */
-    ready: boolean;
-    cpu?: CpuUsage | null;
-    memory?: MemoryUsage | null;
-    devices?: DeviceUsage[];
-    networks?: NetworkUsage[];
-    /** Why GPUs and NPUs can't be read, when CPU and memory still can. */
-    devices_error?: string | null;
-    /** Why network adapters can't be read, when CPU and memory still can. */
-    networks_error?: string | null;
-    /** Why NPUs can't be read, where they're read apart from GPUs (Linux). */
-    npus_error?: string | null;
-}
+export * from './resources';
 
 /** A library the Skills panel offers as a one-click add. */
 export interface FeaturedLibrary {

@@ -114,7 +114,6 @@ class TestClassification:
 class TestSdk:
     @pytest.fixture
     def sdk(self, tmp_path):
-        pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
         with patch("gaia.rag.sdk.AgentSDK"):
             rag = RAGSDK(
                 RAGConfig(

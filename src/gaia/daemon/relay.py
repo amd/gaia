@@ -9,6 +9,11 @@ sidecar credentials never leave the daemon for relayed traffic. The
 ``/daemon/v1/*`` control plane is untouched — this router is the second,
 data-plane mount over the same registry.
 
+Request bodies pass through unchanged, with one addition: a ``/query`` for a
+local model with no ``ctx_size``, to an agent that lists
+``capabilities.ctx_size``, gets the window GAIA sized for that model
+(``resolve_ctx_size``), as the Agent UI sends it.
+
 Behavior by upstream response type:
 
 - ``text/event-stream`` — relayed UNBUFFERED (``httpx.AsyncClient(stream=True)``
@@ -67,6 +72,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.utils.background_tasks import spawn_background
 
 logger = get_logger(__name__)
 
@@ -116,10 +122,6 @@ _RESPONSE_DROP = _HOP_BY_HOP | {"content-length", "content-encoding", "date", "s
 # misclassifying a valid oversized final as a crash.
 _WATCHER_BUFFER_CAP = 16 << 20
 
-# Strong refs to fire-and-forget cancel tasks spawned from a cancelled response
-# generator (asyncio only weak-refs pending tasks).
-_background_tasks: "set[asyncio.Task]" = set()
-
 
 class RelayTurns:
     """How many relayed agent streams are open right now.
@@ -144,23 +146,6 @@ class RelayTurns:
     def closed(self) -> None:
         with self._lock:
             self._open -= 1
-
-
-def _spawn_background(coro) -> None:
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        # Loop already gone (server teardown): cleanup cannot run, so the
-        # upstream response/client leak until GC — name it instead of hiding it.
-        logger.warning(
-            "daemon relay: no running loop for background cancel/cleanup task; "
-            "upstream connection will be reclaimed by GC"
-        )
-        coro.close()
-        return
-    task = loop.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
 
 
 def _agent_name(agent_id: str) -> str:
@@ -203,6 +188,90 @@ def _synthetic_error_frame(detail: str, *, terminate_partial: bool) -> bytes:
         + b"\n\n"
     )
     return (b"\n\n" + frame) if terminate_partial else frame
+
+
+def _turn_model_is_local(model: str) -> bool:
+    """Whether *model* loads on this PC's Lemonade, so a window applies to it."""
+    from gaia.llm.hybrid import is_hybrid_model
+    from gaia.llm.lemonade_client import cloud_model_provider, is_cloud_model
+
+    if is_hybrid_model(model):
+        return False  # routed per turn, maybe off the PC
+    metadata = {"recipe": "cloud"} if is_cloud_model(model) else None
+    return cloud_model_provider(model, metadata) is None
+
+
+async def _accepts_turn_window(agent_id: str, base_url: str, bearer: str) -> bool:
+    """Whether the sidecar lists ``capabilities.ctx_size`` on its ``/version``.
+
+    An agent that doesn't would 422 on the unknown field. A sidecar that doesn't
+    answer gets the body unchanged: sending the turn then reports it, and a
+    crashed one is restarted and asked again.
+    """
+    client = httpx.AsyncClient(timeout=httpx.Timeout(CONNECT_TIMEOUT))
+    try:
+        reply = await client.get(
+            f"{base_url}/v1/{agent_id}/version",
+            headers={"Authorization": f"Bearer {bearer}"},
+        )
+    except httpx.HTTPError as e:
+        logger.info("daemon relay: agent '%s' /version did not answer: %s", agent_id, e)
+        return False
+    finally:
+        await client.aclose()
+    if reply.status_code != 200:
+        return False
+    try:
+        version = reply.json()
+    except ValueError:
+        return False
+    capabilities = version.get("capabilities") if isinstance(version, dict) else None
+    return isinstance(capabilities, dict) and capabilities.get("ctx_size") is True
+
+
+async def _with_turn_window(
+    agent_id: str, path: str, method: str, body: bytes, base_url: str, bearer: str
+) -> bytes:
+    """*body* with the context window GAIA sized for its model, for a turn to an
+    agent that takes one per turn (gaiacpp).
+
+    The Agent UI sends ``ctx_size`` itself; a terminal-app turn has none, so a
+    model unloaded while idle came back at the agent's small launch window. Only
+    a local model the body names, never over a window the body already carries.
+
+    Raises:
+        HTTPException: 502 when the window can't be worked out.
+    """
+    if method != "POST" or path != "query":
+        return body
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(payload, dict) or "ctx_size" in payload:
+        return body
+    model = payload.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return body
+    if not _turn_model_is_local(model):
+        return body
+    if not await _accepts_turn_window(agent_id, base_url, bearer):
+        return body
+    from gaia.config import GaiaConfigError
+    from gaia.llm.lemonade_client import LemonadeClientError, resolve_ctx_size
+    from gaia.llm.model_fit import ModelFitError
+
+    try:
+        payload["ctx_size"] = await run_in_threadpool(resolve_ctx_size, model)
+    except (LemonadeClientError, ModelFitError, GaiaConfigError) as e:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Could not work out the context window for {model}, so the "
+                f"message was not sent: {e}"
+            ),
+        ) from e
+    return json.dumps(payload).encode("utf-8")
 
 
 def _run_id_from_body(body: bytes) -> Optional[str]:
@@ -358,6 +427,9 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             except SidecarUnresponsiveError as e:
                 raise HTTPException(status_code=503, detail=str(e)) from e
 
+            content = await _with_turn_window(
+                agent_id, path, request.method, body, base_url, bearer
+            )
             upstream_headers = {
                 k: v
                 for k, v in request.headers.items()
@@ -374,7 +446,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                     client.build_request(
                         request.method,
                         url,
-                        content=body,
+                        content=content,
                         headers=upstream_headers,
                         params=request.url.query or None,
                     ),
@@ -478,7 +550,12 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                     # torn down and can no longer await safely, so cleanup +
                     # cancel-propagation move to a detached task.
                     disconnected = True
-                    _spawn_background(_finalize("client disconnected"))
+                    spawn_background(
+                        _finalize("client disconnected"),
+                        log=logger,
+                        owner="daemon relay",
+                        task_kind="cancel/cleanup",
+                    )
                     raise
                 except httpx.HTTPError as exc:
                     # Upstream transport died mid-stream (crash/reset/timeout).

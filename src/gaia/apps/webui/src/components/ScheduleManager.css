@@ -211,8 +211,9 @@
 
 .schedule-card-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 4px 12px;
     margin-top: 6px;
     font-size: 12px;
     color: var(--text-secondary);
@@ -240,6 +241,12 @@
     animation: fade-cut-block both;
     animation-timeline: scroll(self block);
     overflow-wrap: anywhere;
+}
+
+/* A short Arabic prompt in a left-to-right UI sits at the card's left, like its name; its text keeps its own start. */
+:root:not([dir="rtl"]) .schedule-card-prompt:dir(rtl) {
+    inline-size: fit-content;
+    max-inline-size: 100%;
 }
 
 .schedule-card-actions {
@@ -462,4 +469,24 @@
 .schedule-field-missing {
     border-color: var(--accent-yellow) !important;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-yellow) 30%, transparent);
+}
+
+/* Made by GAIA in chat: a quiet chip naming the kind, so it reads apart from a schedule made here. */
+.schedule-card-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-muted);
+}
+
+.schedule-delivery-note {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
 }

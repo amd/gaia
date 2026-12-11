@@ -116,7 +116,7 @@ Generating a unique identifier for document content to detect when files have ch
 Maintaining important information when splitting text across chunks, ensuring coherent answers.
 
 ### Context Size
-The number of tokens allocated for LLM processing. GAIA picks it per model when it loads one: 65,536 for Gemma and other GPU/CPU models, 32,768 for NPU (FLM) models, and for a model that opts in, the largest window its KV cache fits in this machine's memory, up to the model's native maximum. You don't set it yourself. Larger values allow processing more input but require more memory. Not the same as Context Window (the model's inherent limit). See also: Context Window, Max Tokens.
+The number of tokens allocated for LLM processing. GAIA picks it per model when it loads one: a model that declares its memory cost gets the largest window its KV cache fits in this machine's memory, up to the model's native maximum. That includes NPU (FLM) models, sized against system RAM, so `gemma4-it-e4b-FLM` can reach 128K. Other models get 65,536, or 32,768 for an FLM model with no memory figures. You don't have to set it, but Settings › Agent & model or `GAIA_CTX_SIZE` overrides it. An optional context cap (`max_context_tokens`, Settings › Agent & model › Context cap) lowers the window GAIA picks for any model, never below its smallest. Larger values allow processing more input but require more memory. Not the same as Context Window (the model's inherent limit). See also: Context Window, Max Tokens.
 
 ### Context Window
 The maximum number of tokens an LLM can process at once, including both input and output. Modern models range from 4K to 1M+ tokens.
@@ -147,7 +147,7 @@ The process of clarifying ambiguous user requests through follow-up questions wh
 The process of splitting large documents into smaller, manageable pieces for processing by LLMs or embedding models.
 
 ### Document Indexing
-The process of preparing documents for RAG by extracting text, splitting into chunks, generating embeddings, and storing in a vector database like FAISS.
+The process of preparing documents for RAG by extracting text, splitting into chunks, generating embeddings, and storing them in a vector index.
 
 ---
 
@@ -163,7 +163,7 @@ See Editable Install.
 A cross-platform desktop application framework using web technologies (HTML, CSS, JavaScript). GAIA uses Electron for desktop applications including the Agent UI, enabling native Windows/Linux apps with web-based interfaces.
 
 ### Embeddings
-Dense vector representations of text that capture semantic meaning. Text with similar meanings produces similar vectors, enabling semantic search even when exact words differ. GAIA uses embedding models like `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M) for RAG. See also: Vector Search, Cosine Similarity, FAISS.
+Dense vector representations of text that capture semantic meaning. Text with similar meanings produces similar vectors, enabling semantic search even when exact words differ. GAIA uses embedding models like `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M) for RAG. See also: Vector Search, Cosine Similarity.
 
 ### Environment Variable
 A system-level configuration setting, such as `LEMONADE_BASE_URL` or `ANTHROPIC_API_KEY`.
@@ -180,9 +180,6 @@ A retry strategy that increases the wait time between retries exponentially (e.g
 ---
 
 ## F
-
-### FAISS (Facebook AI Similarity Search)
-A library for efficient similarity search and clustering of dense vectors, commonly used for RAG systems.
 
 ### FastAPI
 A modern, high-performance Python web framework for building APIs. GAIA uses FastAPI for the OpenAI-compatible API server (`gaia api start`), providing endpoints like `/v1/chat/completions` and `/v1/models`. See also: Uvicorn, OpenAI-compatible API.
@@ -392,7 +389,7 @@ Configuration dataclass for RAGSDK settings including chunk_size, chunk_overlap,
 A GAIA mixin providing document Q&A capabilities to agents through RAG functionality.
 
 ### RAGSDK
-GAIA's high-level interface for document Q&A. Handles document indexing, embedding generation, vector storage (FAISS), and query processing. Supports persistent indexes, configurable chunking, and relevance scoring. Configure via RAGConfig. See also: Quick RAG, Agentic RAG.
+GAIA's high-level interface for document Q&A. Handles document indexing, embedding generation, vector storage (exact search in numpy), and query processing. Supports persistent indexes, configurable chunking, and relevance scoring. Configure via RAGConfig. See also: Quick RAG, Agentic RAG.
 
 ### Relevance Score
 A numerical measure (0.0-1.0) of how well a retrieved document chunk matches a search query. Scores above 0.7 indicate strong matches; below 0.5 suggests the documents may not contain the needed information. Accessible via `response.chunk_scores` in RAGSDK. See also: Confidence Threshold, Cosine Similarity.
