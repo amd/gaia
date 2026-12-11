@@ -1903,13 +1903,16 @@ export interface ThinkingRequest {
  * Request body for the tool confirmation endpoint.
  *
  * ``always`` answers "allow" and grants this exact invocation for the rest of
- * the chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the
- * prompt being answered, so a late click cannot approve a newer prompt.
+ * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
+ * grant is kept for every chat, across restarts, instead
+ * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
+ * answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
   confirm_id?: string | null;
+  everywhere?: boolean;
   session_id: string;
 }
 export interface UndoRequest {

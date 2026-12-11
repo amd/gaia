@@ -548,7 +548,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions",
-        "GAIA asks before it changes files, runs commands or uses tools that act for you.\nThe question appears above the message box with three answers:\n\n- **Allow once**\n- **Always allow** the same kind of action in this chat. For a host-resolved\n  file write or edit, this covers changes to files in that folder: writing,\n  editing, and a plain rename that keeps the file in the folder. Unresolved or\n  safety-sensitive paths stay exact and continue to prompt (e.g. *writing\n  notes.md*), and so do a subfolder, a file whose real location is outside the\n  folder, and a move out of it\n- **Deny**\n\nWhen the same question comes back after you allowed it once, the prompt says\nso and highlights **Always allow**. It never answers for you, and a different\ntool or a riskier call gets no hint.\n\nPick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. Without Full access a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask.",
+        "GAIA asks before it changes files, runs commands or uses tools that act for you.\nThe question appears above the message box with three answers:\n\n- **Allow once**\n- **Always allow** the same kind of action in this chat. For a host-resolved\n  file write or edit, this covers changes to files in that folder: writing,\n  editing, and a plain rename that keeps the file in the folder. Unresolved or\n  safety-sensitive paths stay exact and continue to prompt (e.g. *writing\n  notes.md*), and so do a subfolder, a file whose real location is outside the\n  folder, and a move out of it\n- **Deny**\n\nTick **Keep for every chat, even after GAIA restarts** above the buttons, and\n**Always allow** reads \"…in every chat\": that answer then covers the same\naction in every chat, today's and future ones, until you remove it. GAIA\nremembers the tick for the next question, so you set it once. It covers exactly\nwhat the button names (`gh issue list`, changes to files in one folder), never\na whole tool, and is never offered where **Always allow** isn't. GAIA still\nasks when it warns about a call, or when it asks again about one you declined.\nAnswers for every chat are made on the PC running GAIA, not over mobile access.\n\nWhen the same question comes back after you allowed it once, the prompt says\nso and highlights **Always allow**. It never answers for you, and a different\ntool or a riskier call gets no hint.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Permissions",
+        "Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. Without Full access a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask.",
     ),
     (
         "agent_ui",
@@ -563,7 +568,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices",
-        "**Settings → Permissions** lists every chat in Auto or Full access or with\n\"always allow\" answers, and lets you turn them off or revoke them. Grants end\nwhen GAIA restarts.\n\nThe same pane has **New chats start in**: Ask (the default), Auto or Full\naccess. Full access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.\n\nA Hub-installed GAIA, which runs as its own process, follows the chat's mode\ntoo, from agent contract 2.14. It stops asking and its shell runs any\ncommand, the same as in the terminal UI. If the mode can't be\npassed on when a turn starts, that turn stops with an error, so it never runs\nwith full access you turned off.\n\nFrom agent contract 2.26 it offers **Always allow** as well. Its grants are\nlisted and revoked with the chat's own, and one the chat doesn't list (say,\nfrom before the Agent UI restarted) is revoked before the next reply runs.",
+        "**Settings → Permissions** lists every chat in Auto or Full access or with\n\"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask (the default), Auto or Full\naccess. Full access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.\n\nA Hub-installed GAIA, which runs as its own process, follows the chat's mode\ntoo, from agent contract 2.14. It stops asking and its shell runs any\ncommand, the same as in the terminal UI. If the mode can't be\npassed on when a turn starts, that turn stops with an error, so it never runs\nwith full access you turned off.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Permissions › Settings and saved choices",
+        "From agent contract 2.26 it offers **Always allow** as well. Its grants are\nlisted and revoked with the chat's own, and one the chat doesn't list (say,\nfrom before the Agent UI restarted) is revoked before the next reply runs.\nAn answer kept for every chat is held by the Agent UI, not the agent, so it\napplies to a Hub-installed GAIA too.",
     ),
     (
         "agent_ui",
@@ -843,7 +853,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Permissions",
-        'Every chat in Auto or Full access or with "always allow" answers, and **New chats start in**: Ask, Auto or Full access. See Permissions.',
+        'Every chat in Auto or Full access or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See Permissions.',
     ),
     (
         "agent_ui",

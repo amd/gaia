@@ -4947,6 +4947,15 @@ const messages: Messages = {
     'settings.permissions.autoOn': 'Neue Chats erledigen Routinearbeit ohne Nachfrage und fragen vor allem, was dauerhaft schaden könnte. Bereits geöffnete Chats behalten ihren Modus.',
     'settings.permissions.startIn': 'Neue Chats starten in',
     'settings.permissions.turnOffAuto': 'Auto ausschalten',
+    'prompt.alwaysAllowEverywhere': 'In jedem Chat immer erlauben: {scope}',
+    'prompt.alwaysHintEverywhere': '„Immer erlauben“ beendet in jedem Chat die Nachfragen zu: {scope}.',
+    'prompt.everywhere': 'Für jeden Chat behalten, auch nach einem Neustart von GAIA',
+    'settings.permissions.remove': 'Entfernen',
+    'settings.permissions.removeAll': 'Alle entfernen',
+    'settings.permissions.removeAria': '{name} entfernen',
+    'settings.permissions.saved': 'In jedem Chat erlaubt',
+    'settings.permissions.savedLede': 'GAIA tut das ohne Nachfrage, in jedem Chat, bis du es entfernst. Jeder Eintrag gilt für genau eine Aktion.',
+    'settings.permissions.savedNone': 'In keinem Chat ist etwas ohne Nachfrage erlaubt. Um etwas hinzuzufügen, setze das Häkchen bei „Für jeden Chat behalten“, wenn du mit „Immer erlauben“ antwortest.',
 };
 
 export const de: Locale = {

@@ -347,6 +347,27 @@ export function shortScope(scope: string): string {
     });
 }
 
+/** Whether "Always allow" keeps the grant for every chat; the person's last choice, unticked at first. */
+const EVERYWHERE_KEY = 'gaia:always-allow-everywhere';
+
+function readEverywhere(): boolean {
+    try {
+        return localStorage.getItem(EVERYWHERE_KEY) === '1';
+    } catch (err) {
+        console.warn('[permissions] could not read the "every chat" choice; it starts unticked', err);
+        return false;
+    }
+}
+
+function saveEverywhere(on: boolean): void {
+    try {
+        if (on) localStorage.setItem(EVERYWHERE_KEY, '1');
+        else localStorage.removeItem(EVERYWHERE_KEY);
+    } catch (err) {
+        console.warn('[permissions] could not save the "every chat" choice; the next prompt starts unticked', err);
+    }
+}
+
 /** Lines of code a prompt shows before "Show all". */
 export const CODE_PREVIEW_LINES = 12;
 
@@ -382,7 +403,8 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
 
 /**
  * The permission question for this chat, inline above the composer: allow once,
- * always allow this exact call in this chat, or deny — the TUI's choices.
+ * always allow this exact call (in this chat, or in every chat when "Keep for
+ * every chat" is ticked), or deny.
  *
  * Enter never answers it: focus moves to the card, not a button, so a keystroke
  * meant for the composer can't approve. Esc denies; Tab reaches the buttons.
@@ -441,6 +463,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
+    const [everywhere, setEverywhere] = useState(readEverywhere);
+    const onEverywhere = (on: boolean) => {
+        setEverywhere(on);
+        saveEverywhere(on);
+    };
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const hasArgs = Object.keys(args).length > 0;
@@ -627,9 +654,21 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             {suggestAlways && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
-                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
+            )}
+            {scope && !expired && (
+                <label className="perm-card-everywhere">
+                    <input
+                        type="checkbox"
+                        checked={everywhere}
+                        onChange={(e) => onEverywhere(e.target.checked)}
+                        disabled={busy}
+                        data-testid="perm-everywhere"
+                    />
+                    <span>{t('prompt.everywhere')}</span>
+                </label>
             )}
             {expired ? (
                 <p className="perm-card-detail">{t('prompt.expired')}</p>
@@ -643,11 +682,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer('always')}
+                            onClick={() => answer(everywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
+                            data-testid="perm-always"
                         >
-                            <span className="perm-btn-label"><MarkedText text={t('prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
+                            <span className="perm-btn-label"><MarkedText text={t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
                         </button>
                     )}
                     <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>

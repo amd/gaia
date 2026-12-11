@@ -21,7 +21,7 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
@@ -674,6 +674,8 @@ class SSEOutputHandler(OutputHandler):
     #: The arguments of the live prompt, so an "always" answer grants the scope
     #: the user was actually shown rather than the whole tool.
     _confirm_args: Optional[Dict[str, Any]] = None
+    #: The live prompt is a re-run of a declined call: no "always" answer.
+    _confirm_once_only: bool = False
 
     #: Set when the client denied the live prompt because nobody answered.
     _confirm_timed_out: bool = False
@@ -699,6 +701,10 @@ class SSEOutputHandler(OutputHandler):
 
     #: The path that prompt asks to open, when it is a path-access prompt.
     _relay_path_access: Optional[str] = None
+
+    #: The sidecar's tool name on that prompt, and the wording of its "always".
+    _relay_tool: Optional[str] = None
+    _relay_always_label: Optional[str] = None
 
     #: Answers that prompt "timeout" when the confirm window runs out.
     _relay_confirm_timer: Optional[threading.Timer] = None
@@ -770,6 +776,7 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_id: Optional[str] = None
         self._confirm_tool = None
         self._confirm_args = None
+        self._confirm_once_only = False
         self._tool_start_time: Optional[float] = None
         self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
@@ -814,6 +821,8 @@ class SSEOutputHandler(OutputHandler):
         self._relay_confirm_id = None
         self._relay_always_scope = None
         self._relay_path_access = None
+        self._relay_tool = None
+        self._relay_always_label = None
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -2432,7 +2441,12 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
-        if self.call_is_granted(tool_name, tool_args):
+        # A grant never answers a call only a person may approve.
+        if (
+            not needs_person
+            and rerun_question is None
+            and self.call_is_granted(tool_name, tool_args)
+        ):
             self._last_denial = None
             logger.info(
                 "Confirmation-gated call to '%s' pre-approved for this session "
@@ -2495,6 +2509,7 @@ class SSEOutputHandler(OutputHandler):
             self._confirm_id = confirm_id
             self._confirm_tool = tool_name
             self._confirm_args = tool_args if isinstance(tool_args, dict) else {}
+            self._confirm_once_only = rerun_question is not None
         self._last_denial = None
 
         request: Dict[str, Any] = {
@@ -2749,6 +2764,7 @@ class SSEOutputHandler(OutputHandler):
             self._confirm_event = None
             self._confirm_tool = None
             self._confirm_args = None
+            self._confirm_once_only = False
 
     def print_policy_alert(
         self,
@@ -3055,16 +3071,22 @@ class SSEOutputHandler(OutputHandler):
         confirm_id: Optional[str],
         always_scope: Optional[str] = None,
         path_access: Optional[str] = None,
+        tool: Optional[str] = None,
+        always_label: Optional[str] = None,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
-        *always_scope* is what an "always" answer grants, when one is offered.
+        *always_scope* is what an "always" answer grants, when one is offered,
+        and *always_label* its wording. *tool* is the sidecar's own name for the
+        call, which a grant saved for every chat is matched on.
         *path_access* is the path a path-access prompt asks to open.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
             self._relay_path_access = path_access if confirm_id else None
+            self._relay_tool = tool if confirm_id else None
+            self._relay_always_label = always_label if confirm_id else None
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3105,12 +3127,42 @@ class SSEOutputHandler(OutputHandler):
                 return None
             return self._relay_always_scope
 
+    def relay_saved_grant(
+        self, confirm_id: Optional[str]
+    ) -> Optional[Tuple[str, str, str]]:
+        """``(tool, scope, label)`` a grant for every chat would keep, or None.
+
+        None unless *confirm_id* is the pending prompt and it offered "always".
+        """
+        with self._confirm_lock:
+            if not confirm_id or confirm_id != self._relay_confirm_id:
+                return None
+            tool, scope = self._relay_tool, self._relay_always_scope
+            if not tool or not scope:
+                return None
+            return tool, scope, self._relay_always_label or scope
+
     def relay_path_access(self, confirm_id: Optional[str]) -> Optional[str]:
         """The path the pending prompt *confirm_id* asks to open, or None."""
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
             return self._relay_path_access
+
+    def allow_relay_without_asking(self, confirm_id: str) -> bool:
+        """Allow a sidecar prompt a grant saved for every chat covers; no card shows.
+
+        False when no relayed run is live to answer. A sidecar rejection raises
+        ``SidecarError``.
+        """
+        with self._confirm_lock:
+            proxy = self.active_relay_proxy
+            run_id = self.active_relay_run_id
+        if not confirm_id or proxy is None or run_id is None:
+            return False
+        proxy.tool_decision(run_id, "allow", confirm_id)
+        logger.info("Relayed prompt %s allowed by a saved always-allow", confirm_id)
+        return True
 
     def resolve_relay_confirmation(
         self,
@@ -3141,6 +3193,8 @@ class SSEOutputHandler(OutputHandler):
             self._relay_confirm_id = None
             self._relay_always_scope = None
             self._relay_path_access = None
+            self._relay_tool = None
+            self._relay_always_label = None
         if timed_out:
             decision = "timeout"
         elif always:
