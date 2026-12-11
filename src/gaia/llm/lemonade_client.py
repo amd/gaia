@@ -66,6 +66,7 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.llm.lemonade_tls import explain_tls_failure
 from gaia.llm.local_only import guard_inference
+from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
 from gaia.llm.model_server_info import (
     EMBEDDER_ON_CPU_WITH_ROCM,
     embedder_avoids_rocm,
@@ -976,16 +977,14 @@ def loaded_ctx_size(
     return None
 
 
-# Minimum context window (in tokens) that GAIA agents assume is loaded. The
-# bundled ChatAgent system prompt alone runs >7000 tokens before any user
-# message; running below this silently truncates prompts and yields empty
-# responses from llama.cpp. Consumed by:
+# Minimum context window (in tokens) that GAIA agents assume is loaded: the
+# same floor ``resolve_ctx_size`` shrinks a window to (model_fit says why).
+# Below it llama.cpp silently truncates the prompt and answers empty.
+# Consumed by:
 #   - ``gaia.llm.lemonade_manager`` — re-exported as ``DEFAULT_CONTEXT_SIZE``.
 #   - ``gaia.ui.routers.system`` — drives the "context window too small"
 #     banner and the pre-flight load ctx requirement.
-# This is the *single* source of truth; the other module-level names are
-# thin re-exports so there's nothing to keep in sync.
-DEFAULT_CONTEXT_SIZE = 32768
+DEFAULT_CONTEXT_SIZE = MIN_CONTEXT_TOKENS
 
 # Context window per device profile, for callers that size a window without
 # naming a model. With a model, ``resolve_ctx_size`` reads its MODELS entry.
@@ -1681,7 +1680,6 @@ def fit_ctx_to_free_memory(
     again and grows a loaded window rather than keeping it.
     """
     from gaia.llm.model_fit import (
-        MIN_CONTEXT_TOKENS,
         ModelFitError,
         context_for_free_memory,
         required_memory_gb,
@@ -3469,8 +3467,6 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     Raises ``ModelFitError`` or ``LemonadeClientError`` when the free memory
     cannot be read, so the caller decides what to show.
     """
-    from gaia.llm.model_fit import MIN_CONTEXT_TOKENS
-
     url = getattr(client, "base_url", None)
     if not _is_local_url(url):
         return None

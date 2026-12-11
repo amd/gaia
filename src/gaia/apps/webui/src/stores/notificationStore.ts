@@ -44,7 +44,8 @@ export function purgeLegacyAlwaysAllow(): void {
 }
 
 /** How the user answered a permission prompt. */
-export type PermissionDecision = 'allow' | 'always' | 'deny';
+/** `always_everywhere` keeps the grant for every chat, across restarts. */
+export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'deny';
 
 /** These decisions apply to one displayed snapshot or code scope, never a tool name. */
 /** The prompt raised when a tool reaches outside the chat's files (security.py). */
@@ -380,10 +381,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const notification = get().notifications.find((n) => n.id === id);
     if (!notification) throw new Error('That permission request is no longer pending.');
     const allow = decision !== 'deny';
-    const always = decision === 'always' && !requiresFreshConsent(notification.tool);
+    const always = (decision === 'always' || decision === 'always_everywhere') && !requiresFreshConsent(notification.tool);
+    const everywhere = always && decision === 'always_everywhere';
     const electronApi = window.gaiaAPI;
     if (notification.sessionId) {
-      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId });
+      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
+    } else if (everywhere) {
+      throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
     } else if (electronApi?.notification?.respondPermission) {
       await electronApi.notification.respondPermission(id, allow ? 'allow' : 'deny', always);
     } else {

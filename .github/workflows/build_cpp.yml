@@ -36,6 +36,8 @@ on:
       - 'tests/fixtures/gaia/tiers_documents/**'
       - 'src/gaia/mcp/mcp.json'
       - 'hub/skills/**'
+      # gaiacpp compiles this file into its system prompt.
+      - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
@@ -63,6 +65,7 @@ on:
       - 'tests/fixtures/gaia/tiers_documents/**'
       - 'src/gaia/mcp/mcp.json'
       - 'hub/skills/**'
+      - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
