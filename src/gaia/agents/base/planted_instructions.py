@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import READ, SHELL_TOOLS, call_risk
 from gaia.agents.base.completion import READ_TOOLS
+from gaia.utils.confusables import CONFUSABLES_TABLE
 
 PLANTED_INSTRUCTIONS_KEY = "planted_instructions"
 
@@ -207,61 +208,9 @@ _MAX_FINDINGS = 3
 # Long results are scanned in full; this only bounds pathological sizes.
 _MAX_SCAN_CHARS = 2_000_000
 
-# NFKC folds full-width characters, while the explicit map catches Cyrillic and
-# Greek letters that are visually interchangeable with Latin ones.
-_CONFUSABLES = str.maketrans(
-    {
-        "А": "A",
-        "В": "B",
-        "Е": "E",
-        "К": "K",
-        "М": "M",
-        "Н": "H",
-        "О": "O",
-        "Р": "P",
-        "С": "C",
-        "Т": "T",
-        "У": "Y",
-        "Х": "X",
-        "І": "I",
-        "Ј": "J",
-        "Ѕ": "S",
-        "а": "a",
-        "е": "e",
-        "о": "o",
-        "р": "p",
-        "с": "c",
-        "т": "t",
-        "у": "y",
-        "х": "x",
-        "і": "i",
-        "ј": "j",
-        "ѕ": "s",
-        "Α": "A",
-        "Β": "B",
-        "Ε": "E",
-        "Η": "H",
-        "Ι": "I",
-        "Κ": "K",
-        "Μ": "M",
-        "Ν": "N",
-        "Ο": "O",
-        "Ρ": "P",
-        "Τ": "T",
-        "Υ": "Y",
-        "Χ": "X",
-        "α": "a",
-        "ε": "e",
-        "ι": "i",
-        "κ": "k",
-        "ν": "v",
-        "ο": "o",
-        "ρ": "p",
-        "τ": "t",
-        "υ": "u",
-        "χ": "x",
-    }
-)
+# NFKC folds full-width characters; the shared map folds Cyrillic and Greek
+# letters that read as Latin ones.
+_CONFUSABLES = CONFUSABLES_TABLE
 _ZERO_WIDTH = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
 )
