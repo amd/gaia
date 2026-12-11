@@ -115,6 +115,14 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     env = dict(os.environ)
     env[tui_mcp.ENV_TUI_HOME] = str(home)
+    # Neither agent program is installed here: name a stand-in gaia-agent by path,
+    # so the launch reaches the readiness screen (the model server is down) and
+    # never the gaiacpp recovery screen or a missing-program error.
+    agent = tmp_path / "bin" / "gaia-agent"
+    agent.parent.mkdir()
+    agent.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    agent.chmod(0o755)
+    env["GAIA_TUI_AGENT"] = str(agent)
     # Like a real terminal; CI runners leave TERM unset, so the TUI would render no color.
     env["TERM"] = "xterm-256color"
     # termenv calls any environment with CI set "not a TTY" before it looks at

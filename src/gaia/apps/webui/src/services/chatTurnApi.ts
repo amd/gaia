@@ -5,7 +5,9 @@
 
 import type {
   ActiveRuns,
+  ChatCompacted,
   ChatPerformance,
+  ContextFit,
   ContextUsageResult,
   PermissionMode,
   RetryChoice,
@@ -40,6 +42,17 @@ export async function getFollowUpOutcome(sessionId: string): Promise<FollowUpOut
 
 export async function getContextUsage(sessionId: string): Promise<ContextUsageResult> {
     return apiFetch('GET', `/chat/context/${encodeURIComponent(sessionId)}`);
+}
+
+/** How much history the chat replays, and with `ctxSize`, whether that window holds it. */
+export async function getContextFit(sessionId: string, ctxSize?: number): Promise<ContextFit> {
+    const query = ctxSize != null ? `?ctx_size=${ctxSize}` : '';
+    return apiFetch('GET', `/chat/context-fit/${encodeURIComponent(sessionId)}${query}`);
+}
+
+/** Summarize the chat's older turns so its history fits a `ctxSize` window; rejects (409) while it answers. */
+export async function compactChat(sessionId: string, ctxSize: number): Promise<ChatCompacted> {
+    return apiFetch('POST', `/chat/compact/${encodeURIComponent(sessionId)}`, { ctx_size: ctxSize });
 }
 
 export async function getChatPerformance(sessionId: string): Promise<ChatPerformance> {
