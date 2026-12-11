@@ -16,7 +16,7 @@ import (
 // summarised or compacted — GAIA keeps long conversations in memory and
 // documents, so this only makes the limit visible. When Lemonade counted the
 // latest request, the meter is instead what the server holds of its window,
-// updated after every model call.
+// updated after every model call. That is the only report gaiacpp sends.
 
 // contextNearFull is the fill at which the meter outranks the scroll hints.
 const contextNearFull = 80
@@ -127,6 +127,11 @@ func (m ChatModel) contextBreakdown() string {
 	if c.percent() < 0 {
 		if c.failure != "" {
 			return "No context report: " + c.failure
+		}
+		if m.nativeAgent() {
+			// gaiacpp reports only what the model server counted.
+			return "No context report yet. gaiacpp sends one after each model call Lemonade counts; " +
+				"another model server doesn't count them, so there is none."
 		}
 		return "No context report yet. It arrives with the agent's first answer."
 	}
