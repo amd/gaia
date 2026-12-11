@@ -95,13 +95,9 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.gaia"
 
 ### CLI Install
 
-<Info>
-  **First time here?** Complete the [Setup](/setup) guide first to install uv (Python package manager).
-</Info>
-
 **Recommended for users** wanting to try the GAIA CLI.
 
-Install GAIA globally with a single command:
+Install GAIA globally with a single command. It needs no Python, no package manager and no administrator rights:
 
 <Tabs>
   <Tab title="Windows">
@@ -115,18 +111,20 @@ Install GAIA globally with a single command:
     - ✅ Download GAIA itself, a ready-to-run `gaia.exe` checked against the release's checksums, into `%USERPROFILE%\.gaia\bin`. No Python or pip is needed
     - ✅ Download the GAIA terminal hub, `gaia-cli.exe`, into `%USERPROFILE%\.gaia\bin` (checksum-verified; the install fails if it can't be fetched)
     - ✅ Download the flagship GAIA agent, `gaia-agent.exe`, into the same folder. It is skipped with a warning if no build exists for your architecture (for example ARM64 Windows), and `gaia-cli` then opens an agent list instead of a chat
+    - ✅ Download the native GAIA agent, `gaiacpp.exe`, into the same folder on x64 PCs
     - ✅ Add `%USERPROFILE%\.gaia\bin` to your PATH. Only GAIA's own commands live there, so your own `python` and `pip` stay first. Re-running the installer fixes an older install that put `%USERPROFILE%\.gaia\venv\Scripts` on PATH
 
     <Tip>
       After installation, close and reopen your terminal, then run:
       ```powershell
-      gaia init --profile minimal
+      gaia-cli
       ```
+      The first launch asks where chat should run before anything downloads.
     </Tip>
   </Tab>
 
-  <Tab title="Linux">
-    Open a **terminal** and run:
+  <Tab title="Linux and macOS">
+    Open a **terminal** and run (it needs `curl`; on Ubuntu, `sudo apt install curl` adds it):
 
     ```bash
     curl -fsSL https://amd-gaia.ai/install.sh | sh
@@ -137,17 +135,36 @@ Install GAIA globally with a single command:
     - ✅ Link `gaia` into `~/.gaia/bin`
     - ✅ Download the GAIA terminal hub, `gaia-cli`, into `~/.gaia/bin` (checksum-verified; the install fails if it can't be fetched)
     - ✅ Download the flagship GAIA agent, `gaia-agent`, into the same folder. It is skipped with a warning if no build exists for your platform, and `gaia-cli` then shows the agent as unavailable
+    - ✅ Download the native GAIA agent, `gaiacpp`, into the same folder on Linux x64 and Apple silicon
     - ✅ Add `~/.gaia/bin` to your PATH. Only GAIA's own commands live there, so your system `python3` and `pip` stay first. Re-running the installer fixes an older install that put `~/.gaia/venv/bin` on PATH
 
     <Tip>
       After installation, reload your shell config, then run:
       ```bash
-      source ~/.bashrc  # or ~/.zshrc
-      gaia init --profile minimal
+      source ~/.bashrc  # or the file the installer names when it finishes
+      gaia-cli
       ```
+      The first launch asks where chat should run before anything downloads.
     </Tip>
   </Tab>
 </Tabs>
+
+Re-run the same command to update. To install one exact release, or a release
+candidate, set `GAIA_RELEASE_TAG` to its tag (`vX.Y.Z` or `vX.Y.Z-rcN`):
+
+```bash
+curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=v0.27.0 sh
+```
+
+```powershell
+$env:GAIA_RELEASE_TAG = "v0.27.0"; irm https://amd-gaia.ai/install.ps1 | iex
+Remove-Item Env:GAIA_RELEASE_TAG   # or the next run pins it too
+```
+
+In a script or a pipeline on Linux or macOS, add `~/.gaia/bin` to `PATH` yourself:
+the installer writes it to your shell's startup file, which a non-interactive shell
+does not read. On Windows the session that ran the installer finds `gaia` at once;
+a later pipeline step needs `%USERPROFILE%\.gaia\bin` added.
 
 ---
 

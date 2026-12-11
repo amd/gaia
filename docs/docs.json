@@ -456,6 +456,7 @@
             "group": "Ecosystem",
             "pages": [
               "plans/flagship-installer",
+              "plans/developer-install",
               "plans/embedded-onboarding",
               "spec/agent-skills",
               "plans/skill-format",
