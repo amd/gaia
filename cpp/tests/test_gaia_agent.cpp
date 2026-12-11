@@ -51,6 +51,16 @@ struct Workdir {
     }
 };
 
+// Runs a test from its own folder: the shared build folder changes under parallel tests.
+struct CwdGuard {
+    fs::path prev = fs::current_path();
+    explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+    ~CwdGuard() {
+        std::error_code ec;
+        fs::current_path(prev, ec);
+    }
+};
+
 GaiaAgent::Options optionsFor(const Workdir& w) {
     GaiaAgent::Options o;
     o.skills = false;
@@ -485,6 +495,7 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     mock.pushResponse(answer("Hi."));
     mock.pushResponse(answer("ok"));
     {
+        CwdGuard cwd(w.path);
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.processQuery("Hello");
         agent.processQuery("What time is it?");

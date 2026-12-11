@@ -451,6 +451,10 @@ struct AgentConfig {
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;
     int maxHistoryMessages = 40; // Max messages kept between processQuery() calls (0 = unlimited)
+    /// Once the history nears the window, fold its oldest turns into one summary
+    /// (gaia/history_summary.h) instead of dropping them. Only for a caller that
+    /// hands the agent the whole chat each turn, or keeps its history.
+    bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
     int maxTokens = 4096;       // Max tokens in LLM response
     /// Size maxTokens each turn from the window the model is loaded with
