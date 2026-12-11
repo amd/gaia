@@ -132,6 +132,9 @@ public:
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
+    /// Tests: forget every search provider that turned a search away, so it is searched again.
+    static void resetSearchCooldownsForTests();
+
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {
         bool resolved = false;  ///< false: the name could not be looked up, or is a malformed number

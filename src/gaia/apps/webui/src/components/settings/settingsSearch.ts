@@ -138,12 +138,13 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
     ...SETTINGS,
 ];
 
-/** Lower case, no accents or vowel marks, and only letters and digits: what a match compares. */
+/** Lower case, no accents or vowel marks, ß as ss, and only letters and digits: what a match compares. */
 export function fold(text: string, locale: string): string {
     return text
         .normalize('NFKD')
         .replace(/\p{M}+/gu, '')
         .toLocaleLowerCase(locale)
+        .replace(/ß/g, 'ss')
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim();
 }

@@ -49,6 +49,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
+from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -298,13 +299,28 @@ def _is_query_route(path: str, profile: RelayProfile) -> bool:
     return path.rstrip("/") == f"/v1/{profile.agent_id}/query"
 
 
-def _user_wait(event: Dict[str, Any], answers_confirmations: bool) -> Optional[str]:
-    """The prompt or question id the sidecar now waits on the user for, if any."""
+def _has_risk_note(event: Dict[str, Any]) -> bool:
+    """True when the sidecar warns about this call: a saved grant never answers it."""
+    context = event.get("prompt_context")
+    return isinstance(context, dict) and bool(context.get("risk_note"))
+
+
+def _user_wait(
+    event: Dict[str, Any], answers_confirmations: bool, handler: Any = None
+) -> Optional[str]:
+    """The prompt or question id the sidecar now waits on the user for, if any.
+
+    A prompt a saved grant answered without showing waits on nobody.
+    """
     etype = event.get("type")
     if etype == "needs_input":
         return str(event.get("request_id") or "") or None
     if etype == "needs_confirmation" and answers_confirmations:
-        return str(event.get("confirm_id") or "") or None
+        confirm_id = str(event.get("confirm_id") or "") or None
+        if confirm_id and handler is not None:
+            if not handler.relay_confirmation_pending(confirm_id):
+                return None
+        return confirm_id
     return None
 
 
@@ -386,6 +402,18 @@ def _dispatch_one(
             if not (isinstance(rerun_question, str) and rerun_question.strip()):
                 rerun_question = None
             # A re-run of a declined call is allowed once or not at all.
+            grantable_scope = (
+                str(event.get("always_scope") or "")
+                if tool not in _FRESH_CONSENT_TOOLS
+                and rerun_question is None
+                and event.get("needs_person") is not True
+                and not _has_risk_note(event)
+                else ""
+            )
+            # Covered by an "always allow" the person kept for every chat.
+            if grantable_scope and saved_grants.allows(tool, grantable_scope):
+                if handler.allow_relay_without_asking(confirm_id):
+                    return False
             always_scope = (
                 str(event.get("always_scope") or "")
                 if offers_always
@@ -403,6 +431,8 @@ def _dispatch_one(
                 confirm_id,
                 always_scope or None,
                 path_access if isinstance(path_access, str) else None,
+                tool,
+                str(event.get("always_label") or "") or None,
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -1156,7 +1186,7 @@ def relay_query(
             ):
                 terminated = True
                 break
-            waiting_on = _user_wait(event, answers_confirmations)
+            waiting_on = _user_wait(event, answers_confirmations, handler)
             if waiting_on is not None:
                 if event.get("type") == "needs_input":
                     handler.set_relay_question(waiting_on)
