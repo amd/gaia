@@ -1243,9 +1243,7 @@ namespace {
 // The user's profile folder, "" when the environment names none.
 std::string userHomeFolder() {
 #ifdef _WIN32
-    // Read wide: the narrow environment is in the code page, not UTF-8.
-    const wchar_t* profile = _wgetenv(L"USERPROFILE");
-    return profile ? fs::path(profile).u8string() : std::string();
+    return getEnvVar("USERPROFILE");
 #else
     return getEnvVar("HOME");
 #endif

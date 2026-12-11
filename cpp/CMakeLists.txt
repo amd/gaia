@@ -270,6 +270,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gaia_core
     src/types.cpp
+    src/env_var.cpp
     src/settings.cpp
     src/model_registry.cpp
     src/image.cpp

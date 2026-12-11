@@ -222,22 +222,16 @@ inline std::string paramTypeToString(ToolParamType t) {
     return "unknown";
 }
 
-// Cross-platform environment variable helper.
-// On MSVC uses _dupenv_s (safe); on GCC/Clang (including MinGW) uses std::getenv.
+/// Read an environment variable as UTF-8. Returns false when it is unset, so a
+/// caller can tell unset from set-but-empty. On Windows the value is read wide
+/// and converted, since the narrow CRT environment is in the ANSI code page;
+/// unpaired UTF-16 surrogates become U+FFFD.
+GAIA_API bool readEnvVar(const char* name, std::string& value);
+
+/// The variable as UTF-8, or @p defaultValue when it is unset.
 inline std::string getEnvVar(const char* name, const std::string& defaultValue = "") {
-#ifdef _MSC_VER
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, name) == 0 && value) {
-        std::string result(value);
-        free(value);
-        return result;
-    }
-    return defaultValue;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : defaultValue;
-#endif
+    std::string value;
+    return readEnvVar(name, value) ? value : defaultValue;
 }
 
 struct ToolParameter {
