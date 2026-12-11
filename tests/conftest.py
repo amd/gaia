@@ -124,29 +124,6 @@ def pytest_configure(config):
         "real_free_memory: read this machine's free memory instead of a fixed "
         "64 GB machine (its dependencies must be mocked)",
     )
-    config.addinivalue_line(
-        "markers",
-        "real_default_flagship: an unset flagship_agent follows this PC's "
-        "platform (gaiacpp where a release builds it) instead of gaiapy",
-    )
-
-
-@pytest.fixture(autouse=True)
-def _fixed_default_flagship(request, monkeypatch):
-    """Run an unset ``flagship_agent`` as gaiapy on every runner.
-
-    The real default depends on the runner's platform (gaiacpp where a release
-    builds it, else gaiapy), so without this a test's agent would change with
-    the CI machine. Tests of the default opt out with
-    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
-    """
-    if request.node.get_closest_marker("real_default_flagship"):
-        return
-    import gaia.harnesses
-
-    monkeypatch.setattr(
-        gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
-    )
 
 
 @pytest.fixture(autouse=True)

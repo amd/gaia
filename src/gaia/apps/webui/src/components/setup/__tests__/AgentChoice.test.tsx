@@ -95,7 +95,8 @@ describe('AgentChoice', () => {
     it('shows no size it could not read', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, programs: AGENT_PROGRAMS.programs.map((p) => ({ ...p, size_bytes: null })) });
         render(<AgentChoice />);
-        expect(await radio(/gaiapy/)).toHaveTextContent(/^Full-featuredgaiapyRecommended$/);
+        expect(await radio(/gaiacpp/)).toHaveTextContent(/^Fast and lightgaiacppRecommended$/);
+        expect(await radio(/gaiapy/)).toHaveTextContent(/^Full-featuredgaiapy$/);
         expect(document.querySelector('.agent-choice-size')).toBeNull();
     });
 

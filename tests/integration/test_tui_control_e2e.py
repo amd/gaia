@@ -115,6 +115,8 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     env = dict(os.environ)
     env[tui_mcp.ENV_TUI_HOME] = str(home)
+    # No gaiacpp is installed here; the default agent would open on its recovery screen.
+    env["GAIA_TUI_AGENT"] = "gaiapy"
     # Like a real terminal; CI runners leave TERM unset, so the TUI would render no color.
     env["TERM"] = "xterm-256color"
     # termenv calls any environment with CI set "not a TTY" before it looks at
