@@ -367,6 +367,13 @@ def chosen_server_start_hint(base_url: str) -> str:
     return f"The model server GAIA uses is at {label}. {OTHER_SERVER_START_HINT}"
 
 
+#: No Lemonade install found on this PC.
+NOT_INSTALLED_START_HINT = (
+    "Lemonade Server is not installed. Run `gaia init` to install it, "
+    "or set LEMONADE_SERVER_PATH to an existing install."
+)
+
+
 def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
     """Describe how to start Lemonade Server on THIS machine.
 
@@ -442,12 +449,7 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
             instruction="Start the Lemonade app from Applications, then retry."
         )
 
-    return StartHint(
-        instruction=(
-            "Lemonade Server is not installed. Run `gaia init` to install it, "
-            "or set LEMONADE_SERVER_PATH to an existing install."
-        )
-    )
+    return StartHint(instruction=NOT_INSTALLED_START_HINT)
 
 
 def describe_upgrade_hint(base_url: Optional[str] = None) -> str:

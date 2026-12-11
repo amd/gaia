@@ -1,0 +1,353 @@
+---
+title: "gaiacpp reference: flags, settings and tools"
+description: "Every gaiacpp command-line flag and subcommand, every settings-file key and environment variable, the MCP config file, and every built-in tool with what turns it on or off"
+icon: "list"
+---
+
+This page lists everything you can set on `gaiacpp` and every tool it can offer the model. For what the agent does with them, see [gaiacpp](/cpp/gaia-agent); for the bytes on each wire, see the [wire protocol spec](/spec/gaiacpp-wire-protocol).
+
+`gaiacpp --help` prints the same flags; this page adds defaults, valid values and which way of running each one applies to.
+
+## Ways to run it
+
+| Command | Who drives it | Wire contract |
+|---|---|---|
+| `gaiacpp` | A person at a terminal (full-screen chat that saves and resumes conversations) | None: a terminal UI |
+| `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses | [Headless](/spec/gaiacpp-wire-protocol#headless-p): answer or one JSON record on stdout, exit code |
+| `gaiacpp --stdio` | The GAIA terminal UI, or your own program | [JSON Lines](/spec/gaiacpp-wire-protocol#json-lines-stdio) on stdin and stdout |
+| `gaiacpp` started by the GAIA daemon | The Agent UI | [Sidecar HTTP and Server-Sent Events](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) |
+| `gaiacpp serve` | Any OpenAI client | [OpenAI-compatible HTTP](/spec/gaiacpp-wire-protocol#serve-openai-compatible-http) |
+| `gaiacpp --mcp` | Another program's agent, which brings its own model | [MCP over stdio](/spec/gaiacpp-wire-protocol#mcp-server-mcp) |
+
+`-p`, `--stdio`, `serve` and `--mcp` are different modes: pass one. `serve` must be the first argument. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `gaiacpp skills list` | Lists installed `SKILL.md` skills with their folder and description. Unreadable and shadowed skills go to stderr |
+| `gaiacpp skills install <folder>` | Installs a skill from a local folder, after checking its signature if it has one |
+| `gaiacpp skills install <name>[@version]` | Downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks its SHA-256 and signature, and installs it |
+| `gaiacpp skills install … --allow-experimental` | Also installs an unsigned skill, or one signed by a key you don't trust |
+| `gaiacpp skills remove <name>` | Removes an installed skill. Exit 1 when there is none by that name |
+| `gaiacpp models list` | Lists the model server's models |
+| `gaiacpp models pull <name>` | Downloads a model through Lemonade. `--checkpoint C --recipe R` register a new `user.*` model |
+
+`models` takes `--base-url`, `--provider`, `--api-key-env` and `--config`, and reaches the same server a run would. Skills are covered in [Skills](/cpp/gaia-agent#skills).
+
+## Flags
+
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+
+### Model and endpoint
+
+| Flag | Values (default) | Modes | What it does |
+|---|---|---|---|
+| `-m`, `--model ID` | A model id (the model last picked in GAIA) | All | The model to run. Env `GAIA_MODEL_ID`. With neither, `last_model`, then `default_model`, from `~/.gaia/config.json`, else `Gemma-4-E4B-it-GGUF`; `--stdio` and the daemon start on `default_model` first. A `fireworks.…` model with no server named runs on Fireworks; see [Using what GAIA set up](/cpp/gaia-agent#using-what-gaia-set-up) |
+| `--base-url URL` | OpenAI-compatible endpoint (GAIA's own model server) | All | Where requests go. Env `GAIA_BASE_URL`; see [Using what GAIA set up](/cpp/gaia-agent#using-what-gaia-set-up) for the default |
+| `--provider NAME` | `lemonade` (default), `fireworks` | All | `fireworks` sets Fireworks' endpoint, its key (`FIREWORKS_API_KEY`, else the one saved in GAIA, sent only to Fireworks), native tool calls, a 131072-token window and `nomic-ai/nomic-embed-text-v1.5` for document search |
+| `--api-key-env VAR` | A variable name (`GAIA_API_KEY`, then `LEMONADE_API_KEY`) | All | The variable holding the endpoint's key. A named variable that is unset stops the run |
+| `--native-tools MODE` | `auto` (default), `always`, `never` | All | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server |
+| `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
+| `--ctx-size N` | Whole number above 0 (32768; 131072 for a `fireworks.` or `amd.` model) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. Env `GAIA_CONTEXT_SIZE` |
+| `--max-tokens N` | Whole number above 0 (sized from the window) | All | Most tokens in one reply. Unset, it is a quarter of the window, at least 8192 or half the window if that is smaller, at most 32768: 8192 at 32K, 16384 at 64K. A reply never gets more than half the window. Env `GAIA_MAX_TOKENS` |
+| `--temperature T` | 0 to 2 (the model card's sampling, else 0.2) | All | A temperature you give replaces the card's sampling |
+| `--effort LEVEL` | One lower-case word: `low`, `medium`, `high`, … (not sent) | All | Sent as `reasoning_effort` with every request. Also `--reasoning-effort`; env `GAIA_REASONING_EFFORT` |
+
+### Running a task
+
+| Flag | Values (default) | Modes | What it does |
+|---|---|---|---|
+| `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Put `--` before a prompt that looks like a flag |
+| `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
+| `--output-format FMT` | `text` (default), `json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p) |
+| `--append-system-prompt TEXT` | Text | `-p` | Adds standing instructions at the end of the system prompt. See [Adding instructions](/cpp/gaia-agent#adding-instructions-with-append-system-prompt) |
+| `--append-system-prompt-file FILE` | A file | `-p` | The same, read from a file. Not with `--append-system-prompt` |
+| `--resume ID` | A `session_id` an earlier run reported | `-p` | Carries on that saved session. See [Follow-up turns](/cpp/gaia-agent#follow-up-turns-with-resume-and-continue) |
+| `--continue` | | `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
+| `--no-session-persistence` | | `-p` | Doesn't save this run's session; the record has no `session_id` |
+| `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
+| `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
+| `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
+| `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
+| `--max-turn-seconds S` | 0 to 1e9, decimals allowed; 0 for no limit | All but daemon | Wall-clock limit per turn; overrides the settings file's `maxTurnSeconds`. The `-p` JSON record then carries `stop_reason` `time_limit_reached`. In the daemon, send `time_limit` with each request |
+| `--max-turn-tokens N` | Whole number, 0 for no limit | All but daemon | Token limit per turn, input plus output, helpers included; overrides `maxTurnTokens`. `stop_reason` `token_limit_reached` when it ends the turn. The daemon has no per-turn token limit |
+| `--max-helpers N` | 0 to 64 (what the model serves) | All, daemon | Read-only helpers `delegate_task` runs at once; 0 removes the tool. Env `GAIA_MAX_HELPERS` |
+| `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |
+| `--config FILE` | A [settings file](#settings-file) | All, daemon | Settings file to read in place of the default one. The daemon reads only its [role keys](#giving-the-agent-a-role) |
+| `--debug` | | All | Verbose logging on stderr |
+
+### Turning features off and on
+
+| Flag | Modes | What it does |
+|---|---|---|
+| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
+| `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `load_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
+| `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled |
+| `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
+| `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
+| `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
+| `--screenshots` | All | Adds `take_screenshot`, which asks before each capture |
+| `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools` |
+| `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
+| `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
+| `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
+| `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
+| `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
+| `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
+| `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
+| `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
+
+### Folders and approvals
+
+| Flag | Modes | What it does |
+|---|---|---|
+| `--allow-dir DIR` | All | Also lets the tools use `DIR`. Repeatable |
+| `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. Without it, `-p` and `--mcp` deny them, and each denial is reported on stderr. A shell command GAIA can't check still needs `--full-access`; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
+| `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
+| `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
+| `--accept-edits` | `--stdio` | File edits inside the working folder run without asking |
+| `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
+
+`serve` never asks: whoever holds its key owns the decision to run tools.
+
+### Serve
+
+| Flag | Values (default) | What it does |
+|---|---|---|
+| `--server-key-env VAR` | A variable name (required) | Clients must send `Authorization: Bearer $VAR` |
+| `--host H` | An address (`127.0.0.1`) | Bind address. The daemon mode reads it too |
+| `--port N` | 0 to 65535 (8200; 0 = any free port) | Port. The daemon mode reads it too |
+| `--allow-origin ORIGIN` | A browser origin, repeatable | Allows requests carrying that `Origin` |
+| `--expose-tool-routes` | | Turns on `POST /v1/tools/:name` |
+
+### Other
+
+| Flag | What it does |
+|---|---|
+| `-v`, `--version` | Prints `gaiacpp <version>` and exits 0 |
+| `-h`, `--help` | Prints the usage and exits 0 |
+| `--use-claude`, `--claude-model` | Refused with exit code 2: gaiacpp has no Claude provider |
+
+A mistake on the command line (an unknown flag, a missing value, a number out of range, two modes) exits 2 with the reason on stderr.
+
+## Where settings come from
+
+Each source overrides the one before it:
+
+1. Built-in defaults: GAIA's model server and the model last picked in GAIA, a 32768-token window, a reply limit sized from it, 1000 steps, and the model card's sampling
+2. The [settings file](#settings-file)
+3. [Environment variables](#environment-variables)
+4. Flags
+
+## Settings file
+
+`--config FILE`, else `$GAIACPP_CONFIG`, else `%APPDATA%\gaiacpp\config.json` on Windows or `$XDG_CONFIG_HOME/gaiacpp/config.json` (`~/.config/gaiacpp/config.json`) elsewhere, when that file exists. A file named with `--config` must exist; any other is read only when it does. It holds one JSON object, nested at most 64 levels deep (the MCP config file too); a value of the wrong type stops the run with the key and the file named. A key gaiacpp doesn't read is a warning on stderr, not an error, naming the nearest real key when it looks misspelt; keys starting with `_` or `$` are notes and pass silently.
+
+```json
+{
+  "baseUrl": "http://localhost:13305/api/v1",
+  "modelId": "Qwen3.6-35B-A3B-GGUF",
+  "contextSize": 65536,
+  "apiKeyEnv": "LEMONADE_API_KEY",
+  "mcpConfig": "mcp.json",
+  "maxTurnSeconds": 600
+}
+```
+
+These keys are gaiacpp's own:
+
+| Key | Type | What it does |
+|---|---|---|
+| `provider` | `"lemonade"` or `"fireworks"` | As `--provider` |
+| `mcpConfig` | Path | As `--mcp-config`; a relative path is read from the settings file's folder |
+| `maxHelpers` | 0 to 64 | As `--max-helpers` |
+| `embeddingModel`, `transcribeModel`, `imageModel` | Model id | As the matching flags |
+| `audioBaseUrl` | URL | Sends transcription to another server |
+| `skillManifest`, `skillSet`, `disallowedTools`, `allowedTools` | string, string, array of strings, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
+| `appendSystemPrompt` | string, not blank | As `--append-system-prompt`, which wins over it, for `-p` runs only. Any other mode ignores it and says so on stderr |
+| `yolo`, `bare` | `true` or `false` | As `--yolo` and `--bare`, for `-p` runs only. Any other mode ignores them and says so on stderr, so a default settings file never takes approvals away from an interactive session or an app |
+
+Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is type-checked by name: `AgentConfig::fromJson()` refuses `2.5` for a whole number or `"yes"` for `true` the same way in an agent you build. The gaiacpp default is shown where it differs from the library's:
+
+| Key | Type | Default (library default) | What it does |
+|---|---|---|---|
+| `baseUrl` | string | GAIA's model server (`$LEMONADE_BASE_URL`, else `http://localhost:13305/api/v1`) | Endpoint |
+| `modelId` | string | The model GAIA set up (`Qwen3-4B-GGUF`) | Model |
+| `apiKeyEnv` | string | empty | Variable holding the key. `apiKey` itself is refused in a file |
+| `contextSize` | integer above 0 | 32768 (16384) | Context window |
+| `maxTokens` | integer above 0 | Sized from the window (4096) | Reply limit |
+| `maxSteps` | integer, 0 = no limit | 1000 (50) | Steps per request |
+| `maxTurnTokens` | integer, 0 = no limit | 0 | Run budget: input plus output tokens per turn, helpers included. See [Stopping a turn](/cpp/gaiacpp-architecture#stopping-a-turn) |
+| `maxTurnSeconds` | number from 0 to 1e9, 0 = no limit | 0 | Run budget: wall-clock seconds per turn |
+| `temperature` | 0 to 2 | Card sampling, else 0.2 (0.7) | Sampling temperature |
+| `reasoningEffort` | one lower-case word | empty | Sent as `reasoning_effort` |
+| `nativeToolCalls` | `"auto"`, `"always"`, `"never"` | `"auto"` | Tool protocol |
+| `toolChoice` | `"auto"`, `"required"` | `"auto"` | `tool_choice` sent with native tool calls |
+| `responseMode` | `"conversational"`, `"planning"` | `"conversational"` (`"planning"`) | Reply shape asked for on the text tool protocol |
+| `featureTier` | `"auto"`, `"full"`, `"compact"` | `"auto"` | Tool tier |
+| `llmRetries` | integer ≥ 0 | 3; 6 for `-p` | Extra tries after a failed model call. A server that can't be reached gets 3 whatever this says |
+| `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
+| `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
+| `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three, before the loop guard trips |
+| `maxPlanIterations` | integer above 0 | 3 | Plan and replan cycles on the planning reply shape |
+| `stepBudgetNotices` | boolean | `true` | Tells the model when steps run low |
+| `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
+| `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
+| `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |
+| `skillSet`, `skillManifest`, `disallowedTools`, `allowedTools` | string, string, array, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()`, `withholdTools()` and `allowOnlyTools()` |
+
+## Giving the agent a role
+
+Four experimental settings keys turn a gaiacpp install into a specific agent, so a deployment is one file. With none set, nothing changes.
+
+```json
+{
+  "skillManifest": "gaia-agent.yaml",
+  "skillSet": "reviewer",
+  "disallowedTools": ["web_*", "bash_execute"]
+}
+```
+
+- **`skillManifest`** (flag `--skill-manifest`): a `gaia-agent.yaml`, read relative to the settings file (a flag's path relative to the current folder). Its `skills:` load on every launch, already in the prompt as `==== SKILL: name (loaded) ====`, together with one of its `skill_sets:`. The grammar is under [Skill sets](/cpp/api-reference#skill-sets-gaiaskillsets).
+- **`skillSet`** (flag `--skill-set`): which set to load; without it, the manifest's `default_skill_set`. Named with no `skillManifest`, it is looked up in the `gaia-agent.yaml` beside the binary.
+- **`disallowedTools`**: names or globs to withhold, as `--disallowed-tools` takes; the flag and the key add together.
+- **`allowedTools`**: the only names or globs the agent may use, as `--allowed-tools` takes; every other tool is withheld, including one registered later. The flag narrows it and can't widen it, an empty list is an error, and a tool `disallowedTools` also names stays withheld.
+
+A role's skills come only from the folders beside the binary and under `~/.gaia/skills`, never a project's `.claude/skills`, so opening a project can't change the role; a `SKILL.md` over 256 KiB is refused, since a loaded skill goes with every request. A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
+
+**In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these four keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; `allowedTools` likewise applies to every chat, and a request's `allowed_tools` only narrows it. No request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
+
+## Environment variables
+
+Every variable the shipped code names. **Read by** says where: `library` is `gaia_core`, which gaiacpp is built on; `gaiacpp` is the binary itself.
+
+{/* BEGIN cpp-env-vars: generated by python util/gen_cpp_doc_tables.py; do not edit by hand */}
+| Variable | Read by | Default | What it does |
+|---|---|---|---|
+| `FIREWORKS_API_KEY` | gaiacpp | - | Key for `--provider fireworks` |
+| `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
+| `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
+| `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
+| `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
+| `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools without asking, except installs, learned-skill changes, folders outside the allowed ones and shell commands that change anything |
+| `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
+| `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
+| `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
+| `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
+| `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
+| `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
+| `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
+| `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
+| `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
+| `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
+| `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
+| `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
+| `GAIA_HUB_URL` | library | `https://hub.amd-gaia.ai` | Skill hub for `skills install` |
+| `GAIA_LEARNING` | gaiacpp | off | `1`, `true`, `yes` or `on` turns on skill learning, as `--learning` |
+| `GAIA_LEARNING_IDLE_SECONDS` | gaiacpp | `60` | Daemon sidecar: quiet seconds before a skill-learning review starts |
+| `GAIA_LEMONADE_EMBEDDED` | gaiacpp | - | `1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so gaiacpp follows GAIA's saved server instead |
+| `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
+| `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
+| `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
+| `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |
+| `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
+| `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
+| `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
+| `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
+| `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
+| `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
+| `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
+| `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
+| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools reach the local network |
+| `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
+| `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
+| `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
+| `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |
+{/* END cpp-env-vars */}
+
+A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over an embedder's `AgentConfig` too.
+
+## MCP config file
+
+`--mcp-config FILE` (or `mcpConfig` in the settings file) reads the same `mcp.json` shape other MCP clients use:
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "gaiacpp",
+      "args": ["--mcp", "--no-memory"],
+      "timeout": 60,
+      "alwaysAllow": ["file_search", "file_read"]
+    },
+    "lemonade": {
+      "type": "http",
+      "url": "http://localhost:13305/mcp",
+      "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"},
+      "optional": true
+    }
+  }
+}
+```
+
+| Key | Type | What it does |
+|---|---|---|
+| `mcpServers` (or `servers`) | object | One entry per server; the key is the server's name, and its tools appear as `mcp_<name>_<tool>` |
+| `command`, `args` | string, array of strings | Starts a stdio server. Each argument reaches it exactly as written |
+| `env` | object | Extra environment for a stdio server: strings, numbers or booleans |
+| `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |
+| `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
+| `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
+| `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
+| `disabled` | boolean | `true` skips the entry |
+| `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
+
+An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
+
+An entry that is itself wrong (a key of the wrong type, a `timeout` out of range) stops start-up with the server, the key and the file named, even when the entry says `"optional": true`: `optional` covers a server that can't be reached, not a mistake in the file.
+
+## Built-in tools
+
+A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 12, and `--bare` leaves out 16. MCP servers add their own.
+
+**Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
+
+| Group | Tool | Policy | When it's there |
+|---|---|---|---|
+| Files | `file_read`, `file_search` | Free | Always |
+| Files | `file_write`, `file_edit` | Ask | Always |
+| Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
+| Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
+| Shell | `env_inspect` | Free | Not on the compact tier |
+| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
+| Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
+| Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
+| Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
+| Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
+| Memory | `update_memory`, `forget` | Free | Not with `--no-memory`, `--bare`, or on the compact tier |
+| Automations | `list_automations` | Free | Always |
+| Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
+| Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
+| Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
+| Images | `take_screenshot` | Ask | Only with `--screenshots` |
+| Images | `generate_image` | Ask | Only with `--image-model` |
+| Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
+| Command-line tools | `check_cli_setup` | Free | Always |
+| Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
+| Other | `search_tools`, `read_tool_output` | Free | Always |
+| Other | `set_loop_state` | Free; refused outside a background goal run | Always |
+| MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
+| MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
+| MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |
+
+`--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
+
+The tool names and which ones ask are pinned by `tests/fixtures/gaiacpp_tools.json`.

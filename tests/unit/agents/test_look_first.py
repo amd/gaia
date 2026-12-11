@@ -67,6 +67,74 @@ def test_the_working_folder_alone_is_not_something_to_look_at(workspace):
     assert named_workspace_paths(request_text, str(workspace)) == []
 
 
+@pytest.fixture
+def spaced_workspace(tmp_path):
+    root = tmp_path / "My Work" / "proj"
+    (root / "toybox").mkdir(parents=True)
+    (root / "toybox" / "dates.py").write_text("x = 1\n", encoding="utf-8")
+    return root
+
+
+def test_a_working_folder_with_a_space_is_not_something_to_look_at(
+    spaced_workspace,
+):
+    """A space split the folder into pieces whose parent is a real folder (#9853)."""
+    request_text = f"You are working in {spaced_workspace}. Summarize this: hello."
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == []
+
+
+def test_a_relative_file_beside_a_spaced_working_folder_is_still_found(
+    spaced_workspace,
+):
+    request_text = (
+        f"You are working in {spaced_workspace}. What does toybox/dates.py do?"
+    )
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == [
+        "toybox/dates.py"
+    ]
+
+
+def test_a_file_under_a_spaced_working_folder_keeps_its_full_path(spaced_workspace):
+    target = spaced_workspace / "toybox" / "dates.py"
+    request_text = f"You are working in {spaced_workspace}. Review {target} please."
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == [str(target)]
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "\\", ".", ","])
+def test_a_spaced_working_folder_with_trailing_punctuation_is_not_named(
+    spaced_workspace, suffix
+):
+    request_text = (
+        f"Working in {spaced_workspace}{suffix} and again {spaced_workspace}{suffix} "
+        "Summarize this: the quick brown fox."
+    )
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == []
+
+
+def test_a_spaced_sibling_sharing_the_prefix_is_not_taken_for_the_working_folder(
+    spaced_workspace,
+):
+    sibling = spaced_workspace.parent / f"{spaced_workspace.name}.old"
+    sibling.mkdir()
+    (sibling / "a.md").write_text("hi\n", encoding="utf-8")
+    request_text = f"Compare {sibling}/a.md with what we have."
+    found = named_workspace_paths(request_text, str(spaced_workspace))
+    assert not any(os.path.realpath(f) == str(spaced_workspace) for f in found)
+    assert all("GAIAWORKFOLDER0" not in f for f in found)
+
+
+def test_a_sibling_folder_sharing_the_working_folders_prefix_still_counts(
+    workspace,
+):
+    sibling = workspace.parent / f"{workspace.name}2"
+    sibling.mkdir()
+    (sibling / "notes.md").write_text("hi\n", encoding="utf-8")
+    request_text = f"Read {sibling}/notes.md please."
+    assert named_workspace_paths(request_text, str(workspace)) == [
+        f"{sibling}/notes.md"
+    ]
+
+
 @pytest.mark.parametrize(
     "request_text,expected_tokens",
     [

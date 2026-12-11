@@ -178,7 +178,7 @@ describe('open buttons', () => {
         show({ open: 'page.documents' }, { open: 'page.schedules' });
         fireEvent.click(button('Open Document library')!);
         expect(useChatStore.getState().showDocLibrary).toBe(true);
-        fireEvent.click(button('Open Scheduled tasks')!);
+        fireEvent.click(button('Open Scheduled')!);
         expect(useChatStore.getState().showSchedules).toBe(true);
     });
 

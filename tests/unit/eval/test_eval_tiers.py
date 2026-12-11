@@ -23,7 +23,7 @@ import eval_lane_matrix as lanes  # noqa: E402
 import eval_tiers as tiers  # noqa: E402
 
 SCENARIOS = REPO_ROOT / "eval" / "scenarios"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 GEMMA = "Gemma-4-E4B-it-GGUF"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "eval_flagship.yml"
 

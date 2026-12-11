@@ -228,6 +228,199 @@ test('a server that already has the models still gets setup, which installs the 
     expect(journey.pulls(), 'the models were already on the server').toEqual([]);
 });
 
+// #10110: a user's own Lemonade with Gemma on disk that won't load, and a model on
+// Lemonade's Loom engine. Skipping Reading images must skip its test, and setup
+// offers no chat model on an engine GAIA hasn't tested.
+test('Skip for now on Reading images skips its test, and an untested engine is not offered', async ({ page, journey, say, shot, open }) => {
+    const LOOM = 'Qwen4-35B-A3B-Loom';
+    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
+    await journey.startBackend();
+    await open();
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.customize') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
+    // Everything is on the server already, so the model list starts folded away.
+    await page.getByRole('button', { name: say('setup.models.change') }).click();
+
+    const chat = page.locator('.mc-job').first();
+    const row = (id: string) => chat.locator('li.mc-row', { has: page.locator(`[title="${id}"]`) });
+    const more = chat.locator('details.mc-more');
+    if (await more.count()) await more.locator('summary').click();
+    await row(UNTESTED_CHAT_MODEL).locator('label').click();
+    await expect(row(UNTESTED_CHAT_MODEL).getByRole('radio')).toBeChecked();
+    await shot('models-offered');
+    await expect.soft(page.locator(`[title="${LOOM}"]`), 'a chat model on an engine GAIA has not tested').toHaveCount(0);
+
+    const vision = page.locator('.mc-job').nth(1);
+    await vision.getByRole('radio', { name: say('setup.job.skipVision') }).check();
+    await shot('vision-skipped');
+
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await testToReady(page, say, shot);
+    await shot('ready-without-vision');
+    await expectTestsPassed(page, journey.url, ['chat', 'embedding', 'agent']);
+    const status = (await (await page.request.get(`${journey.url}/api/setup/status`)).json()) as { tests: Array<{ job: string }> };
+    expect(status.tests.map((t) => t.job), 'a skipped job is not tested').not.toContain('vision');
+    expect(journey.config().default_model).toBe(UNTESTED_CHAT_MODEL);
+});
+
+// #10112: an image model already on the user's server is offered, and setup saves it.
+test('an image model already on the server can create images instead of downloading SDXL-Turbo', async ({ page, journey, say, shot, open }) => {
+    const NOISE = 'TheNoise-Flux-Schnell';
+    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, NOISE] });
+    await journey.startBackend();
+    await open();
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.customize') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
+    await page.getByRole('button', { name: say('setup.models.change') }).click();
+
+    // A compact chat model can't create images, so pick a full one first.
+    const chat = page.locator('.mc-job').first();
+    const more = chat.locator('details.mc-more');
+    if (await more.count()) await more.locator('summary').click();
+    await chat.locator('li.mc-row', { has: page.locator(`[title="${UNTESTED_CHAT_MODEL}"]`) }).locator('label').click();
+
+    const images = page.getByRole('region', { name: say('setup.job.images') });
+    await expect(images.getByText(say('setup.job.imagesOnServer'))).toBeVisible();
+    const mine = images.locator('li.mc-row', { has: page.locator(`[title="${NOISE}"]`) });
+    await expect(mine).not.toContainText(say('setup.label.untested'));
+    await mine.getByRole('radio').check();
+    await shot('image-model-on-server');
+
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await testToReady(page, say, shot);
+    expect(journey.config().image_model, 'the image model setup saves').toBe(NOISE);
+    expect(journey.pulls().map((r) => r.model), 'nothing to download for images').not.toContain('SDXL-Turbo');
+});
+
+// #10107 and #10106: the user's Lemonade on another PC, one with two GPUs on llama.cpp's
+// Vulkan backend. A load naming Vulkan0 crashes llama-server there, as on the reporter's.
+test('a Lemonade Server on another PC with two GPUs sets up and answers a first chat', async ({ page, journey, say, shot, open }) => {
+    await journey.startFake({
+        remote: true,
+        // The model setup recommends for this hardware is on that PC already.
+        models: [...ALL_MODELS, 'Qwen3.5-4B-GGUF'],
+        env: { FAKE_LEMONADE_GPU: 'igpu+dgpu', FAKE_LEMONADE_LLAMACPP_BACKEND: 'vulkan' },
+    });
+    expect(journey.lemonadeUrl, 'the fake must be reached as another PC').not.toContain('127.0.0.1');
+    // A runner's own RAM would pick Light mode, which swaps in a text-only twin of the chat model.
+    await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
+    await pastChecks(page, say);
+    await shot('remote-plan');
+    // That PC isn't this one: no "on this PC", and no promise the chats stay here.
+    const card = page.getByRole('region', { name: say('setup.plan.label') });
+    await expect.soft(card.getByText(say('setup.plan.why.private'))).toHaveCount(0);
+    await expect.soft(card.getByText(say('setup.plan.why.privateRemote'))).toBeVisible();
+    await expect.soft(card.getByText(say('setup.plan.recommendedRemote'))).toBeVisible();
+    await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
+    await testToReady(page, say, shot);
+    await shot('remote-ready');
+    await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
+    expect(journey.pulls(), 'the models were already on that PC').toEqual([]);
+    // Setup's own chat load; the agent from the hub sends its own, from its bundled GAIA core.
+    const chatLoads = journey.requests().filter((r) => r.path.endsWith('/load') && r.model === 'Qwen3.5-4B-GGUF');
+    expect(chatLoads.filter((r) => r.status >= 500).map((r) => r.llamacpp_args ?? ''), 'chat model loads the server refused').toEqual([]);
+
+    await page.getByRole('button', { name: say('setup.ready.start') }).click();
+    await newChat(page, say).getByRole('textbox').fill('Hello');
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Hello from the fake model server').first()).toBeVisible({ timeout: 2 * 60_000 });
+    await shot('remote-first-chat');
+});
+
+// #10219, #10220, #10221, #10222: the reporter's Lemonade, on a port setup doesn't look at,
+// behind an API key and an admin key that alone may send GAIA's llama.cpp flags.
+test('a Lemonade on another port with an admin key: setup connects, asks for that key, and Settings shows its window and image reader', async ({ page, journey, say, shot, open }) => {
+    const users = await journey.startUsersServer({ apiKey: 'users-key', adminKey: 'admin-key', models: ALL_MODELS });
+    await journey.startFake({ own: true });
+    await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    await expect(page.getByRole('region', { name: say('setup.found.title') })).toBeVisible({ timeout: 2 * 60_000 });
+
+    // GAIA stops only a real lemond of its own on a switch, never this fake: stop it here.
+    await journey.stopFake();
+    await page.getByRole('button', { name: say('setup.offer.otherServer') }).click();
+    const form = page.locator('#setup-other-server');
+    await form.locator('input[type=text]').fill(users);
+    await form.locator('input[type=password]').fill('users-key');
+    await shot('other-server');
+    await form.getByRole('button', { name: say('setup.offer.connect') }).click();
+    await expect(form).toHaveCount(0, { timeout: 60_000 });
+
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    const adminKey = page.locator('.setup-failure input[type=password]');
+    await expect(adminKey).toBeVisible({ timeout: 5 * 60_000 });
+    await expect(page.getByText(/corrupted/i)).toHaveCount(0);
+    await shot('admin-key-asked');
+    await adminKey.fill('admin-key');
+    await adminKey.press('Enter');
+    // The key is checked and saved, then the tests run again.
+    await expect(page.locator('.setup-failure')).toHaveCount(0, { timeout: 2 * 60_000 });
+    await testToReady(page, say, shot);
+    const loads = journey.usersServerRequests().filter((r) => r.path.endsWith('/load'));
+    expect(loads.filter((r) => r.status === 403).length, 'loads refused before the admin key').toBeGreaterThan(0);
+    expect(loads.filter((r) => r.status === 200 && r.auth === 'admin').length, 'loads with the admin key').toBeGreaterThan(0);
+    expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
+
+    // The user loads the chat model at 1M in Lemonade; GAIA doesn't reload a server it doesn't own.
+    const loaded = await fetch(`${users}/api/v1/load`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-key' },
+        body: JSON.stringify({ model_name: CHAT_MODEL, ctx_size: 1048576 }),
+    });
+    expect(loaded.ok, 'load at 1M').toBe(true);
+    await page.getByRole('button', { name: say('setup.ready.start') }).click();
+    const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
+    await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
+    await settings.getByRole('button', { name: say('settings.section.model'), exact: true }).click();
+    const ctx = settings.locator('#ctx-size');
+    await ctx.scrollIntoViewIfNeeded();
+    await expect(ctx.locator('option').first()).toContainText('1M');
+    await shot('context-1m');
+
+    await settings.getByRole('button', { name: say('settings.section.images'), exact: true }).click();
+    const reader = settings.locator('#vision-model');
+    await expect(reader).toBeVisible();
+    await expect(reader.locator('option').first()).not.toBeEmpty();
+    await shot('vision-choice');
+});
+
+// rc5 (#10307, #10308): a PC with no Lemonade, whose user runs Lemonade on a Strix
+// Halo and reaches it on a port forwarded to this PC. Setup offered no address while
+// no server answered, and then judged that server's NPU by this PC's driver.
+test('a PC with no Lemonade connects to a server on another PC and is offered its NPU model', async ({ page, journey, say, shot, open }) => {
+    const users = await journey.startUsersServer({ apiKey: 'users-key', models: ALL_MODELS, env: { FAKE_LEMONADE_NPU: '1' } });
+    await journey.startBackendOnEmptyPc({ GAIA_HARNESS_RAM_GB: '64' });
+    await open();
+    const toggle = page.getByRole('button', { name: say('setup.offer.otherServer') });
+    await expect(toggle).toBeVisible({ timeout: 3 * 60_000 });
+    await toggle.click();
+    const form = page.locator('#setup-other-server');
+    await form.locator('input[type=text]').fill(users);
+    await form.locator('input[type=password]').fill('users-key');
+    await shot('no-lemonade-other-server');
+    await form.getByRole('button', { name: say('setup.offer.connect') }).click();
+    await expect(form).toHaveCount(0, { timeout: 60_000 });
+    await pastChecks(page, say);
+
+    const plan = (await (await page.request.get(`${journey.url}/api/setup/plan`, { headers: { 'x-gaia-ui': '1', 'x-gaia-client': 'agent-ui' } })).json()) as {
+        lemonade: { mode: string };
+        npu: { present: boolean; ready: boolean; problems: Array<{ title: string }> } | null;
+        catalog: Array<{ id: string; fits?: boolean; fit_reason?: string | null }>;
+    };
+    expect(plan.lemonade.mode).toBe('external');
+    expect(plan.npu, "the server's NPU").toMatchObject({ present: true, ready: true, problems: [] });
+    const flm = plan.catalog.filter((m) => m.id.endsWith('-FLM'));
+    expect(flm.length, 'NPU models offered').toBeGreaterThan(0);
+    for (const m of flm) expect(m.fits, `${m.id}: ${m.fit_reason}`).not.toBe(false);
+    expect(journey.pulls(), "nothing downloaded to GAIA's own server").toEqual([]);
+});
+
 /** From an empty home to Customize, with gaiacpp picked as the agent. */
 async function pickGaiacpp(page: Page, say: Say): Promise<void> {
     await pastChecks(page, say);

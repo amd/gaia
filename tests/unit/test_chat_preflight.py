@@ -476,7 +476,7 @@ def test_a_resident_cloud_model_is_never_reloaded_or_evicts_local_models():
     health = _health_ok(
         [
             _cloud("fireworks.deepseek-v4p1-flash"),
-            _model("llm", "Qwen3.6-35B-A3B-GGUF", ctx_size=65536),
+            _model("llm", "Qwen4-35B-A3B-GGUF", ctx_size=65536),
             _model("embedding", "embeddinggemma-300m-GGUF"),
         ]
     )
@@ -505,7 +505,7 @@ def test_a_reload_uses_the_agents_ctx_and_keeps_the_embedder():
     """Loading below the agent's window made it reload again on its first turn."""
     from gaia.ui._chat_helpers import note_model_loaded
 
-    expected = "Qwen3.6-35B-A3B-GGUF"
+    expected = "Qwen4-35B-A3B-GGUF"
     note_model_loaded(expected)  # This UI loaded it, at the smaller window.
     health = _health_ok(
         [
@@ -672,6 +672,7 @@ def test_a_turn_on_a_blocked_npu_model_says_why_instead_of_try_again(monkeypatch
     model = "gemma4-it-e4b-FLM"
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     answers = {
         "system-info": linux_system_info(),
         "health": {"all_models_loaded": []},

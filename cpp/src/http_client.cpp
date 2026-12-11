@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/http_client.h"
+#include "gaia/types.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -25,12 +27,6 @@ namespace {
 
 constexpr std::size_t kMaxErrorBodyChars = 512;
 
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 /// Cut at a UTF-8 codepoint boundary — error text ends up in JSON payloads,
 /// and nlohmann::json::dump() throws on invalid UTF-8.
 std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
@@ -42,6 +38,26 @@ std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
 std::string truncateForError(const std::string& body) {
     if (body.size() <= kMaxErrorBodyChars) return body;
     return body.substr(0, utf8SafeCut(body, kMaxErrorBodyChars)) + "… (truncated)";
+}
+
+int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string percentDecode(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hexValue(s[i + 1]) >= 0 && hexValue(s[i + 2]) >= 0) {
+            out += static_cast<char>(hexValue(s[i + 1]) * 16 + hexValue(s[i + 2]));
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
 }
 
 /// Reject header fields that would let a caller inject extra request lines.
@@ -97,16 +113,32 @@ std::string describeError(httplib::Error err, int connectTimeoutSec, int readTim
         case httplib::Error::SSLConnection:
             return "TLS handshake failed";
         case httplib::Error::SSLLoadingCerts:
-            return "TLS certificates could not be loaded (set HttpClientConfig::caCertPath)";
+            return "TLS root certificates could not be loaded from the trust store";
         case httplib::Error::SSLServerVerification:
-            return "TLS server certificate verification failed (set "
-                   "HttpClientConfig::caCertPath, or verifyTls=false for a "
-                   "self-signed test server)";
+            return "TLS server certificate verification failed — the site's "
+                   "certificate is untrusted, expired, or self-signed";
+        case httplib::Error::SSLServerHostnameVerification:
+            return "TLS certificate verification failed — the certificate does "
+                   "not match the hostname";
         case httplib::Error::Canceled:
             return "the transfer was canceled";
+        case httplib::Error::UnsupportedContentEncoding:
+            return "the server sent a Content-Encoding this client cannot decode";
         default:
             return std::string("transport error: ") + httplib::to_string(err);
     }
+}
+
+bool isTlsError(httplib::Error err) {
+    return err == httplib::Error::SSLConnection ||
+           err == httplib::Error::SSLLoadingCerts ||
+           err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
+}
+
+bool isCertificateRejection(httplib::Error err) {
+    return err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
 }
 
 template <typename ClientT>
@@ -117,9 +149,9 @@ void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
 
 /// Case-insensitive key lookup in an HttpHeaders map.
 HttpHeaders::iterator findHeader(HttpHeaders& headers, const std::string& name) {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (auto it = headers.begin(); it != headers.end(); ++it) {
-        if (toLower(it->first) == wanted) return it;
+        if (detail::lowerAscii(it->first) == wanted) return it;
     }
     return headers.end();
 }
@@ -145,18 +177,29 @@ HttpHeaders convertHeaders(const httplib::Headers& in) {
 // ---------------------------------------------------------------------------
 
 std::string HttpResponse::header(const std::string& name, const std::string& fallback) const {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (const auto& kv : headers) {
-        if (toLower(kv.first) == wanted) return kv.second;
+        if (detail::lowerAscii(kv.first) == wanted) return kv.second;
     }
     return fallback;
 }
 
-HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
+std::string redactUrlCredentials(const std::string& url) {
+    const auto scheme = url.find("://");
+    const std::size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    const auto end = std::min(url.find_first_of("/?#", start), url.size());
+    const auto at = url.substr(start, end - start).rfind('@');
+    if (at == std::string::npos) return url;
+    return url.substr(0, start) + "***" + url.substr(start + at);
+}
+
+HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
+                     bool certificateRejected)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
-      body_(std::move(body)) {}
+      body_(std::move(body)),
+      certificateRejected_(certificateRejected) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -186,7 +229,8 @@ struct HttpClient::Impl {
         int         port = 80;
         bool        useSSL = false;
         std::string path;   // path sent on the wire
-        std::string url;    // full URL, for error messages and logging
+        std::string url;    // full URL without its sign-in part, for error messages and logging
+        std::string basicAuth;  // "Basic ..." from the URL's user:password@, or empty
     };
 
     explicit Impl(HttpClientConfig cfg) : config(std::move(cfg)) {}
@@ -271,7 +315,9 @@ struct HttpClient::Impl {
             cli = std::make_unique<httplib::ClientImpl>(t.host, t.port);
         }
         cli->set_keep_alive(true);
-        if (!config.hostAddresses.empty()) cli->set_hostname_addr_map(config.hostAddresses);
+        // Responses are capped by HttpClientConfig::maxResponseBytes, not by httplib's default.
+        cli->set_payload_max_length(0);
+        if (!config.hostAddresses.empty()) cli->set_direct_hostname_addr_map(config.hostAddresses);
         return cli;
     }
 
@@ -284,10 +330,11 @@ struct HttpClient::Impl {
     Target resolve(const std::string& path) const {
         const bool absolute = path.compare(0, 7, "http://") == 0 ||
                               path.compare(0, 8, "https://") == 0;
-        const std::string source = absolute ? path : config.baseUrl;
+        const std::string& full = absolute ? path : config.baseUrl;
+        const std::string source = redactUrlCredentials(full);
 
         Target t;
-        std::string rest = source;
+        std::string rest = full;
         std::string scheme = "http://";
         if (rest.compare(0, 8, "https://") == 0) {
             t.useSSL = true;
@@ -306,6 +353,12 @@ struct HttpClient::Impl {
             basePath  = rest.substr(slashPos);
         } else {
             authority = rest;
+        }
+        if (const auto at = authority.rfind('@'); at != std::string::npos) {
+            const std::string userinfo = percentDecode(authority.substr(0, at));
+            t.basicAuth = "Basic " + base64Encode(reinterpret_cast<const std::uint8_t*>(userinfo.data()),
+                                                  userinfo.size());
+            authority = authority.substr(at + 1);
         }
 
         // An IPv6 literal is bracketed, so only a colon after ']' is the port.
@@ -360,8 +413,9 @@ struct HttpClient::Impl {
 
     /// Merge default headers with per-request headers (request wins) and pull
     /// out Content-Type, which httplib takes as a separate argument.
-    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const std::string& url,
+    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const Target& t,
                                   std::string* contentTypeOut) const {
+        const std::string& url = t.url;
         // Header names are case-insensitive, so a request "Authorization" must
         // replace a default "authorization" instead of joining it on the wire.
         HttpHeaders merged = config.defaultHeaders;
@@ -369,6 +423,18 @@ struct HttpClient::Impl {
             auto existing = findHeader(merged, kv.first);
             if (existing != merged.end()) merged.erase(existing);
             merged.emplace(kv.first, kv.second);
+        }
+        // An explicit Authorization header (an API key) wins over the URL's sign-in part.
+        if (config.urlSignIn && !t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
+            merged.emplace("Authorization", t.basicAuth);
+        }
+        // Advertise only the encodings this build can decode so servers don't reply with br/zstd.
+        if (findHeader(merged, "accept-encoding") == merged.end()) {
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+            merged.emplace("Accept-Encoding", "gzip, identity");
+#else
+            merged.emplace("Accept-Encoding", "identity");
+#endif
         }
 
         if (contentTypeOut != nullptr) {
@@ -405,12 +471,14 @@ struct HttpClient::Impl {
     HttpResponse finish(const char* method, const Target& t, httplib::Result& result,
                         int connectTimeoutSec, int readTimeoutSec) const {
         if (!result) {
+            const char* tail = isTlsError(result.error())
+                                   ? "."
+                                   : ". Check that the service is running and that the URL is correct.";
             throw HttpError(std::string(method) + " " + t.url + " failed: " +
                                 describeError(result.error(), connectTimeoutSec,
                                               readTimeoutSec) +
-                                ". Check that the service is running and that the URL "
-                                "is correct.",
-                            t.url);
+                                tail,
+                            t.url, 0, "", isCertificateRejection(result.error()));
         }
 
         HttpResponse response;
@@ -440,7 +508,7 @@ struct HttpClient::Impl {
 
     HttpResponse doGet(const std::string& path, const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPost(const std::string& path, const std::string& body, const HttpHeaders& headers,
-                        int timeoutSec, int connectTimeoutSec);
+                        int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
     HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
                                  const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPostStreaming(const std::string& path, const std::string& body, HttpChunkCallback onChunk,
@@ -510,6 +578,8 @@ void HttpClient::removeDefaultHeader(const std::string& name) {
     if (existing != headers.end()) headers.erase(existing);
 }
 
+void HttpClient::setUrlSignIn(bool enabled) { impl_->config.urlSignIn = enabled; }
+
 bool HttpClient::debug() const { return impl_->config.debug; }
 
 void HttpClient::setDebug(bool enabled) { impl_->config.debug = enabled; }
@@ -524,7 +594,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
     const Target t = resolve(path);
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, nullptr);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, nullptr);
     logRequest("GET", t);
 
     Lease lease(*this, t);
@@ -568,19 +638,60 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
 
 HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string& body,
                               const HttpHeaders& headers, int timeoutSec,
-                              int connectTimeoutSec) {
+                              int connectTimeoutSec, const HttpReplyLimits& limits) {
     const Target t = resolve(path);
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &contentType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
     logRequest("POST", t);
 
     Lease lease(*this, t);
     httplib::ClientImpl& cli = lease.client();
     applyTimeouts(cli, connectSec, readSec);
     cli.set_follow_location(false); // only GET follows redirects
-    httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+    if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
+        httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+        return finish("POST", t, result, connectSec, readSec);
+    }
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(limits.totalTimeoutSec);
+    std::string received;
+    bool late = false;
+    bool over = false;
+    httplib::Request req;
+    req.method  = "POST";
+    req.path    = t.path;
+    req.headers = hdrs;
+    req.set_header("Content-Type", contentType);
+    req.body             = body;
+    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+        late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
+        over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
+        if (late || over) return false;
+        received.append(data, n);
+        return true;
+    };
+    httplib::Result result = cli.send(req);
+    if (late) {
+        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+                            std::to_string(limits.totalTimeoutSec) +
+                            "s after the request was sent, so it was given up on (the server "
+                            "kept sending without finishing). Check that the service at this "
+                            "URL is working, then try again.",
+                        t.url);
+    }
+    if (over) {
+        throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +
+                            std::to_string(limits.maxBytes) +
+                            "-byte limit set for one reply, so the rest was not read. Check "
+                            "that the URL is the service you meant; if replies this large are "
+                            "expected, raise the limit (HttpReplyLimits::maxBytes, or "
+                            "LemonadeClient::setMaxReplyBytes for a model reply).",
+                        t.url);
+    }
+    if (result) result->body = std::move(received);
     return finish("POST", t, result, connectSec, readSec);
 }
 
@@ -592,9 +703,9 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string ignoredType;
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &ignoredType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
     logRequest("POST", t);
-    httplib::MultipartFormDataItems items;
+    httplib::UploadFormDataItems items;
     for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
 
     Lease lease(*this, t);
@@ -619,7 +730,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &contentType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
     logRequest("POST (stream)", t);
 
     int         status       = 0;
@@ -678,11 +789,13 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         !result && result.error() == httplib::Error::Canceled && stoppedByCb;
 
     if (!result && !canceledByUs) {
+        const char* tail = isTlsError(result.error())
+                               ? "."
+                               : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
                             describeError(result.error(), connectSec, readSec) +
-                            ". Check that the service is running and that the URL is "
-                            "correct.",
-                        t.url);
+                            tail,
+                        t.url, 0, "", isCertificateRejection(result.error()));
     }
 
     if (status < 200 || status >= 300) {
@@ -767,6 +880,14 @@ HttpResponse HttpClient::post(const std::string& path, const std::string& body,
                               int connectTimeoutSec) {
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::postWithLimits(const std::string& path, const std::string& body,
+                                        const HttpReplyLimits& limits, const HttpHeaders& headers,
+                                        int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
     });
 }
 

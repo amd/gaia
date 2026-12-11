@@ -827,7 +827,7 @@ func TestFailuresSayWhatHappenedAndRetryWorks(t *testing.T) {
 	h.api.Progress(setupapi.ModelProgress{ID: emb, State: setupapi.StateFailed, ErrorKind: strp("network"), BytesTotal: total(emb)})
 	h.poll()
 	h.focusOnProgress(emb)
-	h.expect("The connection dropped while downloading embeddinggemma-300m. Press r to")
+	h.expect("GAIA couldn’t reach the download server for embeddinggemma-300m. Check your")
 }
 
 func TestRetryWhileSetupRunsSaysWhy(t *testing.T) {

@@ -657,7 +657,17 @@ _CHILD_MAIN = "import sys; del sys.path[0]; from gaia.cli import main; sys.exit(
 
 
 def _child_argv(flags: Sequence[str]) -> List[str]:
-    return [sys.executable, "-c", _CHILD_MAIN, "-p", "--output-format", "json", *flags]
+    return [
+        sys.executable,
+        "-c",
+        _CHILD_MAIN,
+        "-p",
+        "--harness",
+        "gaiapy",
+        "--output-format",
+        "json",
+        *flags,
+    ]
 
 
 def _run_attempt(

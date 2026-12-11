@@ -969,7 +969,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should have accessible names on sidebar buttons', () => {
-      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}", 'sidebar.newChat', 'New chat');
+      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}", 'sidebar.newChat', 'New chat');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.settings')}", 'sidebar.settings', 'Settings');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.search')}", 'sidebar.search', 'Search chats');
       expectTranslated(sidebarContent, "aria-label={isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}", 'sidebar.expand', 'Expand sidebar');

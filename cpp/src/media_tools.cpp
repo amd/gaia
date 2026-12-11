@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/media_tools.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -14,6 +15,8 @@
 
 #include "gaia/http_client.h"
 #include "gaia/process.h"
+#include "gaia/types.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -25,8 +28,7 @@ constexpr size_t kMaxAudioBytes = 100u * 1024u * 1024u;
 
 std::string lowerExt(const std::string& p) {
     std::string e = fs::u8path(p).extension().u8string();
-    std::transform(e.begin(), e.end(), e.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    e = gaia::detail::lowerAscii(std::move(e));
     return e;
 }
 
@@ -44,13 +46,14 @@ HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
     HttpClientConfig cfg;
     cfg.baseUrl = ep.baseUrl;
     cfg.timeoutSec = timeoutSec;
-    if (!ep.apiKey.empty()) cfg.defaultHeaders["Authorization"] = "Bearer " + ep.apiKey;
+    if (!ep.apiKey.empty()) cfg.defaultHeaders.insert(apiKeyHeaderFor(ep.apiKey, ep.apiKeyHeader));
+    cfg.urlSignIn = ep.apiKey.empty() || ep.apiKeyHeader.empty();
     return HttpClient(cfg);
 }
 
 std::string serverMessage(const HttpError& e) {
     try {
-        const json body = json::parse(e.body());
+        const json body = parseBoundedJson(e.body());
         if (body.contains("error")) {
             const json& err = body["error"];
             return err.is_object() ? err.value("message", err.dump()) : err.dump();
@@ -204,13 +207,13 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
                 HttpClient http = clientFor(ep, 600);
-                const json r = json::parse(http.postMultipart("/audio/transcriptions", parts).body);
+                const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.value("text", "")}};
             } catch (const HttpError& e) {
                 return {{"status", "error"},
-                        {"error", "Transcription with " + opts->transcribeModel + " at " + ep.baseUrl +
-                                  " failed: " + serverMessage(e)}};
+                        {"error", "Transcription with " + opts->transcribeModel + " at " +
+                                      redactUrlCredentials(ep.baseUrl) + " failed: " + serverMessage(e)}};
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", std::string("Transcription failed: ") + e.what()}};
             }
@@ -226,6 +229,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                         {"output_path", ToolParamType::STRING, true, "Where to save the .png."},
                         {"size", ToolParamType::STRING, false, "WIDTHxHEIGHT, e.g. 512x512 (default)."}};
         g.policy = ToolPolicy::CONFIRM;  // writes a file
+        // Each image is its own prompt and file, so one yes never stands for the next.
+        g.allowAlways = false;
         g.callback = [opts](const json& a) -> json {
             const std::string out = a.value("output_path", "");
             if (opts->checkPath) {
@@ -243,7 +248,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                          {"response_format", "b64_json"}};
             try {
                 HttpClient http = clientFor(ep, 600);
-                const json r = json::parse(http.post("/images/generations", body.dump()).body);
+                const json r = parseBoundedJson(http.post("/images/generations", body.dump()).body);
                 const std::string b64 = r.at("data").at(0).value("b64_json", "");
                 if (b64.empty()) {
                     return {{"status", "error"}, {"error", "The server returned no image data."}};

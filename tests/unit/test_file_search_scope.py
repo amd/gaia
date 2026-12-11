@@ -931,7 +931,7 @@ class TestCommonFoldersAreMatchedByPathNotPrefix:
         )
         search_file = _register_search_file(_Sandbox(home / "Doc"))
 
-        result = search_file("quarterly_report")
+        result = search_file("quarterly_report", deep_search=True)
 
         assert [Path(f).name for f in result["files"]] == ["quarterly_report.txt"]
 
@@ -1184,3 +1184,89 @@ def test_an_os_tree_the_budget_never_reached_is_reported_unfinished(
     assert str(os_hit.resolve()) not in result["files"]
     assert result.get("truncated") is True
     assert str(drive / "usr") in result["unfinished_paths"]
+
+
+class TestMissingFileDoesNotSearchWholePC:
+    """#9854: a missing file must stay in the working folder unless asked."""
+
+    def test_missing_file_does_not_search_common_folders_by_default(
+        self, tmp_path, monkeypatch, registry
+    ):
+        home = (tmp_path / "home").resolve()
+        workspace = home / "project"
+        workspace.mkdir(parents=True)
+        docs = home / "Documents"
+        docs.mkdir()
+        (docs / "quarterly_report.txt").write_text("x\n")
+        downloads = home / "Downloads"
+        downloads.mkdir()
+        (downloads / "quarterly_report.pdf").write_text("x\n")
+
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.chdir(workspace)
+        search_file = _register_search_file(_Sandbox(workspace))
+
+        result = search_file("quarterly_report")
+
+        assert result["count"] == 0
+        assert result["files"] == []
+        assert all(
+            str(docs) not in p and str(downloads) not in p
+            for p in result["searched_paths"]
+        )
+        assert "only search elsewhere" in result["suggestion"].lower()
+
+    def test_missing_file_reports_close_matches_in_working_folder(
+        self, tmp_path, monkeypatch, registry
+    ):
+        workspace = (tmp_path / "project").resolve()
+        workspace.mkdir(parents=True)
+        expected = workspace / "quarterly_report.txt"
+        expected.write_text("x\n")
+        monkeypatch.chdir(workspace)
+        search_file = _register_search_file(_Sandbox(workspace))
+
+        result = search_file("quarterly_reprot.txt")
+
+        assert result["count"] == 0
+        assert str(expected.resolve()) in result.get("close_matches", [])
+        assert "quarterly_report.txt" in result["display_message"]
+
+    def test_find_files_defaults_to_cwd_and_skips_common_folders(
+        self, tmp_path, monkeypatch
+    ):
+        home = (tmp_path / "home").resolve()
+        workspace = home / "project"
+        workspace.mkdir(parents=True)
+        docs = home / "Documents"
+        docs.mkdir()
+        (docs / "quarterly_report.txt").write_text("x\n")
+
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.chdir(workspace)
+        _, tools = _filesystem_agent(workspace)
+
+        out = tools["find_files"]("quarterly_report")
+
+        assert "quarterly_report.txt" not in out
+        assert "No files found" in out
+
+    def test_chat_agent_prompt_forbids_unasked_broad_search(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        chat_agent_src = (
+            repo_root
+            / "hub"
+            / "agents"
+            / "gaia"
+            / "python"
+            / "gaiapy"
+            / "chat_agent.py"
+        ).read_text(encoding="utf-8")
+
+        assert (
+            "Quick search covers CWD, Documents, Downloads, Desktop"
+            not in chat_agent_src
+        )
+        assert "only search elsewhere" in chat_agent_src.lower()

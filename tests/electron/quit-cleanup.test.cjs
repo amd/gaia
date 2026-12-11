@@ -292,7 +292,7 @@ describe("main.cjs quit wiring", () => {
   });
 
   test("the fatal quit skips the are-you-sure question", () => {
-    expect(MAIN).toContain("shouldAsk: () => !fatalQuitting && workCanBeLost()");
+    expect(MAIN).toContain("shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0)");
     expect(MAIN).toMatch(/beforeQuit: \(\) => \{\s*fatalQuitting = true;/);
   });
 });

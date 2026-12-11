@@ -1,13 +1,17 @@
 {
-  "version": "0.27.2",
-  "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
+  "version": "0.28.0",
+  "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
   "new": [
-    "Scripts can see which tools a gaia -p run skipped"
+    "Qwen4-35B-A3B is the large default model",
+    "Thinking follows each model",
+    "Long chats keep their early turns",
+    "Models keep the context window sized for your PC",
+    "Faster replies on Fast and light"
   ],
   "fixed": [
-    "gaia init --lemonade-url leaves your own Lemonade alone on an NPU PC",
-    "gaia init reports the context window a model actually loaded at",
-    "First-run setup no longer reads 100% while the GAIA assistant is still downloading"
+    "Quitting GAIA stops its background service",
+    "A \"no\" to one step no longer ends a folder-scoped task",
+    "Fewer needless approval cards"
   ],
-  "more": 3
+  "more": 13
 }

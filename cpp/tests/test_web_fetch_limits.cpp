@@ -1,0 +1,859 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// web_fetch and web_search: the time limit on one call, Stop, URL case, and the
+// address screen for every way an address can be written. Nothing here leaves
+// the machine: pages come from a loopback server, and public addresses are only
+// classified, never fetched.
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <httplib.h>
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+#include <zlib.h>
+#endif
+
+#include <gaia/process.h>
+#include <gaia/tool_registry.h>
+#include <gaia/web_tools.h>
+
+#include "support/wait_until.h"
+
+using namespace gaia;
+
+namespace {
+
+bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+double secondsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+void setEnv(const char* name, const char* v) {
+#ifdef _WIN32
+    _putenv_s(name, v);
+#else
+    if (*v) setenv(name, v, 1);
+    else unsetenv(name);
+#endif
+}
+
+struct AllowPrivateFetch {
+    AllowPrivateFetch() { setEnv("GAIA_WEB_FETCH_ALLOW_PRIVATE", "1"); }
+    ~AllowPrivateFetch() { setEnv("GAIA_WEB_FETCH_ALLOW_PRIVATE", ""); }
+};
+
+struct TimeLimit {
+    explicit TimeLimit(std::chrono::milliseconds ms) { WebTools::setTimeLimitForTests(ms); }
+    ~TimeLimit() { WebTools::setTimeLimitForTests(std::chrono::milliseconds(0)); }
+};
+
+struct LookupCounter {
+    std::atomic<int> lookups{0};
+    LookupCounter() {
+        WebTools::setLookupObserverForTests([this](const std::string&) { ++lookups; });
+    }
+    ~LookupCounter() { WebTools::setLookupObserverForTests(nullptr); }
+};
+
+/// A local page server on a free loopback port.
+struct LocalServer {
+    httplib::Server srv;
+    std::thread thread;
+    int port = 0;
+    std::atomic<int> hits{0};
+    void start() {
+        srv.set_pre_routing_handler([this](const httplib::Request&, httplib::Response&) {
+            ++hits;
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
+        port = srv.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { srv.listen_after_bind(); });
+        EXPECT_TRUE(testsupport::waitListening(srv));
+    }
+    ~LocalServer() {
+        srv.stop();
+        if (thread.joinable()) thread.join();
+    }
+    std::string at(const std::string& path) const { return "://127.0.0.1:" + std::to_string(port) + path; }
+};
+
+/// Sends one byte every 100 ms for `ms`, then ends; to GET and POST alike.
+struct DripServer : LocalServer {
+    std::atomic<bool> stop{false};
+    explicit DripServer(int ms) {
+        auto drip = [this, ms](const httplib::Request&, httplib::Response& res) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            res.set_chunked_content_provider("text/plain", [this, until](size_t, httplib::DataSink& sink) {
+                if (stop.load() || std::chrono::steady_clock::now() >= until) {
+                    sink.done();
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return sink.write(".", 1);
+            });
+        };
+        srv.Get("/drip", drip);
+        srv.Post("/drip", drip);
+        start();
+    }
+    ~DripServer() {
+        stop = true;
+        srv.stop();
+        if (thread.joinable()) thread.join();
+    }
+};
+
+json fetch(const std::string& url) {
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    return reg.executeTool("web_fetch", {{"url", url}});
+}
+
+}  // namespace
+
+// ---- URL case -------------------------------------------------------------
+
+TEST(WebFetchUrlCase, ALowerCaseSchemeIsFetched) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("hello page", "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "hello page");
+}
+
+TEST(WebFetchUrlCase, AnUpperCaseSchemeIsFetchedLikeALowerCaseOne) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("hello page", "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    for (const char* scheme : {"HTTP", "Http", "hTtP"}) {
+        const json r = fetch(scheme + page.at("/p"));
+        EXPECT_EQ(r.value("status", ""), "success") << scheme << ": " << r.dump();
+        EXPECT_EQ(r.value("text", ""), "hello page") << scheme;
+        EXPECT_FALSE(has(r.value("error", ""), "Invalid port")) << r.dump();
+    }
+}
+
+TEST(WebFetchUrlCase, AnUpperCaseHostIsFetchedAndTheCaseOfThePathIsKept) {
+    LocalServer page;
+    page.srv.Get("/Mixed/Case", [](const httplib::Request&, httplib::Response& res) { res.set_content("kept", "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch("HTTP://LOCALHOST:" + std::to_string(page.port) + "/Mixed/Case");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "kept");
+}
+
+TEST(WebFetchUrlCase, AnUpperCaseSchemeIsStillScreened) {
+    LookupCounter counter;
+    for (const char* url : {"HTTP://127.0.0.1/", "HTTPS://[::1]/", "Http://2130706433/"}) {
+        const json r = fetch(url);
+        EXPECT_TRUE(has(r.value("error", ""), "Refused")) << url << ": " << r.dump();
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+// ---- Time limit and Stop --------------------------------------------------
+
+TEST(WebFetchTimeLimit, TheDefaultLimitIsThirtySeconds) { EXPECT_EQ(WebTools::kTimeLimitSec, 30); }
+
+TEST(WebFetchTimeLimit, APageThatDripsItsBodyIsGivenUpOnWhenTheTimeLimitIsReached) {
+    DripServer page(40000);
+    AllowPrivateFetch allow;
+    TimeLimit limit(std::chrono::milliseconds(1500));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http" + page.at("/drip"));
+    const double took = secondsSince(started);
+    EXPECT_LT(took, 3.0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "1500 ms")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "time limit")) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, APageThatEndsInsideTheLimitIsReadWhole) {
+    DripServer page(700);
+    AllowPrivateFetch allow;
+    TimeLimit limit(std::chrono::milliseconds(3000));
+    const json r = fetch("http" + page.at("/drip"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_GE(r.value("text", "").size(), 3u);
+}
+
+TEST(WebFetchTimeLimit, APageThatRunsJustPastTheLimitIsGivenUpOn) {
+    DripServer page(2200);
+    AllowPrivateFetch allow;
+    TimeLimit limit(std::chrono::milliseconds(1500));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http" + page.at("/drip"));
+    EXPECT_LT(secondsSince(started), 2.2);
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Gave up")) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, ALargePageArrivingSteadilyInsideTheLimitIsRead) {
+    LocalServer page;
+    static constexpr size_t kChunk = 64 * 1024, kChunks = 64;  // 4 MB
+    page.srv.Get("/big", [](const httplib::Request&, httplib::Response& res) {
+        auto sent = std::make_shared<size_t>(0);
+        res.set_chunked_content_provider("text/plain", [sent](size_t, httplib::DataSink& sink) {
+            if (*sent == kChunks) {
+                sink.done();
+                return true;
+            }
+            ++*sent;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const std::string block(kChunk, 'a');
+            return sink.write(block.data(), block.size());
+        });
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    TimeLimit limit(std::chrono::milliseconds(10000));
+    const json r = fetch("http" + page.at("/big"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 300);
+    EXPECT_EQ(r.value("total_chars", 0u), kChunk * kChunks);
+}
+
+TEST(WebFetchTimeLimit, OneLimitCoversTheWholeRedirectChain) {
+    LocalServer page;
+    // Each hop answers in 400 ms: alone under the limit, five of them well past it.
+    page.srv.Get(R"(/hop/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const int n = std::stoi(req.matches[1]);
+        if (n >= 5) {
+            res.set_content("end", "text/plain");
+            return;
+        }
+        res.status = 302;
+        res.set_header("Location", "/hop/" + std::to_string(n + 1));
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    TimeLimit limit(std::chrono::milliseconds(1000));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http" + page.at("/hop/1"));
+    EXPECT_LT(secondsSince(started), 1.8) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "redirects included")) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, StopDuringADrippingFetchEndsItPromptly) {
+    DripServer page(40000);
+    AllowPrivateFetch allow;
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop, &page] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 1; }, "the page to be requested"));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http" + page.at("/drip"));
+    const double took = secondsSince(started);
+    stopper.join();
+    EXPECT_LT(took, 2.0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, AFetchStartedAfterStopDoesNotConnect) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    CommandCancelScope scope([] { return true; });
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebFetchTimeLimit, ASearchEndpointThatDripsIsGivenUpOnAndBothEndpointsShareTheLimit) {
+    DripServer page(40000);
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + page.at("/drip");
+    setEnv("GAIA_WEB_SEARCH_URL", (endpoint + "," + endpoint).c_str());
+    TimeLimit limit(std::chrono::milliseconds(1500));
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const auto started = std::chrono::steady_clock::now();
+    const json r = reg.executeTool("web_search", {{"query", "anything"}});
+    const double took = secondsSince(started);
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+    EXPECT_LT(took, 3.0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Gave up")) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, StressManyFetchesStoppedAtOnceAllEnd) {
+    DripServer page(40000);
+    AllowPrivateFetch allow;
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    std::atomic<int> stopped{0};
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&] {
+            CommandCancelScope scope([&stop] { return stop.load(); });
+            const json r = fetch("http" + page.at("/drip"));
+            if (has(r.value("error", ""), "Stopped")) ++stopped;
+        });
+    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 8; }, "all 8 fetches to reach the page"));
+    const auto started = std::chrono::steady_clock::now();
+    stop = true;
+    for (auto& t : threads) t.join();
+    EXPECT_LT(secondsSince(started), 3.0);
+    EXPECT_EQ(stopped.load(), 8);
+}
+
+// ---- web_search rate limits ------------------------------------------------
+// DuckDuckGo answers an automated search it won't serve with HTTP 202 and no results.
+
+namespace {
+
+const char* kOneResult =
+    R"(<html><body><div class="result"><a class="result__a" href="https://example.org/a">A</a>)"
+    R"(<a class="result__snippet">Snippet.</a></div></body></html>)";
+
+/// Answers the first `limited` searches with 202 and `retryAfter` (when not empty), then one result.
+struct RateLimitedSearch : LocalServer {
+    RateLimitedSearch(int limited, std::string retryAfter) {
+        srv.Post("/s", [this, limited, retryAfter](const httplib::Request&, httplib::Response& res) {
+            if (served++ < limited) {
+                res.status = 202;
+                if (!retryAfter.empty()) res.set_header("Retry-After", retryAfter);
+                res.set_content("", "text/html");
+                return;
+            }
+            res.set_content(kOneResult, "text/html");
+        });
+        start();
+    }
+    std::atomic<int> served{0};
+};
+
+json search(const std::string& endpoints) {
+    setEnv("GAIA_WEB_SEARCH_URL", endpoints.c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_search", {{"query", "anything"}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+    return r;
+}
+
+}  // namespace
+
+TEST(WebSearchRateLimit, A202IsRetriedOnceAfterTheWaitRetryAfterAsks) {
+    RateLimitedSearch s(1, "1");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("count", 0), 1) << r.dump();
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_GE(took, 0.9) << "Retry-After: 1 was not waited for";
+    EXPECT_LT(took, 3.0);
+}
+
+TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
+    RateLimitedSearch s(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const json r = search(endpoint + "," + endpoint);
+    EXPECT_EQ(s.served.load(), 3) << "each endpoint once, then one retry";
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
+    EXPECT_EQ(r.value("http_status", 0), 202) << r.dump();
+    const std::string error = r.value("error", "");
+    EXPECT_TRUE(has(error, "Search is rate-limited")) << error;
+    EXPECT_TRUE(has(error, "again after a short wait")) << error;
+    EXPECT_TRUE(has(error, "Do not call web_search again now")) << error;
+    EXPECT_TRUE(has(error, "web_fetch")) << error;
+}
+
+TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
+    RateLimitedSearch s(100, "120");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    EXPECT_LT(secondsSince(started), 1.5) << r.dump();
+    EXPECT_EQ(s.served.load(), 1);
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
+    EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
+    RateLimitedSearch s(100, "5");
+    AllowPrivateFetch allow;
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop, &s] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return s.served.load() >= 1; }, "the first rate-limited answer"));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    stopper.join();
+    EXPECT_LT(took, 2.0) << r.dump();
+    EXPECT_EQ(s.served.load(), 1) << "a stopped search is not retried";
+    EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+}
+
+// ---- Address screen -------------------------------------------------------
+
+namespace {
+
+std::string dotted(uint32_t a) {
+    return std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xFF) + "." + std::to_string((a >> 8) & 0xFF) +
+           "." + std::to_string(a & 0xFF);
+}
+
+std::string hex16(uint32_t v) {
+    char buf[8];
+    std::snprintf(buf, sizeof buf, "%x", v & 0xFFFF);
+    return buf;
+}
+
+/// Every spelling of `a` the screen must read as `a`. The 64:ff9b:1::/48 form is left out:
+/// every address in it is refused, public ones too.
+std::vector<std::string> spellings(uint32_t a) {
+    char buf[64];
+    std::vector<std::string> out = {dotted(a), std::to_string(a)};
+    std::snprintf(buf, sizeof buf, "0x%08x", a);
+    out.push_back(buf);
+    std::snprintf(buf, sizeof buf, "0X%X", a);
+    out.push_back(buf);
+    std::snprintf(buf, sizeof buf, "0%o.0%o.0%o.0%o", a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF);
+    out.push_back(buf);
+    std::snprintf(buf, sizeof buf, "%u.%u", a >> 24, a & 0xFFFFFF);
+    out.push_back(buf);
+    std::snprintf(buf, sizeof buf, "%u.%u.%u", a >> 24, (a >> 16) & 0xFF, a & 0xFFFF);
+    out.push_back(buf);
+    out.push_back(dotted(a) + ".");
+    out.push_back("::" + dotted(a));                                      // IPv4-compatible
+    out.push_back("::ffff:" + dotted(a));                                 // IPv4-mapped
+    out.push_back("::ffff:0:" + dotted(a));                               // IPv4-translated
+    out.push_back("64:ff9b::" + hex16(a >> 16) + ":" + hex16(a));         // NAT64
+    out.push_back("2002:" + hex16(a >> 16) + ":" + hex16(a) + "::1");     // 6to4
+    out.push_back("2001:0:4136:e378:8000:63bf:" + hex16(~a >> 16) + ":" + hex16(~a));  // Teredo
+    return out;
+}
+
+const std::vector<std::pair<const char*, uint32_t>> kLocal = {
+    {"loopback", 0x7F000001},     {"loopback, far end", 0x7FFFFFFE}, {"RFC1918 10/8", 0x0A010203},
+    {"RFC1918 172.16/12", 0xAC100504}, {"RFC1918 192.168/16", 0xC0A80101}, {"link-local", 0xA9FE0101},
+    {"metadata", 0xA9FEA9FE},     {"CGNAT 100.64/10", 0x64400001},   {"CGNAT, far end", 0x647FFFFE},
+    {"this network", 0x00000000},
+};
+
+}  // namespace
+
+TEST(WebAddressScreen, EverySpellingOfALocalAddressIsRefusedWithoutALookup) {
+    LookupCounter counter;
+    for (const auto& [what, a] : kLocal) {
+        for (const std::string& host : spellings(a)) {
+            const WebTools::HostCheck c = WebTools::checkHost(host);
+            EXPECT_TRUE(c.resolved) << what << ": " << host;
+            EXPECT_FALSE(c.blocked.empty()) << what << " written as " << host << " was let through";
+        }
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAddressScreen, EverySpellingOfAPublicAddressIsAllowedWithoutALookup) {
+    LookupCounter counter;
+    for (uint32_t a : {0x08080808u, 0x01010101u, 0xAC0F0001u /* 172.15.0.1 */, 0x64800001u /* 100.128.0.1 */,
+                       0xA9FD0001u /* 169.253.0.1 */}) {
+        for (const std::string& host : spellings(a)) {
+            const WebTools::HostCheck c = WebTools::checkHost(host);
+            EXPECT_TRUE(c.resolved) << host;
+            EXPECT_TRUE(c.blocked.empty()) << host << " refused as " << c.blocked;
+        }
+    }
+    const WebTools::HostCheck v6 = WebTools::checkHost("2606:4700:4700::1111");
+    EXPECT_TRUE(v6.resolved && v6.blocked.empty());
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAddressScreen, ANumericHostIsConnectedToAsTheAddressItSpells) {
+    EXPECT_EQ(WebTools::checkHost("134744072").address, "8.8.8.8");
+    EXPECT_EQ(WebTools::checkHost("0x8.0x8.0x8.0x8").address, "8.8.8.8");
+    EXPECT_EQ(WebTools::checkHost("010.010.010.010").address, "8.8.8.8");
+    EXPECT_EQ(WebTools::checkHost("8.526344").address, "8.8.8.8");
+}
+
+TEST(WebAddressScreen, TheNat64LocalUsePrefixIsRefused) {
+    LookupCounter counter;
+    for (const char* host : {"64:ff9b:1::7f00:1", "64:ff9b:1::a00:1", "64:ff9b:1:7f00:1::", "64:ff9b:1::808:808"}) {
+        EXPECT_FALSE(WebTools::checkHost(host).blocked.empty()) << host;
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAddressScreen, LocalIPv6RangesAreRefused) {
+    for (const char* host : {"::1", "::", "fe80::1", "fe80::1%1", "fec0::1", "fc00::1", "fd12:3456::1", "ff02::1"}) {
+        EXPECT_FALSE(WebTools::checkHost(host).blocked.empty()) << host;
+    }
+}
+
+TEST(WebAddressScreen, AMalformedNumberIsNotLookedUp) {
+    LookupCounter counter;
+    for (const char* host : {"256.1.1.1", "1.2.3.4.5", "0x1ffffffff", "4294967296", "08.1.1.1", "1.2.3.256",
+                             "1.2.65536", "1..2.3", "::gg", "1:2:3:4:5:6:7:8:9"}) {
+        const WebTools::HostCheck c = WebTools::checkHost(host);
+        EXPECT_FALSE(c.resolved) << host;
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAddressScreen, ANameThatOnlyStartsWithDigitsIsStillAName) {
+    LookupCounter counter;
+    (void)WebTools::checkHost("localhost");
+    EXPECT_EQ(counter.lookups.load(), 1);
+}
+
+TEST(WebAddressScreen, WebFetchRefusesEverySpellingBeforeLookingUpOrConnecting) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    LookupCounter counter;
+    const std::string port = ":" + std::to_string(page.port);
+    for (const auto& [what, a] : kLocal) {
+        for (const std::string& host : spellings(a)) {
+            const std::string authority = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+            const json r = fetch("http://" + authority + port + "/p");
+            EXPECT_TRUE(has(r.value("error", ""), "Refused")) << what << " " << host << ": " << r.dump();
+        }
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebAddressScreen, FuzzRandomAddressesInEverySpellingAreJudgedAsTheAddress) {
+    std::mt19937 rng(20261203);
+    LookupCounter counter;
+    const auto isLocal = [](uint32_t a) {
+        const uint32_t b0 = a >> 24, b1 = (a >> 16) & 0xFF;
+        return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 172 && (b1 & 0xF0) == 16) ||
+               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xC0) == 64) || b0 >= 224;
+    };
+    int local = 0;
+    for (int i = 0; i < 3000; ++i) {
+        uint32_t a = rng();
+        if (i % 2 == 0) {
+            const uint32_t base = kLocal[rng() % kLocal.size()].second;
+            const uint32_t mask = base >> 24 == 10 || base >> 24 == 127 || base == 0 ? 0xFFFFFF : 0xFFFF;
+            a = (base & ~mask) | (a & mask);
+        }
+        const bool expectBlocked = isLocal(a);
+        local += expectBlocked;
+        const auto all = spellings(a);
+        const std::string& host = all[rng() % all.size()];
+        const WebTools::HostCheck c = WebTools::checkHost(host);
+        ASSERT_TRUE(c.resolved) << host;
+        ASSERT_EQ(!c.blocked.empty(), expectBlocked) << host << " (" << dotted(a) << ")";
+    }
+    EXPECT_GT(local, 1000);
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebFetchTimeLimit, StopDuringASlowNameLookupEndsTheFetchPromptly) {
+    // A lookup that takes 4 s, as one does against an unreachable DNS server.
+    // Shared, since the abandoned lookup outlives the test.
+    auto lookingUp = std::make_shared<std::atomic<bool>>(false);
+    WebTools::setLookupObserverForTests([lookingUp](const std::string&) {
+        *lookingUp = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+    });
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop, lookingUp] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return lookingUp->load(); }, "the name lookup to start"));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http://slow-lookup.invalid/");
+    const double took = secondsSince(started);
+    stopper.join();
+    WebTools::setLookupObserverForTests(nullptr);
+    EXPECT_LT(took, 2.0) << "Stop waited for the name lookup: " << r.dump();
+}
+
+TEST(WebFetchTimeLimit, ASlowNameLookupCountsAgainstTheTimeLimit) {
+    WebTools::setLookupObserverForTests(
+        [](const std::string&) { std::this_thread::sleep_for(std::chrono::milliseconds(4000)); });
+    TimeLimit limit(std::chrono::milliseconds(1000));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http://slow-lookup.invalid/");
+    const double took = secondsSince(started);
+    WebTools::setLookupObserverForTests(nullptr);
+    EXPECT_LT(took, 2.5) << "a 1 s limit ran " << took << " s: " << r.dump();
+    EXPECT_NE(r.value("error", "").find("Gave up on"), std::string::npos) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, ALookupLeftBehindFinishesSafelyAndTheNextOneStillWorks) {
+    std::atomic<int> finished{0};
+    WebTools::setLookupObserverForTests([&finished](const std::string&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        ++finished;
+    });
+    constexpr int kCalls = 64;
+    for (int i = 0; i < kCalls; ++i) {
+        const WebTools::HostCheck c = WebTools::checkHost("localhost", [] { return true; });
+        EXPECT_FALSE(c.resolved);
+    }
+    EXPECT_TRUE(testsupport::waitUntil([&] { return finished.load() == kCalls; }, "every abandoned lookup to finish"));
+    WebTools::setLookupObserverForTests(nullptr);
+
+    const WebTools::HostCheck c = WebTools::checkHost("localhost");
+    EXPECT_TRUE(c.resolved);
+    EXPECT_FALSE(c.blocked.empty());
+}
+
+// ---- GAIA_WEB_ALLOWED_HOSTS ------------------------------------------------
+// The Python agent's rule: a host named there may reach loopback, and nothing else changes.
+
+namespace {
+
+struct AllowedHosts {
+    explicit AllowedHosts(const char* v) { setEnv("GAIA_WEB_ALLOWED_HOSTS", v); }
+    ~AllowedHosts() { setEnv("GAIA_WEB_ALLOWED_HOSTS", ""); }
+};
+
+bool refused(const json& r) { return r.value("status", "") == "error" && has(r.value("error", ""), "Refused"); }
+
+}  // namespace
+
+TEST(WebAllowedHosts, AListedHostIsFetchedOnLoopback) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("fixture page", "text/plain"); });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "fixture page");
+    EXPECT_EQ(page.hits.load(), 1);
+}
+
+TEST(WebAllowedHosts, EntriesAreTrimmedAndMatchedOneByOne) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("ok", "text/plain"); });
+    page.start();
+    AllowedHosts allowed(" example.test ,\t127.0.0.1 , ");
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+}
+
+TEST(WebAllowedHosts, AnUnlistedHostOnLoopbackIsStillRefused) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    const std::string port = std::to_string(page.port);
+    // Matched as written: the address another spelling or name reaches does not count.
+    for (const char* list : {"localhost", "127.0.0.2", "127.0.0.10", "127.0.0.1.nip.io", "2130706433"}) {
+        AllowedHosts allowed(list);
+        const json r = fetch("http://127.0.0.1:" + port + "/p");
+        EXPECT_TRUE(refused(r)) << list << ": " << r.dump();
+    }
+    {
+        AllowedHosts allowed("127.0.0.1");
+        for (const std::string& url : {"http://127.1:" + port + "/p", "http://2130706433:" + port + "/p",
+                                       "http://[::1]:" + port + "/p", "http://localhost:" + port + "/p"}) {
+            EXPECT_TRUE(refused(fetch(url))) << url;
+        }
+    }
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebAllowedHosts, EmptyOrBlankValuesAllowNothing) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    for (const char* list : {"", " ", ",", " , ,\t", "*", "0.0.0.0"}) {
+        AllowedHosts allowed(list);
+        const json r = fetch("http" + page.at("/p"));
+        EXPECT_TRUE(refused(r)) << "'" << list << "': " << r.dump();
+    }
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebAllowedHosts, AListedHostOnAPrivateLinkLocalOrMetadataAddressIsStillRefused) {
+    LookupCounter counter;
+    const char* hosts[] = {"10.0.0.1", "192.168.1.1", "172.16.0.1", "100.64.0.1", "169.254.169.254", "0.0.0.0",
+                           "fe80::1", "fd00::1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe"};
+    std::string list;
+    for (const char* h : hosts) list += std::string(list.empty() ? "" : ",") + h;
+    AllowedHosts allowed(list.c_str());
+    for (const char* h : hosts) {
+        const std::string host(h);
+        const std::string authority = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+        const json r = fetch("http://" + authority + "/latest/meta-data/");
+        EXPECT_TRUE(refused(r)) << host << ": " << r.dump();
+        EXPECT_FALSE(WebTools::checkHost(host, {}, true).blocked.empty()) << host;
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAllowedHosts, OnlyLoopbackIsLetThroughByTheScreen) {
+    for (const char* host : {"127.0.0.1", "127.255.255.254", "::1", "localhost"}) {
+        const WebTools::HostCheck open = WebTools::checkHost(host, {}, true);
+        EXPECT_TRUE(open.resolved) << host;
+        EXPECT_TRUE(open.blocked.empty()) << host << " refused as " << open.blocked;
+        EXPECT_FALSE(WebTools::checkHost(host).blocked.empty()) << host << " passed without being listed";
+    }
+}
+
+TEST(WebAllowedHosts, ARedirectFromAnAllowedHostToABlockedAddressIsRefused) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("landed", "text/plain"); });
+    page.srv.Get("/to-self", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/p"); });
+    page.srv.Get("/to-metadata", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://169.254.169.254/latest/meta-data/");
+    });
+    page.srv.Get("/to-private", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://10.0.0.1/admin");
+    });
+    page.srv.Get("/to-unlisted-name", [&page](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://localhost:" + std::to_string(page.port) + "/p");
+    });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+
+    const json self = fetch("http" + page.at("/to-self"));
+    EXPECT_EQ(self.value("text", ""), "landed") << self.dump();
+    for (const char* path : {"/to-metadata", "/to-private", "/to-unlisted-name"}) {
+        const int before = page.hits.load();
+        const json r = fetch("http" + page.at(path));
+        EXPECT_TRUE(refused(r)) << path << ": " << r.dump();
+        EXPECT_EQ(page.hits.load(), before + 1) << path << ": only the redirect itself was served";
+    }
+}
+
+TEST(WebAllowedHosts, WebSearchReachesAListedLoopbackEndpointAndRefusesAnUnlistedOne) {
+    LocalServer page;
+    page.srv.Post("/html/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("<html><body>no results</body></html>", "text/html");
+    });
+    page.start();
+    setEnv("GAIA_WEB_SEARCH_URL", ("http" + page.at("/html/")).c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    {
+        AllowedHosts allowed("");
+        const json r = reg.executeTool("web_search", {{"query", "anything"}});
+        EXPECT_TRUE(refused(r)) << r.dump();
+        EXPECT_EQ(page.hits.load(), 0);
+    }
+    {
+        AllowedHosts allowed("127.0.0.1");
+        const json r = reg.executeTool("web_search", {{"query", "anything"}});
+        EXPECT_FALSE(refused(r)) << r.dump();
+        EXPECT_GE(page.hits.load(), 1);
+    }
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+}
+
+TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
+    std::vector<std::string> opened;
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl([&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    }));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    AllowedHosts allowed("127.0.0.1,169.254.169.254");
+    EXPECT_EQ(reg.executeTool("open_url", {{"url", "http://127.0.0.1:4200/"}}).value("status", ""), "success");
+    for (const char* url : {"http://169.254.169.254/", "http://[::1]:4200/", "http://10.0.0.1/"}) {
+        EXPECT_TRUE(refused(reg.executeTool("open_url", {{"url", url}}))) << url;
+    }
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_EQ(opened[0], "http://127.0.0.1:4200/");
+}
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+namespace {
+std::string gzipCompress(const std::string& input) {
+    z_stream zs{};
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        return {};
+    }
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
+    zs.avail_in = static_cast<uInt>(input.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        zs.next_out = reinterpret_cast<Bytef*>(buf);
+        zs.avail_out = sizeof(buf);
+        ret = deflate(&zs, Z_FINISH);
+        out.append(buf, sizeof(buf) - zs.avail_out);
+    } while (ret == Z_OK);
+    deflateEnd(&zs);
+    return ret == Z_STREAM_END ? out : std::string{};
+}
+}  // namespace
+
+TEST(WebFetchEncoding, AGzipEncodedPageIsDecodedAndAcceptEncodingIsAdvertised) {
+    LocalServer page;
+    std::string seenAcceptEncoding;
+    const std::string html = "<html><body><h1>Gemini 4 Neon</h1><p>Priced at $3 per million tokens.</p></body></html>";
+    const std::string gz = gzipCompress(html);
+    ASSERT_FALSE(gz.empty());
+    page.srv.Get("/gz", [&](const httplib::Request& req, httplib::Response& res) {
+        seenAcceptEncoding = req.get_header_value("Accept-Encoding");
+        res.set_header("Content-Encoding", "gzip");
+        res.set_content(gz, "text/html; charset=utf-8");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch("http" + page.at("/gz"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million tokens")) << r.dump();
+    EXPECT_TRUE(has(seenAcceptEncoding, "gzip")) << "got Accept-Encoding=" << seenAcceptEncoding;
+}
+#endif
+
+TEST(WebFetchFind, AMultiWordFindMissFallsBackToMatchingKeywords) {
+    LocalServer page;
+    const std::string filler(2500, 'x');
+    const std::string body =
+        "Overview section " + filler +
+        " Introducing Gemini 4 Neon: flagship model priced at $3 per million input tokens with a 95% cache discount. " +
+        filler + " Footer notes.";
+    page.srv.Get("/blog", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(body, "text/plain");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")},
+                                                 {"find", "model price million input tokens discount features"}});
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("find_fallback", ""), "keywords") << r.dump();
+    EXPECT_GE(r.value("matches", 0), 1) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million input tokens")) << r.dump();
+
+    // A single missing word still reports 0 matches with empty text.
+    const json miss = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")}, {"find", "teapot"}});
+    EXPECT_EQ(miss.value("status", ""), "success") << miss.dump();
+    EXPECT_EQ(miss.value("matches", -1), 0) << miss.dump();
+    EXPECT_EQ(miss.value("text", "nonempty"), "") << miss.dump();
+}

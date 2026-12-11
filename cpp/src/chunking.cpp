@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/chunking.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -152,29 +153,6 @@ std::vector<std::string> splitWhitespace(const std::string& s) {
     return out;
 }
 
-/// Python's str.split("\n"): keeps empty fields.
-std::vector<std::string> splitLines(const std::string& s) {
-    std::vector<std::string> lines;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\n') {
-            lines.push_back(s.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    lines.push_back(s.substr(start));
-    return lines;
-}
-
-std::string join(const std::vector<std::string>& parts, const std::string& sep) {
-    std::string out;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (i) out += sep;
-        out += parts[i];
-    }
-    return out;
-}
-
 void replaceAll(std::string& s, const std::string& from, const std::string& to) {
     if (from.empty()) return;
     std::size_t pos = 0;
@@ -182,14 +160,6 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
         s.replace(pos, from.size(), to);
         pos += to.size();
     }
-}
-
-/// ASCII-only lower-casing: locale-aware tolower() would corrupt UTF-8 bytes.
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](char c) {
-        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    });
-    return s;
 }
 
 // --------------------------------------------------------------------------
@@ -268,7 +238,7 @@ std::vector<std::string> splitParagraphs(const std::string& text) {
 /// STEP 2 of _split_text_into_chunks: cut the document at markdown headers,
 /// horizontal rules, and title-shaped lines surrounded by whitespace.
 std::vector<std::string> splitSections(const std::string& text) {
-    const std::vector<std::string> lines = splitLines(text);
+    const std::vector<std::string> lines = detail::splitLines(text);
     std::vector<std::string> sections;
     std::vector<std::string> current;
 
@@ -295,14 +265,14 @@ std::vector<std::string> splitSections(const std::string& text) {
         }
 
         if (isBoundary && !current.empty()) {
-            sections.push_back(join(current, "\n"));
+            sections.push_back(detail::join(current, "\n"));
             current.assign(1, lines[i]);
         } else {
             current.push_back(lines[i]);
         }
     }
 
-    if (!current.empty()) sections.push_back(join(current, "\n"));
+    if (!current.empty()) sections.push_back(detail::join(current, "\n"));
     return sections;
 }
 
@@ -374,7 +344,7 @@ std::string extensionOf(const std::string& filePath) {
         slash == std::string::npos ? filePath : filePath.substr(slash + 1);
     const std::size_t dot = name.find_last_of('.');
     if (dot == std::string::npos || dot == 0) return "";
-    return toLower(name.substr(dot));
+    return detail::lowerAscii(name.substr(dot));
 }
 
 std::string supportedSummary() {
@@ -478,7 +448,7 @@ std::vector<std::string> withinBudget(const std::vector<std::string>& sentences,
             continue;
         }
         std::string piece;
-        for (const auto& line : splitLines(sentence)) {
+        for (const auto& line : detail::splitLines(sentence)) {
             const std::string row = strip(line);
             if (row.empty()) continue;
             if (!piece.empty() && estimateTokens(piece) + estimateTokens(row) + 1 > budget) {
@@ -586,7 +556,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
                 const std::size_t sentenceTokens = estimateTokens(sentence);
 
                 if (currentSize + sentenceTokens > chunkSizeTokens && !currentChunk.empty()) {
-                    const std::string overlapText = join(currentChunk, " ");
+                    const std::string overlapText = detail::join(currentChunk, " ");
                     chunks.push_back(overlapText);
 
                     if (estimateTokens(overlapText) > overlapTokens) {
@@ -602,11 +572,11 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
                 currentSize += sentenceTokens;
             }
         } else if (currentSize + paraTokens > chunkSizeTokens && !currentChunk.empty()) {
-            const std::string overlapText = join(currentChunk, " ");
+            const std::string overlapText = detail::join(currentChunk, " ");
             chunks.push_back(overlapText);
 
             currentChunk = splitWhitespace(lastNTokens(overlapText, overlapTokens));
-            currentSize = estimateTokens(join(currentChunk, " "));
+            currentSize = estimateTokens(detail::join(currentChunk, " "));
 
             currentChunk.push_back(para);
             currentSize += paraTokens;
@@ -616,7 +586,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
         }
     }
 
-    if (!currentChunk.empty()) chunks.push_back(join(currentChunk, " "));
+    if (!currentChunk.empty()) chunks.push_back(detail::join(currentChunk, " "));
     return chunks;
 }
 
@@ -694,11 +664,11 @@ void registerExtractor(const std::string& extension, TextExtractor extractor) {
         throw std::invalid_argument("registerExtractor: extractor callback must not be empty");
     }
     std::lock_guard<std::mutex> lock(extractorMutex());
-    customExtractors()[toLower(extension)] = std::move(extractor);
+    customExtractors()[detail::lowerAscii(extension)] = std::move(extractor);
 }
 
 bool isSupportedExtension(const std::string& extension) {
-    const std::string ext = toLower(extension);
+    const std::string ext = detail::lowerAscii(extension);
     {
         std::lock_guard<std::mutex> lock(extractorMutex());
         if (customExtractors().count(ext)) return true;

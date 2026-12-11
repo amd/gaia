@@ -17,7 +17,6 @@ import pytest
 from gaia.rag.sdk import RAGSDK, quick_rag
 
 pypdf = pytest.importorskip("pypdf")
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
 
 
 def _write_text_pdf(path, text):

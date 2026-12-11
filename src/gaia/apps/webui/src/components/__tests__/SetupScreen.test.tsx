@@ -78,7 +78,7 @@ beforeEach(() => {
     mockedApi.getSetupStatus.mockResolvedValue({ state: 'idle' });
     mockedApi.getCloudPrices.mockResolvedValue({ provider: 'fireworks', models: [], source: null, note: 'Prices are set by the organization that runs the gateway.' });
     mockedApi.getSpending.mockResolvedValue({
-        month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price',
+        month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true,
     });
     mockedApi.startSetup.mockResolvedValue(READY);
     mockedApi.getLemonadeTarget.mockResolvedValue({ ...TARGET, offer: false });
@@ -328,6 +328,40 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, false, { serverOnly: true });
     });
 
+    const connectOther = async (url: string) => {
+        fireEvent.click(await screen.findByRole('button', { name: /Use a model server on another PC/ }));
+        fireEvent.change(screen.getByLabelText('Lemonade Server address'), { target: { value: url } });
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    };
+
+    // rc5: with no Lemonade on this PC, the address form waited for GAIA's own server to start first.
+    it("offers a server on another PC while GAIA's own is still getting ready, and stops that", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue(SERVER_RUNNING);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(SERVER_RUNNING);
+        mockedApi.cancelSetup.mockResolvedValue({ cancelled: true });
+        mockedApi.setLemonadeTarget.mockResolvedValue({ ...TARGET, mode: 'external', daemon: null });
+        renderSetup();
+        await screen.findByText("Getting GAIA's model server ready…");
+        await connectOther('http://192.168.1.50:8000');
+        await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith(
+            { mode: 'external', base_url: 'http://192.168.1.50:8000', api_key: undefined },
+        ));
+        await waitFor(() => expect(mockedApi.cancelSetup).toHaveBeenCalledWith());
+    });
+
+    it("offers a server on another PC when GAIA's own won't start, and drops that error once connected", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
+        mockedApi.setLemonadeTarget.mockResolvedValue({ ...TARGET, mode: 'external', daemon: null });
+        renderSetup();
+        expect(await screen.findByRole('alert')).toHaveTextContent('Lemonade did not start within 20 seconds.');
+        mockedApi.getSetupPlan.mockResolvedValue({ ...COLD_BIG(), lemonade: { mode: 'external', url: 'http://192.168.1.50:8000/api/v1', reachable: true, remote: true } });
+        await connectOther('http://192.168.1.50:8000');
+        await waitFor(() => expect(screen.queryByText('Lemonade did not start within 20 seconds.')).toBeNull());
+        expect(mockedApi.cancelSetup).not.toHaveBeenCalled();
+    });
+
     // Product bug #9584: the log read a dead server as a PC with no GPU.
     it('logs the GPU and NPU as not read, not missing, when no model server answered', async () => {
         mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false });
@@ -393,6 +427,18 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         expect(await screen.findByText("The model server GAIA uses is at 127.0.0.1:9. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.")).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /Use GAIA.s own instead/ }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, true, { serverOnly: true }));
+    });
+
+    // The setup journey caught this: the user's own server, not GAIA's, is the one that won't start.
+    it("keeps the error and Try again when the user's own server won't start", async () => {
+        mockedApi.getSetupPlan.mockResolvedValue({ ...COLD_SERVER, lemonade: { mode: 'external', url: 'http://127.0.0.1:9/api/v1', reachable: false } });
+        mockedApi.startSetup.mockResolvedValueOnce({
+            state: 'failed', server_only: true, steps: [], error: "Your Lemonade Server at 127.0.0.1:9 isn't answering.",
+        }).mockResolvedValueOnce(SERVER_RUNNING);
+        renderSetup();
+        expect(await screen.findByRole('alert')).toHaveTextContent("Your Lemonade Server at 127.0.0.1:9 isn't answering.");
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, false, { serverOnly: true }));
     });
 });
 
@@ -1301,7 +1347,7 @@ describe('SetupScreen: downloading', () => {
         mockedApi.downloadSetupModel.mockResolvedValue({ ...failed, state: 'failed', models: [failed.models![0], { ...failed.models![1], state: 'downloading' }] });
         await startLocal();
         const retry = await screen.findByRole('button', { name: 'Retry' });
-        expect(retry).toHaveAccessibleDescription(/The connection dropped while downloading Qwen3\.6-35B-A3B/);
+        expect(retry).toHaveAccessibleDescription(/couldn.t reach the download server for Qwen3\.6-35B-A3B/);
         fireEvent.click(retry);
         await waitFor(() => expect(mockedApi.downloadSetupModel).toHaveBeenCalledWith(QWEN.id, { keepTrying: true }));
     });
@@ -1999,6 +2045,26 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         await waitFor(() => expect(mockedApi.getSetupPlan).toHaveBeenCalled());
         await new Promise((r) => setTimeout(r, 50));
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
+    // Product bug: theirs was still starting at the first look, so GAIA's own came up; found on
+    // the second look, its Continue sat beside the checks' Continue, two buttons with one name.
+    it("shows one Continue when theirs answers only after GAIA's own is running", async () => {
+        mockedApi.getLemonadeTarget.mockResolvedValue(TARGET);
+        mockedApi.detectLemonade
+            .mockResolvedValueOnce({ found: null, unchecked: [] })
+            .mockResolvedValue({ found: FOUND, unchecked: [] });
+        mockedApi.getSetupPlan.mockResolvedValueOnce(COLD_SERVER).mockResolvedValue(COLD_BIG());
+        mockedApi.startSetup.mockResolvedValue({ state: 'ready', server_only: true, steps: steps('done', 'pending'), models: [] });
+        mockedApi.setLemonadeTarget.mockResolvedValue({ ...TARGET, daemon: null });
+        renderSetup();
+        await screen.findByRole('form', { name: FORM }, { timeout: 4000 });
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1);
+        proceed();
+        await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith({ mode: 'gaia' }));
+        await screen.findByText('GAIA will install its own model server.');
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1));
     });
 
     it('keeps the newest plan when an older request answers last', async () => {
