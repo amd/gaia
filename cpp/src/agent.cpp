@@ -4218,7 +4218,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool capped = llmResult.reasoningCapped;  // stopped at the reasoning budget
             const bool atLimit = llmResult.finishReason == "length" && !capped;
-            emptyAtLimit = emptyAtLimit || atLimit;
             if (atLimit) thinkingCutOff = true;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
