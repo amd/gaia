@@ -100,9 +100,6 @@ private:
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.
     static bool isToolAvailable(const std::string& toolName);
 
-    /// Maximum output size before truncation (32 KB).
-    static inline constexpr size_t MAX_OUTPUT_BYTES = 32768;
-
     /// Default command timeout in milliseconds.
     static inline constexpr int DEFAULT_TIMEOUT_MS = 30000;
 };

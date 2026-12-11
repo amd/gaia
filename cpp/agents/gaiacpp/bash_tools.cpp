@@ -3,6 +3,7 @@
 
 #include "bash_tools.h"
 #include "text_util.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <chrono>
@@ -70,8 +71,9 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "The shell is persistent: a 'cd' or an exported variable stays in "
         "effect for later commands, and the current directory is returned as "
         "cwd. On Windows without a POSIX shell, commands run as a cmd.exe "
-        "script, so write a for-loop variable as %%i rather than %i. Output is "
-        "truncated at 32 KB. Use timeout_ms to control the deadline.";
+        "script, so write a for-loop variable as %%i rather than %i. Very long "
+        "output keeps its start and its end, with a line between them saying how "
+        "much was left out. Use timeout_ms to control the deadline.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
@@ -104,30 +106,17 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = DEFAULT_TIMEOUT_MS;
     }
 
-    ProcessResult result = session.run(command, timeoutMs, MAX_OUTPUT_BYTES);
-
-    // Truncate stdout/stderr if needed
-    std::string stdoutStr = result.stdout_output;
-    std::string stderrStr = result.stderr_output;
-
-    static constexpr const char* TRUNCATION_MSG = "\n... [output truncated at 32 KB]";
-    static const size_t TRUNC_LEN = std::strlen(TRUNCATION_MSG);
-    if (stdoutStr.size() > MAX_OUTPUT_BYTES) {
-        stdoutStr.resize(MAX_OUTPUT_BYTES - TRUNC_LEN);
-        stdoutStr += TRUNCATION_MSG;
-    }
-    if (stderrStr.size() > MAX_OUTPUT_BYTES) {
-        stderrStr.resize(MAX_OUTPUT_BYTES - TRUNC_LEN);
-        stderrStr += TRUNCATION_MSG;
-    }
+    const ProcessResult result =
+        session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
 
     json out = {
-        {"stdout", stdoutStr},
-        {"stderr", stderrStr},
+        {"stdout", result.stdoutText()},
+        {"stderr", result.stderrText()},
         {"exit_code", result.exitCode},
         {"timed_out", result.timedOut},
         {"cwd", session.cwd()},
     };
+    if (result.outputCut()) out["output_truncated"] = true;
     if (result.cancelled) out["cancelled"] = true;
     if (!result.timedOut && !result.cancelled) {
         const std::string answer = answerExit(command, result.exitCode);

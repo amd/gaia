@@ -373,6 +373,49 @@ TEST(HistoryFolding, OffMeansTheOldestTurnsAreDroppedAsBefore) {
     EXPECT_FALSE(hs::carriesSummary(rig.agent->history().front().content));
 }
 
+namespace {
+size_t countOf(const std::string& text, const std::string& what) {
+    size_t n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
+    return n;
+}
+}  // namespace
+
+// Without the note the model says the dropped turns never happened.
+TEST(HistoryFolding, TurnsDroppedWithoutASummaryLeaveTheModelANote) {
+    Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
+    rig.turn("My locker code is 4719.");
+    // Enough turns to drop from the front several times over.
+    for (int i = 1; i <= 12; ++i) {
+        rig.turn(filler(i, 6000));
+        const auto history = rig.agent->history();
+        size_t notes = 0;
+        for (const auto& m : history) notes += countOf(m.content, hs::kHiddenTurnsNote);
+        const bool dropped = history.front().content.find("My locker code") == std::string::npos;
+        EXPECT_EQ(notes, dropped ? 1u : 0u) << "after turn " << i;
+        if (dropped) {
+            EXPECT_EQ(history.front().content.rfind(std::string(hs::kHiddenTurnsNote) + "\n\nRoutine notes, part ", 0), 0u)
+                << history.front().content.substr(0, 300);
+        }
+    }
+    ASSERT_EQ(rig.warnings.size(), 1u);
+
+    rig.turn("What is my locker code?");
+    const std::string request = rig.mock.receivedBodies().back();
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock).rfind(hs::kHiddenTurnsNote, 0), 0u)
+        << "the oldest turn the model is sent opens with the note";
+    EXPECT_EQ(countOf(request, "[GAIA note: earlier turns of this chat are no longer shown to you"), 1u);
+    EXPECT_EQ(request.find("4719"), std::string::npos) << "the turn that held it is gone";
+}
+
+TEST(HistoryFolding, NothingDroppedMeansNoNote) {
+    Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
+    rig.turn("My locker code is 4719.");
+    rig.turn("What is my locker code?");
+    for (const auto& m : rig.agent->history()) EXPECT_EQ(countOf(m.content, hs::kHiddenTurnsNote), 0u);
+    EXPECT_TRUE(rig.warnings.empty());
+}
+
 TEST(HistoryFolding, AWindowTooSmallToSummarizeInDropsAsBefore) {
     Rig rig([](AgentConfig& cfg) {
         cfg.contextSize = 4096;
