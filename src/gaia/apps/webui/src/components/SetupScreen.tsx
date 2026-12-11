@@ -37,6 +37,7 @@ import { GoBackOffer } from './setup/GoBackOffer';
 import { SetupChecks } from './setup/SetupChecks';
 import { SetupRail, type RailStep } from './setup/SetupRail';
 import { TestStep } from './setup/TestStep';
+import { CheckRow } from './setup/JobModels';
 import {
     canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
     pendingDownloads, resolveVision, savedImage, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
@@ -534,6 +535,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [cloudPick, setCloudPick] = useState<string | null>(null);
     /** The price list's top row, shown as chosen until another is picked; null without a priced list. */
     const [cloudDefault, setCloudDefault] = useState<string | null>(null);
+    /** A cloud setup also sets up memory and document search here; null follows the saved skips. */
+    const [localSearchPick, setLocalSearch] = useState<boolean | null>(null);
     const [showKey, setShowKey] = useState(false);
     const [firstTasks, setFirstTasks] = useState<StartCard[]>([]);
     // Optional models added from the Download step, downloaded on their own once the run is ready.
@@ -1125,6 +1128,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         retryRun();
     }, [cancel, retryRun]);
 
+    // The memory model a cloud setup may leave out, and with it the llama.cpp backend; one already here is no choice.
+    const localSearchModels = catalogOf(plan).filter((e) => isEmbedding(e) && (e.planned || e.skipped) && !e.downloaded);
+    const localSearch = localSearchPick ?? !(localSearchModels.length > 0 && localSearchModels.every((e) => e.skipped));
+    // Turned off, the backend isn't fetched either, so the download list leaves it out.
+    const contentsPlan = plan && cloud && !localSearch && localSearchModels.length > 0
+        ? { ...plan, components: plan.components?.filter((c) => c.id !== 'backend') }
+        : plan;
+    const localBackend = plan?.components?.find((c) => c.id === 'backend' && c.installed !== true);
+    const localSearchSize = localSearchModels.every((e) => e.size_gb != null) && (!localBackend || localBackend.size_gb != null)
+        ? localSearchModels.reduce((sum, e) => sum + (e.size_gb ?? 0), localBackend?.size_gb ?? 0)
+        : null;
+
     const connect = useCallback(async () => {
         if (running) return;
         setKeyState({ busy: true, error: null, done: false });
@@ -1144,15 +1159,21 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             if (!pick) throw new Error(wanted ? t('setup.key.modelNotOffered', { model: shortModelName(wanted) }) : t('setup.key.noModels'));
             await selectModel(pick.id);
             setCloudModel(pick.id);
+            // Saved as skips, so the run and any later one leave the memory model and its backend out.
+            let latest = plan;
+            for (const e of localSearchModels) {
+                if (e.skipped === localSearch) latest = await api.skipSetupModel(e.id, !localSearch, false);
+            }
+            if (latest !== plan) setPlan(latest);
             setKey('');
             setKeyState({ busy: false, error: null, done: true });
             saveChoice(choice);
-            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false });
-            else void download(false);
+            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false }, latest ?? undefined);
+            else void download(false, latest);
         } catch (err) {
             setKeyState({ busy: false, error: errorText(err), done: false });
         }
-    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running]);
+    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
 
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
@@ -1429,7 +1450,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             {(agentSaving || (!agentJob && !agentError)) && (
                 <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('setup.download.starting')}</p>
             )}
-            {plan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={plan} models={cloud ? [] : pending} /></section>}
+            {contentsPlan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={contentsPlan} models={cloud ? [] : pending} /></section>}
             <SetupFooter>
                 {(agentFailed || agentError) && (
                     <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
@@ -1462,7 +1483,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     // A handed-off extra whose download failed after Ready must not just drop off the line above.
     const notDownloaded = [...new Set([...notFetched, ...(installed ? (fullRun?.models ?? []).filter((m) => m.state === 'failed').map((m) => m.id) : [])])];
     // Left out of a cloud setup: its own line says what waits for it and where to add it.
-    const localMissing = !!fullRun?.skip_chat_model && notDownloaded.some(isLocalSearch);
+    const localTurnedOff = catalog.some(isEmbedding) && catalog.filter(isEmbedding).every((e) => e.skipped && !e.downloaded);
+    const localMissing = !!fullRun?.skip_chat_model && (localTurnedOff || notDownloaded.some(isLocalSearch));
     const extrasMissing = localMissing ? notDownloaded.filter((id) => !isLocalSearch(id)) : notDownloaded;
     const optional = selection && !cloud ? catalog.filter((e) => isOptional(e) && !selection.ticked.has(e.id) && !e.downloaded
         && (canCreateImages(chatEntry) || !e.roles.includes('image_creation'))) : [];
@@ -1769,6 +1791,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             {!cloudProviderBlocked(choice) && (
                                 <CloudPrices provider={choice} limit={3} picked={cloudPick} onPick={setCloudPick} onDefault={setCloudDefault} pickDisabled={keyState.busy || runGoing} />
                             )}
+                            {localSearchModels.length > 0 && !cloudProviderBlocked(choice) && (
+                                <ul className="mc-list setup-local-search">
+                                    <CheckRow
+                                        label={t('setup.key.localSearch')}
+                                        note={t(localSearch ? 'setup.key.localSearchOn' : 'setup.key.localSearchOff')}
+                                        size={localSearchSize != null ? formatSize(localSearchSize) : ''}
+                                        checked={localSearch}
+                                        disabled={keyState.busy || runGoing}
+                                        onChange={setLocalSearch}
+                                    />
+                                </ul>
+                            )}
                             {!usersServer && (
                                 <>
                                     <label className="setup-key-label" htmlFor="setup-key-input">
@@ -1822,7 +1856,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.download.title')}</h1>
                             <p className="setup-lede">{t('setup.download.lede')}</p>
                             {keyAccepted}
-                            {plan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={plan} run={fullRun} onRetry={retryRun} retryDisabled={busy} /></section>}
+                            {contentsPlan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={contentsPlan} run={fullRun} onRetry={retryRun} retryDisabled={busy} /></section>}
                             {(fullRun.models?.length ?? 0) > 0 ? (
                                 <div className={lostContact ? 'is-stale' : undefined}>
                                     <DownloadProgress

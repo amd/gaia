@@ -126,6 +126,10 @@ add_compile_definitions(
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
 )
+# cpp-httplib needs the Windows 10 API; MSVC's SDK headers default to it, MinGW's do not.
+if(WIN32 AND NOT CMAKE_CXX_FLAGS MATCHES "_WIN32_WINNT" AND NOT CMAKE_C_FLAGS MATCHES "_WIN32_WINNT")
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+endif()
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
 # Kept out of the public headers: skill.h exposes nlohmann::json blobs, never
@@ -585,7 +589,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -734,6 +738,9 @@ if(GAIA_BUILD_TESTS)
         GTest::gtest_main
         GTest::gmock
     )
+    if(WIN32)
+        target_link_libraries(tests_mock PRIVATE advapi32)
+    endif()
     # The larger test files exceed COFF's default section limit in a Debug build.
     if(MSVC)
         target_compile_options(tests_mock PRIVATE /bigobj)

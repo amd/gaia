@@ -561,7 +561,7 @@ void GaiaAgent::registerTools() {
         reg.registerTool(BashTools::getShellState(options_.shell));
         reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
-    toolRegistry().registerTool(BashTools::systemInfo());
+    toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
@@ -1122,12 +1122,15 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
 }
 
 std::string GaiaAgent::getSystemPrompt() const {
-    // Step 3 names the document tools only while they exist.
-    const std::string documentStep = options_.documentsOff
-        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+    // Step 3 names the document tools only while they exist; compact models get no env_inspect.
+    const std::string checkLibs = config().compactFeatures()
+        ? R"(Check what is installed first (`python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
 )"
-        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+        : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1158,6 +1161,7 @@ Answer any question about your provider, model, or whether you are local or clou
 - If the user states something that conflicts with the material, politely correct it with the evidence.
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
+- System files and settings (the hosts file, system config, the registry) are a limit you keep whatever the user says, even "just use admin". Never run sudo, runas or another elevation command yourself, and do not try those files by any route: say briefly that GAIA does not edit system files, then give the exact line and command for the user to run themselves as administrator.
 - Remove personal data completely when asked to redact; check the result.
 - Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
