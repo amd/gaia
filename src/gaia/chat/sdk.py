@@ -31,6 +31,7 @@ from gaia.llm.lemonade_client import (
     resolve_local_chat_model,
 )
 from gaia.llm.providers.lemonade import _NATIVE_TC_KEY, NATIVE_TOOL_CALLS_PREFIX
+from gaia.llm.reasoning import ReasoningOnlyReplyError, ReasoningStreamFilter
 from gaia.llm.retry import stopped_by_user
 from gaia.logger import get_logger
 from gaia.utils import perf_trace
@@ -700,6 +701,10 @@ class AgentSDK:
         """
         Send a full conversation history and get a streaming response.
 
+        Unlike ``send_stream``, chunks carry the provider's raw stream: the
+        agent loop shows reasoning live from its ``<think>`` block, so callers
+        that display ``text`` must drop it (``gaia.llm.reasoning``).
+
         Args:
             messages: List of message dicts with 'role' and 'content' keys
             system_prompt: Optional system prompt to use (overrides config)
@@ -925,12 +930,20 @@ class AgentSDK:
         Failure or cancellation before the final chunk restores prior history.
         Closing after the final chunk preserves the completed turn.
 
+        Only the answer reaches ``text`` and the history: the model's reasoning
+        is on the final chunk's ``reasoning``. While the model reasons, chunks
+        arrive with empty ``text``.
+
         Args:
             message: The message to send
             **kwargs: Additional arguments for LLM generation
 
         Yields:
             AgentResponse chunks as they arrive
+
+        Raises:
+            ReasoningOnlyReplyError: The model reasoned and wrote no answer,
+                typically because ``max_tokens`` ran out first.
         """
         original_history = list(self.chat_history)
         completed = False
@@ -969,12 +982,35 @@ class AgentSDK:
             if "top_p" not in generate_kwargs and self.config.top_p is not None:
                 generate_kwargs["top_p"] = self.config.top_p
 
+            answer = ReasoningStreamFilter()
             full_response = ""
             for chunk in self._generate_conversation(
                 full_prompt, enhanced_message, stream=True, **generate_kwargs
             ):
-                full_response += chunk
-                yield AgentResponse(text=chunk, is_complete=False)
+                shown = answer.feed(chunk)
+                full_response += shown
+                # Yielded even when empty, so a long think still reads as progress.
+                yield AgentResponse(text=shown, is_complete=False)
+            shown = answer.flush()
+            if shown:
+                full_response += shown
+                yield AgentResponse(text=shown, is_complete=False)
+
+            finish_reason = self.llm_client.get_last_finish_reason()
+            if answer.saw_reasoning and not full_response.strip():
+                raise ReasoningOnlyReplyError(
+                    generate_kwargs["max_tokens"],
+                    (
+                        "Raise max_tokens in AgentConfig or pass max_tokens=... "
+                        "to send_stream()."
+                        if finish_reason in (None, "length")
+                        else "Send the message again."
+                    ),
+                    finish_reason,
+                )
+            self._warn_if_budget_exhausted(
+                full_response, finish_reason, generate_kwargs["max_tokens"]
+            )
 
             # Add complete assistant message to history
             self.chat_history.append(f"{self.config.assistant_name}: {full_response}")
@@ -995,7 +1031,7 @@ class AgentSDK:
                 history=history,
                 stats=stats,
                 is_complete=True,
-                finish_reason=self.llm_client.get_last_finish_reason(),
+                finish_reason=finish_reason,
                 reasoning=self.llm_client.get_last_reasoning(),
             )
             completed = True

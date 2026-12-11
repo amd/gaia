@@ -286,6 +286,7 @@ add_library(gaia_core
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
+    src/context_eviction.cpp
     src/history_summary.cpp
     src/agent_events.cpp
     src/run_budget.cpp
@@ -679,6 +680,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
+        tests/test_context_eviction.cpp
+        tests/test_context_eviction_adversarial.cpp
         tests/test_history_summary.cpp
         tests/test_run_budget.cpp
         tests/test_secure_random.cpp
