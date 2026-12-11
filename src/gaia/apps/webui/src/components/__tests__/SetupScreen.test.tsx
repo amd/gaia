@@ -21,6 +21,11 @@ vi.mock('../../services/api', async (importOriginal) => {
     return { ...mocked, ApiError: real.ApiError, setupConfirmFrom: real.setupConfirmFrom };
 });
 
+vi.mock('../../services/providersApi', async (importOriginal) => {
+    const real = await importOriginal<Record<string, unknown>>();
+    return { ...real, addProvider: vi.fn() };
+});
+
 const mockedApi = vi.mocked(api);
 
 function steps(server: SetupStep['status'], models: SetupStep['status']): SetupStep[] {
@@ -1945,6 +1950,24 @@ describe('SetupScreen: cloud', () => {
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         expect(await screen.findByText(/Look for a system dialog/)).toHaveAttribute('role', 'status');
         expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
+    });
+
+    it('adds another provider from setup and carries on with its top model', async () => {
+        const providers = await import('../../services/providersApi');
+        vi.mocked(providers.addProvider).mockResolvedValue({ id: 'venice', name: 'Venice' } as never);
+        connects('fireworks');
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'venice',
+            models: [{ id: 'venice.big', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null }],
+        });
+        mockedApi.selectModel.mockResolvedValue({ provider: 'venice', model: 'venice.big', label: 'big', remote: true, is_default: false });
+        await open();
+        await toKey();
+        fireEvent.click(screen.getByText(/Use another provider/));
+        fireEvent.change(await screen.findByPlaceholderText(/Paste API key/), { target: { value: 'test-key' } });
+        fireEvent.click(screen.getByRole('button', { name: /Add and connect/ }));
+        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('venice.big'));
+        expect(mockedApi.listProviderModels).toHaveBeenCalledWith('venice');
     });
 
     it("on the user's own Lemonade, connects with no key and says their server is left alone", async () => {

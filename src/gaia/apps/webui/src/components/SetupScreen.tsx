@@ -19,6 +19,7 @@ import { useT, type Translate } from '../i18n/useT';
 import { isMessageKey, type MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
+import { AddCloudProvider } from './settings/AddCloudProvider';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
 import { formatFitGb, formatSize, totalMemory } from './setup/format';
@@ -531,6 +532,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [actionError, setActionError] = useState<string | null>(null);
     const [resumeOffer, setResumeOffer] = useState(false);
     const [cloudModel, setCloudModel] = useState<string | null>(null);
+    const [addingProvider, setAddingProvider] = useState(false);
     /** The cloud model the user picked from the price list; null keeps the provider's top pick. */
     const [cloudPick, setCloudPick] = useState<string | null>(null);
     /** The price list's top row, shown as chosen until another is picked; null without a priced list. */
@@ -1181,6 +1183,25 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         }
     }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
 
+    /** A provider added from setup's own form: use its top model and carry on, as a connected key does. */
+    const providerAdded = useCallback(async (id: string) => {
+        setKeyState({ busy: true, error: null, done: false });
+        try {
+            const { models } = await api.listProviderModels(id);
+            const pick = models.find((m) => m.rank === 1) ?? models[0];
+            if (!pick) throw new Error(t('setup.key.noModels'));
+            await selectModel(pick.id);
+            setChoice(id);
+            setCloudModel(pick.id);
+            setKeyState({ busy: false, error: null, done: true });
+            saveChoice(id);
+            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false });
+            else void download(false);
+        } catch (err) {
+            setKeyState({ busy: false, error: errorText(err), done: false });
+        }
+    }, [selectModel, download, proceedWithAgent, t]);
+
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
         setChoice(id);
@@ -1777,6 +1798,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 <button type="button" className="link-btn setup-start" onClick={recheckGateway}>{t('setup.key.checkAgain')}</button>
                             )}
 
+                            {!cloudProviderBlocked(choice) && !keyState.busy && (
+                                <details className="setup-disclosure" onToggle={(e) => setAddingProvider((e.target as HTMLDetailsElement).open)}>
+                                    <summary>{t('setup.key.another')}</summary>
+                                    {addingProvider && <AddCloudProvider taken={['fireworks', 'amd']} onAdded={(id) => void providerAdded(id)} />}
+                                </details>
+                            )}
                             {cloudProviderBlocked(choice) && (
                                 <p className="setup-a11y-alert" role="alert">{t('settings.privacy.localOnlyBlocked')}</p>
                             )}
