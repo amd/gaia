@@ -257,7 +257,9 @@ ENV_VARS: dict[str, EnvVar] = {
         "Python agent reads it",
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
-        "-", "`1` lets the web tools reach the local network"
+        "-",
+        "`1` lets the web tools reach this PC and private network ranges; "
+        "link-local addresses stay refused",
     ),
     "GAIA_WEB_SEARCH_URL": EnvVar(
         "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"

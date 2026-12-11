@@ -99,6 +99,14 @@ public:
     /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
     bool preApprovableShellCommand(const std::string& command) const;
 
+    /// The folder of GAIA's own or of the system that a shell command would write, make, move
+    /// or delete in, by name: the write guard's folders. "" for none, and with full access.
+    std::string shellProtectedFolder(const std::string& command) const;
+
+    /// Whether nobody can answer a card on this turn, for a host whose turns differ (the sidecar).
+    /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
+    void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
+
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
 
@@ -499,6 +507,7 @@ private:
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
+    std::function<bool()> unattendedCheck_;
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_

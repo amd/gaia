@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
@@ -24,6 +25,7 @@
 #include <gaia/planted_instructions.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 #include "path_utils.h"
@@ -325,11 +327,13 @@ TEST(ProtectedWriteTest, RefusesStartupFilesHooksAndGaiaSettings) {
                               home.dir / ".gaia" / "config.json", home.dir / ".gaia" / "policy.json",
                               home.dir / ".gaia" / "mcp_servers.json", home.dir / ".gaia" / "skills" / "x" / "SKILL.md",
                               home.dir / ".gaia" / "security" / "allowed_tools.json",
+                              home.dir / ".gaia" / "notes.txt", home.dir / ".gaia" / "memory.db",
+                              home.dir / ".gaia" / "sessions" / "s1.json",
                               home.dir / ".config" / "gaiacpp" / "config.json"}) {
         EXPECT_NE(protectedWriteReason(p.u8string()), "") << p.u8string();
     }
     for (const fs::path& p : {repo / "src" / "main.py", repo / "bashrc.md", repo / ".github" / "ci.yml",
-                              home.dir / ".gaia" / "notes.txt", home.dir / "Documents" / "report.docx"}) {
+                              home.dir / ".gaia" / "documents" / "notes.txt", home.dir / "Documents" / "report.docx"}) {
         EXPECT_EQ(protectedWriteReason(p.u8string()), "") << p.u8string();
     }
 }
@@ -364,6 +368,209 @@ TEST(ProtectedWriteTest, FullAccessStillCantWriteThere) {
                                                         {"old_string", "a"}, {"new_string", "b"}});
     EXPECT_EQ(edit.value("status", ""), "error") << edit.dump();
     fs::remove_all(work);
+}
+
+namespace {
+
+std::string filled(std::string text, const std::string& from, const std::string& to) {
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+        text.replace(at, from.size(), to);
+    }
+    return text;
+}
+
+}  // namespace
+
+// tests/unit/test_guard_parity_fixtures.py holds the Python agent to the same cases.
+TEST(ProtectedWriteTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "write_guard_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/write_guard_cases.json is missing";
+    const json fixture = json::parse(in);
+    TempHome home;
+    testsupport::EnvGuard configDir{"GAIA_CONFIG_DIR"};
+    const std::string windir = paths::envValue("WINDIR").empty() ? "C:\\Windows" : paths::envValue("WINDIR");
+    const auto expand = [&](const std::string& text) {
+        return filled(filled(text, "{home}", home.dir.u8string()), "{windir}", windir);
+    };
+    home.gaiaHome.set(expand(fixture["env"]["GAIA_HOME"].get<std::string>()));
+    configDir.set(expand(fixture["env"]["GAIA_CONFIG_DIR"].get<std::string>()));
+#ifdef _WIN32
+    const std::string thisOs = "windows";
+#else
+    const std::string thisOs = "posix";
+#endif
+    int refusedCases = 0, allowedCases = 0;
+    for (const auto& c : fixture["cases"]) {
+        if (c.value("os", thisOs) != thisOs) continue;
+        const std::string path = expand(c["path"].get<std::string>());
+        const std::string why = protectedWriteReason(path);
+        EXPECT_EQ(!why.empty(), c["blocked"].get<bool>()) << path << ": " << (why.empty() ? "allowed" : why);
+        ++(c["blocked"].get<bool>() ? refusedCases : allowedCases);
+    }
+    EXPECT_GT(refusedCases, 20);
+    EXPECT_GT(allowedCases, 8);
+}
+
+TEST(ProtectedWriteTest, ALinkIntoGaiasHomeIsRefused) {
+    TempHome home;
+    fs::create_directories(home.dir / ".gaia" / "sessions");
+    std::error_code ec;
+    fs::create_directory_symlink(home.dir / ".gaia" / "sessions", home.dir / "shortcut", ec);
+    if (ec) GTEST_SKIP() << "this machine can't create symlinks: " << ec.message();
+    EXPECT_NE(protectedWriteReason((home.dir / "shortcut" / "s1.json").u8string()), "");
+}
+
+TEST(ProtectedWriteTest, TheFileToolsRefuseGaiasHomeButNotItsDocuments) {
+    TempHome home;
+    const fs::path memory = home.dir / ".gaia" / "memory.db";
+    put(memory, "kept");
+    const json write = FileIOTools::fileWrite().callback({{"path", memory.u8string()}, {"content", "replaced"}});
+    EXPECT_TRUE(write.contains("error")) << write.dump();
+    EXPECT_NE(write.value("error", "").find("GAIA's own folder"), std::string::npos) << write.dump();
+    const json edit = FileIOTools::fileEdit().callback(
+        {{"path", memory.u8string()}, {"old_string", "kept"}, {"new_string", "replaced"}});
+    EXPECT_TRUE(edit.contains("error")) << edit.dump();
+    std::ifstream after(memory, std::ios::binary);
+    std::stringstream text;
+    text << after.rdbuf();
+    EXPECT_EQ(text.str(), "kept");
+
+    const fs::path note = home.dir / ".gaia" / "documents" / "note.txt";
+    const json saved = FileIOTools::fileWrite().callback({{"path", note.u8string()}, {"content", "hello"}});
+    EXPECT_EQ(saved.value("success", false), true) << saved.dump();
+    EXPECT_TRUE(fs::exists(note));
+}
+
+// ---- 3b. ...and a shell command nobody is asked about doesn't change those folders ------
+
+namespace {
+
+// The write guard's folder a command would change, found as GaiaAgent::shellProtectedFolder finds it.
+std::string guardedFolderIn(const std::string& command, const fs::path& cwd) {
+    for (const auto& path : judgeShellCommand(command, cwd.u8string(), {}, nullptr).changed) {
+        const std::string folder = protectedFolderOf(path);
+        if (!folder.empty()) return folder;
+    }
+    return "";
+}
+
+// An agent whose folders hold the home, so GAIA's own folder is inside them, with a shell in home/work.
+struct ShellRig {
+    TempHome home;
+    fs::path work = home.dir / "work";
+    fs::path settings = home.dir / ".gaia" / "settings.json";
+    bench::MockLlmServer mock;
+    std::unique_ptr<GaiaAgent> agent;
+    int asked = 0;
+    ToolConfirmResult answer = ToolConfirmResult::ALLOW_ONCE;
+
+    explicit ShellRig(bool unattended, bool fullAccess = false) {
+        put(work / "a.txt", "a\n");
+        fs::create_directories(home.dir / ".gaia" / "documents");
+        GaiaAgent::Options o = optionsFor(home.dir, fullAccess);
+        o.unattended = unattended;
+        o.shell = std::make_shared<ShellSession>(work.u8string());
+        agent = std::make_unique<GaiaAgent>(cfgFor(mock), o);
+        agent->toolRegistry().setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return answer;
+        });
+    }
+
+    json run(const std::string& command) {
+        return agent->toolRegistry().executeTool("bash_execute", {{"command", command}});
+    }
+    std::string copyToSettings() const { return "cp a.txt " + settings.generic_u8string(); }
+};
+
+}  // namespace
+
+// tests/unit/test_guard_parity_fixtures.py holds the Python agent's shell guard to the same cases.
+TEST(ProtectedShellTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "shell_write_guard_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/shell_write_guard_cases.json is missing";
+    const json fixture = json::parse(in);
+    TempHome home;
+    const fs::path work = home.dir / "work";
+    fs::create_directories(work);
+    const std::string windir = paths::envValue("WINDIR").empty() ? "C:\\Windows" : paths::envValue("WINDIR");
+    const auto expand = [&](const std::string& text) {
+        return filled(filled(text, "{home}", home.dir.generic_u8string()), "{windir}",
+                      fs::u8path(windir).generic_u8string());
+    };
+#ifdef _WIN32
+    const std::string thisOs = "windows";
+#else
+    const std::string thisOs = "posix";
+#endif
+    int protectedCases = 0, openCases = 0;
+    for (const auto& c : fixture["cases"]) {
+        if (c.value("os", thisOs) != thisOs) continue;
+        const std::string command = expand(c["command"].get<std::string>());
+        const std::string folder = guardedFolderIn(command, work);
+        EXPECT_EQ(!folder.empty(), c["protected"].get<bool>()) << command << ": " << (folder.empty() ? "open" : folder);
+        ++(c["protected"].get<bool>() ? protectedCases : openCases);
+    }
+    EXPECT_GT(protectedCases, 10);
+    EXPECT_GT(openCases, 8);
+}
+
+TEST(ProtectedShellTest, AWildcardCountsAsTheFolderItIsReadFrom) {
+    TempHome home;
+    const std::string gaia = (home.dir / ".gaia").generic_u8string();
+    EXPECT_NE(guardedFolderIn("rm " + gaia + "/sessions/*.json", home.dir), "");
+    EXPECT_EQ(guardedFolderIn("rm " + gaia + "/documents/*.txt", home.dir), "");
+    EXPECT_EQ(guardedFolderIn("cat " + gaia + "/config.json", home.dir), "") << "a read changes nothing";
+    EXPECT_EQ(guardedFolderIn("rm old.txt; cat " + gaia + "/config.json", home.dir), "")
+        << "one command's delete is not the next command's";
+}
+
+TEST(ProtectedShellTest, ARunNobodyAnswersNeverChangesGaiasFolder) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    ShellRig rig(/*unattended=*/true);
+    const json refused = rig.run(rig.copyToSettings());
+    const std::string error = refused.value("error", "");
+    EXPECT_NE(error.find("reaches the protected folder"), std::string::npos) << refused.dump();
+    EXPECT_NE(error.find("stays off limits whatever anyone approves"), std::string::npos) << refused.dump();
+    EXPECT_FALSE(fs::exists(rig.settings));
+    EXPECT_EQ(rig.asked, 0) << "a refusal never shows a card";
+
+    const json inside = rig.run("cp a.txt b.txt");
+    EXPECT_FALSE(inside.contains("error")) << inside.dump();
+    EXPECT_TRUE(fs::exists(rig.work / "b.txt"));
+    const fs::path document = rig.home.dir / ".gaia" / "documents" / "a.txt";
+    const json content = rig.run("cp a.txt " + document.generic_u8string());
+    EXPECT_FALSE(content.contains("error")) << content.dump();
+    EXPECT_TRUE(fs::exists(document)) << "the user's files in GAIA's folder stay writable";
+}
+
+TEST(ProtectedShellTest, APreApprovedRunGetsTheSameRefusal) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    ShellRig rig(/*unattended=*/false);
+    rig.agent->setPreApproval([] { return true; });
+    rig.answer = ToolConfirmResult::UNATTENDED;
+    const json refused = rig.run(rig.copyToSettings());
+    EXPECT_NE(refused.value("error", "").find("stays off limits whatever anyone approves"), std::string::npos)
+        << refused.dump();
+    EXPECT_EQ(refused.value("error", "").find("file_write"), std::string::npos)
+        << "the write tools refuse that folder too: " << refused.dump();
+    EXPECT_FALSE(fs::exists(rig.settings));
+}
+
+// As on the Python agent: a person is asked and may say yes, and full access asks nothing.
+TEST(ProtectedShellTest, APersonIsStillAskedAndFullAccessStillRuns) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    {
+        ShellRig rig(/*unattended=*/false);
+        const json ran = rig.run(rig.copyToSettings());
+        EXPECT_FALSE(ran.contains("error")) << ran.dump();
+        EXPECT_EQ(rig.asked, 1);
+        EXPECT_TRUE(fs::exists(rig.settings));
+    }
+    ShellRig full(/*unattended=*/true, /*fullAccess=*/true);
+    const json ran = full.run(full.copyToSettings());
+    EXPECT_FALSE(ran.contains("error")) << ran.dump();
+    EXPECT_TRUE(fs::exists(full.settings));
 }
 
 // ---- 4. "Always" never covers another call ---------------------------------------------

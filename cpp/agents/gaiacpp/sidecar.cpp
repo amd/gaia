@@ -946,6 +946,10 @@ private:
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->current && raw->current->unattended;
         });
+        agent->setUnattendedCheck([raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return raw->current && raw->current->unattended;
+        });
         std::lock_guard<std::mutex> lock(s.agentMu);
         // What a host posted to the old agent still waits for this chat's next step.
         if (s.agent) agent->adoptEvents(*s.agent);

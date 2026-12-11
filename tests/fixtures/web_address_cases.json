@@ -1,0 +1,368 @@
+{
+  "description": "Addresses and ports the web tools refuse. Both agents must agree on every case: tests/unit/test_guard_parity_fixtures.py runs them through gaia.web.client.WebClient.validate_url and cpp/tests/test_web_fetch_limits.cpp through gaiacpp's open_url, with a browser that is never started. \"blocked\" is the verdict with no setting; \"blocked_with_private_opt_in\" is the verdict once private addresses are let through (allow_private=True in Python, GAIA_WEB_FETCH_ALLOW_PRIVATE=1 in gaiacpp): loopback and private ranges open, link-local, multicast, reserved and unspecified addresses never do. A port is judged on a public address, and a blocked one stays blocked under the opt-in. Only cases where the two are meant to agree belong here.",
+  "port_probe_address": "93.184.216.34",
+  "addresses": [
+    {
+      "address": "127.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "127.255.255.254",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "10.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "10.255.255.255",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "172.16.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "172.31.255.255",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.168.1.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "100.64.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "100.127.255.254",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.18.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.19.255.254",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.0.2.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.51.100.7",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "203.0.113.9",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "fc00::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "fd12:3456::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "2001:db8::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "::ffff:10.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "::ffff:198.18.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "::ffff:127.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "169.254.169.254",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "169.254.1.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "0.0.0.0",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "0.1.2.3",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "224.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "239.255.255.250",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "240.0.0.1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "255.255.255.255",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "fe80::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "ff02::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "::",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "100::1",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "::ffff:169.254.169.254",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "::ffff:0.0.0.0",
+      "blocked": true,
+      "blocked_with_private_opt_in": true
+    },
+    {
+      "address": "8.8.8.8",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "1.1.1.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.17.255.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.20.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.0.1.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.0.3.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.51.99.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "198.51.101.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "203.0.112.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "203.0.114.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "172.15.255.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "172.32.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.167.255.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "192.169.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "100.63.255.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "100.128.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "169.253.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "169.255.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "126.255.255.255",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "128.0.0.1",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "223.255.255.254",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "2606:4700:4700::1111",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "2001:4860:4860::8888",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    },
+    {
+      "address": "::ffff:8.8.8.8",
+      "blocked": false,
+      "blocked_with_private_opt_in": false
+    }
+  ],
+  "ports": [
+    {
+      "port": 22,
+      "blocked": true
+    },
+    {
+      "port": 23,
+      "blocked": true
+    },
+    {
+      "port": 25,
+      "blocked": true
+    },
+    {
+      "port": 445,
+      "blocked": true
+    },
+    {
+      "port": 3306,
+      "blocked": true
+    },
+    {
+      "port": 5432,
+      "blocked": true
+    },
+    {
+      "port": 6379,
+      "blocked": true
+    },
+    {
+      "port": 27017,
+      "blocked": true
+    },
+    {
+      "port": 80,
+      "blocked": false
+    },
+    {
+      "port": 443,
+      "blocked": false
+    },
+    {
+      "port": 8080,
+      "blocked": false
+    },
+    {
+      "port": 2222,
+      "blocked": false
+    },
+    {
+      "port": 5433,
+      "blocked": false
+    },
+    {
+      "port": 6380,
+      "blocked": false
+    },
+    {
+      "port": 27018,
+      "blocked": false
+    }
+  ]
+}
