@@ -33,15 +33,6 @@ export interface OpenAIChatMessage {
 
 
 /**
- * Buffer used to accumulate streamed tool call parts until arguments are valid JSON.
- */
-export interface ToolCallBuffer {
-	id?: string;
-	name?: string;
-	args: string;
-}
-
-/**
  * Model entry from the /models endpoint
  */
 export interface GaiaModel {
