@@ -48,6 +48,10 @@ GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 /// access lifts it.
 GAIA_API std::string protectedWriteReason(const std::string& path);
 
+/// The folder of GAIA's own or of the system that `path` lies in, links followed: the folder
+/// part of the write guard above. "" when it is in neither.
+GAIA_API std::string protectedFolderOf(const std::string& path);
+
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
 ///

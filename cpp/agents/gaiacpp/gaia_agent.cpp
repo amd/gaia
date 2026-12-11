@@ -418,6 +418,13 @@ std::string fileStamps(const std::vector<std::string>& paths) {
     return out;
 }
 
+// A command for a refusal: its first 80 bytes, cut between characters.
+std::string briefCommand(const std::string& command) {
+    size_t cut = std::min<size_t>(command.size(), 80);
+    while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
+    return command.substr(0, cut) + (cut < command.size() ? "…" : "");
+}
+
 std::string joinNames(const std::vector<std::string>& names) {
     std::string out;
     for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
@@ -688,6 +695,19 @@ void GaiaAgent::registerTools() {
             }
         }
         if (!ws) return std::nullopt;
+        // As on the Python agent: with nobody to ask, a command that changes a protected folder is final.
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string() &&
+            (options_.unattended || preApprovalActive() || (unattendedCheck_ && unattendedCheck_()))) {
+            const std::string folder = shellProtectedFolder(
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
+            if (!folder.empty()) {
+                return json{{"status", "error"},
+                            {"error", "Not run: `" + briefCommand(args["command"].get<std::string>()) +
+                                      "` reaches the protected folder " + folder + ", which stays off limits "
+                                      "whatever anyone approves. Tell the user it was not done."},
+                            {"executed", false}};
+            }
+        }
         // Asks the user about each outside place the call names; "" once it may run.
         const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
@@ -999,6 +1019,15 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
         return out;
     }
     return judgeShellCommand(command, session.cwd(), session.environment(), workspace_.get());
+}
+
+std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
+    if (!workspace_) return "";
+    for (const auto& path : judgeShell(command).changed) {
+        const std::string folder = protectedFolderOf(path);
+        if (!folder.empty()) return folder;
+    }
+    return "";
 }
 
 std::string GaiaAgent::shellApprovalNote(const std::string& command) const {

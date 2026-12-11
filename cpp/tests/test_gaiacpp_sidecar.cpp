@@ -3860,6 +3860,33 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
     EXPECT_EQ(events.back()["answer"], "Read it.");
 }
 
+#ifndef _WIN32
+// Skipping approvals does not reach GAIA's own folder: the command is refused and the run goes on.
+TEST_F(GaiacppSidecar, SkipPermissionsNeverChangesGaiasFolderUnasked) {
+    const fs::path grants = root_ / "home" / "permissions.json";
+    const std::string command = "cp note.txt " + grants.string();
+    mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+    mock().pushResponse(answerReply("Not done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({root_.string()});
+    {
+        Turn t(port_, queryBody("run-skip-guarded", "save the grants",
+                                {{"surface", "cli"},
+                                 {"can_answer_questions", false},
+                                 {"skip_permissions", true},
+                                 {"working_directory", work_.string()},
+                                 {"allowed_paths", folders}}));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+        EXPECT_EQ(events.back()["answer"], "Not done.") << t.describe();
+        EXPECT_NE(t.raw().find("stays off limits whatever anyone approves"), std::string::npos) << t.describe();
+    }
+    EXPECT_FALSE(fs::exists(grants)) << "the command ran with nobody asked";
+}
+#endif
+
 TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);

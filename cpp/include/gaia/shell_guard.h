@@ -58,6 +58,9 @@ struct ShellJudgement {
 
     /// Files the command writes by name (redirection, tee, cp), spelled from the folder it runs in.
     std::vector<std::string> written;
+    /// Places the command writes, makes, moves or deletes by name, spelled the same way. A
+    /// wildcard is given as the folder it is read from.
+    std::vector<std::string> changed;
 
     /// More than one command on the line: a chain, a pipe, a subshell or a substitution.
     bool compound = false;

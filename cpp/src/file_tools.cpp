@@ -1443,6 +1443,33 @@ std::vector<std::string> lowerParts(const fs::path& p) {
     return parts;
 }
 
+// The GAIA or system folder `p` lies in, "" for neither. `gaias` says which.
+std::string guardedFolderOf(const fs::path& p, bool& gaias) {
+    const std::string target = foldedKey(p);
+    bool same = false;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                    paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
+        if (home.empty()) continue;
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(home)), same);
+        if (rest.empty() && !same) continue;
+        if (gaiaContentFolders().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) continue;
+        gaias = true;
+        return home;
+    }
+    for (const std::string& folder : systemFolders()) {
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(folder)), same);
+        if (rest.empty() && !same) continue;
+        gaias = false;
+        return folder;
+    }
+    return "";
+}
+
+std::string guardedFolder(const fs::path& p) {
+    bool gaias = false;
+    return guardedFolderOf(p, gaias);
+}
+
 std::string writeBlockOf(const fs::path& p) {
     const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
     if (startupFileNames().count(name)) {
@@ -1460,40 +1487,39 @@ std::string writeBlockOf(const fs::path& p) {
             }
         }
     }
-    const std::string target = foldedKey(p);
-    bool same = false;
-    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
-                                    paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
-        if (home.empty()) continue;
-        const std::string rest = partBelow(target, foldedKey(fs::u8path(home)), same);
-        if (rest.empty() && !same) continue;
-        if (gaiaContentFolders().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) continue;
-        return "'" + p.u8string() + "' is inside GAIA's own folder '" + home +
+    bool gaias = false;
+    const std::string folder = guardedFolderOf(p, gaias);
+    if (gaias) {
+        return "'" + p.u8string() + "' is inside GAIA's own folder '" + folder +
                "', which holds its settings, permissions, memory and sessions";
     }
-    for (const std::string& folder : systemFolders()) {
-        const std::string rest = partBelow(target, foldedKey(fs::u8path(folder)), same);
-        if (rest.empty() && !same) continue;
-        return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
-    }
+    if (!folder.empty()) return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
     const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
-    if (!settings.empty() && foldedKey(fs::u8path(settings)) == target) {
+    if (!settings.empty() && foldedKey(fs::u8path(settings)) == foldedKey(p)) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
     return "";
 }
-}  // namespace
 
-std::string protectedWriteReason(const std::string& path) {
+// `judge` on the path as written, then on where its links lead.
+std::string judgedAsWrittenAndReal(const std::string& path, std::string (*judge)(const fs::path&)) {
     if (path.empty()) return "";
     std::error_code ec;
     const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec) return "";
-    std::string why = writeBlockOf(given);
-    if (why.empty()) {
+    std::string found = judge(given);
+    if (found.empty()) {
         const fs::path real = fs::weakly_canonical(given, ec);
-        if (!ec && real != given) why = writeBlockOf(real);
+        if (!ec && real != given) found = judge(real);
     }
+    return found;
+}
+}  // namespace
+
+std::string protectedFolderOf(const std::string& path) { return judgedAsWrittenAndReal(path, guardedFolder); }
+
+std::string protectedWriteReason(const std::string& path) {
+    const std::string why = judgedAsWrittenAndReal(path, writeBlockOf);
     if (why.empty()) return "";
     return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
            "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "

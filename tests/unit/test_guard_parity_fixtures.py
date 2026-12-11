@@ -1,8 +1,8 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The write guard and the web address screen agree with gaiacpp, case by case.
+"""The write guard, its shell side and the web address screen agree with gaiacpp.
 
-gaiacpp runs the same two fixtures (cpp/tests/test_parity_guards.cpp and
+gaiacpp runs the same three fixtures (cpp/tests/test_parity_guards.cpp and
 cpp/tests/test_web_fetch_limits.cpp), so a rule changed on one side fails the
 other side's test until the fixture and both agents agree again.
 """
@@ -15,14 +15,19 @@ from pathlib import Path
 import pytest
 
 import gaia.security as security
+from gaia.agents.tools.shell_tools import _hard_target
 from gaia.security import PathValidator
 from gaia.web.client import WebClient
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 _WRITE = json.loads((_FIXTURES / "write_guard_cases.json").read_text(encoding="utf-8"))
+_SHELL = json.loads(
+    (_FIXTURES / "shell_write_guard_cases.json").read_text(encoding="utf-8")
+)
 _WEB = json.loads((_FIXTURES / "web_address_cases.json").read_text(encoding="utf-8"))
 _THIS_OS = "windows" if platform.system() == "Windows" else "posix"
 _WRITE_CASES = [c for c in _WRITE["cases"] if c.get("os", _THIS_OS) == _THIS_OS]
+_SHELL_CASES = [c for c in _SHELL["cases"] if c.get("os", _THIS_OS) == _THIS_OS]
 
 
 def _expand(text: str, home: Path) -> str:
@@ -68,6 +73,29 @@ def test_write_guard_matches_the_shared_fixture(guarded_home, case):
     blocked, reason = validator.is_write_blocked(path)
 
     assert blocked == case["blocked"], f"{path}: {reason or 'allowed'}"
+
+
+def test_the_shell_fixture_covers_this_os():
+    assert any(c["protected"] for c in _SHELL_CASES)
+    assert any(not c["protected"] for c in _SHELL_CASES)
+    assert any("os" in c for c in _SHELL_CASES)
+
+
+@pytest.mark.parametrize("case", _SHELL_CASES, ids=[c["command"] for c in _SHELL_CASES])
+def test_shell_guard_matches_the_shared_fixture(guarded_home, monkeypatch, case):
+    work = guarded_home / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows")).as_posix()
+    command = (
+        case["command"]
+        .replace("{home}", guarded_home.as_posix())
+        .replace("{windir}", windir)
+    )
+
+    target = _hard_target(command)
+
+    assert bool(target) == case["protected"], f"{command}: {target or 'not protected'}"
 
 
 def _url(address: str, port: int | None = None) -> str:

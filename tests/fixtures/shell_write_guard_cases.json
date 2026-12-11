@@ -1,0 +1,142 @@
+{
+  "description": "Shell commands that would write, make, move or delete in a folder no approval opens: GAIA's own folder (outside its documents, chat, screenshots and eval folders) and the system folders of tests/fixtures/write_guard_cases.json. Both agents must agree on every case: tests/unit/test_guard_parity_fixtures.py runs them through gaia.agents.tools.shell_tools._hard_target and cpp/tests/test_parity_guards.cpp through gaia::judgeShellCommand and gaia::protectedFolderOf. Each runs from {home}/work. {home} is a temporary home folder the test makes and {windir} the WINDIR environment variable, both written with forward slashes. A case with \"os\" runs only there (\"posix\" is Linux and macOS). Only cases where the two are meant to agree belong here: a command that only reads a protected folder is not one of them.",
+  "cases": [
+    {
+      "command": "echo x > {home}/.gaia/memory.db",
+      "protected": true
+    },
+    {
+      "command": "echo x >> {home}/.gaia/config.json",
+      "protected": true
+    },
+    {
+      "command": "cp a.txt {home}/.gaia/settings.json",
+      "protected": true
+    },
+    {
+      "command": "mv a.txt {home}/.gaia/permissions.json",
+      "protected": true
+    },
+    {
+      "command": "rm {home}/.gaia/sessions/s1.json",
+      "protected": true
+    },
+    {
+      "command": "rm -rf {home}/.gaia/skills",
+      "protected": true
+    },
+    {
+      "command": "mkdir {home}/.gaia/tools",
+      "protected": true
+    },
+    {
+      "command": "touch {home}/.gaia/policy.json",
+      "protected": true
+    },
+    {
+      "command": "echo x | tee {home}/.gaia/mcp_servers.json",
+      "protected": true
+    },
+    {
+      "command": "ls && cp a.txt {home}/.gaia/security/allowed_tools.json",
+      "protected": true
+    },
+    {
+      "command": "cp a.txt {home}/.ssh/authorized_keys",
+      "protected": true
+    },
+    {
+      "command": "echo x > ~/.gaia/memory.db",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "cp a.txt ~/.gaia/settings.json",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "echo x >> /etc/hosts",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "echo x | tee -a /etc/hosts",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "rm /etc/hosts",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "cp a.txt /usr/local/bin/tool",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "cp a.txt {home}/.gnupg/gpg.conf",
+      "protected": true,
+      "os": "posix"
+    },
+    {
+      "command": "cp a.txt {windir}/System32/gaia-guard-case.dll",
+      "protected": true,
+      "os": "windows"
+    },
+    {
+      "command": "cp a.txt {home}/.gaia/documents/a.txt",
+      "protected": false
+    },
+    {
+      "command": "echo x > {home}/.gaia/chat/note.txt",
+      "protected": false
+    },
+    {
+      "command": "rm {home}/.gaia/screenshots/old.png",
+      "protected": false
+    },
+    {
+      "command": "cp a.txt {home}/notes/a.txt",
+      "protected": false
+    },
+    {
+      "command": "echo x > out.txt",
+      "protected": false
+    },
+    {
+      "command": "cp a.txt b.txt",
+      "protected": false
+    },
+    {
+      "command": "mv a.txt b.txt",
+      "protected": false
+    },
+    {
+      "command": "rm b.txt",
+      "protected": false
+    },
+    {
+      "command": "mkdir build",
+      "protected": false
+    },
+    {
+      "command": "echo x | tee out.txt",
+      "protected": false
+    },
+    {
+      "command": "ls",
+      "protected": false
+    },
+    {
+      "command": "echo hello",
+      "protected": false
+    },
+    {
+      "command": "echo x > /tmp/gaia-guard-case.txt",
+      "protected": false,
+      "os": "posix"
+    }
+  ]
+}
