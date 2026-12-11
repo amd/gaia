@@ -376,43 +376,43 @@ def test_partial_files_count_without_a_manifest(tmp_path):
 
 def _copied_in(store, name, size):
     """A model file put in the store by hand or by another tool: no manifest."""
-    snapshot = store / "models--unsloth--Qwen3.6-35B-A3B-GGUF" / "snapshots" / "abc"
+    snapshot = store / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc"
     snapshot.mkdir(parents=True, exist_ok=True)
     (snapshot / name).write_bytes(b"x" * size)
 
 
 def test_a_whole_model_file_counts_without_a_manifest(tmp_path):
     """Lemonade reuses the checkpoint's own file, so it is not a download."""
-    _copied_in(tmp_path, "Qwen3.6-35B-A3B-Q4_K_M.gguf", 21_000)
+    _copied_in(tmp_path, "Qwen4-35B-A3B-Q4_K_M.gguf", 21_000)
     client = _qwen_only(_client(store=tmp_path))
-    found = bytes_already_on_disk(client, ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": 21_000}
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": 21_000}
 
 
 def test_another_builds_file_does_not_count_without_a_manifest(tmp_path):
-    _copied_in(tmp_path, "Qwen3.6-35B-A3B-Q8_0.gguf", 30_000)
+    _copied_in(tmp_path, "Qwen4-35B-A3B-Q8_0.gguf", 30_000)
     _copied_in(tmp_path, "notes.txt", 500)
     client = _qwen_only(_client(store=tmp_path))
-    found = bytes_already_on_disk(client, ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": 0}
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": 0}
 
 
 @pytest.mark.parametrize(
-    "name", ["Qwen3.6-35B-A3B-Q4_K_M_XL.gguf", "mmproj-Q4_K_Mx.gguf", "Q4_K_M2.gguf"]
+    "name", ["Qwen4-35B-A3B-Q4_K_M_XL.gguf", "mmproj-Q4_K_Mx.gguf", "Q4_K_M2.gguf"]
 )
 def test_a_longer_tag_that_starts_with_the_variant_does_not_count(tmp_path, name):
     _copied_in(tmp_path, name, 30_000)
     client = _qwen_only(_client(store=tmp_path))
-    found = bytes_already_on_disk(client, ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": 0}
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": 0}
 
 
 def test_a_split_model_counts_every_part_without_a_manifest(tmp_path):
-    _copied_in(tmp_path, "Qwen3.6-35B-A3B-Q4_K_M-00001-of-00002.gguf", 1_000)
-    _copied_in(tmp_path, "Qwen3.6-35B-A3B-Q4_K_M-00002-of-00002.gguf", 2_000)
+    _copied_in(tmp_path, "Qwen4-35B-A3B-Q4_K_M-00001-of-00002.gguf", 1_000)
+    _copied_in(tmp_path, "Qwen4-35B-A3B-Q4_K_M-00002-of-00002.gguf", 2_000)
     client = _qwen_only(_client(store=tmp_path))
-    found = bytes_already_on_disk(client, ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": 3_000}
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": 3_000}
 
 
 @pytest.mark.parametrize("store", ["/not/on/this/pc", "corrupt-manifest"])
@@ -538,15 +538,16 @@ def test_setup_asks_for_no_download_of_a_model_whose_file_is_already_here(
     catalog = setup_plan._catalog(
         _client(store=tmp_path),
         "minimal",
-        "Qwen3.6-35B-A3B-GGUF",
-        ["Qwen3.6-35B-A3B-GGUF"],
+        "Qwen4-35B-A3B-GGUF",
+        ["Qwen4-35B-A3B-GGUF"],
         None,
         None,
         str(tmp_path),
         [],
         [],
+        experimental=False,
     )
-    qwen = next(e for e in catalog if e["id"] == "Qwen3.6-35B-A3B-GGUF")
+    qwen = next(e for e in catalog if e["id"] == "Qwen4-35B-A3B-GGUF")
     assert qwen["downloaded"] is False
     assert qwen["size_gb"] == 0.0
     # Not an interrupted download: setup must not offer to resume it.

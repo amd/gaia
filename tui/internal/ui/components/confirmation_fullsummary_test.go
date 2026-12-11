@@ -104,15 +104,15 @@ func TestCutCodeCanBeDeniedUnread(t *testing.T) {
 func TestAnUncutCopyEqualToTheSummaryChangesNothing(t *testing.T) {
 	m := NewConfirmationModel("r", "run_shell_command", longMail(40), "").WithFullSummary(longMail(40))
 	m.SetMaxRows(8)
-	if m.Scrolls() {
-		t.Fatal("an identical copy turned on scrolling")
+	if m.unread() {
+		t.Fatal("an identical copy made the card wait to be read whole")
 	}
 	if m = pressKey(m, "y"); m.State() != ConfirmationApproved {
 		t.Fatalf("state = %v, want Approved", m.State())
 	}
 	blank := NewConfirmationModel("r", "run_python", "print(1)", "").WithFullSummary("  \n ")
 	blank.SetMaxRows(4)
-	if blank.Scrolls() || !strings.Contains(ansi.Strip(blank.View()), "print(1)") {
+	if blank.unread() || !strings.Contains(ansi.Strip(blank.View()), "print(1)") {
 		t.Error("a blank uncut copy replaced the summary")
 	}
 }

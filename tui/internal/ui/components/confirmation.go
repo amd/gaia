@@ -641,10 +641,16 @@ func (m ConfirmationModel) scrolls() bool {
 		m.maxRows > 0 && lipgloss.Height(m.fullView()) > m.maxRows
 }
 
-// unread reports whether part of a text that must be read whole has not been
-// on screen yet, which is what keeps y from approving.
+// unread reports whether part of a text that must be read whole (an email, or
+// a call the agent's summary cut) has not been on screen yet, which is what
+// keeps y from approving.
 func (m ConfirmationModel) unread() bool {
-	return wholeTextActions[m.action] && m.scrolls() && m.seen < len(m.textLines())
+	return m.mustReadWhole() && m.scrolls() && m.seen < len(m.textLines())
+}
+
+// mustReadWhole reports whether y waits until every line has been on screen.
+func (m ConfirmationModel) mustReadWhole() bool {
+	return wholeTextActions[m.action] || m.fullSummary != ""
 }
 
 // windowWarning is the risk sentence a scrolling prompt keeps under its text.
@@ -929,7 +935,7 @@ func (m ConfirmationModel) positionLine(rows, total int) string {
 	if end < total || m.unread() {
 		return where + " · ↓ to read the rest"
 	}
-	if !wholeTextActions[m.action] && m.scroll > 0 {
+	if !m.mustReadWhole() && m.scroll > 0 {
 		return where + " · ↑ to go back"
 	}
 	return where + " · read to the end"
