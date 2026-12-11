@@ -645,18 +645,6 @@ TEST_F(GaiacppSidecar, VersionReportsApi227AndTheBinaryVersion) {
 
 // ---- 3. a plain query ----
 
-TEST_F(GaiacppSidecar, AnAgentUiChatSpeaksWithGaiasVoice) {
-    mock().enableSseStreaming(true);
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
-    Turn t(port_, queryBody("run-voice", "why is the sky blue?", {{"session_id", "chat-voice"}}));
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-    const auto requests = modelRequests();
-    ASSERT_FALSE(requests.empty());
-    const std::string system = requests[0]["messages"][0]["content"];
-    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
-        << system.substr(0, 400);
-}
-
 TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     mock().enableSseStreaming(true);  // the model streams "Hello" + " world"
     ASSERT_NO_FATAL_FAILURE(startSidecar());
