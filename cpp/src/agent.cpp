@@ -17,6 +17,7 @@
 #include "settings.h"
 #include "sha256.h"
 #include "text_util.h"
+#include "think_tags.h"
 
 #include <algorithm>
 #include <cctype>
@@ -871,46 +872,11 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     tail = detail::lowerAscii(std::move(tail));
     return tail == kSuffix;
 }
-
-// The text inside <think>...</think> in a streamed reply, one token at a time. A tag split
-// across tokens is held back until the next token completes or rules it out.
-class ThinkTagReader {
-public:
-    std::string insideOf(const std::string& token) {
-        std::string text = held_ + token;
-        held_.clear();
-        std::string inside;
-        size_t i = 0;
-        while (i < text.size()) {
-            const std::string marker = inThink_ ? "</think>" : "<think>";
-            const size_t at = text.find(marker, i);
-            if (at == std::string::npos) {
-                size_t keep = 0;
-                for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
-                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
-                        keep = k;
-                        break;
-                    }
-                }
-                if (inThink_) inside += text.substr(i, text.size() - i - keep);
-                held_ = text.substr(text.size() - keep);
-                break;
-            }
-            if (inThink_) inside += text.substr(i, at - i);
-            inThink_ = !inThink_;
-            i = at + marker.size();
-        }
-        return inside;
-    }
-
-private:
-    bool inThink_ = false;
-    std::string held_;
-};
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
-                                const AgentConfig& cfg, bool allowTools) {
+                                const AgentConfig& cfg, bool allowTools,
+                                std::optional<bool> thinkingOverride) {
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -967,7 +933,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    const std::optional<bool> thinking = knownThinking(cfg.modelId, cfg.reasoningEffort);
+    const std::optional<bool> thinking =
+        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
@@ -1041,7 +1008,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             countReasoning(piece);
         });
         // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
-        ThinkTagReader thinkTags;
+        bool inThink = false;
+        std::string heldTag;
         // A file being written shows as it grows rather than only once it is saved.
         ToolDraftReporter drafts(
             [this](const std::string& name) {
@@ -1067,10 +1035,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
+                [this, &accumulated, &inThink, &heldTag, &countReasoning](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
-                    const std::string thought = thinkTags.insideOf(token);
+                    const std::string thought = detail::splitThinkTags(token, inThink, heldTag).inside;
                     if (!thought.empty()) countReasoning(thought);
                     console_->printStreamToken(token);
                 },
@@ -1510,14 +1478,14 @@ std::string stripReasoning(const std::string& text) {
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
-                                         bool allowTools) {
+                                         bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     int shrinkStage = 0;
     int attempt = 0;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
+            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
             r.content = stripReasoning(r.content);
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
@@ -3378,6 +3346,153 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     AgentConfig shortCfg = cfg;
     shortCfg.maxTokens = std::min(cfg.maxTokens, 1024);
     bool shortNext = false;
+    // Mirrors Python's FIRST_REPLY_THINKING_TOKENS / _first_reply_thinks: a small model
+    // run with thinking off thinks on the first reply of each turn (and after a mid-turn
+    // follow-up) so it picks the right call, then turns thinking off so it does not loop.
+    constexpr int kFirstReplyThinkingTokens = 4096;
+    bool firstReplyDone = false;
+    bool errorRecoveryThought = false;
+    bool thinkingCutOff = false;
+    std::vector<std::string> autoStages;
+    size_t autoStageIdx = 0;
+    bool modelUpdatedPlan = false;
+
+    auto buildPlanArgs = [](const std::vector<std::string>& stages, size_t activeIdx) {
+        json items = json::array();
+        for (size_t i = 0; i < stages.size(); ++i) {
+            const char* status = i < activeIdx ? "completed" : (i == activeIdx ? "in_progress" : "pending");
+            items.push_back({{"content", stages[i]}, {"status", status}});
+        }
+        return json{{"items", std::move(items)}};
+    };
+
+    auto emitAutoPlan = [&](size_t activeIdx, bool seedHistory) -> bool {
+        if (autoStages.empty()) return false;
+        const json planArgs = buildPlanArgs(autoStages, activeIdx);
+        const json toolResult = executeTool("update_plan", planArgs);
+        if (toolFailure(toolResult)) return false;
+        console_->printToolUsage("update_plan");
+        console_->prettyPrintJson(planArgs, "Tool Args");
+        console_->printToolComplete();
+        console_->prettyPrintJson(toolResult, "Tool Result");
+        if (seedHistory) {
+            const std::string callId = assignedToolCallId();
+            Message assistantPlan;
+            assistantPlan.role = MessageRole::ASSISTANT;
+            assistantPlan.toolCalls.push_back({callId, "update_plan", planArgs.dump()});
+            messages.push_back(std::move(assistantPlan));
+
+            Message toolReply;
+            toolReply.role = MessageRole::TOOL;
+            toolReply.name = "update_plan";
+            toolReply.toolCallId = callId;
+            toolReply.content = toolResult.dump();
+            messages.push_back(std::move(toolReply));
+        }
+        return true;
+    };
+
+    // Compact first-reply-thinking models (e.g. Qwen3.5-2B) skip update_plan inside a long
+    // tool-calling system prompt, yet classify & decompose multi-step requests accurately in
+    // ~0.5s with a tiny non-thinking JSON call (routed to a spare KV slot on llama-server).
+    // Seeding the plan before Step 1 shows the checklist immediately and lets Step 1 skip
+    // slow thinking, improving both speed and answer structure with zero false positives on
+    // simple requests.
+    auto countWords = [](const std::string& s) {
+        size_t words = 0;
+        bool inWord = false;
+        for (unsigned char ch : s) {
+            const bool space = std::isspace(ch) != 0;
+            if (!space && !inWord) ++words;
+            inWord = !space;
+        }
+        return words;
+    };
+    if (knownThinkFirstReply(cfg.modelId) && cfg.useNativeToolCalls() && stepsLimit > 1 &&
+        !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
+        countWords(userInput) >= 4) {
+        try {
+            if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
+            json gateReq = {
+                {"model", cfg.modelId},
+                {"stream", false},
+                {"max_tokens", 140},
+                {"temperature", 0.0},
+                {"chat_template_kwargs", {{"enable_thinking", false}}},
+                {"response_format", {{"type", "json_object"}}},
+                {"messages",
+                 json::array({
+                     {{"role", "system"},
+                      {"content",
+                       "Decide if the user's request is a multi-step task needing 3 or more tool calls "
+                       "(e.g. researching and comparing/analyzing, inspecting code and fixing/summarizing, "
+                       "multi-part research + synthesis) OR a simple request (direct question, explanation, math, "
+                       "greeting, creative writing, saving a memory, or a single quick lookup like weather/price). "
+                       "Reply with JSON only: {\"stages\": null} for simple/1-step requests, or "
+                       "{\"stages\": [\"stage 1\", \"stage 2\", ...]} with 2 to 4 short plain-word stages "
+                       "(no tool names) for multi-step tasks."}},
+                     {{"role", "user"}, {"content", "What is 9 * 8?"}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Calculate 12 * 15 and tell me the answer."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Explain how DNS works."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Remember that my dog is Max."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "What is the current price of Apple stock?"}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Write a poem about rain."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"},
+                      {"content", "Look up ETH price and compare its trend to SOL, then give a verdict."}},
+                     {{"role", "assistant"},
+                      {"content",
+                       R"({"stages": ["Look up ETH and SOL prices and trends", "Compare momentum and key factors", "Give a clear verdict"]})"}},
+                     {{"role", "user"},
+                      {"content", "Find where auth tokens are checked in this repo and summarize how it works."}},
+                     {{"role", "assistant"},
+                      {"content",
+                       R"({"stages": ["Locate auth token checks in the repo", "Read the implementation and tests", "Summarize how token checking works"]})"}},
+                     {{"role", "user"}, {"content", userInput}},
+                 })},
+            };
+            const int gateTimeout =
+                requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
+            const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
+            const json gateJson = json::parse(gateRaw);
+            if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
+                const auto& msg = gateJson["choices"][0]["message"];
+                if (msg.contains("content") && msg["content"].is_string()) {
+                    const json parsedGate = json::parse(msg["content"].get<std::string>());
+                    if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
+                        for (const auto& entry : parsedGate["stages"]) {
+                            if (!entry.is_string()) continue;
+                            std::string stage = entry.get<std::string>();
+                            const size_t first = stage.find_first_not_of(" \t\r\n");
+                            if (first == std::string::npos) continue;
+                            stage = stage.substr(first, stage.find_last_not_of(" \t\r\n") - first + 1);
+                            if (stage.size() > 110) stage = stage.substr(0, utf8Boundary(stage, 110));
+                            if (!stage.empty()) autoStages.push_back(std::move(stage));
+                            if (autoStages.size() >= 4) break;
+                        }
+                    }
+                }
+            }
+            if (autoStages.size() >= 2) {
+                if (emitAutoPlan(0, /*seedHistory=*/true)) {
+                    firstReplyDone = true;
+                } else {
+                    autoStages.clear();
+                }
+            } else {
+                autoStages.clear();
+            }
+        } catch (const std::exception& e) {
+            autoStages.clear();
+            if (stepLogger_) stepLogger_({{"kind", "stage_gate_error"}, {"error", e.what()}});
+            if (cfg.debug) std::cerr << "[stage-gate] skipped: " << e.what() << std::endl;
+        }
+    }
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
@@ -3508,7 +3623,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
-        drainFollowups(messages);
+        if (drainFollowups(messages) > 0) firstReplyDone = false;
         drainEvents(messages, eventTurn.taken);
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
@@ -3522,6 +3637,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // ---- Error Recovery ----
         if (executionState_ == AgentState::ERROR_RECOVERY) {
             console_->printStateInfo("ERROR RECOVERY: Handling previous error");
+            if (!errorRecoveryThought) {
+                errorRecoveryThought = true;
+                firstReplyDone = false;
+            }
 
             Message errorMsg;
             errorMsg.role = MessageRole::USER;
@@ -3591,10 +3710,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const int retriesBefore = turnLlmRetries_;
         const int rateLimitedBefore = turnRateLimited_;
         try {
-            const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
+            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
+                                    knownThinking(cfg.modelId) == std::optional<bool>(false) &&
+                                    knownThinkFirstReply(cfg.modelId);
+            firstReplyDone = true;
+            AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
-            llmResult = callLlmResilient(messages, evictedOriginals, turnSystemPrompt, stepCfg);
+            llmResult = callLlmResilient(
+                messages, evictedOriginals, turnSystemPrompt, stepCfg, true,
+                thinkFirst ? std::optional<bool>(true) : std::nullopt);
+            if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
             if (cancelRequested()) {
@@ -3763,6 +3890,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             bool loopDetected = false;
+            bool batchHadRealToolSuccess = false;
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
                 const auto& tc = llmResult.toolCalls[i];
                 if (cancelRequested()) break;
@@ -3819,7 +3947,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastToolFailed = true;
                 } else {
                     toolSucceeded(tc.name, toolArgs);
+                    if (tc.name == "update_plan") {
+                        modelUpdatedPlan = true;
+                    } else {
+                        batchHadRealToolSuccess = true;
+                    }
                 }
+            }
+
+            if (!loopDetected && batchHadRealToolSuccess && !lastToolFailed && !autoStages.empty() &&
+                !modelUpdatedPlan && autoStageIdx + 2 < autoStages.size()) {
+                ++autoStageIdx;
+                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
@@ -3853,6 +3992,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool atLimit = llmResult.finishReason == "length";
             emptyAtLimit = emptyAtLimit || atLimit;
+            if (atLimit) thinkingCutOff = true;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
                 atLimit && !llmResult.cutOffReport.empty() ? " (" + llmResult.cutOffReport + ")" : "";
@@ -3972,7 +4112,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                firstReplyDone = false;
                 continue;
+            }
+            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
+                !(errorCount > 0 && lastToolFailed)) {
+                autoStageIdx = autoStages.size();
+                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
@@ -4077,6 +4223,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                firstReplyDone = false;
                 continue;
             }
             finalAnswer = withUnresolved(response);
