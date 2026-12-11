@@ -54,14 +54,6 @@ class _AskingAgent(Agent, UserInputToolsMixin):
             return {"status": "success"}
 
 
-@pytest.fixture(autouse=True)
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 def _agent(cls=_PlainAgent, replies=()):
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = cls(silent_mode=True, skip_lemonade=True, model_id=DEFAULT_MODEL_NAME)

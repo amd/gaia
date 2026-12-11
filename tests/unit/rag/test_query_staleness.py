@@ -54,14 +54,6 @@ class _RagHost(RAGToolsMixin):
         return [query]
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _age(path: Path, seconds: int = 3600):
     """Backdate *path* so its timestamps are well outside the racy window."""
     then = time.time() - seconds

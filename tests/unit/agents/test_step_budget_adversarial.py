@@ -19,18 +19,6 @@ from tests.unit.agents.test_step_cap_final_answer import (
     _tool_call,
 )
 
-pytestmark = pytest.mark.usefixtures("clean_registry")
-
-
-@pytest.fixture
-def clean_registry():
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
 
 @pytest.fixture(autouse=True)
 def _no_env_overrides(monkeypatch):

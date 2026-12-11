@@ -20,20 +20,10 @@ the file would defeat the point of reporting it.
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
-
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.file_io_tools import FileIOToolsMixin
 from gaia.security import PathValidator
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _MissingValidatorHost(Agent, FileIOToolsMixin):

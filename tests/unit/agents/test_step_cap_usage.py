@@ -11,10 +11,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
 _TOOL = "read_page_for_step_cap_usage_test"
@@ -37,14 +35,6 @@ class _StepAgent(Agent):
         return AgentConsole()
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 def _call(page: int) -> str:
     return json.dumps(
         {
@@ -63,7 +53,6 @@ def _call(page: int) -> str:
     )
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_the_step_limit_answer_reports_input_and_cached_tokens():
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = _StepAgent(

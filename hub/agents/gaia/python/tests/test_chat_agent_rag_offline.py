@@ -44,17 +44,6 @@ def _fake_embeddings(input_texts, model=None, timeout=None):
     return {"data": [{"index": i, "embedding": _embed(t)} for i, t in enumerate(texts)]}
 
 
-@pytest.fixture(autouse=True)
-def _restore_tool_registry():
-    """A real agent rebinds the process-global tool registry; undo it."""
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def lemonade():
     client = create_autospec(LemonadeClient, instance=True)

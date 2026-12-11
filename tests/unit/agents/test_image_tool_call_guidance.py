@@ -9,20 +9,10 @@ with no arguments (four times), then told the user image reading was broken.
 from typing import Any, Dict
 from unittest.mock import patch
 
-import pytest
-
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
 from gaia.security import PathValidator
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _LookAgent(Agent):

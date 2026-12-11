@@ -11,10 +11,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
 _TOOL = "read_page_for_staging_test"
@@ -34,14 +32,6 @@ class _StagingAgent(Agent):
         from gaia.agents.base.console import AgentConsole
 
         return AgentConsole()
-
-
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 def _call(page: int) -> str:
@@ -77,7 +67,6 @@ def _agent(replies):
     return agent
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_the_record_is_sealed_before_the_answer_prints():
     agent = _agent([_call(1), "Page 1 says hello."])
     order = []
@@ -106,7 +95,6 @@ def test_the_record_is_sealed_before_the_answer_prints():
     assert result["model_messages"] is staged["messages"]
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_a_console_without_the_hook_still_records_the_turn():
     agent = _agent([_call(1), "Page 1 says hello."])
 
