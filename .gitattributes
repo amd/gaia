@@ -6,6 +6,10 @@ cpp/tests/fixtures/*.jpg binary
 # would change the hash and fail the vectors on Windows only.
 tests/fixtures/skill_audit_digest/** -text
 
+# The skill-lock fixture's digest covers raw bytes (one file holds a CRLF on
+# purpose), and both agents' tests hash the checkout.
+tests/fixtures/skill_lock/** -text
+
 # Chunk-boundary fixtures are a byte-exact cross-runtime contract; a CRLF
 # checkout rewrites the documents the committed chunks were generated from.
 cpp/tests/fixtures/chunking/* -text
