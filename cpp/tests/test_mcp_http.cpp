@@ -499,6 +499,41 @@ std::string withSignIn(const std::string& url) {
 }
 }  // namespace
 
+// --debug writes each request and reply to stderr, which the TUI's --dev keeps in its log.
+TEST(MCPHttpDebugTest, DebugOutputMasksCredentialsInTheUrlArgumentsAndReply) {
+    const std::string token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const std::string urlKey = "glpat-AbCdEfGhIjKlMnOpQrSt";
+    const std::string keyBody = "b3BlbnNzaC1rZXktdjEAAAAA";
+    MockMcpHttpServer server;
+    MCPClient client =
+        MCPClient::fromConfig("weather", httpConfig(server.url("/mcp?access_token=" + urlKey)), 10, true);
+
+    ::testing::internal::CaptureStderr();
+    const bool connected = client.connect();
+    json result;
+    if (connected) {
+        result = client.callTool("get_weather",
+                                 {{"city", token},
+                                  {"remote", "https://alice:s3cr3t-Pa55@example.com/repo.git"},
+                                  {"key", "-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyBody +
+                                              "\n-----END OPENSSH PRIVATE KEY-----"}});
+    }
+    const std::string printed = ::testing::internal::GetCapturedStderr();
+
+    ASSERT_TRUE(connected) << client.lastError();
+    // The server got, and returned, the real values: only what is printed is masked.
+    EXPECT_EQ(result["content"][0]["text"], "Sunny in " + token);
+    EXPECT_TRUE(contains(printed, "[MCP] Arguments:"));
+    EXPECT_TRUE(contains(printed, "[MCP] Received:"));
+    EXPECT_TRUE(contains(printed, "Sunny in "));
+    EXPECT_TRUE(contains(printed, "[redacted]"));
+    EXPECT_TRUE(contains(printed, "[redacted private key]"));
+    EXPECT_FALSE(contains(printed, token));
+    EXPECT_FALSE(contains(printed, urlKey));
+    EXPECT_FALSE(contains(printed, "s3cr3t-Pa55"));
+    EXPECT_FALSE(contains(printed, keyBody));
+}
+
 TEST(MCPHttpSignInTest, SignInIsSentAndNeverShown) {
     MockMcpHttpServer server;
     server.requireAuthorization("Basic YWxpY2U6czNjcjN0LVBhNTU=");  // alice:s3cr3t-Pa55
