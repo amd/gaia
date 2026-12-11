@@ -60,6 +60,8 @@ _TRUSTED_KEY = "git_trusted_repos"
 _AUTOFIX_KEY = "git_autofix"
 AUTOFIX_LIMIT = 6
 _AUTOFIX_HANDLED_MAX = 500
+# Keys for a state of the pull request, not for something a person wrote.
+_AUTOFIX_STATE_KEYS = ("checks:", "conflicts:")
 _FEEDBACK_MAX = 30
 _FEEDBACK_BODY_MAX = 2000
 _TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -213,7 +215,10 @@ def _git(
 
 
 def _git_write(root: str, *args: str) -> str:
-    return session_git._run([session_git._git_exe(), *args], root)
+    # No write here may run the repository's hooks unasked.
+    return session_git._run(
+        [session_git._git_exe(), "-c", f"core.hooksPath={os.devnull}", *args], root
+    )
 
 
 # ── which repositories ──────────────────────────────────────────────────
@@ -383,6 +388,12 @@ def _git_dirs(root: str) -> Tuple[Path, Path]:
 def _remotes(root: str) -> List[Dict[str, Any]]:
     remotes = []
     for name in _git(root, "remote").split():
+        if name.startswith("-"):
+            # git would read it as an option wherever a ref is passed.
+            logger.warning(
+                "Ignoring remote %r of %s: its name is an option", name, root
+            )
+            continue
         url = _git(root, "remote", "get-url", name, ok=(0, 2)).strip()
         match = _GITHUB.search(url)
         remotes.append(
@@ -423,8 +434,20 @@ def _base(root: str, remotes: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
     return None
 
 
+def _revision(ref: str) -> str:
+    """*ref* as an argument git can only read as a revision, never an option."""
+    if ref.startswith("-"):
+        raise GitActionError(
+            f"The ref {ref!r} starts with '-', which git would read as an option. "
+            "Rename that branch or remote."
+        )
+    return ref
+
+
 def _ahead_behind(root: str, other: str) -> Tuple[int, int]:
-    out = _git(root, "rev-list", "--left-right", "--count", f"{other}...HEAD")
+    out = _git(
+        root, "rev-list", "--left-right", "--count", f"{_revision(other)}...HEAD"
+    )
     behind, ahead = out.split()
     return int(ahead), int(behind)
 
@@ -433,6 +456,9 @@ def _published(
     root: str, branch: str, upstream: Optional[str], remotes: List[Dict[str, Any]]
 ) -> Optional[str]:
     """The remote copy of *branch*, e.g. ``fork/my-branch``, once it was pushed."""
+    if upstream and upstream.startswith("-"):
+        # On a remote `_remotes` left out; git would read it as an option.
+        upstream = None
     if upstream and upstream.split("/", 1)[-1] == branch:
         return upstream
     for remote in remotes:
@@ -664,7 +690,7 @@ def _diff_base(root: str, scope: str) -> str:
             raise GitActionError(
                 "This repository has no main branch to compare against yet."
             )
-        merge_base = _git(root, "merge-base", base["ref"], "HEAD", ok=(0, 1))
+        merge_base = _git(root, "merge-base", _revision(base["ref"]), "HEAD", ok=(0, 1))
         if not merge_base:
             raise GitActionError(f"This branch shares no history with {base['ref']}.")
         return merge_base
@@ -875,10 +901,14 @@ def _gh() -> str:
 
 
 def _find_pr(
-    root: str, branch: str, remotes: List[Dict[str, Any]]
+    root: str, branch: str, remotes: List[Dict[str, Any]], pushed_to: Optional[str]
 ) -> Optional[Dict[str, Any]]:
-    """The pull request whose head is *branch* in one of this checkout's remotes."""
+    """The pull request whose head is *branch* in one of this checkout's remotes.
+
+    *pushed_to* is the GitHub repository this branch is pushed to.
+    """
     gh = _gh()
+    pusher = (pushed_to or "").split("/")[0].lower()
     owners = {r["slug"].split("/")[0].lower() for r in remotes if r["slug"]}
     for slug in dict.fromkeys(r["slug"] for r in remotes if r["slug"]):
         proc = session_git._exec(
@@ -909,14 +939,19 @@ def _find_pr(
             raise GitActionError(
                 f"GitHub's answer for {slug} could not be read: {e}"
             ) from e
+
         # Another fork may have a branch of the same name; only ours count.
+        def owner(p: Dict[str, Any]) -> str:
+            return ((p.get("headRepositoryOwner") or {}).get("login") or "").lower()
+
+        # A same-named branch in the other remote is someone else's work unless
+        # this checkout has its commits; an open one of ours may be ahead of us.
         mine = [
             p
             for p in found
-            if ((p.get("headRepositoryOwner") or {}).get("login") or "").lower()
-            in owners
+            if owner(p) in owners
+            and ((p["state"] == "OPEN" and owner(p) == pusher) or _has_commit(root, p))
         ]
-        mine = [p for p in mine if p["state"] == "OPEN" or _has_commit(root, p)]
         if mine:
             mine.sort(key=lambda p: (p["state"] != "OPEN", -p["number"]))
             return _pr_payload(mine[0], slug)
@@ -1158,8 +1193,9 @@ def set_autofix(
 ) -> Dict[str, Any]:
     """Turn Auto-fix on or off for the branch checked out in *root*.
 
-    Turning it on is a standing rule, so it needs ``confirmed`` and starts
-    over: nothing handled, no rounds used.
+    Turning it on is a standing rule, so it needs ``confirmed``. Its rounds
+    start over and a check or conflict still failing is tried again; comments
+    GAIA was already sent are not sent twice.
     """
     what = "Auto-fix was not turned on" if enabled else "Auto-fix was not turned off"
     if enabled and not confirmed:
@@ -1169,7 +1205,9 @@ def set_autofix(
     with _SETTINGS_LOCK:
         entries = _autofix_entries(db)
         if enabled:
-            entries[key] = {"enabled": True, "handled": [], "rounds": 0}
+            sent = (entries.get(key) or {}).get("handled") or []
+            kept = [k for k in sent if not k.startswith(_AUTOFIX_STATE_KEYS)]
+            entries[key] = {"enabled": True, "handled": kept, "rounds": 0}
         elif key in entries:
             entries[key]["enabled"] = False
         _save_autofix(db, entries)
@@ -1186,7 +1224,8 @@ def claim_autofix(
 ) -> Dict[str, Any]:
     """Mark *keys* handled, so neither Auto-fix nor the user is sent them again.
 
-    An Auto-fix claim (*auto*) uses one of its rounds; the user's own click does not.
+    An Auto-fix claim (*auto*) uses one of its rounds; the user's own click does
+    not. Off or at its limit, an Auto-fix claim takes nothing.
     """
     what = "Nothing was marked handled"
     root, _info = _require_repo(db, session, root)
@@ -1196,10 +1235,12 @@ def claim_autofix(
         entry = entries.setdefault(key, {"enabled": False, "handled": [], "rounds": 0})
         handled = list(entry.get("handled") or [])
         new = [k for k in dict.fromkeys(keys) if k not in handled]
+        rounds = int(entry.get("rounds") or 0)
+        # The limit and the off switch hold here, whatever a window last read.
+        if auto and (not entry.get("enabled") or rounds >= AUTOFIX_LIMIT):
+            return {"claimed": 0, "keys": [], "rounds": rounds}
         entry["handled"] = (handled + new)[-_AUTOFIX_HANDLED_MAX:]
-        entry["rounds"] = int(entry.get("rounds") or 0)
-        if auto and entry.get("enabled") and new:
-            entry["rounds"] += 1
+        entry["rounds"] = rounds + 1 if auto and new else rounds
         _save_autofix(db, entries)
     return {"claimed": len(new), "keys": new, "rounds": entry["rounds"]}
 
@@ -1231,6 +1272,15 @@ def release_autofix(
     return {"released": released, "rounds": entry["rounds"]}
 
 
+def forget_session(db: ChatDatabase, session_id: str) -> None:
+    """Drop a deleted chat's Auto-fix records."""
+    with _SETTINGS_LOCK:
+        entries = _autofix_entries(db)
+        left = {k: e for k, e in entries.items() if json.loads(k)[0] != session_id}
+        if len(left) != len(entries):
+            _save_autofix(db, left)
+
+
 def _forget_autofix(db: ChatDatabase, root: str) -> None:
     with _SETTINGS_LOCK:
         entries = _autofix_entries(db)
@@ -1259,7 +1309,9 @@ def pull_request(
     if not state["gh"]:
         return _unavailable("gh_missing", idle)
     try:
-        found = _find_pr(root, state["branch"], state["remotes"])
+        # A branch never pushed has no pull request of its own in any remote.
+        pushed_to = state["github"] if state["published"] else None
+        found = _find_pr(root, state["branch"], state["remotes"], pushed_to)
         feedback = (
             _feedback(root, found)
             if found and found["state"] in ("open", "draft")

@@ -95,8 +95,10 @@ export const useGitStore = create<GitState>((set, get) => ({
     loadHeads: async (sessionIds) => {
         if (sessionIds.length === 0) return;
         try {
+            const turn = ++headsRead;
             const res = expectShape(await gitApi.getGitSummary(sessionIds), (r) => typeof r.sessions === 'object', 'git summary');
-            set({ heads: res.sessions });
+            // A slow read of an older chat list never replaces a newer one.
+            if (turn === headsRead) set({ heads: res.sessions });
         } catch (err) {
             // The chat list works without branch hints; the Git section reports a real failure.
             log.ui.warn('Could not read the branches of the chat list', err);
@@ -115,6 +117,7 @@ export const useGitStore = create<GitState>((set, get) => ({
 }));
 
 let listedIds: string[] = [];
+let headsRead = 0;
 
 /** Re-read every open git view; called after any git action. */
 export function refreshGit(sessionId: string): Promise<void> {

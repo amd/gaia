@@ -15,10 +15,22 @@ from typing import Any, List, Optional, Tuple
 
 from gaia.agents.base import file_snapshots
 from gaia.automations.checks import program_on_path
+from gaia.logger import get_logger
 
 from .database import ChatDatabase
 
+logger = get_logger(__name__)
+
 _TIMEOUT_S = 120
+_GIT_PLACE_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+)
 
 
 class GitActionError(RuntimeError):
@@ -53,6 +65,11 @@ def _exec(
     env = dict(os.environ)
     # A credential or sign-in question nobody can answer must fail, not wait.
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # git's messages are matched as text, so they stay in English.
+    env["LANGUAGE"] = "en"
+    # Inherited, these would point every command at another repository.
+    for name in _GIT_PLACE_ENV:
+        env.pop(name, None)
     env["GH_PROMPT_DISABLED"] = "1"
     if literal:
         # File names are names, never patterns: `*` must not stage the repo.
@@ -113,7 +130,12 @@ def _toplevel(folder: str) -> Optional[str]:
                 _run(_read_git_argv(_git_exe(), "rev-parse", "--show-toplevel"), folder)
             )
         )
-    except GitActionError:
+    except GitActionError as e:
+        if "not a git repository" not in str(e).lower():
+            # Not "no repository": git refused or timed out, and the reason must be findable.
+            logger.warning(
+                "Could not tell whether %s is in a git repository: %s", folder, e
+            )
         return None
 
 

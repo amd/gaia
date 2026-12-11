@@ -1953,6 +1953,8 @@ const messages: Messages = {
     'git.fb.open': 'Ver en GitHub',
     'git.fb.claimError': 'No se envió nada a GAIA: {error}',
     'git.fb.allTaken': 'GAIA ya está trabajando en estos comentarios.',
+    'git.fb.reopen': 'Reabrir',
+    'git.fb.reopenHint': 'Marcarlos como no atendidos, para poder enviarlos a GAIA de nuevo',
     'git.autofix.label': 'Corrección automática',
     'git.autofix.about': 'Qué hace la corrección automática',
     'git.autofix.hint': 'GAIA corrige y hace push por su cuenta, hasta {n} rondas.',

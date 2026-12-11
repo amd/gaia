@@ -710,7 +710,7 @@
     animation: fadeIn var(--duration) var(--ease), fade-cut-inline both;
     animation-timeline: auto, scroll(self inline);
 }
-.git-autofix-resume { flex-shrink: 0; font-size: var(--sp-fs-sm); }
+.git-autofix-resume, .git-fb-reopen { flex-shrink: 0; font-size: var(--sp-fs-sm); }
 
 /* ── Dialogs ─────────────────────────────────────────────────────────── */
 

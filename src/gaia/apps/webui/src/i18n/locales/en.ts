@@ -1993,6 +1993,8 @@ export const enMessages = {
     'git.fb.open': 'View on GitHub',
     'git.fb.claimError': 'Nothing sent to GAIA: {error}',
     'git.fb.allTaken': 'GAIA is already on these comments.',
+    'git.fb.reopen': 'Reopen',
+    'git.fb.reopenHint': 'Mark these as not handled, so they can be sent to GAIA again',
     'git.autofix.label': 'Auto-fix',
     'git.autofix.about': 'What Auto-fix does',
     'git.autofix.hint': 'GAIA fixes and pushes on its own, up to {n} rounds.',

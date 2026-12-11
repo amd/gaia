@@ -553,6 +553,7 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         followups.forget(session_id)
         answer_retry.forget(session_id)
         session_environment.forget_session(session_id)
+        session_repo.forget_session(db, session_id)
         if session_environment.relayed(session):
             await asyncio.to_thread(
                 _end_sidecar_session, session_id, session.get("agent_type")

@@ -1992,6 +1992,8 @@ const messages: Messages = {
     'git.fb.open': 'عرض على GitHub',
     'git.fb.claimError': 'لم يُرسل شيء إلى GAIA: {error}',
     'git.fb.allTaken': 'GAIA تعمل على هذه التعليقات بالفعل.',
+    'git.fb.reopen': 'إعادة الفتح',
+    'git.fb.reopenHint': 'وضع علامة «غير معالَجة» عليها لإرسالها إلى GAIA مجددًا',
     'git.autofix.label': 'الإصلاح التلقائي',
     'git.autofix.about': 'ما الذي يفعله الإصلاح التلقائي',
     'git.autofix.hint': 'تصلح GAIA وتدفع من تلقاء نفسها، حتى {n} جولات.',

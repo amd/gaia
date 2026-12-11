@@ -845,6 +845,21 @@ def on_feat(repo, remote):
     _git(repo, "switch", "-q", "-c", "feat")
     (repo / "app.py").write_text("x = 4\n", encoding="utf-8")
     _git(repo, "commit", "-qam", "four")
+    # A pull request's branch is one that was pushed.
+    _git(repo, "push", "-q", "-u", "origin", "feat")
+
+
+def test_a_branch_never_pushed_has_no_pull_request_of_its_own(
+    client, session_id, repo, remote, fake_gh
+):
+    _calls, answers = fake_gh
+    _git(repo, "switch", "-q", "-c", "feat")
+    # A teammate's open pull request from their own `feat` in the same repository.
+    answers.append((0, json.dumps([{**_PR, "headRefOid": "b" * 40}]), ""))
+    body = client.get(
+        f"/api/sessions/{session_id}/git/pr", params={"root": str(repo)}
+    ).json()
+    assert body["available"] is True and body["pr"] is None
 
 
 def test_pull_request_is_read_with_its_checks(
@@ -1234,7 +1249,7 @@ def test_with_autofix_off_there_is_no_next_but_claims_still_mark_handled(
     client, session_id, repo, on_feat, fake_gh
 ):
     _calls, answers = fake_gh
-    assert _claim(client, session_id, repo, ["c1"]) == {
+    assert _claim(client, session_id, repo, ["c1"], auto=False) == {
         "claimed": 1,
         "keys": ["c1"],
         "rounds": 0,
@@ -1298,7 +1313,7 @@ def test_autofix_pauses_after_six_rounds_until_turned_on_again(
     assert (fix["paused"], fix["next"], fix["rounds"]) == ("attempts", None, 6)
     # Turned off, a manual claim marks handled without using a round.
     _autofix(client, session_id, repo, enabled=False)
-    assert _claim(client, session_id, repo, ["k9"]) == {
+    assert _claim(client, session_id, repo, ["k9"], auto=False) == {
         "claimed": 1,
         "keys": ["k9"],
         "rounds": 6,
@@ -1376,7 +1391,9 @@ def test_a_new_reply_reopens_a_handled_thread(
     asked = _node("t1a", "owner", "Use a constant", "2026-12-01T09:30:00Z")
     before = _graphql(threads=[_thread("t1", [asked])])
     (item,) = _read_pr(client, session_id, repo, answers, feedback=before)["feedback"]
-    assert _claim(client, session_id, repo, [item["id"]])["keys"] == ["t1:t1a"]
+    assert _claim(client, session_id, repo, [item["id"]], auto=False)["keys"] == [
+        "t1:t1a"
+    ]
     (item,) = _read_pr(client, session_id, repo, answers, feedback=before)["feedback"]
     assert item["handled"] is True
     reply = _node("t1b", "owner", "Still a magic number", "2026-12-01T11:00:00Z")
@@ -1457,7 +1474,7 @@ def test_release_undoes_a_claim_and_gives_its_round_back(
     # With Auto-fix off a release, like a claim, leaves the rounds alone.
     assert _claim(client, session_id, repo, ["k5"])["rounds"] == 1
     _autofix(client, session_id, repo, enabled=False)
-    assert _claim(client, session_id, repo, ["k4"])["rounds"] == 1
+    assert _claim(client, session_id, repo, ["k4"], auto=False)["rounds"] == 1
     assert release(["k2", "k4", "k5"]) == {"released": 3, "rounds": 1}
     assert client.app.state.db.get_setting("git_autofix") is None
 
@@ -1497,6 +1514,162 @@ def test_autofix_settings_survive_writes_from_two_chats_at_once(
         )
     (entry,) = json.loads(db.get_setting("git_autofix")).values()
     assert sorted(entry["handled"]) == sorted(keys)
+
+
+def _handled(client):
+    (entry,) = json.loads(client.app.state.db.get_setting("git_autofix")).values()
+    return entry["handled"]
+
+
+def test_autofix_takes_nothing_once_it_is_off_or_at_its_limit(
+    client, session_id, repo, on_feat
+):
+    # Whatever a window last read: the server holds the limit and the off switch.
+    assert _autofix(client, session_id, repo).status_code == 200
+    for i in range(6):
+        assert _claim(client, session_id, repo, [f"k{i}"])["rounds"] == i + 1
+    refused = {"claimed": 0, "keys": [], "rounds": 6}
+    assert _claim(client, session_id, repo, ["k6"]) == refused
+    assert "k6" not in _handled(client)
+    # The user's own click still marks work as sent, and uses no round.
+    assert _claim(client, session_id, repo, ["mine"], auto=False) == {
+        "claimed": 1,
+        "keys": ["mine"],
+        "rounds": 6,
+    }
+    _autofix(client, session_id, repo, enabled=False)
+    assert _claim(client, session_id, repo, ["k7"]) == refused
+    assert "k7" not in _handled(client)
+
+
+class _Held:
+    """A chat's lock while GAIA is replying in it."""
+
+    def locked(self):
+        return True
+
+
+def test_autofix_can_be_turned_off_and_released_while_gaia_is_working(
+    client, session_id, repo, on_feat
+):
+    assert _autofix(client, session_id, repo).status_code == 200
+    assert _claim(client, session_id, repo, ["k0"])["rounds"] == 1
+    client.app.state.session_locks[session_id] = _Held()
+    # A write to the folder still waits for the turn to end.
+    busy = client.post(
+        f"/api/sessions/{session_id}/git/discard",
+        json={
+            "root": str(repo),
+            "path": "app.py",
+            "hunk": 0,
+            "expected": "",
+            "confirmed": True,
+        },
+    )
+    assert busy.status_code == 409, busy.text
+    released = client.post(
+        f"/api/sessions/{session_id}/git/autofix/release",
+        json={"root": str(repo), "keys": ["k0"], "auto": True},
+    )
+    assert released.status_code == 200 and released.json()["rounds"] == 0
+    off = _autofix(client, session_id, repo, enabled=False, confirmed=False)
+    assert off.status_code == 200 and off.json() == {"enabled": False}
+
+
+def test_turning_autofix_on_again_resends_no_comment_but_retries_a_failing_state(
+    client, session_id, repo, on_feat
+):
+    assert _autofix(client, session_id, repo).status_code == 200
+    _claim(client, session_id, repo, ["c1", "thread-1:reply-2"])
+    _claim(client, session_id, repo, [f"checks:{_HEAD}"])
+    _claim(client, session_id, repo, [f"conflicts:{_HEAD}"])
+    assert _autofix(client, session_id, repo).status_code == 200
+    (entry,) = json.loads(client.app.state.db.get_setting("git_autofix")).values()
+    assert entry == {
+        "enabled": True,
+        "handled": ["c1", "thread-1:reply-2"],
+        "rounds": 0,
+    }
+
+
+def test_deleting_a_chat_forgets_its_autofix_setting(client, session_id, repo, on_feat):
+    assert _autofix(client, session_id, repo).status_code == 200
+    assert client.delete(f"/api/sessions/{session_id}").status_code == 200
+    assert client.app.state.db.get_setting("git_autofix") is None
+
+
+def test_a_remote_named_like_an_option_is_never_handed_to_git(
+    client, session_id, repo, remote
+):
+    _git(repo, "config", "remote.--output=pwned.url", "https://github.com/x/y.git")
+    (repo / ".git" / "refs" / "remotes" / "--output=pwned").mkdir(parents=True)
+    head = _git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "refs" / "remotes" / "--output=pwned" / "main").write_text(
+        head + "\n", encoding="utf-8"
+    )
+    (repo / "pwned").mkdir()
+    r = _only(client, session_id)
+    assert [x["name"] for x in r["remotes"]] == ["origin"]
+    assert list((repo / "pwned").iterdir()) == []
+    with pytest.raises(session_git.GitActionError, match="starts with '-'"):
+        session_repo._ahead_behind(str(repo), "--output=pwned/main")
+    # Tracking a branch there no longer breaks the read either.
+    _git(repo, "config", "branch.main.remote", "--output=pwned")
+    assert _only(client, session_id)["branch"] == "main"
+
+
+def test_a_new_worktree_does_not_run_the_repositorys_hooks(client, repo, tmp_path):
+    ran = tmp_path / "hook-ran"
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(
+        f"#!/bin/sh\necho ran > '{ran.as_posix()}'\n", encoding="utf-8", newline="\n"
+    )
+    hook.chmod(0o755)
+    # The hook is live: a checkout by hand runs it.
+    _git(repo, "switch", "-q", "-c", "by-hand")
+    assert ran.exists()
+    ran.unlink()
+    resp = client.post(
+        "/api/sessions", json={"worktree": {"repo": str(repo), "branch": "gaia/quiet"}}
+    )
+    assert resp.status_code == 200, resp.text
+    assert (repo.parent / "widgets.worktrees" / "gaia-quiet").is_dir()
+    assert not ran.exists()
+    # Taking the worktree back deletes its branch, which has hooks of its own.
+    hook.rename(hook.with_name("reference-transaction"))
+    sid = resp.json()["id"]
+    root = _only(client, sid)["root"]
+    gone = client.post(
+        f"/api/sessions/{sid}/git/worktree/remove",
+        json={"root": root, "confirmed": True},
+    )
+    assert gone.status_code == 200, gone.text
+    assert not ran.exists()
+
+
+def test_an_open_pull_request_from_the_other_remotes_same_named_branch_is_not_ours(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    _git(repo, "remote", "add", "upstream", "https://github.com/bigco/widgets.git")
+    # bigco opened it from its own `feat`; this checkout pushes to acme and has none of its commits.
+    theirs = {**_PR, "headRepositoryOwner": {"login": "bigco"}, "headRefOid": "b" * 40}
+    answers.append((0, json.dumps([theirs]), ""))
+    answers.append((0, "[]", ""))
+    body = client.get(
+        f"/api/sessions/{session_id}/git/pr", params={"root": str(repo)}
+    ).json()
+    assert body["available"] is True and body["pr"] is None
+
+
+def test_git_reads_this_repository_whatever_git_dir_the_server_inherited(
+    client, session_id, repo, tmp_path, monkeypatch
+):
+    other = _init(tmp_path / "other", branch="elsewhere")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert _only(client, session_id)["branch"] == "main"
 
 
 def test_autofix_refuses_a_repo_the_chat_does_not_work_in(client, session_id, tmp_path):

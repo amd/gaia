@@ -641,8 +641,11 @@ function PullRequestCard({ sessionId, repo, action }: { sessionId: string; repo:
     const appear = useAppear();
     if (!repo.github || repo.detached || repo.initial || !repo.published) return null;
     const read = entry?.read;
-    if (entry?.error) return <p className="sp-error git-pr-error" role="alert" dir="auto">{t('git.pr.error', { error: entry.error })}</p>;
-    if (!read) return null;
+    const failed = entry?.error
+        ? <p className="sp-error git-pr-error" role="alert" dir="auto">{t('git.pr.error', { error: entry.error })}</p>
+        : null;
+    // A failed re-read keeps the last pull request on screen, so Auto-fix can still be turned off.
+    if (!read || (failed && !read.pr)) return failed;
     if (!read.available && read.reason) {
         // Said only where a pull request exists or could be created; elsewhere it answers nothing asked.
         const relevant = !!repo.pr_seen || (!repo.on_base && (repo.base?.ahead ?? 0) > 0);
@@ -651,6 +654,7 @@ function PullRequestCard({ sessionId, repo, action }: { sessionId: string; repo:
     if (!read.pr) return null;
     return (
         <div className={`git-pr${appear}`} aria-label={t('git.pr.title')} role="group">
+            {failed}
             <PrBody sessionId={sessionId} repo={repo} read={read} pr={read.pr} at={entry?.at ?? null} loading={!!entry?.loading} action={action} />
         </div>
     );
@@ -762,19 +766,37 @@ function PrBody({ sessionId, repo, read, pr, at, loading, action }: {
                 </ul>
             )}
             {live && action && <div className="git-pr-action">{action}</div>}
-            {live && <FeedbackBlock feedback={read.feedback} />}
+            {live && <FeedbackBlock sessionId={sessionId} repo={repo} feedback={read.feedback} />}
             {live && repo.gh && <AutoFixRow sessionId={sessionId} repo={repo} read={read} />}
         </>
     );
 }
 
 /** Review comments: one line at rest, the comments under it. Their text is someone else's, shown as written. */
-function FeedbackBlock({ feedback }: { feedback: PrFeedback[] }) {
+function FeedbackBlock({ sessionId, repo, feedback }: { sessionId: string; repo: GitRepoStatus; feedback: PrFeedback[] }) {
     const t = useT();
     const appear = useAppear();
+    const loadPr = useGitStore((s) => s.loadPr);
+    const [error, setError] = useState<string | null>(null);
     if (feedback.length === 0) return null;
     const open = feedback.filter((f) => !f.handled);
     const handled = feedback.filter((f) => f.handled);
+    // A round that was stopped or failed leaves its comments handled; this is the way back.
+    const reopen = async () => {
+        setError(null);
+        try {
+            await gitApi.releaseAutoFix(sessionId, repo.root, handled.map((f) => f.id));
+            await loadPr(sessionId, repo);
+        } catch (err) {
+            setError(requestErrorText(err));
+        }
+    };
+    const again = (
+        <>
+            <button type="button" className="link-btn git-fb-reopen" title={t('git.fb.reopenHint')} onClick={() => void reopen()}>{t('git.fb.reopen')}</button>
+            {error && <p className="sp-error" role="alert" dir="auto">{error}</p>}
+        </>
+    );
     return (
         <details className={`git-fb${appear}`}>
             <summary>
@@ -786,9 +808,10 @@ function FeedbackBlock({ feedback }: { feedback: PrFeedback[] }) {
                 <details className="git-fb-handled">
                     <summary>{t.plural('git.fb.handled', handled.length)}</summary>
                     <FeedbackList items={handled} />
+                    {again}
                 </details>
             )}
-            {open.length === 0 && <FeedbackList items={handled} />}
+            {open.length === 0 && <><FeedbackList items={handled} />{again}</>}
         </details>
     );
 }
@@ -834,11 +857,13 @@ function AutoFixRow({ sessionId, repo, read }: { sessionId: string; repo: GitRep
     const turnOff = async () => {
         setSaving(true);
         setError(null);
+        // Off here first, so a claim already in flight sends nothing.
+        setEnabled(key, false);
         try {
             await gitApi.setAutoFix(sessionId, repo.root, false);
-            setEnabled(key, false);
             void loadPr(sessionId, repo);
         } catch (err) {
+            setEnabled(key, true);
             setError(requestErrorText(err));
         } finally {
             setSaving(false);
@@ -846,17 +871,19 @@ function AutoFixRow({ sessionId, repo, read }: { sessionId: string; repo: GitRep
     };
 
     let status: ReactNode = null;
+    // At its limit it is still switched on, but sends nothing until resumed.
+    const stopped = af.paused === 'attempts';
     if (af.enabled && run?.running) {
         status = `${t(FIXING[run.running.kind])} · ${t('git.autofix.round', { n: run.running.round, limit: af.limit })}`;
+    } else if (stopped) {
+        status = t('git.autofix.paused', { n: af.limit });
     } else if (af.enabled) {
         status = t('git.autofix.watching');
-    } else if (af.paused === 'attempts') {
-        status = t('git.autofix.paused', { n: af.limit });
     }
 
     return (
         <>
-            <div className={`git-autofix${af.enabled ? ' is-on' : ''}`}>
+            <div className={`git-autofix${af.enabled && !stopped ? ' is-on' : ''}`}>
                 <Switch
                     checked={af.enabled}
                     onChange={(on) => (on ? setConfirming(true) : void turnOff())}
@@ -868,7 +895,7 @@ function AutoFixRow({ sessionId, repo, read }: { sessionId: string; repo: GitRep
                     <p>{t('git.autofix.hint', { n: af.limit })}</p>
                 </InfoBubble>
                 {status && <span key={popKey} className={`git-autofix-status${changed ? ' git-pop-soft' : ''}`} role="status">{status}</span>}
-                {!af.enabled && af.paused === 'attempts' && (
+                {stopped && !run?.running && (
                     <button type="button" className="link-btn git-autofix-resume" onClick={() => setConfirming(true)}>{t('git.autofix.resume')}</button>
                 )}
             </div>

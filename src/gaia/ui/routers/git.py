@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """A chat's git view: branch, uncommitted work, pull request and worktree.
 
-Reads are plain GETs. Every write takes the chat's lock, so it never runs
-beside the agent's own git; one that changes a repository needs ``confirmed``.
+Reads are plain GETs. A write to a repository takes the chat's lock, so it
+never runs beside the agent's own git, and needs ``confirmed``; Auto-fix's
+saved settings take no lock, so it can be turned off while the agent works.
 Commits, branches, pushes and pull requests are the agent's work in the chat.
 """
 
@@ -148,13 +149,11 @@ async def git_pr(
 async def git_autofix(
     session_id: str,
     body: AutofixRequest,
-    http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
     """Turn Auto-fix on or off for the branch; turning it on needs confirmation."""
-    return await _act(
-        http_request,
-        session_id,
+    # Saved settings only, so it works while GAIA is busy: that is when it must stop.
+    return await _read(
         session_repo.set_autofix,
         db,
         _session(db, session_id),
@@ -168,13 +167,10 @@ async def git_autofix(
 async def git_autofix_claim(
     session_id: str,
     body: AutofixClaimRequest,
-    http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
     """Mark conflicts, failed checks or review comments as handed to GAIA."""
-    return await _act(
-        http_request,
-        session_id,
+    return await _read(
         session_repo.claim_autofix,
         db,
         _session(db, session_id),
@@ -188,13 +184,10 @@ async def git_autofix_claim(
 async def git_autofix_release(
     session_id: str,
     body: AutofixClaimRequest,
-    http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
     """Undo a claim whose work was never sent to GAIA; gives Auto-fix its round back."""
-    return await _act(
-        http_request,
-        session_id,
+    return await _read(
         session_repo.release_autofix,
         db,
         _session(db, session_id),

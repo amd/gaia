@@ -226,8 +226,9 @@ how.
   request's code.
 
 A request that says Auto-fix is on means the user already agreed to the commit
-and push that finish it; otherwise show the change and wait before pushing a
-fix.
+and push that finish it, so do not wait for a go-ahead in chat; the app may
+still ask them to approve the push itself. Otherwise show the change and wait
+before pushing a fix.
 
 ## Keep the diff to the change
 

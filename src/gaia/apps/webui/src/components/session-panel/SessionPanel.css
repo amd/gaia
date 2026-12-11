@@ -235,6 +235,9 @@
     margin-inline-start: auto;
 }
 
+/* Three choices are wider than 70% in a longer language: they drop to their own line instead of running off. */
+.sp-row-end:has(.sp-segmented) { max-width: 100%; }
+
 /* Detail under a row lines up with its label, not its icon. */
 .sp-row-sub { padding-inline-start: calc(var(--sp-icon-col) + var(--sp-space-2)); }
 

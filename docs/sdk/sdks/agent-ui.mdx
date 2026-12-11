@@ -1158,8 +1158,10 @@ Deleting a chat deletes its copies.
     (`{"state", "counts", "items": [{"name", "workflow", "state", "url"}]}`,
     failures first; a cancelled run or one awaiting approval is `neutral`,
     not a failure). Only a pull request whose head belongs to one of the
-    checkout's own remotes counts, and a merged or closed one only while the
-    branch still holds its last commit.
+    checkout's own remotes counts. An open one counts when its head is in the
+    repository this branch is pushed to; any other, and a merged or closed
+    one, only while the branch still holds its last commit, so a same-named
+    branch someone else opened is never shown as this chat's.
 
     `feedback` lists what reviewers asked on an open or draft pull request,
     read with one `gh api graphql` call: `[{"id", "kind", "author",
@@ -1179,8 +1181,8 @@ Deleting a chat deletes its copies.
     that order. Conflicts and failed checks count once per head commit
     (`conflicts:<sha>`, `checks:<sha>`); failed checks wait until no check is
     still running; `comments` lists unhandled trusted feedback. After `limit`
-    (6) rounds `paused` is `"attempts"` and `next` is null until Auto-fix is
-    turned on again.
+    (6) rounds `enabled` stays true, `paused` is `"attempts"` and `next` is
+    null until Auto-fix is turned on again.
 
     `available` is false, with a `reason`, when there is nothing to ask:
     `no_branch`, `not_github`, `internet_off`, `gh_missing` or
@@ -1192,23 +1194,26 @@ Deleting a chat deletes its copies.
     **Request:** `{"root": "...", "enabled": true, "confirmed": true}`
 
     Turns Auto-fix on or off for the branch checked out in `root`. Turning it
-    on is a standing rule, so it needs `confirmed` and starts over: nothing
-    handled, no rounds used. Turning it off needs no confirmation. Returns
+    on is a standing rule, so it needs `confirmed`. Its rounds start over and
+    a check or conflict that still fails is tried again; comments GAIA was
+    already sent stay handled. Turning it off needs no confirmation. It only
+    saves a setting, so it works while a turn is running. Returns
     `{"enabled"}`. **400** without confirmation, off a branch, or for a
-    repository the chat does not work in or has not trusted; **409** while a
-    turn is running.
+    repository the chat does not work in or has not trusted.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/autofix/claim">
     **Request:** `{"root": "...", "keys": ["conflicts:<sha>", ...], "auto": false}` (1–50 keys)
 
     Marks the keys from `autofix.next`, or feedback `id`s, as handled, so
-    they are not offered again; this works whether or not Auto-fix is on.
-    A claim Auto-fix makes (`auto: true`) while it is on uses one round when
-    it marks anything new; the user's own click does not. Returns `{"claimed", "keys",
-    "rounds"}`: `keys` are the ones this call newly marked handled, in the
-    order sent, and `claimed` is their count. **400** and **409** as for
-    `git/autofix`.
+    they are not offered again. The user's own click (`auto: false`) works
+    whether or not Auto-fix is on and uses no round. A claim Auto-fix makes
+    (`auto: true`) uses one round when it marks anything new, and marks
+    nothing while Auto-fix is off or at its limit: the server holds both,
+    whatever a window last read. Returns `{"claimed", "keys", "rounds"}`:
+    `keys` are the ones this call newly marked handled, in the order sent,
+    and `claimed` is their count; send a prompt only when `keys` is not
+    empty. **400** as for `git/autofix`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/autofix/release">
@@ -1217,7 +1222,7 @@ Deleting a chat deletes its copies.
     Undoes a claim whose work was never sent to GAIA: the keys are no longer
     handled, and for an Auto-fix claim (`auto: true`) while it is on, with at
     least one key released, the round the claim used is given back (never below 0). Returns
-    `{"released", "rounds"}`. **400** and **409** as for `git/autofix`.
+    `{"released", "rounds"}`. **400** as for `git/autofix`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/discard">

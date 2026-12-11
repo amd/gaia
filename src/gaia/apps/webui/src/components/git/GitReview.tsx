@@ -30,14 +30,17 @@ interface Note { path: string; line: DiffLine; text: string }
 
 type Loaded = { diff: GitFileDiff } | { error: string } | 'loading';
 
-/** The review as one message GAIA can act on: each note with its file, line and code. */
-export function reviewMessage(repo: GitRepoStatus, scope: DiffScope, notes: Note[]): string {
-    const what = scope === 'working' ? 'my uncommitted changes' : `the changes on branch ${repo.branch}`;
-    const items = notes.map((n, i) => {
-        const where = n.line.newNo != null ? `line ${n.line.newNo}` : `removed line ${n.line.oldNo}`;
-        return `${i + 1}. \`${n.path}\` ${where}\n   > ${n.line.text.trim() || '(blank line)'}\n   ${n.text.replace(/\n/g, '\n   ')}`;
-    });
-    return `I reviewed ${what} in ${repo.name}. Please address these comments:\n\n${items.join('\n\n')}`;
+/** The review as one message GAIA can act on: each note with its file, line and code, under the changes it is about. */
+export function reviewMessage(repo: GitRepoStatus, byScope: Partial<Record<DiffScope, Note[]>>): string {
+    const what: Record<DiffScope, string> = { working: 'my uncommitted changes', branch: `the changes on branch ${repo.branch}` };
+    const parts = (['working', 'branch'] as const).filter((scope) => byScope[scope]?.length);
+    let n = 0;
+    const list = (scope: DiffScope) => (byScope[scope] ?? []).map((note) => {
+        const where = note.line.newNo != null ? `line ${note.line.newNo}` : `removed line ${note.line.oldNo}`;
+        return `${++n}. \`${note.path}\` ${where}\n   > ${note.line.text.trim() || '(blank line)'}\n   ${note.text.replace(/\n/g, '\n   ')}`;
+    }).join('\n\n');
+    const body = parts.length === 1 ? list(parts[0]) : parts.map((scope) => `On ${what[scope]}:\n\n${list(scope)}`).join('\n\n');
+    return `I reviewed ${parts.map((scope) => what[scope]).join(' and ')} in ${repo.name}. Please address these comments:\n\n${body}`;
 }
 
 interface GitReviewProps {
@@ -167,11 +170,16 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
     };
     const discardable = (file: GitFile) => scope === 'working' && !file.staged && (file.change === 'modified' || file.change === 'deleted');
 
-    const allNotes = useMemo(
-        () => (files ?? []).flatMap((f) => Object.values(notes[`${scope}\n${f.path}`] ?? {}).sort((a, b) => (a.line.newNo ?? a.line.oldNo ?? 0) - (b.line.newNo ?? b.line.oldNo ?? 0))),
-        [files, notes, scope],
-    );
-    const unsent = Object.values(notes).reduce((n, forFile) => n + Object.keys(forFile).length, 0);
+    // Every comment is sent, the other tab's too: they exist nowhere else.
+    const byScope = useMemo(() => {
+        const lineOf = (note: Note) => note.line.newNo ?? note.line.oldNo ?? 0;
+        const of = (which: DiffScope) => Object.entries(notes)
+            .filter(([at]) => at.startsWith(`${which}\n`))
+            .flatMap(([, forFile]) => Object.values(forFile))
+            .sort((a, b) => a.path.localeCompare(b.path) || lineOf(a) - lineOf(b));
+        return { working: of('working'), branch: of('branch') };
+    }, [notes]);
+    const unsent = byScope.working.length + byScope.branch.length;
     const [leaving, setLeaving] = useState(false);
     // Closing with comments written asks first: they exist nowhere else.
     const close = () => (unsent > 0 ? setLeaving(true) : onClose());
@@ -179,7 +187,7 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
     const [sendError, setSendError] = useState<string | null>(null);
     const send = async () => {
         setSendError(null);
-        const res = await askGaia(sessionId, reviewMessage(repo, scope, allNotes));
+        const res = await askGaia(sessionId, reviewMessage(repo, byScope));
         // Not sent: the comments stay here, since they exist nowhere else.
         if (!res.ok) setSendError(res.reason ?? t('git.notSent'));
         else onClose();
@@ -305,13 +313,13 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                         <span className="sp-error" role="alert" dir="auto">{sendError}</span>
                     ) : (
                         <span className="sp-meta">
-                            {allNotes.length === 0 ? t('git.review.hint') : t.plural('git.review.nNotes', allNotes.length)}
+                            {unsent === 0 ? t('git.review.hint') : t.plural('git.review.nNotes', unsent)}
                         </span>
                     )}
                     <button
                         type="button"
                         className="btn-primary"
-                        disabled={allNotes.length === 0 || busy}
+                        disabled={unsent === 0 || busy}
                         title={busy ? t('git.busy') : undefined}
                         onClick={() => void send()}
                     >

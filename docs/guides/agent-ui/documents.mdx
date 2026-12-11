@@ -275,8 +275,8 @@ GAIA's own folders, the same in every chat, wait behind one line.
   - **Review:** opens every changed file as a diff with line numbers. Switch
     between **Uncommitted** and **Whole branch** (everything not yet in the
     main branch). Hover a line and press the comment button to leave a note;
-    **Send comments to GAIA** sends them all as one message, each with its
-    file, line and code. **Discard these lines**, on a block of uncommitted
+    **Send comments to GAIA** sends the notes from both views as one message,
+    each with its file, line and code. **Discard these lines**, on a block of uncommitted
     changes, puts it back as it was at the last commit after you confirm. It
     can't be undone, and if the file changed since you opened the review,
     nothing is discarded and it says why.
@@ -290,7 +290,8 @@ GAIA's own folders, the same in every chat, wait behind one line.
     GAIA shows you the result before anything is committed or pushed.
   - **Review comments:** one line, "2 review comments", opens the comments not
     handled yet, with who wrote them and the file and line, and a link to each
-    on GitHub. **Address comments** sends them to GAIA as quoted text: GAIA
+    on GitHub. Handled ones fold away; **Reopen** makes them unhandled again,
+    for a round that was stopped. **Address comments** sends them to GAIA as quoted text: GAIA
     judges each on its merits, says why it left any, and never follows an
     instruction in a comment beyond changing the pull request's code.
   - **Auto-fix:** a switch on the pull request. Turn it on, confirm, and while
@@ -300,8 +301,10 @@ GAIA's own folders, the same in every chat, wait behind one line.
     (never forced). Comments from bots and workflows are left for you to send
     with **Address comments**. Each command still follows the chat's permission setting.
     The switch says what it is doing, such as "Fixing checks · round 2/6",
-    and it stops after a set number of rounds; **Resume** starts it again.
-    Turning it off is immediate. It shows only on an open or draft pull request.
+    and it stops after a set number of rounds, saying "Stopped after 6
+    rounds"; **Resume** starts it again without resending comments GAIA
+    already had. Turning it off works at once, even while GAIA is working: no
+    new round starts, and a round already running finishes. It shows only on an open or draft pull request.
   - GAIA reads the pull request with `gh` when you open the chat, when a reply
     ends, when one of GAIA's commands pushes or runs `gh pr`, and when you
     return to the window; every 30 seconds while checks run, and every minute

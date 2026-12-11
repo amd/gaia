@@ -14,7 +14,7 @@ import { useSessionPanelStore } from '../../stores/sessionPanelStore';
 import { useT } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
 import { useBubble } from '../InfoBubble';
-import { CHECK_NAME, DiffStat, PR_STATE_NAME, PrMarks, PrStateIcon, useAutoFix, useLiveGitRefresh, usePrSeen, usePullRequestSync } from './gitShared';
+import { CHECK_NAME, DiffStat, isAutoFixActive, PR_STATE_NAME, PrMarks, PrStateIcon, useAutoFix, useLiveGitRefresh, usePrSeen, usePullRequestSync } from './gitShared';
 import './Git.css';
 
 export function GitChip({ sessionId, busy }: { sessionId: string; busy: boolean }) {
@@ -26,7 +26,7 @@ export function GitChip({ sessionId, busy }: { sessionId: string; busy: boolean 
     usePullRequestSync(sessionId, repo, busy);
     useAutoFix(sessionId, repo, busy, isSoleRepo(status));
     const pr = usePrSeen(sessionId, repo);
-    const autofix = useGitStore((s) => (repo ? s.prs[prKey(sessionId, repo)]?.read?.autofix.enabled === true : false));
+    const autofix = useGitStore((s) => (repo ? isAutoFixActive(s.prs[prKey(sessionId, repo)]?.read?.autofix) : false));
     const reveal = useSessionPanelStore((s) => s.reveal);
     const { trigger, bubble } = useBubble<HTMLButtonElement>({ placement: 'below' });
     if (!repo) return null;

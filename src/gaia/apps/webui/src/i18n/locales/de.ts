@@ -5125,6 +5125,8 @@ const messages: Messages = {
     'git.fb.open': 'Auf GitHub ansehen',
     'git.fb.claimError': 'Nichts an GAIA gesendet: {error}',
     'git.fb.allTaken': 'GAIA ist schon an diesen Kommentaren dran.',
+    'git.fb.reopen': 'Wieder öffnen',
+    'git.fb.reopenHint': 'Als nicht erledigt markieren, damit sie erneut an GAIA gesendet werden können',
     'git.autofix.label': 'Auto-Fix',
     'git.autofix.about': 'Was Auto-Fix tut',
     'git.autofix.hint': 'GAIA repariert und pusht selbstständig, bis zu {n} Runden.',

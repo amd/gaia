@@ -4206,6 +4206,12 @@ for (const locale of ['ar', 'en'] as const) {
         await expect(git.locator('.git-fb-handled > summary')).toBeVisible();
         expect(await audit(page)).toEqual([]);
         await shot(page, `git-comments-open-${locale}`);
+        // Handled ones unfold, with the way to send them again.
+        await git.locator('.git-fb-handled > summary').click();
+        await git.locator('.git-fb-reopen').scrollIntoViewIfNeeded();
+        await expect(git.locator('.git-fb-reopen')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `git-comments-handled-${locale}`);
     });
 
     test(`choosing files shows the checkboxes in the glyphs' place (${locale})`, async ({ page }) => {
@@ -4255,10 +4261,13 @@ for (const locale of ['ar', 'en'] as const) {
 
     test(`Auto-fix stopped at its limit offers to resume (${locale})`, async ({ page }) => {
         await withPanelOpen(page);
-        await open(page, `#${ANSWER_SESSION}`, locale, withPrRead({ paused: 'attempts', rounds: 6 }));
+        await open(page, `#${ANSWER_SESSION}`, locale, withPrRead({ enabled: true, paused: 'attempts', rounds: 6 }));
         await gitSection(page).locator('.git-autofix').scrollIntoViewIfNeeded();
         await expect(gitSection(page).locator('.git-autofix-resume')).toBeVisible();
         await expect(gitSection(page).locator('.git-autofix-status')).toContainText('6');
+        // Still switched on, but nothing may say it is working.
+        await expect(gitSection(page).locator('.git-autofix.is-on')).toHaveCount(0);
+        await expect(page.locator('.git-chip .git-autofix-mark')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         await shot(page, `git-autofix-paused-${locale}`);
     });
