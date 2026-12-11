@@ -1236,7 +1236,7 @@ export interface ContextChoice {
 }
 
 /** Why a chat's older turns can't be summarized before its window shrinks. */
-export type SummaryBlocker = 'harness' | 'locked' | 'light' | 'off';
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
 
 /** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
 export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {

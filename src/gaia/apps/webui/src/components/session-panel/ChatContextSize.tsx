@@ -24,7 +24,6 @@ interface Pending {
 const BLOCKER_KEYS = {
     harness: 'ctx.size.blocked.harness',
     locked: 'ctx.size.blocked.locked',
-    light: 'ctx.size.blocked.light',
     off: 'ctx.size.blocked.off',
 } as const;
 
@@ -204,11 +203,14 @@ export function ChatContextSize({ sessionId, busy }: { sessionId: string; busy: 
                     ) : (
                         <>
                             {blocker && <p className="cs-guard-text">{t(BLOCKER_KEYS[blocker])}</p>}
-                            <p className="cs-guard-text">
-                                {pending.fit.turns_hidden > 0
-                                    ? t.plural('ctx.size.hides', pending.fit.turns_hidden)
-                                    : t('ctx.size.clips')}
-                            </p>
+                            {/* gaiacpp summarizes what no longer fits itself, so nothing is hidden. */}
+                            {blocker !== 'harness' && (
+                                <p className="cs-guard-text">
+                                    {pending.fit.turns_hidden > 0
+                                        ? t.plural('ctx.size.hides', pending.fit.turns_hidden)
+                                        : t('ctx.size.clips')}
+                                </p>
+                            )}
                         </>
                     )}
                     <div className="cs-actions">

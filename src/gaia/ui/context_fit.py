@@ -25,21 +25,16 @@ logger = get_logger(__name__)
 #: Why summaries can't fold this chat's older turns, as the panel names it.
 BLOCKER_HARNESS = "harness"
 BLOCKER_LOCKED = "locked"
-BLOCKER_LIGHT = "light"
 BLOCKER_OFF = "off"
 
 _BLOCKER_TEXT = {
     BLOCKER_HARNESS: (
-        "Fast and light (gaiacpp) doesn't summarize older turns. Switch to "
-        "Full-featured in Settings > Agent & model to summarize them first."
+        "Fast and light (gaiacpp) summarizes older turns itself when the next "
+        "message needs the room, so change the size without summarizing first."
     ),
     BLOCKER_LOCKED: (
         "Chat summaries are off because GAIA_HISTORY_COMPACTION is set to off. "
         "Unset it and restart GAIA to summarize older turns first."
-    ),
-    BLOCKER_LIGHT: (
-        "Light mode doesn't summarize older turns. Leave Light mode in Settings > "
-        "Features to summarize them first."
     ),
     BLOCKER_OFF: (
         "Chat summaries are off. Turn on Summarize long chats in Settings > "
@@ -58,9 +53,7 @@ class ContextFitError(Exception):
 
 def summaries_blocker(agent_type: str) -> Optional[str]:
     """Why this chat's older turns can't be summarized, or None when they can."""
-    from gaia import harness_modes
     from gaia.agents.base.history_compaction import (
-        UNSUMMARIZED_MODE,
         compaction_enabled,
         compaction_env_override,
     )
@@ -68,15 +61,12 @@ def summaries_blocker(agent_type: str) -> Optional[str]:
 
     from ._chat_helpers import _turn_program
 
+    if not compaction_enabled():
+        return BLOCKER_LOCKED if compaction_env_override() is False else BLOCKER_OFF
+    # gaiacpp folds the turns it is sent itself; this panel can't fold them for it.
     if _turn_program(agent_type) == fetch.NATIVE_FLAGSHIP:
         return BLOCKER_HARNESS
-    if compaction_enabled():
-        return None
-    if compaction_env_override() is False:
-        return BLOCKER_LOCKED
-    if harness_modes.current().mode == UNSUMMARIZED_MODE:
-        return BLOCKER_LIGHT
-    return BLOCKER_OFF
+    return None
 
 
 def _target(db, session_id: str) -> Tuple[dict, Any, Optional[str]]:

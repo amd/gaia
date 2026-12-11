@@ -308,11 +308,13 @@ and how much the new size holds:
   summary with the chat's own model, then changes the size. The panel says how
   many turns it summarized. If the summary can't be written, the size stays as it
   was and the panel says why; nothing leaves the model's view.
-- Where summaries can't run (they are off, Light mode, or the Fast and light
-  agent, which drops old turns), the panel says how many of the oldest turns the
-  switch hides from the model. **Turn on chat summaries** appears when the
-  setting is the reason; **Switch anyway** changes the size with that loss; the
-  turns stay saved in the chat either way.
+- With summaries off, the panel says how many of the oldest turns the switch
+  hides from the model. **Turn on chat summaries** appears when the setting is
+  the reason; **Switch anyway** changes the size with that loss; the turns stay
+  saved in the chat either way.
+- The Fast and light agent summarizes older turns itself when the next message
+  needs the room, so the panel says so and **Switch anyway** changes the size
+  without hiding any.
 
 A cloud model's window is its provider's, so the section shows no size to pick.
 

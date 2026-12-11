@@ -191,6 +191,15 @@ async def test_fit_names_why_summaries_cannot_run(db, monkeypatch):
     assert view["summaries"] == {"available": False, "blocker": "locked"}
 
 
+async def test_summaries_turned_off_are_named_whichever_agent_runs(db, monkeypatch):
+    # gaiacpp honours the same switch, so with summaries off it hides turns too.
+    sid = _chat(db, turns=1)
+    monkeypatch.setattr(helpers, "_turn_program", lambda agent_type: "gaiacpp")
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
+    view = await chat.get_context_fit(sid, db=db)
+    assert view["summaries"] == {"available": False, "blocker": "locked"}
+
+
 async def test_a_cloud_model_has_no_window_to_fit(db, monkeypatch):
     sid = _chat(db, turns=1)
     monkeypatch.setattr(helpers, "_ui_cloud_provider", lambda model: "fireworks")

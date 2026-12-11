@@ -203,13 +203,14 @@ describe('ChatContextSize', () => {
         expect(mocked.compactChat).not.toHaveBeenCalled();
     });
 
-    it('names Fast and light as why nothing is summarized', async () => {
+    it('says Fast and light summarizes the turns itself, and hides none', async () => {
         const harness = { available: false, blocker: 'harness' as const };
         mocked.getContextFit.mockImplementation(async (_sid: string, size?: number) =>
             size == null ? chatFit({ summaries: harness }) : chatFit({ summaries: harness, fit: { ...TOO_SMALL, ctx_size: size } }));
         const select = await renderReady();
         fireEvent.change(select, { target: { value: '32768' } });
-        expect(await screen.findByText(/Fast and light doesn't summarize older turns/)).toBeInTheDocument();
+        expect(await screen.findByText(tEn('ctx.size.blocked.harness'))).toBeInTheDocument();
+        expect(screen.queryByText(/hides the oldest/)).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: tEn('ctx.size.turnOn') })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: tEn('ctx.size.switchAnyway') })).toBeInTheDocument();
     });

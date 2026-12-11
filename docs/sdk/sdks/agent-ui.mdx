@@ -1455,7 +1455,8 @@ Deleting a chat deletes its copies.
     window: `model`, `window`, `turns`, `history_tokens` (a stored summary
     counts in place of the turns it covers), `history_budget` at the current
     window, and `summaries` (`available`, and `blocker`: `harness` for Fast and
-    light, `locked` for `GAIA_HISTORY_COMPACTION=off`, `light`, or `off`). With
+    light, which summarizes the turns itself on its next turn, `locked` for
+    `GAIA_HISTORY_COMPACTION=off`, or `off`). With
     `?ctx_size=N`, `fit` adds that window's `history_budget`, whether the
     history `fits`, and `turns_hidden`, the turns a switch would newly hide if
     they were dropped rather than summarized. The budget uses the agent's own
