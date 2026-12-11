@@ -205,6 +205,7 @@ public:
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
         foldedPrefix_.reset();
+        failedPrefix_.reset();
         summaryBackoff_ = false;
         tools_.forgetDeclinedCalls();
     }
@@ -880,6 +881,17 @@ private:
         std::string block;
     };
     std::optional<FoldedPrefix> foldedPrefix_;
+    // The prefix whose summary call failed, matched like foldedPrefix_, so a host
+    // that resends the whole chat each turn does not pay for the same failure every
+    // turn. `drop` is where that attempt stopped sending turns, and `block` is the
+    // summary (or note) that preceded them.
+    struct FailedPrefix {
+        size_t count = 0;
+        std::string hash;
+        size_t drop = 0;
+        std::string block;
+    };
+    std::optional<FailedPrefix> failedPrefix_;
     // A summary call failed: the next try waits until the history outgrows its budget.
     bool summaryBackoff_ = false;
     // Tokens per byte of prompt text, measured on the last turn; 0 until then.
