@@ -91,8 +91,6 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     return info;
 }
 
-bool BashTools::setWorkingDirectory(const std::string& dir) { return defaultSession().setCwd(dir); }
-
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
     if (command.empty()) {

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 //
 // The JSON Schema check behind `gaiacpp -p --json-schema`: a caller's schema, and
-// whether an answer meets it. Only the keywords listed in resultSchemaKeywords()
-// are checked; a schema that uses any other is refused up front rather than
+// whether an answer meets it. Only a fixed set of keywords
+// is checked; a schema that uses any other is refused up front rather than
 // passed with part of it unchecked.
 
 #pragma once
@@ -16,11 +16,8 @@
 
 namespace gaia {
 
-/// The keywords the check applies, and those it reads as notes only (title, description...).
-const std::vector<std::string>& resultSchemaKeywords();
-
 /// What is wrong with `schema` as a --json-schema, or "" when it can be checked in full:
-/// a keyword outside resultSchemaKeywords(), a value of the wrong kind, or a $ref that
+/// a keyword the check does not apply, a value of the wrong kind, or a $ref that
 /// does not point inside the schema.
 std::string resultSchemaProblem(const json& schema);
 

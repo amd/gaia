@@ -384,22 +384,6 @@ void FileStateTracker::recordHash(const std::string& path,
     storage.records[trackerKey(path)] = std::move(record);
 }
 
-std::string FileStateTracker::recordFromDisk(const std::string& path) {
-    const std::string hash = hashFile(path);
-    if (hash.empty()) return "";
-
-    std::error_code ec;
-    const auto size = fs::file_size(fs::u8path(path), ec);
-
-    Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
-    Impl::Record record;
-    record.hash = hash;
-    record.size = ec ? 0 : static_cast<std::uint64_t>(size);
-    storage.records[trackerKey(path)] = record;
-    return hash;
-}
-
 FileStateTracker::Divergence FileStateTracker::check(
         const std::string& path, const std::string& currentContents) const {
     Divergence result;
@@ -1306,8 +1290,6 @@ TextKind textKind(const std::string& head) {
     // A sprinkling of legacy bytes (an accented name in Windows-1252) still reads mostly fine.
     return TextKind::Utf8;
 }
-
-bool looksBinary(const std::string& head) { return textKind(head) == TextKind::Binary; }
 
 static std::string absoluteResultPath(const std::string& path) {
     const fs::path p = fs::u8path(path);
