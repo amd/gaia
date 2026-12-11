@@ -13,7 +13,8 @@ it that way by flagging, in `cpp/src`, `cpp/include` and `cpp/agents/gaiacpp`:
 - a whole-string lowercase written out by hand (`std::transform` over a whole
   string with `tolower`, or a `for` loop that lowers every character);
 - a read of a variable in `settings.cpp`'s table by its literal name
-  (`getEnvVar("GAIA_MODEL_ID")`), outside `settings.cpp`.
+  (`getEnvVar("GAIA_MODEL_ID")`, `paths::envValue("GAIACPP_CONFIG")`), outside
+  `settings.cpp`. A variable that is not in the table is left alone.
 
 Lowering one character (`std::tolower(c)` inside a tokenizer) is fine.
 
@@ -34,10 +35,7 @@ HELPERS_HOME = "cpp/src/text_util.h"
 SETTINGS_HOME = "cpp/src/settings.cpp"
 
 # Files that keep their own copies, each with the reason.
-ALLOWLIST = {
-    # PR #10059 rewrites this file's error handling; it moves over after that lands.
-    "cpp/src/lemonade_client.cpp",
-}
+ALLOWLIST: set[str] = set()
 # Public headers can't include the internal settings.h, so they may read by name.
 SETTINGS_EXEMPT_PREFIXES = ("cpp/include/",)
 
@@ -87,7 +85,7 @@ _FOR_LOOP = re.compile(
 )
 _TABLE_ROW = re.compile(r'\{\s*Setting::\w+\s*,\s*"(?P<name>[A-Z][A-Z0-9_]*)"')
 _ENV_READ = re.compile(
-    r'\b(?:getEnvVar|readEnvVar|getenv|_wgetenv|readEnv)\(\s*L?"(?P<name>[A-Z][A-Z0-9_]*)"'
+    r'\b(?:getEnvVar|readEnvVar|getenv|_wgetenv|readEnv|envValue|isSet)\(\s*L?"(?P<name>[A-Z][A-Z0-9_]*)"'
 )
 
 HELPERS_FIX = (

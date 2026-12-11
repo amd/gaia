@@ -324,13 +324,18 @@ struct Release {
 class SlowStreamServer {
 public:
     SlowStreamServer() {
-        server_.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
-            res.set_content(bench::kHealthOk, "application/json");
+        server_.Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            res.set_content(loaded_.load() ? bench::kHealthOk : bench::kHealthNoModel, "application/json");
         });
         server_.Get("/api/v1/models", [](const httplib::Request&, httplib::Response& res) {
             res.set_content(bench::kModelsList, "application/json");
         });
-        server_.Post("/api/v1/load", [](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(false);
+            res.set_content(R"({"status":"ok"})", "application/json");
+        });
+        server_.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
         server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
@@ -361,6 +366,7 @@ private:
     httplib::Server server_;
     std::thread thread_;
     int port_ = 0;
+    std::atomic<bool> loaded_{true};
     std::atomic<int> sent_{0};
 };
 
@@ -551,6 +557,18 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
 }
 
 // ---- turns ----
+
+TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
+    mock_.pushResponse(answer("Hello."));
+    start();
+    ask("why is the sky blue?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
 
 TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     mock_.pushResponse(answer("Hello."));
