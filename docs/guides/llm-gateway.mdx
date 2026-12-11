@@ -25,8 +25,9 @@ so it cannot quietly become a readable file.
 It is never written to a GAIA file. `~/.gaia/gateway.json` records the base URL,
 which models you enabled, and what GAIA learned about them, and has no field a secret could occupy.
 
-Lemonade itself holds the token in memory only and forgets it on restart. GAIA notices
-and restores it from the credential store, or from `LEMONADE_AMD_API_KEY` /
+Lemonade itself holds the token in memory only and forgets it on restart, including when
+GAIA's background service stops it while idle. The service restores it each time it
+starts Lemonade again, before any app sends a message: from the credential store, or from `LEMONADE_AMD_API_KEY` /
 `GAIA_GATEWAY_TOKEN` in GAIA's environment when the gateway is AMD's, which is why you
 are not asked again.
 `gaia gateway install` restores it too. Installing with a different `--base-url` deletes
