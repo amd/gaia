@@ -4353,12 +4353,25 @@ for (const locale of ['ar', 'en']) {
         const scrollerBox = await scroller.boundingBox();
         if (!before || !titleBefore || !dialogBox || !scrollerBox) throw new Error('settings dialog did not lay out');
 
-        // Wheel over the pane's own padding, the way a person scrolls, so the rule
-        // doesn't name the scroller and no control under the cursor eats the wheel.
-        // The padding is on the inline-start side, where the scrollbar is not.
-        const dir = await scroller.evaluate((el) => getComputedStyle(el).direction);
-        const wheelX = dir === 'rtl' ? scrollerBox.x + scrollerBox.width - 8 : scrollerBox.x + 8;
-        await page.mouse.move(wheelX, scrollerBox.y + scrollerBox.height / 2);
+        // Wheel over a plain patch of the pane, the way a person scrolls, so the
+        // rule doesn't name the scroller and no control under the cursor eats
+        // the wheel. Edge points proved unreliable on the macOS runner (the
+        // overlay scrollbar lives there), so probe for a spot that is inside
+        // the pane but on no control.
+        const wheelPoint = await page.evaluate(([x0, y0, w, h]) => {
+            const interactive = 'button, a, input, select, textarea, summary, [role="button"]';
+            for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+                for (const fy of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+                    const x = x0 + w * fx;
+                    const y = y0 + h * fy;
+                    const el = document.elementFromPoint(x, y);
+                    if (el?.closest('.settings-scroll') && !el.closest(interactive)) return [x, y];
+                }
+            }
+            return null;
+        }, [scrollerBox.x, scrollerBox.y, scrollerBox.width, scrollerBox.height] as const);
+        if (!wheelPoint) throw new Error('no scrollable patch in the settings pane');
+        await page.mouse.move(wheelPoint[0], wheelPoint[1]);
         await page.mouse.wheel(0, 10_000);
         await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
         // The tab title stays in view as a header (#7402).
