@@ -44,14 +44,59 @@ _USERINFO = re.compile(URL_USERINFO)
 
 
 def redact_credentials(text: str) -> str:
-    """*text* with URL userinfo, secret query values and known tokens masked."""
+    """*text* with URL userinfo, secret query values, known tokens and private keys masked."""
     if not text:
         return text
     text = _USERINFO.sub(REDACTED, text)
     text = _URL_SECRET_QUERY.sub(lambda m: m.group(1) + REDACTED, text)
     for pattern in _TOKENS:
         text = pattern.sub(REDACTED, text)
-    return text
+    return mask_private_keys(text)
+
+
+#: What replaces a PEM private-key block.
+REDACTED_PRIVATE_KEY = "[redacted private key]"
+
+_PEM_BEGIN = "-----BEGIN "
+_PEM_KEY_TAIL = "PRIVATE KEY-----"
+#: The longest BEGIN line accepted, from its first dash to its last.
+_PEM_HEADER_MAX = 80
+
+
+def mask_private_keys(text: str) -> str:
+    """*text* with each PEM private key, BEGIN line to END line, masked.
+
+    A block cut short (no END line) is masked to the end of *text*.
+    Certificates and public keys are left alone.
+    """
+    if not text or _PEM_BEGIN not in text:
+        return text
+    out = []
+    kept = at = 0
+    while (at := text.find(_PEM_BEGIN, at)) >= 0:
+        dashes = text.find("-----", at + len(_PEM_BEGIN))
+        if dashes < 0:
+            break
+        head_end = dashes + 5
+        header = text[at:head_end]
+        if (
+            len(header) > _PEM_HEADER_MAX
+            or len(header) < len(_PEM_BEGIN) + len(_PEM_KEY_TAIL)
+            or not header.endswith(_PEM_KEY_TAIL)
+        ):
+            at += len(_PEM_BEGIN)
+            continue
+        end = len(text)
+        footer = text.find("-----END ", head_end)
+        if footer >= 0:
+            close = text.find("-----", footer + 9)
+            if close >= 0:
+                end = close + 5
+        out.append(text[kept:at])
+        out.append(REDACTED_PRIVATE_KEY)
+        kept = at = end
+    out.append(text[kept:])
+    return "".join(out)
 
 
 def redact_url_userinfo(url: Optional[str]) -> Optional[str]:

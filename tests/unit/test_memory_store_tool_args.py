@@ -144,3 +144,26 @@ def test_arguments_without_credentials_are_stored_byte_for_byte(tmp_path):
     finally:
         store.close()
     assert stored == json.dumps(args)
+
+
+def test_a_private_key_in_tool_history_is_masked(tmp_path):
+    begin = "-----BEGIN OPENSSH PRIVATE" + " KEY-----"
+    body = "b3BlbnNzaC1rZXktFAKEKEYBODY"
+    store = MemoryStore(db_path=tmp_path / "memory.db")
+    try:
+        store.log_tool_call(
+            session_id="s1",
+            tool_name="run_shell_command",
+            args={"command": f"printf '{begin}\\n{body}' > id_test"},
+            result_summary=f"$ cat id_test\n{begin}\n{body}",
+            success=True,
+        )
+        raw = store._conn.execute(
+            "SELECT args, result_summary FROM tool_history"
+        ).fetchone()
+    finally:
+        store.close()
+
+    for text in raw:
+        assert body not in text
+        assert "[redacted private key]" in text
