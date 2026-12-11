@@ -988,9 +988,8 @@ std::vector<KeyedSearchProvider> keyedSearchProviders(const std::string& query, 
 // Asks the providers the user set up, in turn, once DuckDuckGo has turned a search away.
 // Returns the first success; otherwise why each failed goes into `notes`, and `ended` is set
 // when Stop or the time limit cut the search short.
-std::optional<json> searchKeyedProviders(const std::string& query, int numResults, bool allowPrivate,
-                                         const CallClock& clock, std::vector<std::string>& notes,
-                                         std::string& ended) {
+std::optional<json> searchKeyedProviders(const std::string& query, int numResults, const CallClock& clock,
+                                         std::vector<std::string>& notes, std::string& ended) {
     for (const KeyedSearchProvider& p : keyedSearchProviders(query, numResults, notes)) {
         if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
         std::string origin, path;
@@ -1000,19 +999,16 @@ std::optional<json> searchKeyedProviders(const std::string& query, int numResult
         }
         const std::string host = hostOf(origin);
         std::string checkedAddress;
-        if (!allowPrivate) {
-            bool resolved = false;
-            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
-            if (!resolved) {
-                if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
-                notes.push_back(p.label + ": could not look up " + host);
-                continue;
-            }
-            if (!blocked.empty()) {
-                notes.push_back(p.label + ": refused, " + host + " resolves to the local or private address " +
-                                blocked);
-                continue;
-            }
+        bool resolved = false;
+        const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+        if (!resolved) {
+            if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+            notes.push_back(p.label + ": could not look up " + host);
+            continue;
+        }
+        if (!blocked.empty()) {
+            notes.push_back(p.label + ": refused, " + host + " resolves to the local or private address " + blocked);
+            continue;
         }
         HttpClientConfig cfg;
         cfg.baseUrl = origin;
@@ -1576,7 +1572,7 @@ json WebTools::doWebSearch(const json& args) {
     std::vector<std::string> fallbackNotes;
     auto tryFallback = [&]() -> std::optional<json> {
         std::string ended;
-        auto found = searchKeyedProviders(query, numResults, allowPrivate, clock, fallbackNotes, ended);
+        auto found = searchKeyedProviders(query, numResults, clock, fallbackNotes, ended);
         if (!ended.empty()) return json{{"status", "error"}, {"query", query}, {"error", ended}};
         if (found) rememberSearch(cacheKey, *found);
         return found;
