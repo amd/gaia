@@ -158,12 +158,6 @@ class _MinimalHandler(OutputHandler):
     def print_completion(self, steps_taken, steps_limit):
         pass
 
-    def print_step_paused(self, description):
-        pass
-
-    def print_command_executing(self, command):
-        pass
-
 
 class TestBaseHandlerDefault:
     """The root cause: a handler that cannot ask a human must not answer."""

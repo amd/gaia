@@ -59,17 +59,6 @@ except ImportError:
         "Rich library not found. Install with 'uv pip install rich' for syntax highlighting."
     )
 
-# Display configuration constants
-MAX_DISPLAY_LINE_LENGTH = 120
-
-
-# ANSI Color Codes for fallback when Rich is not available
-ANSI_RESET = "\033[0m"
-ANSI_BOLD = "\033[1m"
-ANSI_DIM = "\033[90m"  # Dark Gray
-ANSI_GREEN = "\033[92m"
-ANSI_BLUE = "\033[94m"
-
 
 # === Confirmation-gated tools ===
 #
@@ -658,16 +647,6 @@ class OutputHandler(ABC):
         """Print completion summary."""
         ...
 
-    @abstractmethod
-    def print_step_paused(self, description: str):
-        """Print step paused message."""
-        ...
-
-    @abstractmethod
-    def print_command_executing(self, command: str):
-        """Print command executing message."""
-        ...
-
     # === Optional Methods (with default no-op implementations) ===
 
     def print_prompt(
@@ -928,12 +907,6 @@ class OutputHandler(ABC):
         self, name: str, params_str: str, description: str
     ):  # pylint: disable=unused-argument
         """Print tool info. Optional - default no-op."""
-        ...
-
-    def print_agent_created(
-        self, agent_id: str  # pylint: disable=unused-argument
-    ) -> None:
-        """Signal that a new agent was created and hot-loaded. Optional — default no-op."""
         ...
 
 
@@ -1269,14 +1242,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         self.rprint = rprint
         self.Panel = Panel
         self.streaming_buffer = ""  # Buffer for accumulating streaming text
-        self.file_preview_live: Optional[Live] = None
-        self.file_preview_content = ""
-        self.file_preview_filename = ""
-        self.file_preview_max_lines = 15
-        self._paused_preview = False  # Track if preview was paused for progress
         self._last_progress_message = ""  # Last message passed to start_progress
-        self._last_preview_update_time = 0  # Throttle preview updates
-        self._preview_update_interval = 0.25  # Minimum seconds between updates
 
     def print(self, *args, **kwargs):
         """
@@ -1404,23 +1370,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         else:
             print(f"\n{text}")
 
-    def print_step_paused(self, description: str) -> None:
-        """
-        Print step paused message.
-
-        Args:
-            description: Description of the step being paused after
-        """
-        description = _terminal_safe(description)
-        if self.rich_available:
-            self.console.print(
-                f"\n[bold yellow]⏸️  Paused after step:[/bold yellow] {description}"
-            )
-            self.console.print("Press Enter to continue, or 'n'/'q' to stop...")
-        else:
-            print(f"\n⏸️  Paused after step: {description}")
-            print("Press Enter to continue, or 'n'/'q' to stop...")
-
     def print_processing_start(
         self, query: str, max_steps: int, model_id: str = None
     ) -> None:
@@ -1546,82 +1495,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
                     print(f"  {i+1}. ► {step_text} ◄ (current step)")
                 else:
                     print(f"  {i+1}. {step_text}")
-
-    def print_checklist(self, items: List[Any], current_idx: int) -> None:
-        """Print the checklist with current item highlighted.
-
-        Args:
-            items: List of checklist items (must have .description attribute)
-            current_idx: Index of the item currently being executed (0-based)
-        """
-        if self.rich_available:
-            self.console.print("\n[bold magenta]📋 EXECUTION PLAN[/bold magenta]")
-            self.console.print("=" * 60, style="dim")
-
-            for i, item in enumerate(items):
-                desc = getattr(item, "description", str(item))
-
-                if i < current_idx:
-                    # Completed
-                    self.console.print(f"  [green]✓ {desc}[/green]")
-                elif i == current_idx:
-                    # Current
-                    self.console.print(f"  [bold blue]➜ {desc}[/bold blue]")
-                else:
-                    # Pending
-                    self.console.print(f"  [dim]○ {desc}[/dim]")
-
-            self.console.print("=" * 60, style="dim")
-            self.console.print("")
-        else:
-            print("\n" + "=" * 60)
-            print(f"{ANSI_BOLD}📋 EXECUTION PLAN{ANSI_RESET}")
-            print("=" * 60)
-
-            for i, item in enumerate(items):
-                desc = getattr(item, "description", str(item))
-                if i < current_idx:
-                    print(f"  {ANSI_GREEN}✓ {desc}{ANSI_RESET}")
-                elif i == current_idx:
-                    print(f"  {ANSI_BLUE}{ANSI_BOLD}➜ {desc}{ANSI_RESET}")
-                else:
-                    print(f"  {ANSI_DIM}○ {desc}{ANSI_RESET}")
-
-            print("=" * 60 + "\n")
-
-    def print_checklist_reasoning(self, reasoning: str) -> None:
-        """
-        Print checklist reasoning.
-
-        Args:
-            reasoning: The reasoning text to display
-        """
-        reasoning = _terminal_safe(reasoning)
-        if self.rich_available:
-            self.console.print("\n[bold]📝 CHECKLIST REASONING[/bold]")
-            self.console.print("=" * 60, style="dim")
-            self.console.print(f"{reasoning}")
-            self.console.print("=" * 60, style="dim")
-            self.console.print("")
-        else:
-            print("\n" + "=" * 60)
-            print(f"{ANSI_BOLD}📝 CHECKLIST REASONING{ANSI_RESET}")
-            print("=" * 60)
-            print(f"{reasoning}")
-            print("=" * 60 + "\n")
-
-    def print_command_executing(self, command: str) -> None:
-        """
-        Print command executing message.
-
-        Args:
-            command: The command being executed
-        """
-        command = _terminal_safe(command)
-        if self.rich_available:
-            self.console.print(f"\n[bold]Executing Command:[/bold] {command}")
-        else:
-            print(f"\nExecuting Command: {command}")
 
     def print_tool_usage(self, tool_name: str) -> None:
         """
@@ -2147,18 +2020,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             show_timer: If True, show elapsed time in progress message
         """
         self._last_progress_message = message
-        # If file preview is active, pause it temporarily
-        self._paused_preview = False
-        if self.file_preview_live is not None:
-            try:
-                self.file_preview_live.stop()
-                self._paused_preview = True
-                self.file_preview_live = None
-                # Small delay to ensure clean transition
-                time.sleep(0.05)
-            except Exception as e:
-                logger.debug("Pausing file preview failed: %s", e)
-
         self.progress.start(message, show_timer=show_timer)
 
     def report_phase(self, phase: str, message: str, **counts: int) -> None:
@@ -2176,13 +2037,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             time.sleep(0.15)
             # Explicitly move to a new line
             print()  # Use print() instead of console.print() to avoid Live display conflicts
-
-        # NOTE: Do NOT create Live display here - let update_file_preview() handle it
-        # This prevents double panels from appearing when both stop_progress and update_file_preview execute
-
-        # Reset the paused flag
-        if hasattr(self, "_paused_preview"):
-            self._paused_preview = False
 
     def print_state_info(self, state_message: str):
         """
@@ -2363,38 +2217,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         else:
             print(f"\n📦 File moved: {src_filename} → {dest_filename}")
 
-    # === VLM/Model Progress Output Methods ===
-
-    def print_model_loading(self, model_name: str) -> None:
-        """
-        Print model loading progress.
-
-        Args:
-            model_name: Name of the model being loaded
-        """
-        if self.rich_available:
-            self.console.print(
-                f"[bold blue]🔄 Loading model:[/bold blue] [cyan]{model_name}[/cyan]..."
-            )
-        else:
-            print(f"🔄 Loading model: {model_name}...")
-
-    def print_model_ready(self, model_name: str, already_loaded: bool = False) -> None:
-        """
-        Print model ready notification.
-
-        Args:
-            model_name: Name of the model
-            already_loaded: If True, model was already loaded
-        """
-        status = "ready" if already_loaded else "loaded"
-        if self.rich_available:
-            self.console.print(
-                f"[bold green]✅ Model {status}:[/bold green] [cyan]{model_name}[/cyan]"
-            )
-        else:
-            print(f"✅ Model {status}: {model_name}")
-
     # === Download Progress Methods ===
 
     def print_download_start(self, model_name: str) -> None:
@@ -2518,396 +2340,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             )
         else:
             rprint(f"✅ {model_name} ({reason})")
-
-    def print_extraction_start(
-        self, image_num: int, page_num: int, mime_type: str
-    ) -> None:
-        """
-        Print VLM extraction starting notification.
-
-        Args:
-            image_num: Image number being processed
-            page_num: Page number (for PDFs)
-            mime_type: MIME type of the image
-        """
-        if self.rich_available:
-            self.console.print(
-                f"   [dim]🔍 VLM extracting from image {image_num} "
-                f"on page {page_num} ({mime_type})...[/dim]"
-            )
-        else:
-            print(
-                f"   🔍 VLM extracting from image {image_num} "
-                f"on page {page_num} ({mime_type})..."
-            )
-
-    def print_extraction_complete(
-        self, chars: int, image_num: int, elapsed_seconds: float, size_kb: float
-    ) -> None:
-        """
-        Print VLM extraction complete notification.
-
-        Args:
-            chars: Number of characters extracted
-            image_num: Image number processed
-            elapsed_seconds: Time taken for extraction
-            size_kb: Image size in KB
-        """
-        if self.rich_available:
-            self.console.print(
-                f"   [green]✅ Extracted {chars} chars from image {image_num} "
-                f"in {elapsed_seconds:.2f}s ({size_kb:.0f}KB image)[/green]"
-            )
-        else:
-            print(
-                f"   ✅ Extracted {chars} chars from image {image_num} "
-                f"in {elapsed_seconds:.2f}s ({size_kb:.0f}KB image)"
-            )
-
-    def print_ready_for_input(self) -> None:
-        """
-        Print a visual separator indicating ready for user input.
-
-        Used after file processing completes to show the user
-        that the system is ready for commands.
-        """
-        if self.rich_available:
-            self.console.print()
-            self.console.print("─" * 80, style="dim")
-            self.console.print("> ", end="", style="bold green")
-        else:
-            print()
-            print("─" * 80)
-            print("> ", end="")
-
-    # === Processing Pipeline Progress Methods ===
-
-    def print_processing_step(
-        self,
-        step_num: int,
-        total_steps: int,
-        step_name: str,
-        status: str = "running",
-    ) -> None:
-        """
-        Print a processing step indicator with progress bar.
-
-        Args:
-            step_num: Current step number (1-based)
-            total_steps: Total number of steps
-            step_name: Human-readable name of the current step
-            status: Step status - 'running', 'complete', 'error'
-        """
-        # Create a simple progress bar
-        progress_width = 20
-        completed = int((step_num - 1) / total_steps * progress_width)
-        current = 1 if step_num <= total_steps else 0
-        remaining = progress_width - completed - current
-
-        if status == "complete":
-            bar = "█" * progress_width
-        elif status == "error":
-            bar = "█" * completed + "✗" + "░" * remaining
-        else:
-            bar = "█" * completed + "▶" * current + "░" * remaining
-
-        # Status icon
-        icons = {
-            "running": "⏳",
-            "complete": "✅",
-            "error": "❌",
-        }
-        icon = icons.get(status, "⏳")
-
-        if self.rich_available:
-            # Style based on status
-            if status == "complete":
-                style = "green"
-            elif status == "error":
-                style = "red"
-            else:
-                style = "cyan"
-
-            self.console.print(
-                f"   [{style}]{icon} [{step_num}/{total_steps}][/{style}] "
-                f"[dim]{bar}[/dim] [bold]{step_name}[/bold]"
-            )
-        else:
-            print(f"   {icon} [{step_num}/{total_steps}] {bar} {step_name}")
-
-    def print_processing_pipeline_start(self, filename: str, total_steps: int) -> None:
-        """
-        Print the start of a processing pipeline.
-
-        Args:
-            filename: Name of the file being processed
-            total_steps: Total number of processing steps
-        """
-        if self.rich_available:
-            self.console.print()
-            self.console.print(
-                f"[bold cyan]⚙️  Processing Pipeline[/bold cyan] "
-                f"[dim]({total_steps} steps)[/dim]"
-            )
-            self.console.print(f"   [dim]File:[/dim] [cyan]{filename}[/cyan]")
-        else:
-            print(f"\n⚙️  Processing Pipeline ({total_steps} steps)")
-            print(f"   File: {filename}")
-
-    def print_processing_pipeline_complete(
-        self,
-        filename: str,  # pylint: disable=unused-argument
-        success: bool,
-        elapsed_seconds: float,
-        patient_name: str = None,
-        is_duplicate: bool = False,
-    ) -> None:
-        """
-        Print the completion of a processing pipeline.
-
-        Args:
-            filename: Name of the file processed (kept for API consistency)
-            success: Whether processing was successful
-            elapsed_seconds: Total processing time
-            patient_name: Optional patient name for success message
-            is_duplicate: Whether this was a duplicate file (skipped)
-        """
-        if self.rich_available:
-            if is_duplicate:
-                msg = f"[bold yellow]⚡ Duplicate skipped[/bold yellow] in {elapsed_seconds:.1f}s"
-                if patient_name:
-                    msg += f" → [cyan]{patient_name}[/cyan] (already processed)"
-                self.console.print(msg)
-            elif success:
-                msg = f"[bold green]✅ Pipeline complete[/bold green] in {elapsed_seconds:.1f}s"
-                if patient_name:
-                    msg += f" → [cyan]{patient_name}[/cyan]"
-                self.console.print(msg)
-            else:
-                self.console.print(
-                    f"[bold red]❌ Pipeline failed[/bold red] after {elapsed_seconds:.1f}s"
-                )
-        else:
-            if is_duplicate:
-                msg = f"⚡ Duplicate skipped in {elapsed_seconds:.1f}s"
-                if patient_name:
-                    msg += f" → {patient_name} (already processed)"
-                print(msg)
-            elif success:
-                msg = f"✅ Pipeline complete in {elapsed_seconds:.1f}s"
-                if patient_name:
-                    msg += f" → {patient_name}"
-                print(msg)
-            else:
-                print(f"❌ Pipeline failed after {elapsed_seconds:.1f}s")
-
-    # === File Preview Methods ===
-
-    def start_file_preview(
-        self, filename: str, max_lines: int = 15, title_prefix: str = "📄"
-    ) -> None:
-        """
-        Start a live streaming file preview window.
-
-        Args:
-            filename: Name of the file being generated
-            max_lines: Maximum number of lines to show (default: 15)
-            title_prefix: Emoji/prefix for the title (default: 📄)
-        """
-        # CRITICAL: Stop progress indicator if running to prevent overlapping Live displays
-        if self.progress.is_running:
-            self.stop_progress()
-
-        # Stop any existing preview first to prevent stacking
-        if self.file_preview_live is not None:
-            try:
-                self.file_preview_live.stop()
-            except Exception as e:
-                logger.debug("Stopping previous file preview failed: %s", e)
-            finally:
-                self.file_preview_live = None
-                # Small delay to ensure display cleanup
-                time.sleep(0.1)
-                # Ensure we're on a new line after stopping the previous preview
-                if self.rich_available:
-                    self.console.print()
-
-        # Reset state for new file
-        self.file_preview_filename = filename
-        self.file_preview_content = ""
-        self.file_preview_max_lines = max_lines
-
-        if self.rich_available:
-            # DON'T start the live preview here - wait for first content
-            pass
-        else:
-            # For non-rich mode, just print a header
-            print(f"\n{title_prefix} Generating {filename}...")
-            print("=" * 80)
-
-    def update_file_preview(self, content_chunk: str) -> None:
-        """
-        Update the live file preview with new content.
-
-        Args:
-            content_chunk: New content to append to the preview
-        """
-        self.file_preview_content += content_chunk
-
-        if self.rich_available:
-            # Only process if we have a filename set (preview has been started)
-            if not self.file_preview_filename:
-                return
-
-            # Check if enough time has passed for throttling
-            current_time = time.time()
-            time_since_last_update = current_time - self._last_preview_update_time
-
-            # Start the live preview on first content if not already started
-            if self.file_preview_live is None and self.file_preview_content:
-                preview = self._generate_file_preview_panel("📄")
-                self.file_preview_live = Live(
-                    preview,
-                    console=self.console,
-                    refresh_per_second=4,
-                    transient=False,  # Keep False to prevent double rendering
-                )
-                self.file_preview_live.start()
-                self._last_preview_update_time = current_time
-            elif (
-                self.file_preview_live
-                and time_since_last_update >= self._preview_update_interval
-            ):
-                try:
-                    # Update existing live display with new content
-                    preview = self._generate_file_preview_panel("📄")
-                    # Just update, don't force refresh
-                    self.file_preview_live.update(preview)
-                    self._last_preview_update_time = current_time
-                except Exception as e:
-                    logger.debug("File preview update failed: %s", e)
-        else:
-            # For non-rich mode, print new content directly
-            print(content_chunk, end="", flush=True)
-
-    def stop_file_preview(self) -> None:
-        """Stop the live file preview and show final summary."""
-        if self.rich_available:
-            # Only stop if it was started
-            if self.file_preview_live:
-                try:
-                    self.file_preview_live.stop()
-                except Exception as e:
-                    logger.debug("Stopping file preview failed: %s", e)
-                finally:
-                    self.file_preview_live = None
-
-            # Show completion message only if we generated content
-            if self.file_preview_content:
-                total_lines = len(self.file_preview_content.splitlines())
-                self.console.print(
-                    f"[green]✅ Generated {self.file_preview_filename} ({total_lines} lines)[/green]\n"
-                )
-        else:
-            print("\n" + "=" * 80)
-            total_lines = len(self.file_preview_content.splitlines())
-            print(f"✅ Generated {self.file_preview_filename} ({total_lines} lines)\n")
-
-        # Reset state - IMPORTANT: Clear filename first to prevent updates
-        self.file_preview_filename = ""
-        self.file_preview_content = ""
-
-    def _generate_file_preview_panel(self, title_prefix: str) -> Panel:
-        """
-        Generate a Rich Panel with the current file preview content.
-
-        Args:
-            title_prefix: Emoji/prefix for the title
-
-        Returns:
-            Rich Panel with syntax-highlighted content
-        """
-        lines = self.file_preview_content.splitlines()
-        total_lines = len(lines)
-
-        # Truncate extremely long lines to prevent display issues
-        truncated_lines = []
-        for line in lines:
-            if len(line) > MAX_DISPLAY_LINE_LENGTH:
-                truncated_lines.append(line[:MAX_DISPLAY_LINE_LENGTH] + "...")
-            else:
-                truncated_lines.append(line)
-
-        # Show last N lines
-        if total_lines <= self.file_preview_max_lines:
-            preview_lines = truncated_lines
-            line_info = f"All {total_lines} lines"
-        else:
-            preview_lines = truncated_lines[-self.file_preview_max_lines :]
-            line_info = f"Last {self.file_preview_max_lines} of {total_lines} lines"
-
-        # Determine syntax highlighting
-        ext = (
-            self.file_preview_filename.split(".")[-1]
-            if "." in self.file_preview_filename
-            else "txt"
-        )
-        syntax_map = {
-            "py": "python",
-            "js": "javascript",
-            "ts": "typescript",
-            "jsx": "jsx",
-            "tsx": "tsx",
-            "json": "json",
-            "md": "markdown",
-            "yml": "yaml",
-            "yaml": "yaml",
-            "toml": "toml",
-            "ini": "ini",
-            "sh": "bash",
-            "bash": "bash",
-            "ps1": "powershell",
-            "sql": "sql",
-            "html": "html",
-            "css": "css",
-            "xml": "xml",
-            "c": "c",
-            "cpp": "cpp",
-            "java": "java",
-            "go": "go",
-            "rs": "rust",
-        }
-        syntax_lang = syntax_map.get(ext.lower(), "text")
-
-        # Create syntax-highlighted preview
-        preview_content = (
-            "\n".join(preview_lines) if preview_lines else "[dim]Generating...[/dim]"
-        )
-
-        if preview_lines:
-            # Calculate starting line number for the preview
-            if total_lines <= self.file_preview_max_lines:
-                start_line = 1
-            else:
-                start_line = total_lines - self.file_preview_max_lines + 1
-
-            syntax = Syntax(
-                preview_content,
-                syntax_lang,
-                theme="monokai",
-                line_numbers=True,
-                start_line=start_line,
-                word_wrap=False,  # Prevent line wrapping that causes display issues
-            )
-        else:
-            syntax = preview_content
-
-        return Panel(
-            syntax,
-            title=f"{title_prefix} {self.file_preview_filename} ({line_info})",
-            border_style="cyan",
-            padding=(1, 2),
-        )
 
 
 class SilentConsole(TerminalConfirmationMixin, OutputHandler):
@@ -3063,18 +2495,6 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
     def print_plan(self, plan: List[Any], current_step: int = None):
         """No-op implementation."""
 
-    def print_step_paused(self, description: str):
-        """No-op implementation."""
-
-    def print_checklist(self, items: List[Any], current_idx: int):
-        """No-op implementation."""
-
-    def print_checklist_reasoning(self, reasoning: str):
-        """No-op implementation."""
-
-    def print_command_executing(self, command: str):
-        """No-op implementation."""
-
     def print_tool_usage(self, tool_name: str):
         """No-op implementation."""
 
@@ -3124,39 +2544,4 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
         """No-op implementation."""
 
     def print_file_moved(self, src_filename: str, dest_filename: str):
-        """No-op implementation."""
-
-    def print_model_loading(self, model_name: str):
-        """No-op implementation."""
-
-    def print_model_ready(self, model_name: str, already_loaded: bool = False):
-        """No-op implementation."""
-
-    def print_extraction_start(self, image_num: int, page_num: int, mime_type: str):
-        """No-op implementation."""
-
-    def print_extraction_complete(
-        self, chars: int, image_num: int, elapsed_seconds: float, size_kb: float
-    ):
-        """No-op implementation."""
-
-    def print_ready_for_input(self):
-        """No-op implementation."""
-
-    def print_processing_step(
-        self, step_num: int, total_steps: int, step_name: str, status: str = "running"
-    ):
-        """No-op implementation."""
-
-    def print_processing_pipeline_start(self, filename: str, total_steps: int):
-        """No-op implementation."""
-
-    def print_processing_pipeline_complete(
-        self,
-        filename: str,
-        success: bool,
-        elapsed_seconds: float,
-        patient_name: str = None,
-        is_duplicate: bool = False,
-    ):
         """No-op implementation."""

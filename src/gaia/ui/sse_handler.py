@@ -1664,25 +1664,6 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def print_step_paused(self, description: str):
-        pass  # Not relevant for web UI
-
-    def print_command_executing(self, command: str):
-        self._emit(
-            {
-                "type": "tool_start",
-                "tool": "run_shell_command",
-                "detail": command,
-                "narration": derive_narration(
-                    "run_shell_command", {"command": command}
-                ),
-            }
-        )
-
-    def print_agent_created(self, agent_id: str) -> None:
-        """Notify the frontend that a new agent is available in the registry."""
-        self._emit({"type": "agent_created", "agent_id": agent_id})
-
     # === Optional Methods (with SSE-friendly implementations) ===
 
     def _take_leading_envelopes(self, end_of_stream: bool) -> bool:

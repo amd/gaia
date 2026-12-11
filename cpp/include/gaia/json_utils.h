@@ -4,7 +4,6 @@
 // JSON parsing utilities for agent responses.
 // Ported from Python: src/gaia/agents/base/agent.py
 //   - _extract_json_from_response()
-//   - validate_json_response()
 //   - _parse_llm_response()
 
 #pragma once
@@ -35,7 +34,7 @@ using json = nlohmann::json;
 GAIA_API std::optional<json> extractJsonFromResponse(const std::string& response);
 
 /// Validate and fix a JSON response string.
-/// Mirrors Python Agent.validate_json_response().
+/// Builds on the same strategies as Python Agent._extract_json_from_response().
 ///
 /// Attempts in order:
 ///   1. Parse as-is

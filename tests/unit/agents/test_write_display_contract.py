@@ -101,10 +101,6 @@ class RaisingConsole(OutputHandler):
 
     def print_completion(self, steps_taken, steps_limit): ...
 
-    def print_step_paused(self, description): ...
-
-    def print_command_executing(self, command): ...
-
     def print_info(self, message):
         raise RuntimeError("display is broken")
 

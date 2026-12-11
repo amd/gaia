@@ -358,24 +358,19 @@ of a model server the user configured.
 ### Helper Methods
 
 ```python
-def validate_json_response(self, response_text: str) -> Dict[str, Any]:
+def _extract_json_from_response(self, response: str) -> Optional[Dict[str, Any]]:
     """
-    Validate and fix JSON responses from LLM.
+    Extract JSON from an LLM response.
 
     Applies multiple strategies to extract valid JSON:
-    1. Parse as-is if valid
-    2. Extract from code blocks (```json)
-    3. Bracket-matching extraction
-    4. Fix common syntax errors
+    1. Extract from code blocks (```json, `json`, <json>)
+    2. Bracket-matching extraction, with trailing commas removed
 
     Args:
-        response_text: Raw LLM response
+        response: Raw LLM response
 
     Returns:
-        Parsed JSON dictionary
-
-    Raises:
-        ValueError: If JSON cannot be extracted
+        Parsed JSON dictionary, or None if extraction failed
     """
     pass
 
@@ -721,18 +716,18 @@ def test_tool_execution():
     result = _TOOL_REGISTRY["test_tool"]["function"](param="value")
     assert result["result"] == "value"
 
-def test_json_validation():
-    """Test JSON response validation."""
+def test_json_extraction():
+    """Test JSON extraction from LLM responses."""
     agent = TestAgent(silent_mode=True)
 
-    # Valid JSON
+    # Bare JSON
     json_str = '{"thought": "test", "answer": "response"}'
-    result = agent.validate_json_response(json_str)
+    result = agent._extract_json_from_response(json_str)
     assert result["answer"] == "response"
 
     # JSON in code block
     json_str = '```json\n{"thought": "test", "answer": "response"}\n```'
-    result = agent.validate_json_response(json_str)
+    result = agent._extract_json_from_response(json_str)
     assert result["answer"] == "response"
 
 def test_state_management():

@@ -276,48 +276,6 @@ Word, PowerPoint and Excel files are not watched.
 - A deleted file is removed from the index, and a moved file is removed under
   its old path and indexed under its new one.
 
-### Security: Path Validation
-
-**Prevents TOCTOU attacks using O_NOFOLLOW:**
-```python
-def _validate_and_open_file(self, file_path: str, mode: str = "r"):
-    """
-    Safely open file with TOCTOU protection.
-
-    Uses O_NOFOLLOW flag to reject symlinks.
-    """
-    import stat
-
-    # Determine flags
-    flags = os.O_RDONLY if 'r' in mode else os.O_WRONLY | os.O_CREAT
-
-    # CRITICAL: Add O_NOFOLLOW
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-
-    # Open file descriptor
-    try:
-        fd = os.open(file_path, flags)
-    except OSError as e:
-        if e.errno == 40:  # ELOOP (symlink)
-            raise PermissionError(f"Symlinks not allowed: {file_path}")
-        raise
-
-    # Verify it's a regular file
-    file_stat = os.fstat(fd)
-    if not stat.S_ISREG(file_stat.st_mode):
-        os.close(fd)
-        raise PermissionError(f"Not a regular file: {file_path}")
-
-    # Validate against allowed paths
-    real_path = Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
-    if not self._is_path_allowed(real_path):
-        os.close(fd)
-        raise PermissionError(f"Access denied: {real_path}")
-
-    return os.fdopen(fd, mode)
-```
-
 ---
 
 ## Testing Requirements
@@ -355,20 +313,6 @@ def test_smart_discovery_workflow(tmp_path):
     assert result["status"] == "success"
     assert agent.rag.indexed_files
     assert str(doc) in agent.rag.indexed_files
-
-def test_file_security_symlink_rejection(tmp_path):
-    """Test that symlinks are rejected."""
-    real_file = tmp_path / "real.txt"
-    real_file.write_text("content")
-
-    symlink = tmp_path / "link.txt"
-    symlink.symlink_to(real_file)
-
-    config = ChatAgentConfig(allowed_paths=[str(tmp_path)], silent_mode=True)
-    agent = ChatAgent(config)
-
-    with pytest.raises(PermissionError, match="Symlinks not allowed"):
-        agent._validate_and_open_file(str(symlink))
 
 def test_session_persistence(tmp_path):
     """Test session save/load."""
