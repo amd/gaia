@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import requests
 
+from gaia.daemon.instance import pid_alive
 from gaia.logger import get_logger
 from gaia.mcp.ports import TUI_MCP_PORT
 
@@ -95,6 +96,10 @@ NO_PROXY: Dict[str, Any] = {"http": None, "https": None}
 
 MCP_DEFAULT_PORT = TUI_MCP_PORT  # 8765 is the MCP bridge, 8766 is agent_ui_mcp (cli.py)
 MCP_DEFAULT_HOST = "localhost"
+
+#: Bearer token the HTTP transport requires; overrides the generated file.
+MCP_TOKEN_ENV = "GAIA_TUI_MCP_TOKEN"
+MCP_TOKEN_FILE = "tui-mcp-token"
 
 
 # ── Discovery ────────────────────────────────────────────────────────
@@ -167,21 +172,6 @@ def read_control_file() -> Optional[Dict[str, Any]]:
             "tui: %s is present but malformed (%s); treating as stale", path, e
         )
         return None
-
-
-def pid_alive(pid: int) -> bool:
-    """True if *pid* refers to a running (non-zombie) process."""
-    import psutil
-
-    try:
-        return psutil.pid_exists(pid) and psutil.Process(pid).status() not in (
-            psutil.STATUS_ZOMBIE,
-            psutil.STATUS_DEAD,
-        )
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        # AccessDenied means the pid exists but belongs to another user; the
-        # token-authed probe below is the real check either way.
-        return bool(psutil.pid_exists(pid))
 
 
 def base_url_of(info: Dict[str, Any]) -> str:
@@ -846,6 +836,54 @@ def create_tui_mcp() -> "MCPServer":
     return mcp
 
 
+# ── HTTP transport ───────────────────────────────────────────────────
+
+
+class TUIBindError(ValueError):
+    """An HTTP bind this server refuses: off loopback, or without a token."""
+
+
+def http_bind_token(host: str) -> Tuple[str, str]:
+    """Check an HTTP bind; the bearer token it requires, and where it lives.
+
+    This server types into the TUI, which can approve a tool prompt, so it is
+    never served beyond loopback, and on loopback every caller needs the
+    token: ``GAIA_TUI_MCP_TOKEN`` when set, else one generated owner-only in
+    GAIA's home folder.
+    """
+    from gaia.mcp.servers.agent_ui_control import (
+        RemoteBindError,
+        is_loopback_host,
+        local_bearer_token,
+    )
+
+    if not is_loopback_host(host):
+        raise TUIBindError(
+            f"Refusing to listen on {host!r}: this server can approve tool "
+            "prompts in the TUI, so it only binds loopback. Use --host "
+            "localhost, or --stdio for a client on this machine."
+        )
+    try:
+        return local_bearer_token(MCP_TOKEN_ENV, MCP_TOKEN_FILE)
+    except RemoteBindError as e:
+        raise TUIBindError(str(e)) from e
+
+
+def run_http(mcp: "MCPServer", host: str, port: int, token: str) -> None:
+    """Serve over streamable HTTP on loopback: token required, web pages refused."""
+    import uvicorn
+
+    from gaia.mcp.servers.agent_ui_control import guarded_loopback_app
+
+    if not token:
+        raise TUIBindError(
+            "Refusing to serve HTTP without a bearer token: any local process "
+            "could drive the TUI. Get one from http_bind_token()."
+        )
+    # guarded_loopback_app refuses a non-loopback host on its own.
+    uvicorn.run(guarded_loopback_app(mcp, host, token), host=host, port=port)
+
+
 def main():
     from gaia.logger import configure
 
@@ -869,6 +907,14 @@ def main():
     )
     args = parser.parse_args()
 
+    token = source = None
+    if not args.stdio:
+        try:
+            token, source = http_bind_token(args.host)
+        except TUIBindError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            raise SystemExit(2) from e
+
     mcp = create_tui_mcp()
 
     if args.stdio:
@@ -879,6 +925,9 @@ def main():
         print("\n🚀 GAIA TUI MCP Server")
         print(f"   Control file: {_display_path()}")
         print(f"   MCP: http://{args.host}:{args.port}/mcp")
+        from gaia.mcp.servers.agent_ui_control import print_token_hint
+
+        print_token_hint(source)
         try:
             tool_count = len(
                 mcp._tool_manager._tools
@@ -886,7 +935,7 @@ def main():
             print(f"   Tools: {tool_count} registered\n")
         except AttributeError:
             logger.debug("MCPServer tool registry layout changed; skipping tool count")
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+        run_http(mcp, args.host, args.port, token)
 
 
 if __name__ == "__main__":

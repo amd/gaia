@@ -876,6 +876,41 @@ class TestDownloadModels(unittest.TestCase):
             self.assertGreaterEqual(mock_client.delete_model.call_count, 1)
             self.assertGreaterEqual(mock_client.ensure_model_downloaded.call_count, 1)
 
+    def test_a_failed_force_redownload_keeps_the_other_models(self):
+        """--force-models with the network down loses one model, not all."""
+        from gaia.installer.init_command import InitCommand
+        from gaia.llm.lemonade_client import LemonadeClientError
+
+        cmd = InitCommand(profile="minimal", yes=True, force_models=True)
+        order = []
+        with patch("gaia.llm.lemonade_client.LemonadeClient") as mock_client_class:
+            mock_client = MagicMock()
+            mock_client.get_system_info.return_value = SMALL_MACHINE
+            mock_client.get_required_models.return_value = []
+            mock_client.check_model_available.return_value = True
+            mock_client.delete_model.side_effect = lambda m: order.append(("del", m))
+
+            def fail(model_id, **_kw):
+                order.append(("pull", model_id))
+                raise LemonadeClientError("Couldn't connect to server")
+
+            mock_client.ensure_model_downloaded.side_effect = fail
+            mock_client_class.return_value = mock_client
+            two = ["Gemma-4-E4B-it-GGUF", "user.embeddinggemma-300m-GGUF"]
+            with (
+                patch(
+                    "gaia.installer.init_command.INIT_PROFILES",
+                    {"minimal": {"models": two, "agent": "minimal"}},
+                ),
+                patch(
+                    "gaia.installer.init_command.with_chat_model",
+                    lambda _p, ids, _r: ids,
+                ),
+            ):
+                self.assertFalse(cmd._download_models())
+        # Deleted only the model it then tried to download, then stopped deleting.
+        self.assertEqual(order, [("del", two[0]), ("pull", two[0])])
+
     def test_npu_profile_pulls_builtin_model_without_recipe(self):
         """NPU/FLM models are built-in; pulling with a recipe 400s (#1655).
 
@@ -1615,12 +1650,27 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertFalse(status.agent_missing)
         self.assertNotIn(self.AGENT_MISSING, status.reasons)
 
-    def _write_agent(self, directory, mode=0o755):
+    def _write_agent(self, directory, mode=0o755, record=True):
+        """A packaged gaia-agent and, as every package now ships, its install record."""
+        import hashlib
+        import json
+
         name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
         path.write_bytes(b"\x7fELF")
         path.chmod(mode)
+        if record:
+            (directory / "gaia-agent.install.json").write_text(
+                json.dumps(
+                    {
+                        "id": "gaia",
+                        "version": "0.3.9",
+                        "sha256": hashlib.sha256(b"\x7fELF").hexdigest(),
+                    }
+                ),
+                encoding="utf-8",
+            )
         return path
 
     def _frozen_at(self, directory):
@@ -1649,6 +1699,34 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertTrue(status.ready, status.reasons)
         self.assertFalse(status.agent_missing)
         self.assertEqual(self.hub_fetches, [])
+
+    def test_agent_beside_the_frozen_gaia_without_a_record_is_not_ready(self):
+        """#7849: the daemon refuses a packaged agent with no install record."""
+        import tempfile
+
+        self._remove_flagship()
+        install = tempfile.TemporaryDirectory()
+        self.addCleanup(install.cleanup)
+        self._write_agent(Path(install.name), record=False)
+        self._frozen_at(Path(install.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
+        self.assertTrue(status.agent_missing)
+
+    def test_agent_on_path_without_a_record_is_not_ready(self):
+        import tempfile
+
+        self._remove_flagship()
+        self._write_agent(self.path_dir, record=False)
+        core = tempfile.TemporaryDirectory()
+        self.addCleanup(core.cleanup)
+        self._frozen_at(Path(core.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
     def test_agent_on_path_is_ready(self):
         """The .deb, .rpm and .pkg put gaia-agent in /usr/bin or /usr/local/bin
@@ -2336,6 +2414,72 @@ class TestDiagnoseLaunchpadOutage(unittest.TestCase):
         )
         self.assertIsNone(diagnose_launchpad_outage(unrelated))
         self.assertIsNone(diagnose_launchpad_outage("Reading package lists... Done\n"))
+
+    # Trimmed from CI run 47173978950: apt-get install hit a 503 on a .deb.
+    APT_INSTALL_DEB_503 = (
+        "Err:5 https://ppa.launchpadcontent.net/lemonade-team/stable/ubuntu "
+        "noble/main amd64 libcpp-httplib0.26 amd64 0.26.0+ds-2ubuntu3~noble2\n"
+        "  Service Unavailable [IP: 185.125.189.188 443]\n"
+        "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/stable/"
+        "ubuntu/pool/main/c/cpp-httplib/"
+        "libcpp-httplib0.26_0.26.0%2bds-2ubuntu3%7enoble2_amd64.deb  "
+        "503  Service Unavailable [IP: 185.125.189.188 443]\n"
+        "E: Unable to fetch some archives, maybe run apt-get update or try with "
+        "--fix-missing?\n"
+    )
+
+    def test_package_download_outage_names_the_package_not_the_index(self):
+        from gaia.installer.lemonade_installer import diagnose_launchpad_outage
+
+        message = diagnose_launchpad_outage(self.APT_INSTALL_DEB_503)
+        self.assertIn("could not download a", message)
+        self.assertIn("503", message)
+        self.assertNotIn("package index", message)
+        self.assertIn("package index", diagnose_launchpad_outage(self.APT_UPDATE_503))
+
+
+class TestIsLaunchpadServerError(unittest.TestCase):
+    """is_launchpad_server_error picks out the PPA failures worth retrying."""
+
+    def test_5xx_on_index_or_package_is_retryable(self):
+        from gaia.installer.lemonade_installer import is_launchpad_server_error
+
+        self.assertTrue(
+            is_launchpad_server_error(TestDiagnoseLaunchpadOutage.APT_UPDATE_503)
+        )
+        self.assertTrue(
+            is_launchpad_server_error(TestDiagnoseLaunchpadOutage.APT_INSTALL_DEB_503)
+        )
+        self.assertTrue(
+            is_launchpad_server_error(
+                "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+                "stable/ubuntu/pool/main/l/lemonade/x.deb  502  Bad Gateway\n"
+            )
+        )
+
+    def test_non_5xx_failures_are_not_retried(self):
+        from gaia.installer.lemonade_installer import is_launchpad_server_error
+
+        not_retryable = [
+            # 404: the pinned build is gone, asking again won't bring it back.
+            "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+            "stable/ubuntu/pool/main/l/lemonade/x.deb  404  Not Found\n",
+            # 5xx from some other PPA is not ours to wait on.
+            "W: Failed to fetch https://ppa.launchpadcontent.net/deadsnakes/ppa/"
+            "ubuntu/dists/noble/InRelease  503  Service Unavailable\n",
+            # Local network failure, no HTTP status.
+            "W: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+            "stable/ubuntu/dists/noble/InRelease  Temporary failure resolving "
+            "'ppa.launchpadcontent.net'\n",
+            # A 5xx-looking size in an unrelated line.
+            "Get:7 https://ppa.launchpadcontent.net/lemonade-team/stable/ubuntu "
+            "noble InRelease [503 B]\n",
+            TestDiagnoseLaunchpadOutage.ADD_APT_GPG_500,
+            "",
+        ]
+        for output in not_retryable:
+            with self.subTest(output=output[:60]):
+                self.assertFalse(is_launchpad_server_error(output))
 
 
 class TestWaitForMsiMutex(unittest.TestCase):
@@ -3396,7 +3540,7 @@ class TestModelSmokeTest:
         client.health_check.return_value = {
             "all_models_loaded": [
                 {
-                    "model_name": "Qwen3.6-35B-A3B-GGUF",
+                    "model_name": "Qwen4-35B-A3B-GGUF",
                     "type": "llm",
                     "recipe_options": {"ctx_size": 1 << 20},
                 }
@@ -3408,14 +3552,14 @@ class TestModelSmokeTest:
     def test_reasoning_only_reply_passes(self):
         ok, error = self._cmd()._test_model_inference(
             self._client({"content": "", "reasoning_content": "The user wants"}),
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
         )
         assert (ok, error) == (True, None)
 
     def test_an_empty_reply_still_fails(self):
         ok, error = self._cmd()._test_model_inference(
             self._client({"content": "", "reasoning_content": ""}),
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
         )
         assert (ok, error) == (False, "Empty response")
 
@@ -3496,7 +3640,7 @@ class TestHardwareChatModel(unittest.TestCase):
 
     def _client(self, system_info, have=()):
         client = MagicMock()
-        client.health_check.return_value = {"status": "ok", "version": "2026.44.1"}
+        client.health_check.return_value = {"status": "ok", "version": "2026.50.3"}
         client.get_system_info.return_value = system_info
         client.check_model_available.side_effect = lambda m: m in have
         client.ensure_model_downloaded.return_value = True
@@ -3713,6 +3857,83 @@ class TestHardwareChatModel(unittest.TestCase):
         with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
             with self.assertRaises(GaiaConfigError):
                 check_setup_status(profile="gaia")
+
+    def test_init_sets_a_corrupt_config_aside_instead_of_stopping(self):
+        # init is the recovery path: a corrupt file must not stop it starting.
+        import os
+
+        from gaia import config as config_mod
+        from gaia.config import GaiaConfig
+        from gaia.installer.init_command import InitCommand
+
+        path = config_mod.GAIA_CONFIG_FILE
+        kept = path.with_name(path.name + ".unreadable")
+        env = {k: v for k, v in os.environ.items() if k != "LEMONADE_BASE_URL"}
+        for broken in ("{not json", "", "[1, 2]"):
+            with self.subTest(broken=broken):
+                path.write_text(broken, encoding="utf-8")
+                with patch.dict(os.environ, env, clear=True):
+                    cmd = InitCommand(profile="gaia", yes=True)
+                    with patch.object(cmd, "_print_warning") as warned:
+                        cmd._set_aside_unreadable_config()
+                self.assertEqual(kept.read_text(encoding="utf-8"), broken)
+                self.assertFalse(path.exists())
+                self.assertIn(str(kept), warned.call_args[0][0])
+                self.assertIsNone(GaiaConfig.load().default_model)
+
+    def test_a_rejected_key_is_not_called_an_unreachable_server(self):
+        from gaia.installer.init_command import InitCommand
+        from gaia.llm.lemonade_client import LemonadeAuthError, LemonadeClientError
+
+        stopped = LemonadeClientError("connection refused")
+        for error, said, advice in (
+            (
+                LemonadeAuthError("Lemonade returned 401"),
+                "refused GAIA's key",
+                "LEMONADE_API_KEY",
+            ),
+            (stopped, "is not reachable", "Start that server"),
+        ):
+            client = MagicMock()
+            client.health_check.side_effect = error
+            cmd = InitCommand(profile="gaia", yes=True)
+            cmd._lemonade_base_url = "http://127.0.0.1:13305/api/v1"
+            printed = []
+            with (
+                patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+                patch.object(cmd, "_print_error", printed.append),
+                patch.object(cmd, "_print", printed.append),
+            ):
+                self.assertFalse(cmd._check_configured_server())
+            text = " ".join(printed)
+            self.assertIn(said, text)
+            self.assertIn(advice, text)
+            if said != "is not reachable":
+                self.assertNotIn("Start that server", text)
+
+    def test_a_corrupt_config_still_honours_lemonade_base_url(self):
+        import os
+
+        from gaia import config as config_mod
+        from gaia.installer.init_command import InitCommand
+
+        config_mod.GAIA_CONFIG_FILE.write_text("{not json", encoding="utf-8")
+        with patch.dict(os.environ, {"LEMONADE_BASE_URL": "http://10.0.0.5:13305"}):
+            cmd = InitCommand(profile="gaia", yes=True, remote=True)
+        self.assertEqual(cmd._lemonade_base_url, "http://10.0.0.5:13305")
+
+    def test_init_leaves_a_readable_config_in_place(self):
+        from gaia import config as config_mod
+        from gaia.config import GaiaConfig
+        from gaia.installer.init_command import InitCommand
+
+        cfg = GaiaConfig()
+        cfg.default_model = "Qwen3.5-4B-GGUF"
+        cfg.save()
+        InitCommand(profile="gaia", yes=True)._set_aside_unreadable_config()
+        self.assertEqual(GaiaConfig.load().default_model, "Qwen3.5-4B-GGUF")
+        path = config_mod.GAIA_CONFIG_FILE
+        self.assertFalse(path.with_name(path.name + ".unreadable").exists())
 
     def test_a_user_default_that_does_not_fit_is_refused(self):
         from gaia.config import GaiaConfig

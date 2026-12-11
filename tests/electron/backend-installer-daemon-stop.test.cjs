@@ -52,6 +52,8 @@ const processError = (code) => Object.assign(new Error(code), { code });
  * Every other command succeeds. livePids are running processes; epermPids
  * are running as another account.
  */
+const TASKKILL = "C:\\Windows\\System32\\taskkill.exe";
+
 function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids = [] } = {}) {
   const children = [];
   const spawn = jest.fn((cmd, argv) => {
@@ -86,6 +88,9 @@ function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids 
     require: (name) => {
       if (name === "os") return { ...os, homedir: () => home };
       if (name === "child_process") return { spawn, execSync: jest.fn(), spawnSync };
+      if (name === "./process-tree.cjs") {
+        return { ...require(path.join(path.dirname(installerPath), name)), taskkillExe: () => TASKKILL };
+      }
       return require(name);
     },
   };
@@ -280,7 +285,7 @@ describe("a stop that hangs", () => {
     expect(err.reason).toBe(installer.FAILURE_REASONS.DAEMON);
     expect(err.message).toMatch(/^GAIA's background service \(the GAIA daemon, pid 4242\) did not stop within \d+ seconds/);
     const pid = String(children[0].pid);
-    expect(spawnSync).toHaveBeenCalledWith("taskkill", ["/PID", pid, "/T", "/F"], expect.any(Object));
+    expect(spawnSync).toHaveBeenCalledWith(TASKKILL, ["/PID", pid, "/T", "/F"], expect.any(Object));
   });
 
   test("Linux: kills the stop process and fails", async () => {

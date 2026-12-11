@@ -29,7 +29,6 @@ def _clean_registry():
 
 def _index(tmp_path, cache="cache"):
     """A real index with fake vectors."""
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

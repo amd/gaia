@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,14 @@ public:
     /// Construct with a per-token callback.
     explicit SseParser(TokenCallback cb);
 
+    /// Called with each piece of the model's reasoning (``delta.reasoning_content``), which
+    /// is never part of the answer.
+    void setReasoningCallback(TokenCallback cb) { reasoning_ = std::move(cb); }
+
+    /// Called each time a ``tool_calls`` delta grows a call, with that call as
+    /// written so far: its arguments are incomplete JSON until the stream ends.
+    void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallProgress_ = std::move(cb); }
+
     /// Feed raw HTTP response bytes into the parser.
     ///
     /// May invoke the token callback zero or more times per call. Buffers
@@ -60,7 +69,11 @@ public:
     ///
     /// Servers fragment these across chunks: the first delta for an index
     /// carries the id and (usually) the function name, and the JSON argument
-    /// string then arrives in arbitrary pieces. Entries are returned ordered by
+    /// string then arrives in arbitrary pieces. A server may instead send the
+    /// arguments already decoded, as one JSON object; that object is kept as the
+    /// call's arguments. Arguments of any other type, or an object mixed with
+    /// text pieces or with a different object for the same call, make the event
+    /// malformed (see malformedEventCount()). Entries are returned ordered by
     /// their ``index`` field, which is how parallel calls are distinguished.
     /// Valid only once done() is true — the arguments string is incomplete
     /// before then.
@@ -90,6 +103,13 @@ public:
     /// Payload of the first malformed event (truncated), for error messages.
     const std::string& firstMalformedEvent() const { return firstMalformed_; }
 
+    /// Number of events so far that carried new output: answer or reasoning text, a piece
+    /// of a tool call, a token count (prompt, completion or total) higher than any seen so far
+    /// in this stream, or ``[DONE]``. Comment lines, empty events, empty deltas and token
+    /// counts that repeat or go back never count, so a caller can tell a server that is still
+    /// producing from one that is only keeping the connection open.
+    size_t progressCount() const { return progress_; }
+
 private:
     /// Process one complete SSE line (after newline stripping).
     void processLine(const std::string& line);
@@ -98,21 +118,31 @@ private:
     void processData(const std::string& payload);
 
     /// Merge one ``delta.tool_calls`` array into the accumulator.
-    void accumulateToolCalls(const json& deltaToolCalls);
+    /// Throws, for processData to record, on arguments that cannot be kept as sent.
+    /// @return true when a call gained an id, a name or arguments
+    bool accumulateToolCalls(const json& deltaToolCalls);
+
+    void recordMalformed(const std::string& data);
 
     TokenCallback callback_;
     std::string   buffer_;     // Accumulates partial lines across feed() calls
+    TokenCallback reasoning_;
+    std::function<void(const ToolCall&)> toolCallProgress_;
     bool          done_      = false;
     bool          hasTokens_ = false;
     json          errorEvent_;
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;
+    size_t        progress_ = 0;
+    double        highestUsage_[3] = {-1, -1, -1};  // prompt, completion, total
 
     // Keyed by the delta's ``index`` so parallel calls stay separate and
     // out-of-order chunks land in the right slot. std::map keeps index order.
     std::map<int, ToolCall> toolCallsByIndex_;
     // Slot of the last id-carrying delta that had no ``index``; its fragments follow it there.
     int unindexedSlot_ = -1;
+    // Slots whose arguments arrived as one decoded object rather than as text.
+    std::set<int> decodedSlots_;
 };
 
 } // namespace gaia

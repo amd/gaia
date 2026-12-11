@@ -4,12 +4,12 @@
 Freeze the GAIA core (``gaia.cli:main``) into the one-dir ``gaia`` executable
 the desktop app ships, so a user's PC never installs a Python package.
 
-It holds what ``pip install amd-gaia[ui,mcp,talk,notify]`` installs: the CLI,
-the Agent UI backend (FastAPI, RAG indexing, connectors), the daemon, ``gaia
-init``, the ``gaia mcp`` servers, ``gaia talk``'s audio I/O and the scheduler's
-Windows notifications. It leaves out the flagship agent, which runs as its own
-hub binary, so ``gaia eval agent``, which runs that agent in-process, works only
-from source.
+It holds what ``pip install amd-gaia[ui,mcp,talk,notify,slack]`` installs: the
+CLI, the Agent UI backend (FastAPI, RAG indexing, connectors), the daemon,
+``gaia init``, the ``gaia mcp`` servers, ``gaia talk``'s audio I/O, the
+scheduler's Windows notifications and the ``gaia slack`` adapter. It leaves out
+the flagship agent, which runs as its own hub binary, so ``gaia eval agent``,
+which runs that agent in-process, works only from source.
 
 Usage (from a venv with those extras and pyinstaller installed, after
 ``npm ci && npm run build`` in ``src/gaia/apps/webui``)::
@@ -66,6 +66,8 @@ WEBUI_DIST = SRC / "gaia" / "apps" / "webui" / "dist"
 #: the daemon records its path, and other clients read the version from it.
 PACKAGE_DATA = [
     (SRC / "gaia" / "version.py", "gaia"),
+    (SRC / "gaia" / "harness_modes.json", "gaia"),
+    (SRC / "gaia" / "ui" / "release_highlights.json", "gaia/ui"),
     (SRC / "gaia" / "img", "gaia/img"),
     (SRC / "gaia" / "mcp" / "mcp.json", "gaia/mcp"),
     (SRC / "gaia" / "mcp" / "n8n.json", "gaia/mcp"),
@@ -78,14 +80,14 @@ NOT_SHIPPED = ["gaiapy"]
 
 #: The amd-gaia extras the freeze environment installs. A frozen app has no pip,
 #: so a command whose extra is missing here can never run for an installer user.
-FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify")
+FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify", "slack")
 
 # reportlab: the pdf skills' scripts need it, and no gaia module imports it.
 COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
 #: Collected without the subpackages listed. ``mcp.cli`` exits the import when
 #: its optional typer is missing, which kills a plain --collect-submodules.
 FILTERED_SUBMODULES = {"mcp": ("mcp.cli",)}
-COLLECT_ALL = ["faiss"]
+COLLECT_ALL: list[str] = []
 COPY_METADATA = ["amd-gaia", "keyring"]
 HIDDEN_IMPORTS = [tiktoken_bundle.PLUGIN_MODULE]
 if sys.platform == "win32":
@@ -93,34 +95,37 @@ if sys.platform == "win32":
     HIDDEN_IMPORTS.append("plyer.platforms.win.notification")
 
 #: Imported only inside functions, so a missing one would still build.
-REQUIRED_MODULES = ["fastapi", "pypdf", "pypdfium2", "sounddevice", "plyer", "mcp"]
-
-# Same as the agent's freeze: GPL code GAIA must not ship, and the ML stack no
-# GAIA path runs in-process.
-GPL_EXCLUDES = [
-    "PyInstaller",
-    "altgraph",
-    "pefile",
-    "macholib",
-    "readline",
-    "_gdbm",
-    "_dbm",
-    "dbm.gnu",
-    "dbm.ndbm",
+REQUIRED_MODULES = [
+    "fastapi",
+    "pypdf",
+    "pypdfium2",
+    "sounddevice",
+    "plyer",
+    "mcp",
+    "slack_sdk",
 ]
+
+
+def _load_agent_freeze():
+    """The agent's freeze script, by path: this script is ``freeze`` too."""
+    spec = importlib.util.spec_from_file_location(
+        "gaia_agent_freeze", AGENT_PACKAGING / "freeze.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# One list for both builds, so a (L)GPL module excluded from one can't ship in
+# the other. The ML stack is out too: no GAIA path runs it in-process.
+_agent_freeze = _load_agent_freeze()
+GPL_EXCLUDES = _agent_freeze.GPL_EXCLUDES
+LGPL_EXCLUDES = _agent_freeze.LGPL_EXCLUDES
 EXCLUDES = [
-    "torch",
-    "transformers",
-    "sentence_transformers",
-    "tokenizers",
-    "safetensors",
-    "torchvision",
-    "torchaudio",
-    "scipy",
-    "sympy",
-    "tkinter",
+    *_agent_freeze.ML_EXCLUDES,
     "mcp.cli",
     *GPL_EXCLUDES,
+    *LGPL_EXCLUDES,
     *NOT_SHIPPED,
 ]
 
@@ -163,9 +168,15 @@ def _verify_freeze_env() -> None:
         )
 
 
+LOCK = "installer/core/requirements-freeze.txt"
+
+
 def install_command() -> str:
     """How to set up the freeze environment, as build_core.yml runs it."""
-    return f'uv pip install -e ".[{",".join(FREEZE_EXTRAS)}]" pyinstaller'
+    return (
+        f"uv pip install --require-hashes -r {LOCK} && "
+        "uv pip install --no-deps --no-build-isolation -e ."
+    )
 
 
 def filtered_submodules(collect=None) -> list[str]:

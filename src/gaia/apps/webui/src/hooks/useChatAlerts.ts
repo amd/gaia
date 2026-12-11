@@ -25,6 +25,7 @@ import {
     type BatteryState,
     type ChatPhases,
 } from '../utils/chatAlerts';
+import { useT } from '../i18n/useT';
 import { log } from '../utils/logger';
 import * as api from '../services/api';
 import type { Session } from '../types';
@@ -109,6 +110,7 @@ export function useChatAlerts(): void {
     const currentSessionId = useChatStore((s) => s.currentSessionId);
     const prompting = useNotificationStore(useShallow(selectPromptingSessionIds));
     const settings = useAlertSettings();
+    const t = useT();
     const battery = useBattery();
 
     const prev = useRef<ChatPhases | null>(null);
@@ -132,7 +134,7 @@ export function useChatAlerts(): void {
             fired = true;
             if (mode !== 'banner') continue;
             if (event !== 'finished') {
-                const { title, body } = alertText(event, session);
+                const { title, body } = alertText(event, session, t);
                 showBanner(sessionId, title, body);
                 continue;
             }
@@ -140,12 +142,12 @@ export function useChatAlerts(): void {
             api.getSession(sessionId)
                 .then((fresh: Session) => {
                     useChatStore.getState().updateSessionInList(sessionId, fresh);
-                    const { title, body } = alertText(event, fresh);
+                    const { title, body } = alertText(event, fresh, t);
                     showBanner(sessionId, title, body);
                 })
                 .catch((err) => {
                     log.system.error(`Could not read how chat ${sessionId} ended`, err);
-                    const { title, body } = alertText(event, { ...session, last_run_status: null } as Session);
+                    const { title, body } = alertText(event, { ...session, last_run_status: null } as Session, t);
                     showBanner(sessionId, title, body);
                 });
         }
@@ -161,7 +163,7 @@ export function useChatAlerts(): void {
             window.gaiaAPI.notification.flash()
                 .catch((err) => log.system.error('Could not flash the taskbar button', err));
         }
-    }, [phasesKey, settings.modes, settings.sound, settings.flash]);
+    }, [phasesKey, settings.modes, settings.sound, settings.flash, t]);
 
     const badge = attentionCount(sessions, phases, settings.modes, currentSessionId);
     useEffect(() => {

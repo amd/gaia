@@ -63,13 +63,37 @@
     animation-timeline: scroll(self inline);
     min-width: 0;
 }
-.flow-steps-done { color: var(--text-muted); flex-shrink: 0; }
+.flow-steps-done { color: var(--accent-cyan); flex-shrink: 0; }
 
 .flow-steps-rows {
     display: flex;
     flex-direction: column;
     gap: 2px;
     width: 100%;
+}
+/* A long run scrolls in a window of seven rows instead of pushing the chat down. */
+.flow-steps-window {
+    max-height: 210px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+}
+.flow-steps-window:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+}
+/* An edge with rows past it fades out. */
+.flow-steps-window.scrolled {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 48px);
+    mask-image: linear-gradient(to bottom, transparent, black 48px);
+}
+.flow-steps-window.more {
+    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+}
+.flow-steps-window.scrolled.more {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 48px, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to bottom, transparent, black 48px, black calc(100% - 32px), transparent);
 }
 /* A run opened from its summary hangs off it, so it reads as that run's detail. */
 .flow-steps.open:not(.live) .flow-steps-rows {
@@ -102,7 +126,7 @@
 }
 .flow-done > svg {
     flex-shrink: 0;
-    color: var(--accent-green);
+    color: var(--accent-cyan);
 }
 
 .flow-live-line {
@@ -167,7 +191,7 @@
 .flow-tool-thought-mark {
     display: inline-flex;
     margin-inline-end: 6px;
-    color: var(--text-muted);
+    color: var(--accent-cyan);
 }
 .flow-tool-thought {
     display: flex;
@@ -192,7 +216,6 @@
 
 
 /* Picking up a skill changes how the agent works from here, so it stands out. */
-.flow-tool.skill .flow-tool-left > svg:not(.flow-tool-spinner),
 .flow-tool.skill .flow-tool-label {
     color: var(--accent);
 }
@@ -226,19 +249,9 @@
     min-width: 0;
 }
 
-/* Smooth transition for spinner → checkmark/error icon swap */
-.flow-tool-left > svg {
-    transition: transform var(--duration) var(--ease), color var(--duration) var(--ease);
-    flex-shrink: 0;
-}
-.flow-steps.live .flow-tool-left > svg:not(.flow-tool-spinner) {
-    animation: toolStatusPop var(--duration) var(--ease);
-}
-
-@keyframes toolStatusPop {
-    0% { transform: scale(0.6); opacity: 0; }
-    60% { transform: scale(1.15); }
-    100% { transform: scale(1); opacity: 1; }
+/* A step's icon changes colour smoothly, e.g. when it turns out to have failed. */
+.flow-tool-left .step-glyph > svg {
+    transition: color var(--duration) var(--ease);
 }
 
 .flow-tool-right {
@@ -255,7 +268,13 @@
 
 .flow-tool-icon {
     flex-shrink: 0;
+    color: var(--accent-cyan);
+}
+.flow-tool-icon.is-muted {
     color: var(--text-muted);
+}
+.flow-tool-icon.is-error {
+    color: var(--danger);
 }
 
 .flow-tool-label {
@@ -267,6 +286,24 @@
     color: var(--text-secondary);
     font-size: 13px;
     min-width: 0;
+}
+/* The verb stays whole; only the detail after it is cut, from its own end. */
+.flow-tool-label:has(.flow-tool-arg) {
+    display: flex;
+    gap: 0.3em;
+    animation: none;
+}
+.flow-tool-lead {
+    flex-shrink: 0;
+}
+.flow-tool-arg {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 .flow-tool.active .flow-tool-label {
     color: var(--text-primary);
@@ -665,6 +702,8 @@
     font-size: 12px;
     color: var(--text-primary);
     word-break: break-word;
+    white-space: pre-wrap;
+    unicode-bidi: plaintext;
     line-height: 1.6;
 }
 
@@ -973,6 +1012,9 @@
 .cmd-copy.copied {
     color: var(--code-success);
 }
+.cmd-copy.failed {
+    color: var(--code-danger);
+}
 
 .cmd-line {
     display: flex;
@@ -1064,13 +1106,25 @@
         animation: none;
     }
 
-    .flow-tool-left > svg,
-    .flow-steps.live .flow-tool-left > svg:not(.flow-tool-spinner) {
-        animation: none;
+    .flow-tool-left .step-glyph > svg {
         transition: none;
     }
 
     .flow-tool-chevron {
         transition: none;
     }
+}
+
+/* Full access ran these calls without asking: one chip per group, the list on click. */
+.flow-auto-approved .quiet-note-chip svg {
+    color: var(--accent-yellow);
+}
+.flow-auto-approved ul {
+    margin: 2px 0 0;
+    padding-inline-start: 16px;
+    max-block-size: 200px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    word-break: break-all;
 }

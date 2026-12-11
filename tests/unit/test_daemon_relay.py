@@ -1228,3 +1228,196 @@ def test_a_turn_the_client_walked_away_from_stops_counting(live_relay):
     resp.close()
 
     _wait_for(lambda: _relayed_turns(daemon_url) == 0)
+
+
+# ── The window a terminal-app turn reaches gaiacpp with (#9987) ─────────────
+
+
+class _WindowUpstream:
+    """A fake sidecar: what /version lists, and the /query body it received."""
+
+    def __init__(self, capabilities=None, version_error=None, version_body=None):
+        self.version_body = (
+            version_body
+            if version_body is not None
+            else {"capabilities": capabilities if capabilities is not None else {}}
+        )
+        self.version_error = version_error
+        self.version_asked = 0
+        self.sent = []
+
+    def install(self, monkeypatch):
+        from gaia.daemon import relay as relay_mod
+
+        upstream = self
+
+        class _Json:
+            status_code = 200
+            headers = {"content-type": "application/json"}
+
+            def __init__(self, body):
+                self._body = body
+
+            def json(self):
+                return self._body
+
+            async def aread(self):
+                return b"{}"
+
+            async def aclose(self):
+                pass
+
+        class _Client:
+            def __init__(self, *, timeout):
+                pass
+
+            async def get(self, url, headers=None):
+                upstream.version_asked += 1
+                assert url.endswith("/v1/gaia/version")
+                assert headers == {"Authorization": f"Bearer {_SIDECAR_TOKEN}"}
+                if upstream.version_error is not None:
+                    raise upstream.version_error
+                return _Json(upstream.version_body)
+
+            def build_request(self, method, url, content=None, **_kwargs):
+                upstream.sent.append(content)
+                return object()
+
+            async def send(self, *_args, **_kwargs):
+                return _Json({})
+
+            async def aclose(self):
+                pass
+
+        monkeypatch.setattr(relay_mod.httpx, "AsyncClient", _Client)
+        return self
+
+
+def _send_turn(monkeypatch, upstream, body, path="query", window=131072):
+    from gaia.llm import lemonade_client
+
+    asked = []
+
+    def sized(model, *a, **k):
+        asked.append(model)
+        if isinstance(window, Exception):
+            raise window
+        return window
+
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", sized)
+    upstream.install(monkeypatch)
+    client = _daemon_test_client(
+        _StubRegistry(base_url="http://sidecar", known=("gaia",))
+    )
+    kwargs = {"json": body} if not isinstance(body, bytes) else {"content": body}
+    response = client.post(f"/v1/gaia/{path}", headers=_auth(), **kwargs)
+    return response, asked
+
+
+def _sent_json(upstream):
+    assert len(upstream.sent) == 1
+    return json.loads(upstream.sent[0])
+
+
+@needs_fastapi
+def test_a_turn_to_an_agent_that_takes_a_window_gets_the_sized_one(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"query": "hi", "run_id": "r1", "model": "Qwen4-35B-A3B-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == ["Qwen4-35B-A3B-GGUF"]
+    assert _sent_json(upstream) == {**body, "ctx_size": 131072}
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "capabilities", [{}, {"ctx_size": False}, {"ctx_size": "yes"}, {"ctx_size": 1}]
+)
+def test_an_agent_that_does_not_list_the_window_gets_the_body_unchanged(
+    monkeypatch, capabilities
+):
+    """gaiapy's request model 422s on a field it doesn't know."""
+    upstream = _WindowUpstream(capabilities=capabilities)
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == []
+    assert _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"query": "hi", "model": "Gemma-4-E4B-it-GGUF", "ctx_size": 32768},
+        {"query": "hi", "model": "Gemma-4-E4B-it-GGUF", "ctx_size": None},
+        {"query": "hi"},
+        {"query": "hi", "model": ""},
+        {"query": "hi", "model": 7},
+        {"query": "hi", "model": "fireworks.deepseek-v4p1-flash"},
+        {"query": "hi", "model": "amd.DeepSeek-V4.1-Flash"},
+        {"query": "hi", "model": "hybrid"},
+        ["not", "an", "object"],
+    ],
+)
+def test_bodies_with_no_local_model_or_a_window_already_are_left_alone(
+    monkeypatch, body
+):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == [] and upstream.version_asked == 0
+    assert _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_body_that_is_not_json_is_relayed_as_sent(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    response, asked = _send_turn(monkeypatch, upstream, b"\xff{not json")
+    assert response.status_code == 200
+    assert asked == [] and upstream.sent == [b"\xff{not json"]
+
+
+@needs_fastapi
+def test_only_a_query_gets_a_window(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body, path="query/r1/cancel")
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize("version_body", [["a", "list"], "text", {"capabilities": 3}])
+def test_a_malformed_version_reply_adds_no_window(monkeypatch, version_body):
+    upstream = _WindowUpstream(version_body=version_body)
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_version_that_does_not_answer_leaves_the_turn_to_report_it(monkeypatch):
+    import httpx
+
+    upstream = _WindowUpstream(version_error=httpx.ConnectError("refused"))
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_window_that_cannot_be_worked_out_stops_the_turn_loudly(monkeypatch):
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, _ = _send_turn(
+        monkeypatch, upstream, body, window=LemonadeClientError("can't read memory")
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "Gemma-4-E4B-it-GGUF" in detail and "can't read memory" in detail
+    assert upstream.sent == []

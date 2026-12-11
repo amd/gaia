@@ -12,7 +12,6 @@ when installed, only sharpens it.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.logger import get_logger
@@ -41,6 +40,8 @@ class Context:
     indexed_documents: int
     mail_connected: bool
     folder_name: str
+    #: The chat works in GAIA's own documents folder, not a project of the user's.
+    gaia_folder: bool = False
 
 
 def _documents(ctx: Context) -> Optional[Card]:
@@ -76,7 +77,9 @@ def _research(_ctx: Context) -> Card:
     )
 
 
-def _code(ctx: Context) -> Card:
+def _code(ctx: Context) -> Optional[Card]:
+    if ctx.gaia_folder:
+        return None
     return Card(
         "coding",
         "Work on code",
@@ -138,8 +141,13 @@ def working_folder(choosable: bool) -> Dict[str, Any]:
     """
     from gaia.ui import _chat_helpers as chat
 
-    cwd = Path.cwd().resolve()
-    if chat._unsafe_directory_grant_reason(cwd):
+    try:
+        cwd = chat.default_working_dir()
+    except chat.WorkingDirEnvError as e:
+        # GAIA_WORKING_DIR went bad after startup; a turn names the fix.
+        logger.warning("Showing the GAIA folder as the working folder: %s", e)
+        cwd = None
+    if cwd is None or chat._unsafe_directory_grant_reason(cwd):
         folder, own = chat._managed_documents_dir(), True
     else:
         folder, own = cwd, False
@@ -186,5 +194,6 @@ def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str,
         ),
         mail_connected=_mail_connected(),
         folder_name=folder["name"],
+        gaia_folder=folder["gaia_folder"],
     )
     return {"cards": pick_cards(ctx), "working_folder": folder}

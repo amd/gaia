@@ -13,6 +13,7 @@ must stay non-fatal but be visible.
 import io
 import logging
 import subprocess
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -242,3 +243,157 @@ def test_the_cache_folder_is_found_whatever_its_case(tmp_path):
         )
 
     assert "models--unsloth--gemma-4-E4B-it-GGUF" in printed
+
+
+def test_a_failed_image_test_is_counted_and_not_called_corrupted():
+    """One model, loaded fine, failed its image test: 1 of 2 checks, no re-download."""
+    cmd = InitCommand(profile="minimal", yes=True)
+    cmd.console = MagicMock()
+    warnings, errors = [], []
+    cmd._print_warning, cmd._print_error = warnings.append, errors.append
+    with (
+        patch(
+            "gaia.llm.lemonade_client.LemonadeClient", return_value=_healthy_client()
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready",
+            return_value=True,
+        ),
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)),
+        patch.object(cmd, "_vision_test_model", return_value="Gemma-4-E4B-it-GGUF"),
+        patch.object(cmd, "_test_vision", return_value=(False, "answered blue")),
+        patch(
+            "gaia.installer.init_command.INIT_PROFILES",
+            {"minimal": {"models": ["Gemma-4-E4B-it-GGUF"]}},
+        ),
+    ):
+        assert cmd._verify_setup() is False
+    printed = "\n".join(
+        str(c.args[0]) for c in cmd.console.print.call_args_list if c.args
+    )
+    assert "Checks passed: 1 of 2" in warnings
+    assert "failed the image test" in printed
+    assert "may be corrupted" not in printed
+    assert "Not found in cache" not in printed
+    assert "--force-models" not in printed
+    assert errors and "nothing needs re-downloading" in errors[-1]
+
+
+def _refused():
+    from gaia.llm.lemonade_client import ADMIN_KEY_REQUIRED, AdminKeyRequiredError
+
+    return AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
+
+
+def test_a_load_the_server_refuses_for_its_admin_key_comes_back_whole_and_marked():
+    """#10220: the remedy names the admin key; cutting it at 100 characters lost it."""
+    from gaia.installer.init_command import ServerRefused, kind_of_test_failure
+    from gaia.llm.lemonade_client import ADMIN_KEY_REQUIRED
+
+    client = MagicMock()
+    client.load_model.side_effect = _refused()
+    cmd = InitCommand(profile="minimal", yes=True)
+
+    ok, error = cmd._test_model_inference(client, "Gemma-4-E4B-it-GGUF")
+
+    assert ok is False
+    assert isinstance(error, ServerRefused)
+    assert error == ADMIN_KEY_REQUIRED
+    assert kind_of_test_failure(error) == "refused"
+
+
+def test_a_refused_key_is_not_called_corrupted_and_still_fails_setup():
+    """#10220: told to delete and re-download models the server merely refused."""
+    from gaia.installer.init_command import ServerRefused
+
+    refused = ServerRefused(str(_refused()))
+    rc, out = _run_init(lambda _client, _model: (False, refused))
+    out = " ".join(out.split())
+
+    assert rc == 1
+    assert "refused GAIA's key" in out
+    assert "LEMONADE_ADMIN_API_KEY" in out
+    assert "nothing needs re-downloading" in out
+    assert "may be corrupted" not in out
+    assert "--force-models" not in out
+
+
+def test_the_load_check_marks_a_refused_key_too():
+    """The Agent UI's load check reports the same kind, so its Retry tests again."""
+    from gaia.installer.init_command import _load_model_once
+
+    client = MagicMock()
+    client.get_model_info.return_value = {"size_gb": 1.0}
+    client._ensure_model_loaded.side_effect = _refused()
+
+    load = _load_model_once(client, "Gemma-4-E4B-it-GGUF")
+
+    assert load.loaded is False and load.kind == "refused"
+    assert "LEMONADE_ADMIN_API_KEY" in load.error
+
+
+def test_a_refused_context_preload_fails_the_chat_test_as_refused():
+    """#10220: the context preload met the 403 first and stopped as "Verification failed"."""
+    cmd = InitCommand(profile="chat", yes=True)
+    cmd.console = MagicMock()
+    cmd.events = MagicMock()
+    errors = []
+    cmd._print_error = errors.append
+    client = _healthy_client()
+    with (
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready",
+            side_effect=_refused(),
+        ),
+        patch("gaia.llm.lemonade_client.fit_ctx_to_free_memory", return_value=65536),
+        patch.object(cmd, "_chat_model", return_value="Gemma-4-E4B-it-GGUF"),
+        patch.object(cmd, "_test_model_inference") as tested,
+    ):
+        assert cmd._verify_setup() is False
+
+    tested.assert_not_called()
+    chat = [
+        c.kwargs
+        for c in cmd.events.emit.call_args_list
+        if c.kwargs.get("job") == "chat"
+    ]
+    assert chat and chat[-1]["state"] == "failed" and chat[-1]["kind"] == "refused"
+    assert "LEMONADE_ADMIN_API_KEY" in chat[-1]["error"]
+    assert errors and "nothing needs re-downloading" in errors[-1]
+    assert not any("Verification failed" in e for e in errors)
+
+
+def test_the_preload_passes_a_refused_key_through_without_a_restart_hint():
+    from gaia.llm.lemonade_client import LemonadeAuthError
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    client = MagicMock()
+    client.base_url = "http://127.0.0.1:8000/api/v1"
+    client.get_model_max_context_window.return_value = 131072
+    client.load_model.side_effect = _refused()
+
+    lock = threading.Lock()
+    with pytest.raises(LemonadeAuthError) as raised:
+        with lock:
+            LemonadeManager._try_preload_with_ctx(
+                client, 65536, True, lock, model="Gemma-4-E4B-it-GGUF"
+            )
+    assert "restart" not in str(raised.value)
+
+
+def test_a_wrong_api_key_is_not_called_an_admin_key_refusal():
+    """A plain 401 needs the server's regular key fixed, not its admin key."""
+    from gaia.installer.init_command import ServerRefused
+    from gaia.llm.lemonade_client import LemonadeAuthError
+
+    client = MagicMock()
+    client.load_model.side_effect = LemonadeAuthError(
+        "Lemonade returned 401 Unauthorized."
+    )
+    cmd = InitCommand(profile="minimal", yes=True)
+
+    ok, error = cmd._test_model_inference(client, "Gemma-4-E4B-it-GGUF")
+
+    assert ok is False
+    assert not isinstance(error, ServerRefused)

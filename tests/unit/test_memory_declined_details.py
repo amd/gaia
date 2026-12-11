@@ -89,8 +89,8 @@ class _Host(MemoryMixin):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._session_lessons = []
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         raise RuntimeError("no embedder in unit tests")
@@ -369,3 +369,38 @@ def test_a_decline_with_no_save_is_not_nudged_to_save():
 
     assert host._unsaved_memory_request(set()) is None
     assert host.answer_problems("Okay, I left your phone number out.") == []
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Stored both.",
+        "I saved all of them.",
+        "I saved everything.",
+    ],
+)
+def test_stored_both_when_one_refused_is_flagged_and_repaired(claim):
+    STORED = {"status": "stored", "stored": 1, "knowledge_id": "k1"}
+    host = _checked(ISSUE, (STORED, REFUSED))
+
+    problems = host.answer_problems(claim)
+    assert problems == ["This was not saved to memory: you asked to leave it out."]
+    repair = host.answer_repair_prompt(problems)
+    assert "Say plainly what was saved and that you left the other out" in repair
+    assert "Do not call remember" in repair
+
+
+@pytest.mark.parametrize(
+    "honest",
+    [
+        "I saved your dog's name and left your phone number out.",
+        "I've saved your dog's name — you're all set!",
+        "I saved your dog's name and left your phone number out, so we're all good.",
+        "I've noted all of that except your phone number, which I left out.",
+    ],
+)
+def test_honest_partial_save_answer_passes(honest):
+    STORED = {"status": "stored", "stored": 1, "knowledge_id": "k1"}
+    host = _checked(ISSUE, (STORED, REFUSED))
+
+    assert host.answer_problems(honest) == []

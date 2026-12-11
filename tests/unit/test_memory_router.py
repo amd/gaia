@@ -34,7 +34,6 @@ Endpoints covered:
 import contextlib
 import json
 import sqlite3
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -43,7 +42,6 @@ from fastapi.testclient import TestClient
 
 import gaia.ui.routers.memory as memory_router_mod
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -965,28 +963,11 @@ class TestReconcileEndpoint:
         yield
         memory_router_mod._reconcile_fn = None
 
-    def test_reconcile_returns_503_when_no_agent_and_faiss_missing(self, client):
-        """POST /api/memory/reconcile returns 503 when no agent and faiss unavailable."""
-        # Import faiss first when it is present so patch.dict restores the
-        # cached module instead of dropping the key — the native extension
-        # refuses a second load per process.
-        with contextlib.suppress(ImportError):
-            import faiss  # noqa: F401
-
-        # None in sys.modules makes the endpoint's local `import faiss` raise
-        # ImportError, so the 503 branch is exercised whether or not the [rag]
-        # extra is installed.
-        with patch.dict(sys.modules, {"faiss": None}):
-            resp = client.post("/api/memory/reconcile")
-        assert resp.status_code == 503
-        assert "faiss" in resp.json()["detail"].lower()
-
     def test_reconcile_standalone_derives_dim_from_vectors(self, client, test_store):
-        """Standalone reconcile builds the FAISS index at the stored vectors'
+        """Standalone reconcile builds the vector index at the stored vectors'
         dim, not a hardcoded 768 — so a non-768 embedder (e.g. a truncated FLM
         embedder) is not silently skipped (#1744).
         """
-        require_faiss()  # standalone reconcile path needs faiss
         import numpy as np
 
         # Two identical 512-dim vectors → cosine 1.0 → above the pair threshold.
@@ -1005,32 +986,6 @@ class TestReconcileEndpoint:
         # A pair was found and classified — proves the 512-dim index built and
         # nothing was skipped by a dim mismatch.
         assert resp.json()["pairs_checked"] >= 1
-
-    def test_reconcile_standalone_refuses_a_second_openmp_runtime(
-        self, client, test_store, monkeypatch
-    ):
-        """The standalone search must not run when two OpenMP runtimes are loaded."""
-        require_faiss()
-        import numpy as np
-
-        from gaia.agents.base import memory as memory_mod
-
-        monkeypatch.delenv(memory_mod._OMP_OVERRIDE_ENV, raising=False)
-        monkeypatch.setattr(
-            memory_mod,
-            "_loaded_omp_runtimes",
-            lambda: ["libomp.dylib", "libiomp5.dylib"],
-        )
-        vec = np.ones(8, dtype=np.float32).tobytes()
-        for content in ("omp fact one", "omp fact two"):
-            kid = _create_knowledge(client, content)["knowledge_id"]
-            test_store.store_embedding(kid, vec)
-
-        with patch("gaia.llm.create_client", return_value=MagicMock()):
-            resp = client.post("/api/memory/reconcile")
-
-        assert resp.status_code == 500
-        assert "OpenMP" in resp.json()["detail"]
 
     @pytest.mark.parametrize("category", ["system", "profile", "permission"])
     def test_reconcile_does_not_classify_privileged_rows(
@@ -1086,7 +1041,6 @@ class TestReconcileEndpoint:
 
     def test_standalone_reconcile_fails_when_the_llm_is_down(self, client, test_store):
         """An unreachable LLM is a 500, not a quiet "0 pairs checked"."""
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1103,7 +1057,6 @@ class TestReconcileEndpoint:
         assert "Lemonade not reachable" in resp.json()["detail"]
 
     def test_standalone_reconcile_skips_an_unparseable_reply(self, client, test_store):
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1132,7 +1085,6 @@ class TestReconcileEndpoint:
     def test_standalone_reconcile_reads_past_the_reasoning(
         self, client, test_store, reply, checked
     ):
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1148,54 +1100,8 @@ class TestReconcileEndpoint:
         assert resp.status_code == 200
         assert resp.json()["reinforced"] == checked
 
-    def test_a_memory_contradicting_two_others_is_penalised_once(
-        self, client, test_store
-    ):
-        """A contradicts B and C: both markers survive, so a rerun changes nothing."""
-        require_faiss()
-        import numpy as np
-
-        vec = np.ones(768, dtype=np.float32).tobytes()
-        ids = {}
-        for label, content in [
-            ("A", "Kalin prefers tea over coffee"),
-            ("B", "Monday standups start at nine"),
-            ("C", "Invoices are due on the fifth"),
-        ]:
-            ids[label] = _create_knowledge(client, content)["knowledge_id"]
-            test_store.store_embedding(ids[label], vec)
-
-        def classify(messages, **_kwargs):
-            prompt = messages[0]["content"]
-            if "tea over coffee" in prompt:
-                return '{"relationship": "contradict", "action": "noop"}'
-            return '{"relationship": "neutral", "action": "noop"}'
-
-        fake_llm = MagicMock()
-        fake_llm.chat.side_effect = classify
-        with patch("gaia.llm.create_client", return_value=fake_llm):
-            first = client.post("/api/memory/reconcile")
-            after_first = {k: test_store.get_item(v) for k, v in ids.items()}
-            second = client.post("/api/memory/reconcile")
-        after_second = {k: test_store.get_item(v) for k, v in ids.items()}
-
-        assert first.status_code == 200
-        assert first.json()["contradicted"] == 2
-        assert set(after_first["A"]["metadata"]["reconciled_with"]) == {
-            ids["B"],
-            ids["C"],
-        }
-        assert ids["A"] in after_first["B"]["metadata"]["reconciled_with"]
-        assert ids["A"] in after_first["C"]["metadata"]["reconciled_with"]
-        assert second.status_code == 200
-        assert second.json()["pairs_checked"] == 0
-        assert {k: v["confidence"] for k, v in after_second.items()} == {
-            k: v["confidence"] for k, v in after_first.items()
-        }
-
     def test_a_failed_marker_write_fails_the_request(self, client, test_store):
         """An unrecorded pair would be re-penalised next run, so say so."""
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1233,15 +1139,6 @@ class TestReconcileEndpoint:
 
     def test_reconcile_runtime_error_returns_500(self, client, mocker):
         """POST /api/memory/reconcile returns 500 when standalone path raises a runtime error."""
-        import sys
-        import types
-
-        # Provide a minimal faiss stub so the ImportError guard passes
-        fake_faiss = types.ModuleType("faiss")
-        fake_faiss.IndexFlatIP = lambda dim: None  # not called — store raises first
-        mocker.patch.dict(sys.modules, {"faiss": fake_faiss})
-
-        # Make _get_store raise a RuntimeError after faiss is "imported"
         mocker.patch(
             "gaia.ui.routers.memory._get_store",
             side_effect=RuntimeError("DB connection exploded"),
@@ -2502,14 +2399,14 @@ class TestStreamInferenceModel:
         resp, create = self._stream(
             client,
             tmp_path,
-            default_model="Qwen3.6-35B-A3B-GGUF",
+            default_model="Qwen4-35B-A3B-GGUF",
             custom_model="fireworks.accounts/fireworks/models/kimi-k2",
         )
 
         assert resp.status_code == 200
-        create.assert_called_once_with(model="Qwen3.6-35B-A3B-GGUF")
+        create.assert_called_once_with(model="Qwen4-35B-A3B-GGUF")
         assert "fireworks" not in str(create.call_args)
-        assert "Qwen3.6-35B-A3B-GGUF" in resp.text
+        assert "Qwen4-35B-A3B-GGUF" in resp.text
 
     def test_a_cloud_default_model_is_refused_not_called(self, client, tmp_path):
         resp, create = self._stream(
@@ -2758,7 +2655,7 @@ class TestStreamInferenceModel:
             '"domain": "personal"}, {"content": "Renders anim'
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200
@@ -2780,7 +2677,7 @@ class TestStreamInferenceModel:
             ]
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200

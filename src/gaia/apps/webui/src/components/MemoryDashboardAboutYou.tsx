@@ -14,8 +14,9 @@ export interface AboutYouItem {
     category: string;
     content: string;
     domain: string | null;
-    source: string;
-    context: string;
+    /** Null from a store that doesn't record it. */
+    source: string | null;
+    context: string | null;
     entity: string | null;
     sensitive: boolean;
     created_at: string;
@@ -221,10 +222,10 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 content: item.content,
                 category: item.category,
                 domain: item.domain ?? undefined,
-                context: item.context,
+                context: item.context ?? undefined,
                 entity: item.entity ?? undefined,
                 sensitive: item.sensitive,
-                due_at: item.due_at ?? undefined,
+                ...(item.due_at ? { due_at: item.due_at } : {}),
             });
             setForgotten(prev => prev.filter(f => f.id !== item.id));
             await load();
@@ -349,6 +350,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                             {group.rows.map(item => {
                                 const hidden = item.sensitive && !revealed.has(item.id);
                                 const due = item.due_at ? dueLabel(item.due_at, new Date(), t) : null;
+                                const source = item.source ? sourceKey(item.source) : null;
                                 const when = relativeDay(item.updated_at, t);
                                 const name = hidden ? ref('mem.about.sensitiveMemory') : item.content;
                                 return (
@@ -400,11 +402,15 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                             {due.text}
                                                         </span>
                                                     )}
-                                                    <span className="mem-about-meta">
-                                                        {when === null
-                                                            ? t(sourceKey(item.source))
-                                                            : t('mem.about.meta', { source: ref(sourceKey(item.source)), when })}
-                                                    </span>
+                                                    {(source || when !== null) && (
+                                                        <span className="mem-about-meta">
+                                                            {source === null
+                                                                ? (typeof when === 'string' ? when : t(when!.ref, when!.params))
+                                                                : when === null
+                                                                    ? t(source)
+                                                                    : t('mem.about.meta', { source: ref(source), when })}
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <div className="mem-about-actions">
                                                     <button
