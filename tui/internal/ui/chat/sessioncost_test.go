@@ -317,3 +317,15 @@ func TestARelayedSessionPricesTheModelItOpenedOn(t *testing.T) {
 		t.Errorf("status-bar spend = %q, want dollars", hint)
 	}
 }
+
+func TestPriceFileExpandsTildeInGaiaHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	t.Setenv("GAIA_MODEL_PRICES", "")
+	t.Setenv("GAIA_HOME", "~/gaia-elsewhere")
+	if got, want := priceFilePath(), filepath.Join(home, "gaia-elsewhere", "model-prices.json"); got != want {
+		t.Errorf("priceFilePath() = %q, want %q", got, want)
+	}
+}

@@ -3663,7 +3663,10 @@ def _dispatch_sidecar_query(
         relayed_turns is not None
         and bool(session_id)
         and session_id_supported(profile, handle.api_version)
-        and complete_turns_supported(profile, handle.api_version)
+        and (
+            complete_turns_supported(profile, handle.api_version)
+            or proxy.capabilities().get("turns_complete") is True
+        )
         and compaction_enabled()
     )
     context: list = []
