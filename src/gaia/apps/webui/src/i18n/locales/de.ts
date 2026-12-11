@@ -3741,6 +3741,7 @@ const messages: Messages = {
     'settings.model.switchPlaceholder': 'Modell auswählen',
     'settings.model.whereRuns': 'Wo GAIA läuft',
     'settings.agent.nextMessage': 'Ein Wechsel gilt ab der nächsten Nachricht in jedem Chat.',
+    'settings.agent.runningOther': '{running} antwortet gerade: Eine Terminal-Sitzung hat es gestartet. Wähle {current} erneut, um zurückzuwechseln.',
     'settings.model.howItWorks': 'So funktioniert das',
     'settings.model.lede': 'GAIA läuft standardmäßig auf diesem PC. Cloud-Anbieter werden nur genutzt, wenn du eines ihrer Modelle wählst.',
     'settings.model.devices': 'Jedes Modell läuft dort, wofür es gebaut ist: GGUF-Modelle auf der GPU, FLM-Modelle auf der NPU.',

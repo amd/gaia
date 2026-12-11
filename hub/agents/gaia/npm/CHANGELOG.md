@@ -4,6 +4,14 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`GET /health` reports `active_runs`.** The number of turns running or
+  waiting on an answer, so GAIA's background service never restarts the agent
+  on another program in the middle of someone's answer.
+
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.

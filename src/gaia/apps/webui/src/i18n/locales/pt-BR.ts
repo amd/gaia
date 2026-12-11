@@ -3834,6 +3834,7 @@ const messages: Messages = {
     'settings.model.switchPlaceholder': 'Escolha um modelo',
     'settings.model.whereRuns': 'Onde o GAIA roda',
     'settings.agent.nextMessage': 'A troca vale a partir da próxima mensagem em todas as conversas.',
+    'settings.agent.runningOther': '{running} está respondendo agora: uma sessão no terminal o iniciou. Escolha {current} de novo para voltar a ele.',
     'settings.model.howItWorks': 'Como funciona',
     'settings.model.lede': 'O GAIA roda neste PC por padrão. Provedores de nuvem só são usados quando você escolhe um dos modelos deles.',
     'settings.model.devices': 'Cada modelo roda onde foi feito para rodar: modelos GGUF na GPU, modelos FLM na NPU.',
