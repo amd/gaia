@@ -108,6 +108,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
     ),
+    "GAIA_BRAVE_SEARCH_URL": EnvVar(
+        "`https://api.search.brave.com/res/v1/web/search`",
+        "Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a "
+        "search away",
+    ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
         "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
@@ -223,6 +228,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TAVILY_SEARCH_URL": EnvVar(
+        "`https://api.tavily.com/search`",
+        "Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a "
+        "search away",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
