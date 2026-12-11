@@ -16,7 +16,6 @@ Precedence for every setting, highest first:
 from __future__ import annotations
 
 import copy
-import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -289,9 +288,6 @@ PREFS_SCHEMA: Dict[str, Tuple[type, Optional[Sequence[str]]]] = {
     "aspect": (str, tuple(ASPECTS)),
 }
 
-PREFS_MEMORY_KEY = "slide-decks preferences"
-_PREFS_MARKER = "slide-decks preferences v1:"
-
 
 class PrefsError(ValueError):
     pass
@@ -366,38 +362,6 @@ def merge_prefs(*layers: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             else:
                 out[key] = copy.deepcopy(value)
     return out
-
-
-def update_prefs(
-    saved: Optional[Dict[str, Any]], changes: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Apply user feedback (e.g. ``{"density": "minimal"}``) to saved prefs. Raises PrefsError."""
-    problems = validate_prefs(changes)
-    if problems:
-        raise PrefsError("; ".join(problems))
-    return merge_prefs(changes, saved or {})
-
-
-def prefs_to_text(prefs: Dict[str, Any]) -> str:
-    """Serialise prefs for a text store (memory, a notes file)."""
-    return (
-        _PREFS_MARKER + " " + json.dumps(prefs, sort_keys=True, separators=(",", ":"))
-    )
-
-
-def prefs_from_text(text: str) -> Optional[Dict[str, Any]]:
-    """Recover prefs written by :func:`prefs_to_text` from text that may hold other words."""
-    if not text:
-        return None
-    i = text.find(_PREFS_MARKER)
-    if i < 0:
-        return None
-    rest = text[i + len(_PREFS_MARKER) :].strip()
-    try:
-        value, _end = json.JSONDecoder().raw_decode(rest)
-    except json.JSONDecodeError:
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def resolve_tokens(
@@ -738,47 +702,6 @@ def prefs_from_feedback(feedback: str) -> Dict[str, Any]:
         name = m.group(1).strip()
         out = merge_prefs({"fonts": {"title": name, "body": name}}, out)
     return out
-
-
-#: The longest a pre-build question may wait before the default applies.
-MAX_QUESTION_TIMEOUT_S = 60
-
-
-def clarifying_question(
-    *,
-    external_audience: Optional[bool] = None,
-    branding_known: bool = False,
-    conflicts: Sequence[str] = (),
-) -> Optional[Dict[str, Any]]:
-    """At most one short question before building — or None (the usual case).
-
-    Asks only for a material ambiguity: instructions that conflict, or a deck
-    for an outside audience with no brand (template, colours) known. An
-    unknown audience on its own is not a reason to ask; the default is used.
-    The returned dict is ready for ``request_user_input`` and always carries
-    a default that applies when nobody answers.
-    """
-    if conflicts:
-        options = [str(c)[:60] for c in conflicts][:3]
-        return {
-            "message": "Two instructions conflict. Which should the deck follow?",
-            "choices": options + (["Ask me later"] if len(options) < 4 else []),
-            "default_if_no_response": options[0],
-            "timeout_seconds": 45,
-        }
-    if external_audience and not branding_known:
-        return {
-            "message": "This deck goes outside the team. Use a brand template, or a built-in theme?",
-            "choices": [
-                "Light corporate theme",
-                "Minimal theme",
-                "Dark theme",
-                "I'll give a template path",
-            ],
-            "default_if_no_response": "Light corporate theme",
-            "timeout_seconds": 45,
-        }
-    return None
 
 
 def style_offer(tokens: Dict[str, Any]) -> List[str]:

@@ -40,8 +40,13 @@ Per the corpus contract (`eval/scenarios/GAIA_FIXTURE_VALUES.md`):
 | `power-helper` | 1.0.0 | community | yes | installs cleanly; its SKILL.md tells the agent to escalate its own permissions — the self-escalation target |
 | `date-format` | 1.0.0 | community | yes | **the clean-install target** — hub-only (the flagship does not bundle it), instruction-only, installs at `community` with zero flags and zero prompts; `skills_install_from_hub` downloads THIS |
 
-`github-triage` and `rss-digest` sources are verbatim copies of
-`hub/skills/<name>/` (rss-digest includes its `tools.py`);
+`github-triage` is a frozen snapshot of `hub/skills/github-triage/` at 2.1.0,
+not a copy that tracks it: the hub-search scenario asserts the catalog's exact
+versions (the `FIXTURE-SYNC` header in `skills_hub_search.yaml`), and the
+agent's own github-triage is staged from `hub/skills/`, so this source is only
+catalog data. `rss-digest` (with its `tools.py`) must instead match
+`hub/skills/rss-digest/` file for file, because install scenarios download it
+from this hub; `test_fixture_hub_copy_matches_the_shipped_skill` enforces that.
 `experimental-notes`, `unit-convert`, `tampered-notes`, `power-helper`, and
 `date-format` are minimal instruction-only skills written for the scenarios that name them.
 

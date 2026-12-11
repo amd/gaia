@@ -206,7 +206,7 @@ def _preference_schema_beside_the_agent_binary(name: str) -> Any:
     """The schema where the agent runs as its own binary, as the apps ship it.
 
     A skill the user installed is on disk here. One bundled in the binary is
-    not, and none of those ships a schema (tests/unit/test_skill_preferences_router.py
+    not, and none of those ships a schema (tests/unit/test_skill_preferences.py
     holds that), so a skill the agent lists takes no schema.
     """
     from gaia.skills.errors import SkillError
