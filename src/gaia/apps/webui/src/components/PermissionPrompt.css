@@ -219,6 +219,27 @@
     color: var(--text-primary);
 }
 
+/* Where "Always allow" reaches; the button's own words follow it. */
+.perm-card-everywhere {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    color: var(--text-secondary);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.perm-card-everywhere input {
+    margin: 0;
+    accent-color: var(--accent-solid);
+}
+
+.perm-card-everywhere:has(input:disabled) {
+    opacity: 0.6;
+    cursor: default;
+}
+
 .perm-card-hint {
     color: var(--text-secondary);
     font-size: 13px;
