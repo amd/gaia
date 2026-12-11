@@ -203,11 +203,16 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
+| `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
+| `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
+| `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
+| `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
+| `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
@@ -217,7 +222,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_HUB_URL` | library | `https://hub.amd-gaia.ai` | Skill hub for `skills install` |
 | `GAIA_LEARNING` | gaiacpp | off | `1`, `true`, `yes` or `on` turns on skill learning, as `--learning` |
 | `GAIA_LEARNING_IDLE_SECONDS` | gaiacpp | `60` | Daemon sidecar: quiet seconds before a skill-learning review starts |
-| `GAIA_LEMONADE_EMBEDDED` | gaiacpp | - | `1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so gaiacpp follows GAIA's saved server instead |
+| `GAIA_LEMONADE_EMBEDDED` | library, gaiacpp | - | `1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so gaiacpp follows GAIA's saved server instead |
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
 | `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
@@ -227,10 +232,13 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
+| `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `16384`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
+| `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
+| `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
@@ -306,6 +314,7 @@ The public headers, and which ones are stable:
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
+| `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |

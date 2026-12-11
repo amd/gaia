@@ -35,6 +35,7 @@ export interface ApiSchemas {
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
+  CompactRequest: CompactRequest;
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
@@ -562,6 +563,9 @@ export interface CommitRequest {
   confirmed?: boolean;
   message: string;
   root: string;
+}
+export interface CompactRequest {
+  ctx_size: number;
 }
 export interface ConfigureRequest {
   config?: {
@@ -1839,6 +1843,7 @@ export interface SystemStatus {
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;
+  host_os?: "windows" | "macos" | "linux";
   init_state?: string;
   init_tasks?: InitTaskInfo[];
   initialized?: boolean;

@@ -183,6 +183,13 @@ struct Message {
     /// existing aggregate initialization continues to work.
     std::optional<std::vector<ContentPart>> parts;
 
+    /// An ASSISTANT message's reasoning, as the server returned it (reasoning_content), sent back
+    /// as reasoning_content within the turn: a model that thinks before tool calls (DeepSeek) is
+    /// meant to see its earlier steps' reasoning, or it works the whole derivation out again.
+    std::optional<std::string> reasoning;
+    /// The field the server sent `reasoning` in ("reasoning_content" or "reasoning"), echoed back.
+    std::string reasoningField = "reasoning_content";
+
     /// Serialize to OpenAI-compatible chat message JSON.
     /// Defined out-of-line in types.cpp to avoid ODR hazards for consumers
     /// linked against a prebuilt gaia_core.
@@ -463,6 +470,17 @@ struct AgentConfig {
     /// The window the model is really loaded with, when larger than contextSize (or any
     /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// Evict old tool results from the request once it passes half the loaded window:
+    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
+    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    std::string contextEviction = "auto";
+    /// The latest step's results always stay whole; the ones before, back this many steps,
+    /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
+    int evictKeepSteps = 3;
+    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
+    long evictThresholdTokens = 0;
+    long evictMinBatchTokens = 0;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
@@ -474,6 +492,29 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
+    /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
+    /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
+    int reasoningBudget = 0;
+    /// Seconds the whole task may take, counted from the start of the turn (0 = no limit). The
+    /// model is told; it hears at half and at 80% of the time; a tool's own timeout is cut to the
+    /// time left; and shortly before the end the turn stops for a closing answer. Also set by
+    /// GAIA_TIME_LIMIT.
+    int timeLimitSec = 0;
+    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
+    /// be checked against every requirement the task states before it stands.
+    bool finalCheck = true;
+    /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
+    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// context is full. Off by default: it costs prompt tokens on every later step and some servers
+    /// refuse the field. gaiacpp -p turns it on.
+    bool resendReasoning = false;
+
+    /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
+    /// again up to ten times instead of once, a streamed one included, and a stream that drops
+    /// part-way is sent again like any failed request (no one saw the text that streamed).
+    bool headless = false;
+
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;

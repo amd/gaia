@@ -1287,6 +1287,19 @@
     "title": "CommitRequest",
     "type": "object"
   },
+  "CompactRequest": {
+    "properties": {
+      "ctx_size": {
+        "title": "Ctx Size",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "ctx_size"
+    ],
+    "title": "CompactRequest",
+    "type": "object"
+  },
   "Component": {
     "additionalProperties": false,
     "properties": {
@@ -6664,6 +6677,15 @@
           }
         ],
         "title": "Gpu Vram Gb"
+      },
+      "host_os": {
+        "enum": [
+          "windows",
+          "macos",
+          "linux"
+        ],
+        "title": "Host Os",
+        "type": "string"
       },
       "init_state": {
         "default": "ready",

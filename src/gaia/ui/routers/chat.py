@@ -1087,6 +1087,63 @@ async def get_context_usage(session_id: str, db: ChatDatabase = Depends(get_db))
     return {"available": True, **(await asyncio.to_thread(_measure))}
 
 
+@router.get("/api/chat/context-fit/{session_id}")
+async def get_context_fit(
+    session_id: str, ctx_size: Optional[int] = None, db: ChatDatabase = Depends(get_db)
+):
+    """How much history this chat replays, and whether it fits a *ctx_size* window."""
+    from ..context_fit import ContextFitError, context_fit
+
+    try:
+        return await asyncio.to_thread(context_fit, db, session_id, ctx_size)
+    except ContextFitError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+class CompactRequest(BaseModel):
+    ctx_size: int
+
+
+@router.post("/api/chat/compact/{session_id}")
+async def compact_chat_history(
+    session_id: str,
+    request: CompactRequest,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Summarize this chat's older turns now, so its history fits a ``ctx_size`` window."""
+    from ..context_fit import ContextFitError, compact_chat
+
+    if not db.get_session(session_id):
+        raise HTTPException(status_code=404, detail="Session not found")
+    session_lock = http_request.app.state.session_locks.setdefault(
+        session_id, asyncio.Lock()
+    )
+    if session_lock.locked() or run_manager.is_running(session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="GAIA is still answering in this chat. Change the context size "
+            "once it finishes.",
+        )
+    # The summary runs on the model another chat may be answering with.
+    if turn_queue.locked():
+        raise HTTPException(
+            status_code=409,
+            detail="GAIA is answering in another chat. Change the context size "
+            "once it finishes.",
+        )
+    async with session_lock:
+        await turn_queue.acquire(session_id)
+        try:
+            return await asyncio.to_thread(
+                compact_chat, db, session_id, request.ctx_size
+            )
+        except ContextFitError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        finally:
+            turn_queue.release()
+
+
 @router.get("/api/chat/performance/{session_id}")
 async def get_chat_performance(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Where each turn's time went, the chat's totals, and the model's state now."""
