@@ -201,6 +201,33 @@ TEST(CliSetupTest, TokensInInstallerOutputNeverReachTheModel) {
     EXPECT_EQ(r["command_output"].get<std::string>().find("ghp_"), std::string::npos);
 }
 
+TEST(CliSetupTest, InstallerOutputThatReachedTheCaptureLimitSaysItWasCut) {
+    Machine m;
+    m.installed = false;
+    m.installResult = printed(std::string(65536, 'x'), 0, "one warning");
+    json r = installCli("gh", "brew install gh", m.host());
+    ASSERT_EQ(r["status"], "success") << r["status"];
+    const std::string output = r["command_output"].get<std::string>();
+    EXPECT_NE(output.find("[stdout reached the 65536-byte capture limit; anything after that was cut]"),
+              std::string::npos)
+        << output.substr(output.size() - 200);
+    EXPECT_EQ(output.find("[stderr reached"), std::string::npos);
+    EXPECT_NE(output.find("one warning"), std::string::npos);
+
+    Machine failing;
+    failing.installed = false;
+    failing.installResult = printed("", 1, std::string(70000, 'e'));
+    json failed = installCli("gh", "brew install gh", failing.host());
+    ASSERT_EQ(failed["status"], "error");
+    EXPECT_NE(failed["error"].get<std::string>().find("[stderr reached the 65536-byte capture limit"),
+              std::string::npos);
+
+    Machine brief;
+    brief.installed = false;
+    json quiet = installCli("gh", "brew install gh", brief.host());
+    EXPECT_EQ(quiet["command_output"].get<std::string>(), "done");
+}
+
 TEST(CliSetupTest, InstallAlwaysAsksAndGrantsNothingForNext) {
     ToolInfo install = installCliTool();
     EXPECT_EQ(install.policy, ToolPolicy::CONFIRM);

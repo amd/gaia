@@ -26,6 +26,15 @@ namespace {
 constexpr int kDetectTimeoutMs = 30000;
 // Package managers are slow, and a first winget run refreshes its source index before it does anything.
 constexpr int kInstallTimeoutMs = 600000;
+// What host.run keeps of each stream; ProcessResult does not say when it stopped there.
+constexpr size_t kCapturedBytes = 65536;
+
+// `text`, with a line saying so when the capture limit may have cut it.
+std::string markIfCut(const std::string& stream, const std::string& text) {
+    if (text.size() < kCapturedBytes) return text;
+    return text + "\n[" + stream + " reached the " + std::to_string(kCapturedBytes) +
+           "-byte capture limit; anything after that was cut]";
+}
 
 const std::vector<CliPolicy>& policies() {
     static const std::vector<CliPolicy> table = {[] {
@@ -327,7 +336,9 @@ CliSetupHost realCliSetupHost() {
         return ProcessRunner::run("command -v '" + program + "' >/dev/null 2>&1", 5000).exitCode == 0;
     };
 #endif
-    host.run = [](const std::string& line, int timeoutMs) { return ProcessRunner::run(line, timeoutMs); };
+    host.run = [](const std::string& line, int timeoutMs) {
+        return ProcessRunner::run(line, timeoutMs, "", {}, kCapturedBytes);
+    };
     host.refreshPath = [] {
         // An installer adds its folder to PATH for new processes only, so read what a new terminal would get.
         std::vector<std::string> candidates;
@@ -431,7 +442,8 @@ json installCli(const std::string& binary, const std::string& command, const Cli
                                      "running in the background \xE2\x80\x94 check with '" + p->binary +
                                      " --version', or install by hand from " + p->installDocsUrl + ".");
         }
-        const std::string output = scrubSecrets(detail::trim(result.stdout_output + "\n" + result.stderr_output));
+        const std::string output = scrubSecrets(detail::trim(
+            markIfCut("stdout", result.stdout_output) + "\n" + markIfCut("stderr", result.stderr_output)));
         if (result.exitCode != 0) {
             const std::string meaning = (*argv)[0] == "winget" ? explainWinget(result.exitCode) : "";
             throw std::runtime_error("Installing '" + p->binary + "' failed (exit " + std::to_string(result.exitCode) +
