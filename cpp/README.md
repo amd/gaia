@@ -214,6 +214,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
+| `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
 | `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
@@ -315,6 +316,7 @@ The public headers, and which ones are stable:
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
+| `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
 | `gaia/ignore.h` | Experimental | Glob matching and .gitignore evaluation for the GAIA C++ agent framework |
 | `gaia/json_event_handler.h` | Experimental | JSON-line event output handler for TUI / WebUI integration |

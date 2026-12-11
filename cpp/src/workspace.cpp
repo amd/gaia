@@ -124,9 +124,7 @@ const std::vector<std::string>& systemDirs() {
 std::string expandHome(const std::string& p) {
     if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
 #ifdef _WIN32
-        // Read wide: the narrow environment is in the code page, not UTF-8.
-        const wchar_t* profile = _wgetenv(L"USERPROFILE");
-        const std::string home = profile ? fs::path(profile).u8string() : std::string();
+        const std::string home = getEnvVar("USERPROFILE");
 #else
         const std::string home = getEnvVar("HOME");
 #endif
@@ -160,10 +158,10 @@ std::string expandCmdVariables(const std::string& command) {
         const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
             return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
         });
-        const wchar_t* value = plain ? _wgetenv(std::wstring(name.begin(), name.end()).c_str()) : nullptr;
+        std::string value;
         out.append(command, at, open - at);
-        if (value) {
-            out += fs::path(value).u8string();
+        if (plain && readEnvVar(name.c_str(), value)) {
+            out += value;
             at = close + 1;
         } else {
             out += '%';
@@ -511,6 +509,32 @@ void Workspace::addRoot(const std::string& path) {
 void Workspace::setRemedy(std::string remedy) {
     std::lock_guard<std::mutex> lock(mu_);
     remedy_ = std::move(remedy);
+}
+
+void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provider) {
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnly_ = std::move(provider);
+}
+
+std::shared_ptr<const Workspace> Workspace::forReading() const {
+    std::vector<std::string> roots;
+    std::function<std::vector<std::string>()> provider;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        provider = readOnly_;
+        remedy = remedy_;
+    }
+    if (provider) {
+        for (const auto& extra : provider()) {
+            if (!extra.empty()) roots.push_back(extra);
+        }
+    }
+    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    return view;
 }
 
 bool Workspace::contains(const std::string& path) const {
@@ -1343,8 +1367,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
-        const char* cdPath = std::getenv("CDPATH");
-        if (cd && cdPath != nullptr && *cdPath != '\0') return false;
+        if (cd && !getEnvVar("CDPATH").empty()) return false;
         if (follows) {
             bool named = false;
             for (size_t i = 1; i < words.size(); ++i) {
@@ -1476,6 +1499,21 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
             return target(written);
         };
     }
+    return tool;
+}
+
+ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs) {
+    ToolCallback inner = std::move(tool.callback);
+    tool.callback = [inner, ws, pathArgs](const json& args) -> json {
+        const std::shared_ptr<const Workspace> view = ws->forReading();
+        for (const auto& name : pathArgs) {
+            if (!args.contains(name) || !args[name].is_string()) continue;
+            const std::string why = view->checkPath(args[name].get<std::string>());
+            if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+        }
+        return inner(args);
+    };
     return tool;
 }
 

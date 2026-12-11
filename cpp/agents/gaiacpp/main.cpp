@@ -36,6 +36,7 @@
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/model_registry.h>
@@ -638,10 +639,10 @@ Cli parseArgs(int argc, char** argv) {
 
 fs::path defaultConfigPath() {
     const std::string& env = startupEnv()[gaia::Setting::GaiacppConfig];
-    if (!env.empty()) return env;
+    if (!env.empty()) return fs::u8path(env);
 #ifdef _WIN32
     const std::string base = gaia::getEnvVar("APPDATA");
-    return base.empty() ? fs::path() : fs::path(base) / "gaiacpp" / "config.json";
+    return base.empty() ? fs::path() : fs::u8path(base) / "gaiacpp" / "config.json";
 #else
     std::string base = gaia::getEnvVar("XDG_CONFIG_HOME");
     if (base.empty()) {
@@ -649,7 +650,7 @@ fs::path defaultConfigPath() {
         if (home.empty()) return {};
         base = home + "/.config";
     }
-    return fs::path(base) / "gaiacpp" / "config.json";
+    return fs::u8path(base) / "gaiacpp" / "config.json";
 #endif
 }
 
@@ -1105,6 +1106,11 @@ Settings buildSettings(const Cli& cli) {
     } catch (const gaia::json::exception& e) {
         throw std::runtime_error(settingsFrom + ": a value has the wrong type (" + e.what() +
                                  "). Fix that value and run again.");
+    }
+    // --model with --base-url reads only the environment, so a broken config.json can't stop it.
+    if (reachesModel) {
+        s.cfg.historyCompaction = explicitTarget ? gaia::history_summary::envOverride().value_or(true)
+                                                 : gaia::historyCompactionEnabled();
     }
     // With no limit given anywhere, the reply limit follows the loaded window.
     if (!merged.contains("maxTokens")) {
@@ -1682,7 +1688,7 @@ int runPrint(const Cli& cli) {
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
     if (const std::string& path = startupEnv()[gaia::Setting::TurnLog]; !path.empty()) {
-        turnLog.open(path, std::ios::app);
+        turnLog.open(fs::u8path(path), std::ios::app);
         if (!turnLog) {
             throw std::runtime_error(std::string("Cannot write the turn log at ") + path +
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
@@ -1691,7 +1697,7 @@ int runPrint(const Cli& cli) {
     // One flushed line per model or tool call, so a turn that is killed still leaves a record.
     std::ofstream stepLog;
     if (const std::string& path = startupEnv()[gaia::Setting::StepLog]; !path.empty()) {
-        stepLog.open(path, std::ios::app);
+        stepLog.open(fs::u8path(path), std::ios::app);
         if (!stepLog) {
             throw std::runtime_error(std::string("Cannot write the step log at ") + path +
                                      ". Point GAIA_STEP_LOG at a writable file, or unset it.");
@@ -1765,6 +1771,9 @@ int runPrint(const Cli& cli) {
     const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
+    // Helpers are separate agents: their retries are theirs to count, and the totals carry them too.
+    const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
+    const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
     gaia::json out = {{"status", status},
                       {"is_error", status != "success"},
@@ -1778,6 +1787,8 @@ int runPrint(const Cli& cli) {
                       {"num_llm_calls", result.value("llm_calls", 0)},
                       {"num_tool_calls", result.value("tool_calls", 0)},
                       {"error_count", result.value("tool_errors", 0)},
+                      {"llm_retries", llmRetries},
+                      {"rate_limited", rateLimited},
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
@@ -1824,7 +1835,9 @@ int runPrint(const Cli& cli) {
     } else if (structured) {
         std::cout << structured->dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else if (!resultSchema) {
-        std::cout << result.value("result", "") << std::endl;
+        std::cout << gaia::answerForStdout(result.value("result", ""),
+                                           gaia::ReplRunner::isInteractiveTerminal())
+                  << std::endl;
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     return status == "success" ? 0 : 1;
 }
@@ -2175,7 +2188,8 @@ int main(int argc, char** argv) {
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0}};
+                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;
                     }

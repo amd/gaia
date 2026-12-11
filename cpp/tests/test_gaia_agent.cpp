@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 
@@ -19,6 +20,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -46,6 +48,16 @@ struct Workdir {
     ~Workdir() {
         std::error_code ec;
         fs::remove_all(path, ec);
+    }
+};
+
+// Runs a test from its own folder: the shared build folder changes under parallel tests.
+struct CwdGuard {
+    fs::path prev = fs::current_path();
+    explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+    ~CwdGuard() {
+        std::error_code ec;
+        fs::current_path(prev, ec);
     }
 };
 
@@ -413,7 +425,28 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
-    EXPECT_FALSE(r.contains("note")) << r.dump();
+    // Some containers mask the host's /proc/cpuinfo; never invent a model name.
+    if (!r.contains("cpu_model")) {
+        EXPECT_NE(r.value("note", "").find("CPU model"), std::string::npos) << r.dump();
+    } else {
+        EXPECT_FALSE(r.value("cpu_model", "").empty()) << r.dump();
+    }
+    EXPECT_TRUE(r.contains("gpu_devices")) << r.dump();
+    EXPECT_TRUE(r.contains("npu_devices")) << r.dump();
+    // A model server is not running in this test, so unknown devices must not look absent.
+    EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
+    const auto tool = BashTools::systemInfo([] {
+        return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
+                                  {"amd_npu", {{"available", true}, {"name", "Ryzen AI NPU"}}},
+                                  {"nvidia_gpu", {{"available", false}, {"name", "Unavailable GPU"}}}}}};
+    });
+    const json r = tool.callback(json::object());
+    EXPECT_EQ(r["gpu_devices"], json::array({"Radeon 860M"}));
+    EXPECT_EQ(r["npu_devices"], json::array({"Ryzen AI NPU"}));
+    EXPECT_EQ(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
 // Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
@@ -462,6 +495,7 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     mock.pushResponse(answer("Hi."));
     mock.pushResponse(answer("ok"));
     {
+        CwdGuard cwd(w.path);
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         agent.processQuery("Hello");
         agent.processQuery("What time is it?");
@@ -2219,6 +2253,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_TRUE(has(compactTools, "bash_execute"));
     EXPECT_TRUE(has(compactTools, "file_read"));
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // The prompt never sends a compact model to a tool it isn't offered.
+    EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
     AgentConfig full = compact;
     full.featureTier = "full";
@@ -2227,6 +2263,7 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
 }
 
@@ -4335,6 +4372,23 @@ TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
         << "system prompt must say set_loop_state creates no goal";
 }
 
+TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
+                               "Never run sudo, runas or another elevation command yourself",
+                               "do not try those files by any route",
+                               "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;
@@ -4466,6 +4520,66 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     }
 }
 
+// The model opens a skill with load_skill; its references are then read without a card, never written.
+TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const fs::path skill = home.path / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string reference = (skill / "references" / "layout.md").u8string();
+
+    json r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_EQ(asked.size(), 1u) << "not loaded yet, so the folder is asked for: " << r.dump();
+
+    asked.clear();
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "deck-notes"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", reference}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "cat \"" + (skill / "references" / "layout.md").generic_u8string() + "\""}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("LAYOUT_RULES"), std::string::npos) << r.dump();
+
+    r = agent.toolRegistry().executeTool("file_write",
+                                         json{{"path", (skill / "references" / "new.md").u8string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());
@@ -4563,6 +4677,78 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
     missingSkillOpts.skills = true;
     GaiaAgent missingSkillAgent(cfgFor(mock), missingSkillOpts);
     EXPECT_THROW(missingSkillAgent.processQuery("/research RISC-V"), std::runtime_error);
+}
+
+TEST(GaiaAgentTest, SlashSkillCommandActivatesClaudePluginSkillAndRespectsWithheldTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    gaiaHome.set((home.path / ".gaia").u8string());
+    homeEnv.set(home.path.u8string());
+    profileEnv.set(home.path.u8string());
+
+    const fs::path pluginDir = home.path / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(home.path / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nPSTACK_RECALL_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(home.path / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(home.path / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Recalled context."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    bool listedInCommands = false;
+    for (const auto& [name, desc] : agent.availableSkillCommands()) {
+        if (name == "pstack:recall") {
+            listedInCommands = true;
+            EXPECT_EQ(desc, "Rebuild recent working context.");
+        }
+    }
+    EXPECT_TRUE(listedInCommands);
+
+    agent.processQuery("please run /pstack:recall on recent work");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
+    EXPECT_NE(bodies[0].find("please run /pstack:recall on recent work"), std::string::npos);
+
+    // When load_skill is withheld, typing /<plugin>:<skill> must not load its instructions.
+    bench::MockLlmServer restrictedMock;
+    restrictedMock.pushResponse(answer("Cannot load skill."));
+    AgentConfig restrictedCfg = cfgFor(restrictedMock);
+    restrictedCfg.disallowedTools = {"load_skill"};
+    GaiaAgent restrictedAgent(restrictedCfg, o);
+    restrictedAgent.applyLaunchConfig();
+    restrictedAgent.processQuery("/pstack:recall recent work");
+    const auto restrictedBodies = restrictedMock.receivedBodies();
+    ASSERT_EQ(restrictedBodies.size(), 1u);
+    EXPECT_EQ(restrictedBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("could not be turned on"), std::string::npos);
+    EXPECT_NE(restrictedBodies[0].find("Do not attempt their request without the skill."), std::string::npos);
+
+    // Withholding an unrelated tool must not block /<plugin>:<skill>.
+    bench::MockLlmServer otherMock;
+    otherMock.pushResponse(answer("Recalled with bash withheld."));
+    AgentConfig otherCfg = cfgFor(otherMock);
+    otherCfg.disallowedTools = {"bash_execute"};
+    GaiaAgent otherAgent(otherCfg, o);
+    otherAgent.applyLaunchConfig();
+    otherAgent.processQuery("/pstack:recall recent work");
+    const auto otherBodies = otherMock.receivedBodies();
+    ASSERT_EQ(otherBodies.size(), 1u);
+    EXPECT_NE(otherBodies[0].find("PSTACK_RECALL_SENTINEL"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {

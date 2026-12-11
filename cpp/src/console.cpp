@@ -69,6 +69,10 @@ std::string sanitizeTerminalText(const std::string& text) {
     return codeHiddenCharacters(checked);
 }
 
+std::string answerForStdout(const std::string& answer, bool toTerminal) {
+    return toTerminal ? sanitizeTerminalText(answer) : answer;
+}
+
 // ---- TerminalConsole ----
 
 void TerminalConsole::printProcessingStart(const std::string& query, int maxSteps,

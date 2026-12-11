@@ -24,18 +24,35 @@ def state(tmp_path):
     return tmp_path / "whats_new.json"
 
 
+def _entry(version, new=("A",), fixed=(), more=0):
+    return {
+        "version": version,
+        "url": f"u{version}",
+        "new": list(new),
+        "fixed": list(fixed),
+        "more": more,
+    }
+
+
 @pytest.fixture
 def lists(tmp_path):
     """A bundled list for whatever version a test runs."""
 
     def write(version):
         path = tmp_path / f"highlights_{version}.json"
-        path.write_text(
-            json.dumps(
-                {"version": version, "url": "u", "new": ["A"], "fixed": [], "more": 0}
-            ),
-            encoding="utf-8",
-        )
+        path.write_text(json.dumps({"releases": [_entry(version)]}), encoding="utf-8")
+        return path
+
+    return write
+
+
+@pytest.fixture
+def history(tmp_path):
+    """A bundled file holding these releases' lists."""
+
+    def write(*entries):
+        path = tmp_path / "history.json"
+        path.write_text(json.dumps({"releases": list(entries)}), encoding="utf-8")
         return path
 
     return write
@@ -62,7 +79,8 @@ def test_an_update_to_a_final_shows_once(state, lists):
     _start(state, lists, "0.27.1")
     status = wn.status(path=state, version="0.28.0", highlights_path=lists("0.28.0"))
     assert status["due"] is True
-    assert status["highlights"]["version"] == "0.28.0"
+    assert [r["version"] for r in status["releases"]] == ["0.28.0"]
+    assert status["earlier"] == 0
     assert wn.mark_shown(path=state, version="0.28.0") is True
     assert _start(state, lists, "0.28.0") is False
 
@@ -80,7 +98,7 @@ def test_an_rc_then_its_final_shows_the_finals_list(state, lists):
     assert _start(state, lists, "0.28.0rc2") is False
     status = wn.status(path=state, version="0.28.0", highlights_path=lists("0.28.0"))
     assert status["due"] is True
-    assert status["highlights"]["version"] == "0.28.0"
+    assert [r["version"] for r in status["releases"]] == ["0.28.0"]
 
 
 def test_a_list_not_shown_yet_waits_for_the_next_start(state, lists):
@@ -120,7 +138,67 @@ def test_the_shipped_list_is_for_this_version():
     from gaia.version import __version__
 
     base = __version__.split("rc")[0]
-    assert wn.load_highlights(base)["new"] or wn.load_highlights(base)["fixed"]
+    releases, _ = wn.load_highlights(base, "0.0.1")
+    assert releases[0]["version"] == base
+    assert releases[0]["new"] or releases[0]["fixed"]
+
+
+# -- Updates that skipped releases ---------------------------------------------
+
+
+def test_a_one_release_update_shows_its_whole_list(history):
+    full = _entry("0.28.0", new="ABCDE", fixed="xyz", more=4)
+    path = history(full, _entry("0.27.1"))
+    assert wn.load_highlights("0.28.0", "0.27.1", path) == ([full], 0)
+
+
+def test_a_skipped_release_is_listed_too_newest_first(history):
+    path = history(
+        _entry("0.27.1"), _entry("0.28.0"), _entry("0.27.2"), _entry("0.27.0")
+    )
+    releases, earlier = wn.load_highlights("0.28.0", "0.27.0", path)
+    assert [r["version"] for r in releases] == ["0.28.0", "0.27.2", "0.27.1"]
+    assert earlier == 0
+
+
+@pytest.mark.parametrize("seen", ["0.27.2rc1", "0.27.2-rc1", "0.27.1"])
+def test_release_candidates_are_never_listed(history, seen):
+    path = history(_entry("0.28.0"), _entry("0.28.0rc2"), _entry("0.27.2"))
+    releases, _ = wn.load_highlights("0.28.0", seen, path)
+    assert [r["version"] for r in releases] == ["0.28.0", "0.27.2"]
+
+
+def test_a_release_newer_than_this_one_is_not_listed(history):
+    path = history(_entry("0.29.0"), _entry("0.28.0"))
+    releases, _ = wn.load_highlights("0.28.0", "0.27.0", path)
+    assert [r["version"] for r in releases] == ["0.28.0"]
+
+
+def test_many_skipped_releases_are_capped_and_counted(history):
+    path = history(
+        *(_entry(f"0.2{n}.0", new="ABCDEF", fixed="xy", more=1) for n in range(3, 9))
+    )
+    releases, earlier = wn.load_highlights("0.28.0", "0.22.0", path)
+    assert [r["version"] for r in releases] == ["0.28.0", "0.27.0", "0.26.0"]
+    assert earlier == 3
+    for r in releases:
+        assert r["new"] == list("ABCDE") and r["fixed"] == []
+        assert r["more"] == 1 + 1 + 2  # its own, plus the new and fixed items cut
+
+
+def test_the_one_release_file_from_before_the_history_still_reads(tmp_path):
+    old = _entry("0.28.0", new="AB", fixed="x", more=2)
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert wn.load_highlights("0.28.0", "0.27.1", path) == ([old], 0)
+
+
+def test_status_lists_the_skipped_releases(state, history):
+    path = history(_entry("0.28.0"), _entry("0.27.2"))
+    wn.status(path=state, version="0.27.1", highlights_path=path)
+    status = wn.status(path=state, version="0.28.0", highlights_path=path)
+    assert [r["version"] for r in status["releases"]] == ["0.28.0", "0.27.2"]
+    assert status["releases_url"] == "https://amd-gaia.ai/docs/releases"
 
 
 # -- Routes --------------------------------------------------------------------
@@ -134,7 +212,10 @@ def client(mock_home, monkeypatch):
     monkeypatch.setattr(
         wn,
         "load_highlights",
-        lambda version, path=None: {"version": version, "new": ["A"], "fixed": []},
+        lambda version, seen, path=None: (
+            [{"version": version, "new": ["A"], "fixed": []}],
+            0,
+        ),
     )
     return TestClient(create_app(db_path=":memory:"), headers={"X-Gaia-UI": "1"})
 
@@ -144,7 +225,7 @@ def test_routes_show_once_then_409(client, mock_home):
     wn.state_path().write_text(json.dumps({"seen": "0.27.1"}), encoding="utf-8")
 
     body = client.get("/api/whats-new").json()
-    assert body["due"] is True and body["highlights"]["new"] == ["A"]
+    assert body["due"] is True and body["releases"][0]["new"] == ["A"]
     assert client.post("/api/whats-new/shown").status_code == 200
     second = client.post("/api/whats-new/shown")
     assert second.status_code == 409
@@ -156,7 +237,9 @@ def test_routes_on_a_fresh_install(client):
     assert client.get("/api/whats-new").json() == {
         "due": False,
         "version": "0.28.0",
-        "highlights": None,
+        "releases": None,
+        "earlier": 0,
+        "releases_url": "https://amd-gaia.ai/docs/releases",
     }
     assert client.post("/api/whats-new/shown").status_code == 409
 
@@ -237,5 +320,61 @@ def test_the_committed_list_matches_its_notes():
 
     base = __version__.split("rc")[0]
     want = rh.expected_text(REPO_ROOT, base)
-    have = (REPO_ROOT / rh.HIGHLIGHTS_JSON).read_text(encoding="utf-8")
-    assert have.replace("\r\n", "\n") == want
+    for rel in rh.HIGHLIGHTS_FILES:
+        have = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert have.replace("\r\n", "\n") == want, rel
+
+
+def _notes_tree(tmp_path, version, committed=None):
+    notes = tmp_path / rh.notes_path(version)
+    notes.parent.mkdir(parents=True)
+    notes.write_text(_NOTES, encoding="utf-8")
+    out = tmp_path / rh.HIGHLIGHTS_JSON
+    out.parent.mkdir(parents=True)
+    if committed is not None:
+        out.write_text(json.dumps(committed), encoding="utf-8")
+    return tmp_path
+
+
+def test_stamping_adds_the_release_and_keeps_the_earlier_ones(tmp_path):
+    earlier = [_entry("9.9.8"), _entry("9.9.7")]
+    root = _notes_tree(tmp_path, "9.9.9", {"releases": earlier})
+    data = json.loads(rh.expected_text(root, "9.9.9"))
+    assert [r["version"] for r in data["releases"]] == ["9.9.9", "9.9.8", "9.9.7"]
+    assert data["releases"][1:] == earlier
+
+
+def test_stamping_again_replaces_the_releases_own_list(tmp_path):
+    root = _notes_tree(tmp_path, "9.9.9", {"releases": [_entry("9.9.9")]})
+    data = json.loads(rh.expected_text(root, "9.9.9"))
+    assert [r["version"] for r in data["releases"]] == ["9.9.9"]
+    assert data["releases"][0]["new"][0] == "Choose Local or Cloud"
+
+
+def test_stamping_moves_the_one_release_file_into_the_history(tmp_path):
+    root = _notes_tree(tmp_path, "9.9.9", _entry("9.9.8"))
+    data = json.loads(rh.expected_text(root, "9.9.9"))
+    assert [r["version"] for r in data["releases"]] == ["9.9.9", "9.9.8"]
+
+
+def test_stamping_with_no_history_starts_one(tmp_path):
+    root = _notes_tree(tmp_path, "9.9.9")
+    data = json.loads(rh.expected_text(root, "9.9.9"))
+    assert [r["version"] for r in data["releases"]] == ["9.9.9"]
+
+
+def test_stamping_keeps_only_recent_finals(tmp_path):
+    older = [_entry(f"9.8.{n}") for n in range(12)] + [_entry("9.9.9rc1")]
+    root = _notes_tree(tmp_path, "9.9.9", {"releases": older})
+    data = json.loads(rh.expected_text(root, "9.9.9"))
+    versions = [r["version"] for r in data["releases"]]
+    assert len(versions) == rh.HISTORY
+    assert versions[:3] == ["9.9.9", "9.8.11", "9.8.10"]
+    assert "9.9.9rc1" not in versions
+
+
+def test_stamping_over_a_broken_history_is_an_error(tmp_path):
+    root = _notes_tree(tmp_path, "9.9.9")
+    (root / rh.HIGHLIGHTS_JSON).write_text("{oops", encoding="utf-8")
+    with pytest.raises(rh.HighlightsError, match="Restore it from git"):
+        rh.expected_text(root, "9.9.9")
