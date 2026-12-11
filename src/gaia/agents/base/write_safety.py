@@ -82,6 +82,7 @@ _STARTUP_FILE_REASONS = {
     },
 }
 
+
 @lru_cache(maxsize=1)
 def _run_by_name() -> Dict[str, str]:
     """Files a program runs by itself, by name, with why."""
@@ -98,6 +99,7 @@ def _run_by_name() -> Dict[str, str]:
             for name in STARTUP_EXECUTION_FILE_NAMES
         },
     }
+
 
 #: Files VS Code acts on when the folder opens, by name inside ``.vscode``.
 _VSCODE_RUNS = frozenset({"tasks.json", "settings.json"})
