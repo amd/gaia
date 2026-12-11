@@ -342,12 +342,21 @@ protected:
                 return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
             },
             {{"path", ToolParamType::STRING, true, "The file"}});
+        toolRegistry().registerTool(
+            "append_path", "Append a line to a file",
+            [](const json& args) -> json {
+                std::ofstream(std::filesystem::u8path(args.value("path", "")), std::ios::binary | std::ios::app)
+                    << "one more line\n";
+                return std::string("appended");
+            },
+            {{"path", ToolParamType::STRING, true, "The file"}});
     }
     std::string getSystemPrompt() const override { return "test"; }
 };
 
 // Reads eight real files on a 16K window, lets `between` change the first one, then reads output 1 back.
-json recallAfter(const std::function<void(const std::filesystem::path&)>& between) {
+// With `appendFirst`, the agent itself edits the first file right after reading it, before any eviction.
+json recallAfter(const std::function<void(const std::filesystem::path&)>& between, bool appendFirst = false) {
     CleanEvictionEnv clean;
     const auto dir = std::filesystem::temp_directory_path() /
                      ("gaia_evict_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -361,8 +370,10 @@ json recallAfter(const std::function<void(const std::filesystem::path&)>& betwee
     int step = 0;
     mock.setResponder([&](const std::string&) {
         ++step;
-        if (step <= 8) return callTool("r" + std::to_string(step), "read_path", {{"path", paths[step - 1]}});
-        if (step == 9) {
+        if (appendFirst && step == 2) return callTool("w1", "append_path", {{"path", paths[0]}});
+        const int read = appendFirst && step > 2 ? step - 1 : step;
+        if (read <= 8) return callTool("r" + std::to_string(read), "read_path", {{"path", paths[read - 1]}});
+        if (read == 9) {
             between(std::filesystem::u8path(paths[0]));
             return callTool("recall", "read_tool_output", {{"output_id", 1}});
         }
@@ -401,6 +412,14 @@ TEST(ContextEviction, AStoredOutputOfAChangedFileIsRefusedAsOutOfDate) {
     EXPECT_EQ(page.value("status", ""), "error") << page.dump().substr(0, 300);
     EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos) << page.dump();
     EXPECT_NE(page.value("error", "").find("f1.txt"), std::string::npos);
+    EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
+}
+
+TEST(ContextEviction, AReadThenEditedByTheAgentIsRefusedAsOutOfDate) {
+    // The edit lands before the read is evicted: the read's own stamp, not the edit's, is the reference.
+    const json page = recallAfter([](const std::filesystem::path&) {}, true);
+    EXPECT_EQ(page.value("status", ""), "error") << page.dump().substr(0, 300);
+    EXPECT_NE(page.value("error", "").find("out of date"), std::string::npos) << page.dump();
     EXPECT_EQ(page.dump().find(secretOf(1)), std::string::npos);
 }
 

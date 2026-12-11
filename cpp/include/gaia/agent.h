@@ -645,8 +645,9 @@ private:
 
     // ---- Execution Helpers ----
 
-    /// Execute a single tool call.
-    json executeTool(const std::string& toolName, const json& toolArgs);
+    /// Execute a single tool call. @p callId, when set, keeps the named file's state as
+    /// this call left it, so a stored output of the call can tell when it is out of date.
+    json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
 
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
@@ -774,10 +775,10 @@ private:
         std::filesystem::file_time_type modified;
         std::uintmax_t size = 0;
     };
-    std::map<std::string, FileStamp> fileStamps_;
+    std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
     std::map<int, FileStamp> toolOutputSources_;
-    void stampFileSource(const json& toolArgs);
-    void rememberOutputSource(int id, const std::string& rawArgs);
+    void stampFileSource(const json& toolArgs, const std::string& callId);
+    void rememberOutputSource(int id, const std::string& callId);
     /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
     std::string staleOutputReason(int id) const;
     int nextToolOutputId_ = 1;

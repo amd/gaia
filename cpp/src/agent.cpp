@@ -1637,7 +1637,8 @@ std::string pathArgument(const json& args) {
 }
 }  // namespace
 
-void Agent::stampFileSource(const json& toolArgs) {
+void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
+    if (callId.empty()) return;
     const std::string path = pathArgument(toolArgs);
     if (path.empty()) return;
     std::error_code ec;
@@ -1648,15 +1649,14 @@ void Agent::stampFileSource(const json& toolArgs) {
     stamp.size = std::filesystem::file_size(p, ec);
     if (ec) return;
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-    fileStamps_[path] = stamp;
+    callStamps_[callId] = stamp;
 }
 
-void Agent::rememberOutputSource(int id, const std::string& rawArgs) {
-    const std::string path = pathArgument(json::parse(rawArgs, nullptr, false));
-    if (path.empty()) return;
+void Agent::rememberOutputSource(int id, const std::string& callId) {
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
-    const auto it = fileStamps_.find(path);
-    if (it != fileStamps_.end()) toolOutputSources_[id] = it->second;
+    // The file as the call that produced this output left it, not as a later call did.
+    const auto it = callStamps_.find(callId);
+    if (it != callStamps_.end()) toolOutputSources_[id] = it->second;
 }
 
 std::string Agent::staleOutputReason(int id) const {
@@ -1714,8 +1714,8 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         if (what.empty()) what = "tool";
         if (m.toolCallId) {
             const auto it = argsById.find(*m.toolCallId);
+            rememberOutputSource(id, *m.toolCallId);
             if (it != argsById.end() && !it->second.empty()) {
-                rememberOutputSource(id, it->second);
                 std::string args = it->second;
                 for (char& c : args) {
                     if (c == '\n' || c == '\r') c = ' ';
@@ -1830,7 +1830,7 @@ std::string clippedArgs(const json& args) {
 }
 } // namespace
 
-json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
+json Agent::executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(toolArgs);
     const auto started = std::chrono::steady_clock::now();
@@ -1856,7 +1856,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
     onToolResult(resolved.empty() ? toolName : resolved, toolArgs, result);
-    stampFileSource(toolArgs);
+    stampFileSource(toolArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
@@ -3483,7 +3483,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->prettyPrintJson(toolArgs, "Tool Args");
                 console_->startProgress("Executing " + tc.name);
 
-                json toolResult = executeTool(tc.name, toolArgs);
+                json toolResult = executeTool(tc.name, toolArgs, tc.id);
 
                 console_->stopProgress();
                 console_->printToolComplete();

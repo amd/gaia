@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/context_eviction.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -82,10 +83,7 @@ long estimateTokens(const std::string& text) {
 }
 
 std::string parseContextEvictionMode(const std::string& value, const std::string& source) {
-    std::string v = value;
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    v.erase(0, v.find_first_not_of(" \t\r\n"));
-    v.erase(v.find_last_not_of(" \t\r\n") + 1);
+    const std::string v = detail::trim(detail::lowerAscii(value));
     if (v == "off" || v == "on" || v == "auto") return v;
     throw std::invalid_argument(source + " must be off, on or auto, got '" + value + "'.");
 }
