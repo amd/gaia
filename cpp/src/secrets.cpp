@@ -3,7 +3,9 @@
 
 #include "gaia/secrets.h"
 
+#include "path_utils.h"
 #include "windows_name.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -94,8 +96,7 @@ const std::vector<Pattern>& credentialPatterns() {
 bool precededByGpio(const std::string& text, std::size_t pos) {
     if (pos < 5) return false;
     std::string before = text.substr(pos - 5, 5);
-    std::transform(before.begin(), before.end(), before.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    before = detail::lowerAscii(std::move(before));
     return before == "gpio ";
 }
 
@@ -567,6 +568,7 @@ const std::set<std::string>& credentialFileNames() {
         "id_ecdsa",    "id_dsa",       "authorized_keys", "known_hosts",      "shadow",
         "passwd",      "sudoers",      "htpasswd",        ".netrc",           ".pgpass",
         ".my.cnf",     "wallet.dat",   "keystore.jks",    ".npmrc",           ".pypirc",
+        "agent-ui-token",  // the Agent UI's API token
     };
     return names;
 }
@@ -745,15 +747,67 @@ bool isCredentialFileName(const std::string& name) {
     return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
 }
 
+namespace {
+// A path as compared with a folder: absolute, `.` and `..` resolved, '/' separators, and on
+// Windows and macOS (case-insensitive file systems) in lower case.
+std::string comparablePath(const std::filesystem::path& p) {
+    std::string s = p.lexically_normal().generic_u8string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+#if defined(_WIN32) || defined(__APPLE__)
+    s = lowerCopy(s);
+#endif
+    return s;
+}
+
+bool isWithin(const std::string& path, const std::string& folder) {
+    return path == folder || (path.size() > folder.size() && path.compare(0, folder.size(), folder) == 0 &&
+                              path[folder.size()] == '/');
+}
+}  // namespace
+
+std::string credentialFolderOf(const std::string& path) {
+    namespace fs = std::filesystem;
+    const std::string home = paths::homeDir();
+    if (home.empty() || path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec);
+    if (ec) return "";
+    std::vector<std::string> forms = {comparablePath(given)};
+    const fs::path real = fs::weakly_canonical(given, ec);
+    if (!ec) forms.push_back(comparablePath(real));
+    // Python's list in gaia.security._secret_directories.
+    static const std::vector<std::vector<const char*>> folders = {
+        {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".kube"}, {".docker"},
+        {".config", "gcloud"}, {"AppData", "Roaming", "gcloud"}};
+    for (const auto& parts : folders) {
+        fs::path folder = fs::u8path(home);
+        for (const char* part : parts) folder /= fs::u8path(part);
+        std::vector<std::string> folderForms = {comparablePath(folder)};
+        const fs::path realFolder = fs::weakly_canonical(folder, ec);
+        if (!ec) folderForms.push_back(comparablePath(realFolder));
+        for (const auto& f : folderForms) {
+            for (const auto& p : forms) {
+                if (isWithin(p, f)) return folder.u8string();
+            }
+        }
+    }
+    return "";
+}
+
 std::string credentialFileReason(const std::string& path) {
     namespace fs = std::filesystem;
     const fs::path given = fs::u8path(path);
     std::error_code ec;
     const fs::path real = fs::weakly_canonical(given, ec);
     const std::string name = (ec ? given : real).filename().u8string();
-    if (!isCredentialFileName(name)) return "";
-    return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
-           "Open it yourself if you need its contents.";
+    if (isCredentialFileName(name)) {
+        return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
+               "Open it yourself if you need its contents.";
+    }
+    const std::string folder = credentialFolderOf(path);
+    if (folder.empty()) return "";
+    return "'" + path + "' is inside " + folder + ", which holds credentials and tool configuration, so the agent "
+           "may not read or change it. Open it yourself if you need its contents.";
 }
 
 std::string maskCredentialFileLines(const std::string& text) {

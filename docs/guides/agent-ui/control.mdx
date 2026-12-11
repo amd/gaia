@@ -57,7 +57,17 @@ back to the CPU runs slowly). **Context size** goes up to the
 largest window that fits; **Automatic** is GAIA's choice, and a size you pick
 is kept for that model. For a model GAIA has no memory figures for, you can
 pick from 32K up to the window it was trained for. GAIA can't check those fit
-first, so a size too large fails to load and says so.
+first, so a size too large fails to load and says so. The same choice is in each
+chat's session panel, where a smaller size checks the chat's history first; see
+[Change the context size from the chat](/guides/agent-ui/chat#change-the-context-size-from-the-chat).
+
+**Context cap** sets the largest window GAIA gives any model, local or cloud. It is
+off by default, so each model gets its full window where memory allows. A cap lowers
+a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
+so it uses less memory and resends less with each message. It never takes a local
+model below its smallest window: the card says so when your cap is below it, and the
+model keeps that smallest window. A **Context size** you pick for one model wins over
+the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
 Some models can think more or less before they answer. For those the card also
 has **Thinking level**: a lower level answers sooner, a higher one takes longer
@@ -137,11 +147,11 @@ including anything read out of files, documents or memory, which themselves stay
 stored on your machine.
 
 For Fireworks, AMD gateway, and other cloud models, earlier turns are kept up to half of the
-model's own context window as Lemonade's catalog lists it, capped at 256K tokens so each
-message doesn't grow too costly to resend. When the catalog lists no window for the model, GAIA
-uses 128K. Local device settings and `GAIA_CTX_SIZE` don't change this. The answer is written
-into the provider's own window, so it takes nothing from that history. Claude uses its provider
-budget.
+model's own context window as Lemonade's catalog lists it, however large, or your **Context
+cap** if that is smaller. Each message resends those turns, so a long chat costs more per message
+as it grows. When the catalog lists no window for the model, GAIA uses 128K. Local device
+settings and `GAIA_CTX_SIZE` don't change this. The answer is written into the provider's own
+window, so it takes nothing from that history. Claude uses its provider budget.
 
 ## Cloud cost and limits
 
@@ -160,7 +170,9 @@ or use a model on this PC. The total is an estimate at list price, with cached
 input at its cached rate; it leaves out turns stopped before any reply, and
 turns that fail before any reply with no usage reported (an answer stopped
 partway still counts, since the provider may bill it), so your provider's bill
-is the final word.
+is the final word. From a phone over mobile access you can only lower the
+limit; raising or removing it, and allowing more for the month, happen on the
+PC running GAIA.
 
 While a chat runs on a priced cloud model, the composer shows what it has cost
 so far and what all your chats have cost today, such as "$0.04 · today $0.31".
@@ -291,6 +303,15 @@ The question appears above the message box with three answers:
   folder, and a move out of it
 - **Deny**
 
+Tick **Keep for every chat, even after GAIA restarts** above the buttons, and
+**Always allow** reads "…in every chat": that answer then covers the same
+action in every chat, today's and future ones, until you remove it. GAIA
+remembers the tick for the next question, so you set it once. It covers exactly
+what the button names (`gh issue list`, changes to files in one folder), never
+a whole tool, and is never offered where **Always allow** isn't. GAIA still
+asks when it warns about a call, or when it asks again about one you declined.
+Answers for every chat are made on the PC running GAIA, not over mobile access.
+
 When the same question comes back after you allowed it once, the prompt says
 so and highlights **Always allow**. It never answers for you, and a different
 tool or a riskier call gets no hint.
@@ -302,15 +323,57 @@ as written. Without Full access a delete is not asked about but refused (the
 agent tells you the command to run yourself), so to have GAIA delete something,
 switch the chat to Full access first. A calendar change and an outgoing email
 still ask.
-**Settings → Permissions** lists every chat with full access or "always allow"
-answers and lets you revoke them. Grants end when GAIA restarts.
 
-The same pane has **Start new chats in full access**, off by default. Turning
-it on asks you to confirm a plain warning first; turning it off takes one
-click. It sets the same `full_access` option as the TUI's `/full-access always`.
-The next new chat follows it right away, unless you already picked a mode on
-the message box's shield for that chat. Chats already open keep their mode. It
-can only be changed on the PC running GAIA, not from a phone over mobile access.
+### Auto mode
+
+Pick **Auto** from the shield to let GAIA decide which actions need you. Routine
+work toward what you asked runs without a question: reading, searching,
+building, running tests, and editing files in the chat's folders. GAIA still
+asks before anything that could do lasting harm, reach outside the chat's
+folders, or go beyond what you asked: deleting or overwriting data, changing
+system settings, reading passwords or keys, sending or posting anything,
+installing software system-wide, or running a script from the internet. The
+question then says why it stopped.
+
+- **How it decides.** The chat's own model reads your messages in this chat and
+  the action, never the tool output or the agent's replies, so text planted in
+  a file or a web page can't talk it into a yes. When you asked for that exact
+  action, it usually runs, though a delete may still get a question.
+- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,
+  Auto asks about some routine commands too. It errs toward asking, never
+  toward running something risky.
+- **Always asked in Auto:** widening the chat's folders, trusting a project
+  folder's instructions, installing or signing in to a tool's CLI, saving a
+  skill, sharing with a coding app, erasing memory, anything GAIA's own checks
+  would otherwise refuse, and an action too long for the check to read whole.
+- **When it can't check.** If the model isn't loaded, the check fails or the
+  answer can't be read, GAIA asks and says why. A failed check is never a yes.
+  The reason is shown in the app's language, and the model writes its own in
+  the language you wrote in.
+  A local chat is never checked by a cloud model.
+- **What it ran.** The activity shows one **Auto** chip listing the actions that
+  ran without a question.
+
+Auto uses the model for each action it checks, so a turn with many commands
+takes a little longer than in Full access.
+
+### Settings and saved choices
+
+**Settings → Permissions** lists every chat in Auto or Full access or with
+"always allow" answers, and lets you turn them off or revoke them; those end
+when GAIA restarts. Its **Allowed in every chat** list holds the answers kept
+for every chat, with **Remove** and **Remove all**. A removal applies to the
+next question, in a reply already running too. They are saved in
+`~/.gaia/always_allow.json`.
+
+The same pane has **New chats start in**: Ask (the default), Auto or Full
+access. Full access asks you to confirm a plain warning first; the others take
+one click. Full access sets the same `full_access` option as the TUI's
+`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto
+yet and starts in Ask. The next new chat follows the choice right away, unless
+you already picked a mode on the message box's shield for that chat. Chats
+already open keep their mode. It can only be changed on the PC running GAIA,
+not from a phone over mobile access.
 
 A Hub-installed GAIA, which runs as its own process, follows the chat's mode
 too, from agent contract 2.14. It stops asking and its shell runs any
@@ -321,6 +384,8 @@ with full access you turned off.
 From agent contract 2.26 it offers **Always allow** as well. Its grants are
 listed and revoked with the chat's own, and one the chat doesn't list (say,
 from before the Agent UI restarted) is revoked before the next reply runs.
+An answer kept for every chat is held by the Agent UI, not the agent, so it
+applies to a Hub-installed GAIA too.
 
 ### Answering from the keyboard
 
@@ -354,5 +419,6 @@ policy version, and receipt ID remain attached to the assistant message.
 - **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
 - **Private chats** aren't saved to memory; see [Private chat](/guides/agent-ui/chat#private-chat).
 - **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
+- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
 - **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
 - **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see [Logs](/guides/agent-ui/settings#logs).

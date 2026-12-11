@@ -1629,7 +1629,7 @@ class TestDynamicToolsSetting:
 
 
 class TestChatSummarySetting:
-    """/api/settings round-trip, env lock and Light-mode notice for chat summaries."""
+    """/api/settings round-trip and env lock for chat summaries."""
 
     @pytest.fixture(autouse=True)
     def _private_config(self, monkeypatch, tmp_path):
@@ -1640,7 +1640,6 @@ class TestChatSummarySetting:
         data = client.get("/api/settings").json()
         assert data["history_compaction"] is True
         assert data["history_compaction_locked"] is False
-        assert data["history_compaction_light"] is False
         put = client.put("/api/settings", json={"history_compaction": False}).json()
         assert put["history_compaction"] is False
         from gaia.agents.base.history_compaction import compaction_enabled
@@ -1648,14 +1647,6 @@ class TestChatSummarySetting:
         assert compaction_enabled() is False, "the agent reads the same file"
         client.put("/api/settings", json={"custom_model": ""})
         assert client.get("/api/settings").json()["history_compaction"] is False
-
-    def test_light_mode_is_named_so_the_switch_can_say_it_does_not_apply(self, client):
-        from gaia.config import GaiaConfig
-
-        GaiaConfig.save_key("harness_mode", "light")
-        data = client.get("/api/settings").json()
-        assert data["history_compaction"] is True
-        assert data["history_compaction_light"] is True
 
     def test_env_var_wins_and_locks_but_the_choice_is_still_saved(
         self, client, monkeypatch

@@ -151,8 +151,141 @@ def db():
     database.close()
 
 
+def _system_info(thenoise_state):
+    """Lemonade's ``/system-info`` recipes: TheNoise's ROCm backend in *thenoise_state*."""
+    return {
+        "recipes": {
+            "sd-cpp": {"backends": {"vulkan": {"state": "installed"}}},
+            "thenoise": {"backends": {"rocm": {"state": thenoise_state}}},
+        }
+    }
+
+
+#: What Lemonade on Windows reports: TheNoise's only backend needs Linux.
+WINDOWS = _system_info("unsupported")
+LINUX = _system_info("installed")
+NOISE_ON_DISK = {**CATALOG[2], "downloaded": True}
+
+
+def test_an_engine_this_machine_cannot_run_is_no_choice():
+    with_noise = [*CATALOG, NOISE_ON_DISK]
+    assert "Krea-2-Turbo" in [c["id"] for c in image_model_choices(with_noise, LINUX)]
+    assert "Krea-2-Turbo" not in [
+        c["id"] for c in image_model_choices(with_noise, WINDOWS)
+    ]
+    # One installable backend is enough: it can still run there.
+    assert "Krea-2-Turbo" in [
+        c["id"] for c in image_model_choices(with_noise, _system_info("installable"))
+    ]
+
+
+#: The same models as Lemonade 2026.50.3 lists them: defaults under
+#: ``recipe_options``, no ``image_defaults`` key at all.
+CATALOG_2026_50 = [
+    {
+        **{k: v for k, v in entry.items() if k != "image_defaults"},
+        **(
+            {"recipe_options": entry["image_defaults"]}
+            if entry.get("image_defaults")
+            else {}
+        ),
+    }
+    for entry in CATALOG
+]
+
+
+def test_lemonade_2026_50_recipe_options_are_read_as_image_defaults():
+    old = image_model_choices(CATALOG)
+    new = image_model_choices(CATALOG_2026_50)
+    assert [c["id"] for c in new] == ["Z-Image-Turbo", "SDXL-Turbo"]
+    assert new == old
+
+
+def test_a_downloaded_model_on_2026_50_is_offered_at_its_own_defaults():
+    sdxl = {**CATALOG_2026_50[0], "downloaded": True}
+    (choice,) = image_model_choices([sdxl])
+    assert choice["downloaded"] is True
+    assert (choice["default_size"], choice["default_steps"]) == ("512x512", 4)
+
+
+def test_image_defaults_win_when_lemonade_sends_both():
+    both = {
+        **CATALOG[1],
+        "recipe_options": {"width": 512, "height": 512, "steps": 30},
+    }
+    (choice,) = image_model_choices([both])
+    assert (choice["default_size"], choice["default_steps"]) == ("1024x1024", 9)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"recipe_options": {}},
+        {"recipe_options": None},
+        {"recipe_options": ["width", 512]},
+        {"recipe_options": "width=512"},
+    ],
+)
+def test_a_model_without_usable_defaults_is_still_no_choice(extra):
+    entry = {"id": "Odd", "recipe": "sd-cpp", "downloaded": True, "labels": ["image"]}
+    assert image_model_choices([{**entry, **extra}]) == []
+
+
+def test_empty_image_defaults_still_mean_the_fallback_defaults():
+    entry = {
+        "id": "Odd",
+        "recipe": "sd-cpp",
+        "downloaded": True,
+        "labels": ["image"],
+        "image_defaults": {},
+        "recipe_options": {"width": 1024, "height": 1024, "steps": 9},
+    }
+    (choice,) = image_model_choices([entry])
+    assert (choice["default_size"], choice["default_steps"]) == ("512x512", 20)
+
+
+def test_an_upscaler_or_chat_model_with_recipe_options_is_no_choice():
+    upscaler = {
+        "id": "RealESRGAN-x4plus",
+        "recipe": "sd-cpp",
+        "downloaded": True,
+        "labels": ["upscaling", "image"],
+        "recipe_options": {"width": 512, "height": 512},
+    }
+    chat = {
+        "id": "Gemma-4-E4B-it-GGUF",
+        "recipe": "llamacpp",
+        "downloaded": True,
+        "labels": ["vision"],
+        "recipe_options": {"ctx_size": 65536},
+    }
+    assert image_model_choices([upscaler, chat]) == []
+
+
+def test_the_settings_route_finds_models_on_lemonade_2026_50(
+    client, monkeypatch, system_info
+):
+    monkeypatch.setattr(
+        lc.LemonadeClient,
+        "list_models",
+        MagicMock(return_value={"data": CATALOG_2026_50}),
+    )
+    monkeypatch.setattr(lc, "resolve_default_chat_model", lambda: "Qwen4-35B-A3B-GGUF")
+    body = client.get("/api/images/settings").json()
+    assert body["model_available"] is True
+    assert [m["id"] for m in body["models"]] == ["Z-Image-Turbo", "SDXL-Turbo"]
+
+
 @pytest.fixture
-def catalog(monkeypatch):
+def system_info(monkeypatch):
+    info = MagicMock(return_value=LINUX)
+    monkeypatch.setattr(lc.LemonadeClient, "get_system_info", info)
+    return info
+
+
+@pytest.fixture
+def catalog(monkeypatch, system_info):
     listed = MagicMock(return_value={"data": CATALOG})
     monkeypatch.setattr(lc.LemonadeClient, "list_models", listed)
     monkeypatch.setattr(lc, "resolve_default_chat_model", lambda: "Qwen4-35B-A3B-GGUF")
@@ -175,6 +308,22 @@ def test_a_fresh_install_creates_images_with_sdxl_turbo_at_its_defaults(
     assert body["model_available"] is True
     assert [m["id"] for m in body["models"]] == ["Z-Image-Turbo", "SDXL-Turbo"]
     assert body["chat_model_creates_images"] is True
+
+
+def test_a_model_downloading_from_settings_carries_its_progress(
+    client, catalog, monkeypatch
+):
+    from gaia.ui.routers import system
+
+    monkeypatch.setitem(
+        system._download_progress,
+        "SDXL-Turbo",
+        {"model_name": "SDXL-Turbo", "state": "downloading", "percent": 42.0},
+    )
+    models = {m["id"]: m for m in client.get("/api/images/settings").json()["models"]}
+    assert models["SDXL-Turbo"]["download_progress"]["state"] == "downloading"
+    assert models["SDXL-Turbo"]["download_progress"]["percent"] == 42.0
+    assert models["Z-Image-Turbo"]["download_progress"] is None
 
 
 def test_settings_save_to_the_config_the_tui_reads(client, catalog):
@@ -251,6 +400,23 @@ def test_an_unreachable_lemonade_is_503_naming_it(client, catalog):
     reply = client.get("/api/images/settings")
     assert reply.status_code == 503
     assert "connection refused" in reply.json()["detail"]
+
+
+def test_thenoise_on_windows_is_hidden_and_refused(client, catalog, system_info):
+    catalog.return_value = {"data": [*CATALOG, NOISE_ON_DISK]}
+    system_info.return_value = WINDOWS
+    body = client.get("/api/images/settings").json()
+    assert "Krea-2-Turbo" not in [m["id"] for m in body["models"]]
+    reply = client.put("/api/images/settings", json={"model": "Krea-2-Turbo"})
+    assert reply.status_code == 422
+    assert _saved() == {}
+
+
+def test_thenoise_on_linux_can_be_saved(client, catalog, system_info):
+    catalog.return_value = {"data": [*CATALOG, NOISE_ON_DISK]}
+    reply = client.put("/api/images/settings", json={"model": "Krea-2-Turbo"})
+    assert reply.status_code == 200, reply.text
+    assert _saved()["image_model"] == "Krea-2-Turbo"
 
 
 # ── The mixin uses them ────────────────────────────────────────────────────

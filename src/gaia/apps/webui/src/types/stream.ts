@@ -148,8 +148,16 @@ export interface StreamEvent {
     always_label?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
+    /** A re-run of a call the user declined: what the card asks (#9855). */
+    rerun_question?: string;
     /** What the call does: read, write, execute, or destructive (for permission_request events). */
     risk?: string;
+    /** Why Auto mode asked about this call instead of running it (for permission_request events). */
+    auto_reason?: string;
+    /** Which kind of reason: always_asked, too_long, no_model, check_failed, flagged or flagged_blank. */
+    auto_reason_code?: string;
+    /** For check_failed, what went wrong. */
+    auto_reason_detail?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */
     action?: string;
     /** Question id to echo back on POST /chat/user-input (for needs_input events). */

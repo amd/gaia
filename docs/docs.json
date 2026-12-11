@@ -67,6 +67,9 @@
                 "group": "User Guides",
                 "pages": [
                   "cpp/gaia-agent",
+                  "cpp/gaiacpp-reference",
+                  "cpp/gaiacpp-architecture",
+                  "cpp/gaiacpp-recipes",
                   "cpp/health-agent",
                   "cpp/wifi-agent",
                   "cpp/process-agent",
@@ -332,6 +335,12 @@
               "spec/shell-tools-mixin",
               "spec/file-search-mixin",
               "spec/browser-tools"
+            ]
+          },
+          {
+            "group": "C++ (gaiacpp)",
+            "pages": [
+              "spec/gaiacpp-wire-protocol"
             ]
           },
           {

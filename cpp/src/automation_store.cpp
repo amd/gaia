@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/automation_store.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
 #include "gaia/visible_text.h"
 #include "path_utils.h"
 #include "replace_file.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -62,18 +64,6 @@ constexpr int kLockPollMs = 20;
 double nowSeconds() {
     using namespace std::chrono;
     return duration<double>(system_clock::now().time_since_epoch()).count();
-}
-
-std::string trim(const std::string& s) {
-    const size_t first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
-}
-
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 std::string randomHex(size_t chars) {
@@ -304,7 +294,7 @@ std::vector<Automation> loadUnlocked(const fs::path& path) {
     }
     json root;
     try {
-        in >> root;
+        root = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error(path.u8string() + " is not valid JSON: " + e.what() +
                                  ". Delete it to clear your automations.");
@@ -330,15 +320,15 @@ void saveUnlocked(const fs::path& path, const std::vector<Automation>& items) {
 }
 
 int findIndex(const std::vector<Automation>& items, const std::string& rawRef) {
-    const std::string ref = trim(rawRef);
+    const std::string ref = gaia::detail::trim(rawRef);
     if (ref.empty()) return -1;
     // Exact id wins over name, matching Python's store.find.
     for (size_t i = 0; i < items.size(); ++i) {
         if (items[i].id == ref) return static_cast<int>(i);
     }
-    const std::string lowered = toLower(ref);
+    const std::string lowered = gaia::detail::lowerAscii(ref);
     for (size_t i = 0; i < items.size(); ++i) {
-        if (toLower(items[i].name) == lowered) return static_cast<int>(i);
+        if (gaia::detail::lowerAscii(items[i].name) == lowered) return static_cast<int>(i);
     }
     return -1;
 }
@@ -361,7 +351,7 @@ std::optional<std::int64_t> parseDurationSeconds(const std::string& raw) {
     static const std::regex kPartRe(
         R"((\d+)\s*(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?))", std::regex::icase);
 
-    const std::string text = trim(raw);
+    const std::string text = gaia::detail::trim(raw);
     std::smatch m;
     if (!std::regex_match(text, m, kDurationRe)) return std::nullopt;
     const std::string body = m[1].str();
@@ -454,7 +444,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + deliveryNote(paired);
+    return msg + " It shows under Scheduled in the GAIA app's sidebar." + deliveryNote(paired);
 }
 
 }  // namespace
@@ -479,7 +469,7 @@ std::string AutomationStore::resolvePath() const { return path_.empty() ? defaul
 
 std::int64_t AutomationStore::parseInterval(const std::string& text) {
     static const std::regex kEveryPrefix(R"(^every\s+)", std::regex::icase);
-    const std::string stripped = std::regex_replace(trim(text), kEveryPrefix, "");
+    const std::string stripped = std::regex_replace(gaia::detail::trim(text), kEveryPrefix, "");
     const auto secs = parseDurationSeconds(stripped);
     if (!secs.has_value()) {
         throw std::invalid_argument("'" + text +
@@ -496,7 +486,7 @@ std::int64_t AutomationStore::parseInterval(const std::string& text) {
 
 double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
     static const char* kExamples = "like 10m, in 2 hours, 17:30, 5pm, tomorrow 9am or 2026-12-01T09:00";
-    const std::string text = trim(raw);
+    const std::string text = gaia::detail::trim(raw);
     if (text.empty()) {
         throw std::invalid_argument(std::string("'' is not a time GAIA can read; say it ") + kExamples + ".");
     }
@@ -512,10 +502,10 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
         R"(^(?:at\s+)?(today|tomorrow)?\s*(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$)", std::regex::icase);
     std::smatch clock;
     if (std::regex_match(text, clock, kClockRe)) {
-        const std::string day = toLower(clock[1].str());
+        const std::string day = gaia::detail::lowerAscii(clock[1].str());
         int hour = std::stoi(clock[2].str());
         const int minute = clock[3].matched ? std::stoi(clock[3].str()) : 0;
-        const std::string ampm = toLower(clock[4].str());
+        const std::string ampm = gaia::detail::lowerAscii(clock[4].str());
         if (!ampm.empty()) {
             if (hour < 1 || hour > 12) {
                 throw std::invalid_argument("'" + text + "' is not a time; say it " + kExamples + ".");
@@ -621,7 +611,7 @@ double AutomationStore::parseWhen(const std::string& raw, double nowEpoch) {
 
 std::string AutomationStore::parseQuiet(const std::string& raw) {
     static const std::regex kQuietRe(R"(^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$)");
-    const std::string text = trim(raw);
+    const std::string text = gaia::detail::trim(raw);
     std::smatch m;
     if (!std::regex_match(text, m, kQuietRe)) {
         throw std::invalid_argument("'" + raw + "' is not quiet hours; write it like 22:00-07:00.");
@@ -639,14 +629,14 @@ std::string AutomationStore::parseQuiet(const std::string& raw) {
 std::string AutomationStore::parseDays(const std::string& raw) {
     static const std::vector<std::string> kDayNames = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
     auto dayIndex = [&](const std::string& token) -> int {
-        const std::string key = toLower(trim(token)).substr(0, 3);
+        const std::string key = gaia::detail::lowerAscii(gaia::detail::trim(token)).substr(0, 3);
         for (size_t i = 0; i < kDayNames.size(); ++i) {
             if (kDayNames[i] == key) return static_cast<int>(i);
         }
         return -1;
     };
 
-    std::string words = toLower(trim(raw));
+    std::string words = gaia::detail::lowerAscii(gaia::detail::trim(raw));
     if (words == "weekdays") words = "mon-fri";
     else if (words == "weekends") words = "sat,sun";
     else if (words == "daily") words = "mon-sun";
@@ -655,7 +645,7 @@ std::string AutomationStore::parseDays(const std::string& raw) {
     std::stringstream ss(words);
     std::string part;
     while (std::getline(ss, part, ',')) {
-        part = trim(part);
+        part = gaia::detail::trim(part);
         if (part.empty()) continue;
         const size_t dash = part.find('-');
         if (dash == std::string::npos) {
@@ -728,7 +718,7 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
         "`gaia automation ci-status --repo OWNER/REPO --branch main`, or a gh read naming the repo, "
         "like `gh pr view 12 --repo OWNER/REPO --json reviewDecision --jq .reviewDecision`.";
 
-    const std::string command = trim(raw);
+    const std::string command = gaia::detail::trim(raw);
     if (command.empty()) throw std::invalid_argument("check is empty. " + kRule);
 
     if (command.find_first_of(";|&`$()><\n\r") != std::string::npos) {
@@ -801,7 +791,7 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
 
     bool namesRepo = false;
     if (rule.freeForm) {
-        if (argv.size() < 3 || toLower(argv[2]) == "graphql") {
+        if (argv.size() < 3 || gaia::detail::lowerAscii(argv[2]) == "graphql") {
             throw std::invalid_argument("`" + command + "` is not a read. " + kRule);
         }
         if (argv[2].rfind("repos/", 0) == 0) namesRepo = true;
@@ -811,13 +801,13 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
                 throw std::invalid_argument("`" + command + "` is not a read. " + kRule);
             }
             if (a == "-X" || a == "--method") {
-                if (i + 1 >= argv.size() || toLower(argv[i + 1]) != "get") {
+                if (i + 1 >= argv.size() || gaia::detail::lowerAscii(argv[i + 1]) != "get") {
                     throw std::invalid_argument("`" + command + "` is not a read. " + kRule);
                 }
                 ++i;
-            } else if (a.rfind("--method=", 0) == 0 && toLower(a.substr(9)) != "get") {
+            } else if (a.rfind("--method=", 0) == 0 && gaia::detail::lowerAscii(a.substr(9)) != "get") {
                 throw std::invalid_argument("`" + command + "` is not a read. " + kRule);
-            } else if (a.size() > 2 && a.rfind("-X", 0) == 0 && toLower(a.substr(2)) != "get") {
+            } else if (a.size() > 2 && a.rfind("-X", 0) == 0 && gaia::detail::lowerAscii(a.substr(2)) != "get") {
                 throw std::invalid_argument("`" + command + "` is not a read. " + kRule);
             }
         }
@@ -896,7 +886,7 @@ std::string readWinPipe(HANDLE h, size_t maxBytes) {
 AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv,
                                           std::chrono::milliseconds timeout) {
     const std::string program = findProgramOnPath(argv[0]);
-    const std::string lowered = toLower(program);
+    const std::string lowered = gaia::detail::lowerAscii(program);
     if (program.empty() || lowered.size() < 4 || lowered.substr(lowered.size() - 4) != ".exe") {
         return {false, "`" + argv[0] + "` is not installed on this PC as a program."};
     }
@@ -1005,9 +995,9 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     if (timedOut) {
         return checkTimedOut(command, timeout);
     }
-    const std::string output = trim(outBuf);
+    const std::string output = gaia::detail::trim(outBuf);
     if (exitCode != 0 && output.empty()) {
-        const std::string detail = trim(errBuf).substr(0, 500);
+        const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
     return {true, clipCheckOutput(output)};
@@ -1146,9 +1136,9 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         return checkTimedOut(command, timeout);
     }
     const int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    const std::string output = trim(outBuf);
+    const std::string output = gaia::detail::trim(outBuf);
     if (exitCode != 0 && output.empty()) {
-        const std::string detail = trim(errBuf).substr(0, 500);
+        const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
     return {true, clipCheckOutput(output)};
@@ -1166,7 +1156,7 @@ AutomationStore::CheckResult AutomationStore::runCheck(const std::string& raw, s
     }
     try {
         const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
-        return runCheckArgv(trim(raw), argv, timeout);
+        return runCheckArgv(gaia::detail::trim(raw), argv, timeout);
     } catch (const std::invalid_argument& e) {
         return {false, e.what()};
     }
@@ -1176,8 +1166,8 @@ void AutomationStore::setCheckRunner(CheckRunner runner) { checkRunner_ = std::m
 
 AutomationStore::CheckResult AutomationStore::executeTrialCheck(const std::string& raw) const {
     const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
-    if (checkRunner_) return checkRunner_(trim(raw), argv);
-    return runCheckArgv(trim(raw), argv, std::chrono::seconds(kCheckTimeoutSeconds));
+    if (checkRunner_) return checkRunner_(gaia::detail::trim(raw), argv);
+    return runCheckArgv(gaia::detail::trim(raw), argv, std::chrono::seconds(kCheckTimeoutSeconds));
 }
 
 std::string AutomationStore::formatInterval(std::int64_t seconds) {
@@ -1221,7 +1211,7 @@ namespace {
 std::string shownArg(const json& args, const char* key, Shown how, size_t limit = std::string::npos) {
     const auto it = args.find(key);
     if (it == args.end() || !it->is_string()) return "";
-    std::string text = trim(it->get<std::string>());
+    std::string text = gaia::detail::trim(it->get<std::string>());
     std::string more;
     if (text.size() > limit) {
         size_t cut = limit;
@@ -1281,7 +1271,7 @@ std::string AutomationStore::confirmSummary(const std::string& tool, const json&
 
 std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const json& args) const {
     if (!args.is_object() || !args.contains("ref") || !args["ref"].is_string()) return confirmSummary(tool, args);
-    const std::string ref = trim(args["ref"].get<std::string>());
+    const std::string ref = gaia::detail::trim(args["ref"].get<std::string>());
     json shown = args;
     try {
         for (const auto& item : list()) {
@@ -1301,9 +1291,9 @@ bool AutomationStore::discordPaired(const std::string& storePath) const {
     if (!fs::is_regular_file(bridge, ec)) return false;
     std::ifstream in(bridge, std::ios::binary);
     if (!in) return false;
-    const json j = json::parse(in, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(in);
     if (!j.is_object() || !j.contains("owner_id") || !j["owner_id"].is_string()) return false;
-    return !trim(j["owner_id"].get<std::string>()).empty();
+    return !gaia::detail::trim(j["owner_id"].get<std::string>()).empty();
 }
 
 void AutomationStore::dropWaitingFor(const std::string& storePath, const std::string& automationId) {
@@ -1321,7 +1311,7 @@ void AutomationStore::dropWaitingFor(const std::string& storePath, const std::st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1362,7 +1352,7 @@ std::optional<Automation> AutomationStore::dropWaitingById(const std::string& st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1393,7 +1383,7 @@ std::optional<Automation> AutomationStore::dropWaitingById(const std::string& st
 }
 
 std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& storePath, const std::string& name) {
-    const std::string lowered = toLower(trim(name));
+    const std::string lowered = gaia::detail::lowerAscii(gaia::detail::trim(name));
     if (lowered.empty()) return std::nullopt;
     const fs::path outboxPath = fs::u8path(storePath).parent_path() / "outbox.json";
     std::error_code ec;
@@ -1408,7 +1398,7 @@ std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& 
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1424,11 +1414,11 @@ std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& 
     bool anyDropped = false;
     for (const auto& entry : root["deliveries"]) {
         if (entry.is_object() && !entry.value("automation_id", std::string()).empty() &&
-            toLower(entry.value("name", std::string())) == lowered) {
+            gaia::detail::lowerAscii(entry.value("name", std::string())) == lowered) {
             if (!firstDropped) {
                 Automation a;
                 a.id = "waiting:" + entry.value("id", std::string());
-                a.name = entry.value("name", trim(name));
+                a.name = entry.value("name", gaia::detail::trim(name));
                 a.kind = "waiting";
                 firstDropped = a;
             }
@@ -1451,14 +1441,14 @@ std::vector<Automation> AutomationStore::list() const {
 
 Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) const {
     const double now = nowEpoch > 0.0 ? nowEpoch : nowSeconds();
-    const std::string name = trim(req.name);
-    const std::string prompt = trim(req.prompt);
-    const std::string say = trim(req.say);
-    const std::string every = trim(req.every);
-    const std::string at = trim(req.at);
-    const std::string check = trim(req.check);
-    const std::string quiet = trim(req.quiet);
-    const std::string days = trim(req.days);
+    const std::string name = gaia::detail::trim(req.name);
+    const std::string prompt = gaia::detail::trim(req.prompt);
+    const std::string say = gaia::detail::trim(req.say);
+    const std::string every = gaia::detail::trim(req.every);
+    const std::string at = gaia::detail::trim(req.at);
+    const std::string check = gaia::detail::trim(req.check);
+    const std::string quiet = gaia::detail::trim(req.quiet);
+    const std::string days = gaia::detail::trim(req.days);
 
     if (name.empty()) {
         throw std::invalid_argument("name is empty; give it a short name.");
@@ -1534,9 +1524,9 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         throw std::invalid_argument("You already have " + std::to_string(kMaxAutomations) +
                                     " automations. List them and remove one first.");
     }
-    const std::string lowered = toLower(item.name);
+    const std::string lowered = gaia::detail::lowerAscii(item.name);
     for (const auto& existing : items) {
-        if (toLower(existing.name) == lowered) {
+        if (gaia::detail::lowerAscii(existing.name) == lowered) {
             throw std::invalid_argument("An automation is already called '" + item.name +
                                         "'. Pick another name, or edit that one.");
         }
@@ -1564,7 +1554,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
                 throw std::invalid_argument("Only a trigger has a 'check'.");
             }
         }
-        const std::string c = trim(*req.check);
+        const std::string c = gaia::detail::trim(*req.check);
         const CheckResult trial = executeTrialCheck(c);
         if (!trial.ok) {
             throw std::invalid_argument("The check failed when tried: " + trial.output);
@@ -1582,11 +1572,11 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
     bool changed = false;
 
     if (req.name.has_value()) {
-        const std::string newName = trim(*req.name);
+        const std::string newName = gaia::detail::trim(*req.name);
         if (newName.empty()) throw std::invalid_argument("name is empty; give the new name.");
-        const std::string lowered = toLower(newName);
+        const std::string lowered = gaia::detail::lowerAscii(newName);
         for (size_t i = 0; i < items.size(); ++i) {
-            if (static_cast<int>(i) != idx && toLower(items[i].name) == lowered) {
+            if (static_cast<int>(i) != idx && gaia::detail::lowerAscii(items[i].name) == lowered) {
                 throw std::invalid_argument("An automation is already called '" + newName + "'.");
             }
         }
@@ -1594,7 +1584,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         changed = true;
     }
     if (req.prompt.has_value()) {
-        const std::string p = trim(*req.prompt);
+        const std::string p = gaia::detail::trim(*req.prompt);
         if (p.empty() && updated.say.empty()) {
             throw std::invalid_argument("prompt is empty; say what GAIA should do.");
         }
@@ -1602,14 +1592,14 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         changed = true;
     }
     if (req.say.has_value()) {
-        const std::string s = trim(*req.say);
+        const std::string s = gaia::detail::trim(*req.say);
         if (updated.repeats() || (s.empty() && updated.prompt.empty())) {
             throw std::invalid_argument("'say' is a one-time reminder's text.");
         }
         updated.say = s;
         changed = true;
     }
-    if (req.every.has_value() && !trim(*req.every).empty()) {
+    if (req.every.has_value() && !gaia::detail::trim(*req.every).empty()) {
         if (!updated.repeats()) {
             throw std::invalid_argument("A one-time reminder takes 'at', not 'every'.");
         }
@@ -1617,7 +1607,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         if (updated.nextAt <= now) updated.nextAt = now + static_cast<double>(updated.everySeconds);
         changed = true;
     }
-    if (req.at.has_value() && !trim(*req.at).empty()) {
+    if (req.at.has_value() && !gaia::detail::trim(*req.at).empty()) {
         updated.nextAt = parseWhen(*req.at, now);
         changed = true;
     }
@@ -1632,7 +1622,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         changed = true;
     }
     if (req.quiet.has_value()) {
-        const std::string q = trim(*req.quiet);
+        const std::string q = gaia::detail::trim(*req.quiet);
         if (!q.empty()) parseQuiet(q);
         updated.quiet = q;
         changed = true;
@@ -1641,7 +1631,7 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
         if (!updated.repeats()) {
             throw std::invalid_argument("'days' is for a repeating automation.");
         }
-        const std::string d = trim(*req.days);
+        const std::string d = gaia::detail::trim(*req.days);
         updated.days = d.empty() ? "" : parseDays(d);
         changed = true;
     }
@@ -1673,7 +1663,7 @@ Automation AutomationStore::setPaused(const std::string& ref, bool paused) const
 
 Automation AutomationStore::remove(const std::string& ref) const {
     const std::string storePath = resolvePath();
-    const std::string trimmedRef = trim(ref);
+    const std::string trimmedRef = gaia::detail::trim(ref);
     if (trimmedRef.rfind("waiting:", 0) == 0) {
         const auto dropped = dropWaitingById(storePath, trimmedRef.substr(8));
         if (!dropped) {
@@ -1747,8 +1737,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo createTool;
     createTool.name = "create_automation";
     createTool.description =
-        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows in "
-        "Settings > Automations (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
+        "Scheduled in the GAIA app's sidebar (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "

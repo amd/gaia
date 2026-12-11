@@ -346,6 +346,8 @@ export interface ContextUsage {
     history_used: number;
     turns_in_view: number;
     turns_hidden: number;
+    /** Earlier turns a stored summary stands in for; neither in view nor hidden. */
+    turns_summarized?: number;
     /** Oldest turns the next overflow drops, by their question. */
     at_risk: string[];
     at_risk_tokens: number;
@@ -549,7 +551,7 @@ export interface Document {
     sessions_using: number;
     indexing_status?: 'pending' | 'indexing' | 'complete' | 'failed' | 'cancelled' | 'missing';
     last_error?: string | null;
-    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index) or unsupported_workbook (.xls or password-protected). */
+    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index), unsupported_workbook (.xls or password-protected) or workbook_too_large (past the .xlsx size, row or cell caps). */
     error_kind?: string | null;
 }
 
@@ -627,8 +629,6 @@ export interface Settings {
     history_compaction: boolean;
     /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
     history_compaction_locked: boolean;
-    /** True in Light mode, which always drops older turns whatever the switch says. */
-    history_compaction_light: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */
@@ -726,6 +726,8 @@ export interface SystemStatus {
     model_labels: string[] | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    /** Every available GPU, the one gpu_name names first. */
+    gpu_names?: string[];
     tokens_per_second: number | null;
     time_to_first_token: number | null;
     processor_name: string | null;
@@ -761,6 +763,8 @@ export interface SystemStatus {
     probe_warnings?: string[];
     /** The folder that holds the chat database. */
     data_dir?: string | null;
+    /** The system the backend runs on, which is where a command runs. */
+    host_os?: 'windows' | 'macos' | 'linux';
 }
 
 /**
@@ -777,6 +781,7 @@ export interface PreflightReport {
     npu_detected: boolean | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    gpu_names?: string[];
     lemonade_running: boolean;
     /** Present when the Lemonade system-info query failed. */
     lemonade_error?: string | null;
@@ -1141,6 +1146,8 @@ export interface ProviderModel {
     tokens_per_second?: number | null;
     /** Setup's tag: covered by GAIA's evals, or not; null for a model with no such tag. Local models only. */
     support?: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
+    backend_untested?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */
@@ -1228,6 +1235,35 @@ export interface ContextChoice {
     note: string | null;
     /** On PUT for a loaded model: whether GAIA started reloading it at the new size. */
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
+}
+
+/** Why a chat's older turns can't be summarized before its window shrinks. */
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
+
+/** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
+    model: string;
+    local: true;
+    window: number;
+    turns: number;
+    history_tokens: number;
+    history_budget: number;
+    /** False until the chat's agent has measured its prompt and tools since GAIA started. */
+    overhead_measured: boolean;
+    summaries: { available: boolean; blocker: SummaryBlocker | null };
+    /** With `ctx_size`: whether that window holds the history. */
+    fit?: { ctx_size: number; history_budget: number; fits: boolean; turns_hidden: number };
+};
+
+/** POST /api/chat/compact/{id}: older turns folded into the chat's summary. */
+export interface ChatCompacted {
+    ctx_size: number;
+    history_budget: number;
+    turns_folded: number;
+    tokens_before: number;
+    tokens_after: number;
+    summary_tokens: number;
+    fits: boolean;
 }
 
 /** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
@@ -1355,6 +1391,8 @@ export interface SpendingReport {
     state: 'no_limit' | 'ok' | 'near' | 'reached' | 'allowed_over';
     by_model: Array<{ model: string; provider: string; turns: number; usd: number; unpriced_turns: number; unreported_turns: number }>;
     price_source: string;
+    /** False over mobile access: the limit can only be lowered there. */
+    may_raise: boolean;
 }
 
 /** GET /api/spending/chat/{session_id}: this chat's and today's cloud answers at list price. */
@@ -1390,7 +1428,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'full_access';
+export type PermissionMode = 'ask' | 'auto' | 'full_access';
 
 export interface SessionPermissions {
     session_id: string;

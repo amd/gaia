@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates, translateBare } from '../registry';
 
-describe.each(['en', 'ar'])('the memory switch in %s', (code) => {
+describe.each(['en', 'ar', 'de'])('the memory switch in %s', (code) => {
     const say = (key: Parameters<typeof translateBare>[1]) => stripIsolates(translateBare(code, key));
     const name = say('settings.memory.remember');
 

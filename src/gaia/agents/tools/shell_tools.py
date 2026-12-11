@@ -2604,7 +2604,12 @@ _CONTENT_READERS = frozenset(
         "strings",
         "xxd",
         "od",
+        "hexdump",
         "base64",
+        "base32",
+        "zcat",
+        "bat",
+        "batcat",
         "grep",
         "egrep",
         "fgrep",
@@ -3430,6 +3435,7 @@ _CREDENTIAL_READERS = _CONTENT_READERS | frozenset(
     {
         "awk",
         "gawk",
+        "mawk",
         "sed",
         "sort",
         "uniq",
@@ -5295,6 +5301,9 @@ def _captured_stderr(mode: str, default: Any) -> Any:
 _NO_SIGN_IN_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
+_INHERITED_PYTHON_HOME = frozenset({"PYTHONHOME", "UV_INTERNAL__PYTHONHOME"})
+
+
 def _segment_env(
     assignments: Dict[str, str], marked: bool = True, absolute_path_only: bool = False
 ) -> Dict[str, str]:
@@ -5315,6 +5324,11 @@ def _segment_env(
     from gaia.skills.human_only import agent_child_env
 
     env = child_env(assignments)
+    # GAIA's own interpreter home (uv's launcher sets it) breaks every other Python.
+    assigned = {name.upper() for name in assignments}
+    for key in [k for k in env if k.upper() in _INHERITED_PYTHON_HOME]:
+        if key.upper() not in assigned:
+            del env[key]
     if marked:
         # Marked last, so a command's own assignment can't clear it.
         env = agent_child_env(env)
@@ -10459,8 +10473,9 @@ class ShellToolsMixin:
         def reset_shell_session() -> Dict[str, Any]:
             """Return the shell session to the directory it started in.
 
-            Use this when the session is in the wrong directory, or as a clean
-            slate at the start of an unrelated task.
+            Use it only when the session is in the wrong directory or the user
+            asks to reset the shell. It cleans up no files or folders; when a
+            request like "clean it up" doesn't say what, ask the user first.
             """
             session = self.reset_shell_session()
             return {

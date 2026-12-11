@@ -3,6 +3,7 @@
 
 """Pydantic models for GAIA Agent UI API."""
 
+import sys
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -24,6 +25,13 @@ def _lemonade_web_origin() -> str:
 
     parsed = urlparse(resolve_lemonade_base_url())
     return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
+
+
+def _host_os() -> str:
+    """The system this backend runs on, as ``SystemStatus.host_os`` names it."""
+    if sys.platform == "win32":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
 
 
 class DownloadProgress(BaseModel):
@@ -94,6 +102,8 @@ class SystemStatus(BaseModel):
     model_labels: Optional[List[str]] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     # Last inference stats
     tokens_per_second: Optional[float] = None
     time_to_first_token: Optional[float] = None
@@ -138,6 +148,9 @@ class SystemStatus(BaseModel):
     probe_warnings: List[str] = Field(default_factory=list)
     # The folder that holds the chat database; None for an in-memory one.
     data_dir: Optional[str] = None
+    # The system this backend, and so every command it runs, is on. A factory
+    # keeps the exported schema the same on every platform.
+    host_os: Literal["windows", "macos", "linux"] = Field(default_factory=_host_os)
 
 
 class LoadedModelInfo(BaseModel):
@@ -159,6 +172,8 @@ class BackendOption(BaseModel):
 
     name: str
     state: str  # installed | installable | update_required
+    # False for one GAIA hasn't tested, offered only with Experimental backends on.
+    tested: bool = True
 
 
 class ModelServerInfo(BaseModel):
@@ -182,6 +197,10 @@ class ModelServerInfo(BaseModel):
     available_backends: List[BackendOption] = Field(default_factory=list)
     # The saved choice; None means Auto (Lemonade decides).
     preferred_backend: Optional[str] = None
+    # False when the saved choice is a backend GAIA hasn't tested.
+    preferred_backend_tested: bool = True
+    # Offer backends GAIA hasn't tested, and their models.
+    experimental_backends: bool = False
     # Set when /system-info could not be read; backends then show as unknown.
     system_info_error: Optional[str] = None
 
@@ -241,6 +260,12 @@ class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
     backend: str
+
+
+class ExperimentalBackendsRequest(BaseModel):
+    """Turn the Experimental backends switch on or off."""
+
+    enabled: bool
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────
@@ -340,8 +365,6 @@ class SettingsResponse(BaseModel):
     history_compaction: bool = True
     # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
     history_compaction_locked: bool = False
-    # True in Light mode, where older turns are always dropped whatever the switch says.
-    history_compaction_light: bool = False
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -370,7 +393,7 @@ class SettingsResponse(BaseModel):
     developer_coder_claude_code_installed: bool = False
     # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
     # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
-    flagship_agent: str = "gaiapy"
+    flagship_agent: str = "gaiacpp"
     # False when gaiacpp is not installed on this PC, so it cannot be chosen.
     gaiacpp_available: bool = False
     # The shared policy file, not the Agent UI database. Local only clears
@@ -417,10 +440,10 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiapy (the Python agent) or "
-            "gaiacpp (the native C++ agent, beta). Applies from the next "
-            "message. Choosing gaiacpp where it is not installed is refused. "
-            "Omit the field to leave the choice unchanged."
+            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
+            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "from the next message. Choosing gaiacpp where it is not installed "
+            "is refused. Omit the field to leave the choice unchanged."
         ),
     )
     developer_mode: Optional[bool] = Field(
@@ -474,9 +497,9 @@ class SettingsUpdateRequest(BaseModel):
         None,
         description=(
             "Summarize a chat's older turns into one note once they outgrow the "
-            "model's context window, instead of dropping them. Never applies in "
-            "Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit "
-            "the field to leave the saved value unchanged."
+            "model's context window, instead of dropping them. "
+            "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
+            "leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(
@@ -950,7 +973,8 @@ class DocumentResponse(BaseModel):
     last_error: Optional[str] = None
     # Set with last_error when retrying can't help until the file is fixed:
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
-    # (nothing to index) or "unsupported_workbook" (.xls or password-protected).
+    # (nothing to index), "unsupported_workbook" (.xls or password-protected)
+    # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy": the file is fine; retry later.
     error_kind: Optional[str] = None
 
@@ -1048,7 +1072,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
+    # ``model_server_busy``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 

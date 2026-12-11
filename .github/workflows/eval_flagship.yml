@@ -1046,6 +1046,34 @@ jobs:
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
 
+      # A scenario tagged requires_asr, requires_sd or requires_music records
+      # SKIPPED_NO_MODEL unless its model is on the server, and transcription
+      # also needs ffmpeg. Give the lanes that hold them what they need.
+      - name: Setup FFmpeg (transcription scenarios)
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        uses: ./.github/actions/setup-ffmpeg
+
+      - name: Pull the speech, image and music models this lane needs
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        timeout-minutes: 45
+        env:
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          $want = @('Whisper-Large-v3-Turbo')
+          if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
+          $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
+          foreach ($model in $want) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $body = @{ model_name = $model } | ConvertTo-Json
+            try {
+              Invoke-RestMethod "$base/api/v1/pull" -Method POST -ContentType "application/json" -Body $body -TimeoutSec 1800 | Out-Null
+            } catch {
+              throw "Could not pull $model into Lemonade at $base : $($_.Exception.Message). The scenarios that need it would skip, so the lane stops here. Check the runner's network and disk, then re-run."
+            }
+            Write-Host "Pulled $model in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
+          }
+
       # Before any scenario, prove on this machine that the large default loads
       # at GAIA's window, chats, calls a tool, reads an image and follows its
       # thinking switch (tests/integration/test_large_default_model_live.py).
@@ -1721,9 +1749,11 @@ jobs:
             # Deliberately not asserting a literal "gaia": the id is read from
             # gaia.eval.config so the registration check below tracks the default
             # instead of becoming a second place to update.
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -1841,7 +1871,8 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {
                   Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
@@ -2261,12 +2292,17 @@ jobs:
           # "no regression" when nothing was checked is the failure mode the
           # whole gate exists to avoid. The preflight already hard-failed the
           # enforce=true case, so reaching here with no baseline means report mode.
+          # A dispatch other than a full sweep was run to check a change, so with
+          # nothing compared it fails; tag runs and full sweeps capture baselines.
+          $mustCompare = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:EVAL_TIER -ne 'full'
+          $notChecked = "::error::NOT CHECKED: this dispatch scored $env:AGENT_MODEL but no baseline for it is committed at $env:BASELINE_DIR, so nothing was compared and this run cannot stand as evidence of no regression. Capture the baseline from a full sweep (dispatch with tier=full, then commit its scorecards unedited; see $env:BASELINE_DIR/README.md), or re-dispatch with a model that has one (eval/ci_tiers.json). The scorecards are in the 'eval-$env:EVAL_LANE' artifact."
           if (-not (Test-Path $env:BASELINE_DIR)) {
             Write-Host "::warning::NO REGRESSION VERDICT: no baseline at $env:BASELINE_DIR, so nothing was compared. The scorecards this lane produced are uploaded as the 'eval-$env:EVAL_LANE' artifact - they are the raw material for the first flagship baseline, not a pass."
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "### Regression check, lane ``$env:EVAL_LANE``: NOT PERFORMED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "No flagship baseline is committed at ``$env:BASELINE_DIR``, so this run measured quality but compared it to nothing. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
           # The model's baseline directory exists but holds no scorecards yet
@@ -2278,6 +2314,7 @@ jobs:
             "### Regression check, lane ``$env:EVAL_LANE``: NO $env:AGENT_MODEL BASELINE YET" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "``$env:BASELINE_DIR`` holds no scorecards, so this run compared nothing. It is not compared with another model's baseline. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
 

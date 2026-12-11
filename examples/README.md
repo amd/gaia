@@ -15,7 +15,7 @@ They show the SDK, not the GAIA agent itself: the GAIA agent lives in
 
 | File | What it shows |
 |---|---|
-| `weather_agent.py` | The smallest agent: a system prompt and one `@tool` |
+| `weather_agent.py` | An agent whose tools come from an MCP weather server |
 | `governed_weather_agent.py` | The same agent behind the governance layer's approval rules |
 | `notes_agent.py` | An agent that keeps state in a local database |
 | `file_watcher_agent.py` | Reacting to new files in a folder |

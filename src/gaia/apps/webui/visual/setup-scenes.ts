@@ -65,6 +65,15 @@ const PLAN = {
     },
 };
 
+// A desktop APU plus a Radeon card: setup sizes models on the iGPU, which Lemonade lists second here.
+const IGPU_NAME = 'AMD Radeon(TM) 8060S Graphics';
+const DGPU_NAME = 'AMD Radeon RX 7900 XTX';
+const PLAN_TWO_GPUS = {
+    ...PLAN,
+    gpu_name: IGPU_NAME,
+    system: { ...PLAN.system, devices: [{ kind: 'amd_gpu', name: DGPU_NAME, family: 'gfx1100', available: true, integrated: false }, ...PLAN.system.devices] },
+};
+
 export const PLAN_COLD = { ...PLAN, lemonade: { mode: 'gaia', url: null, reachable: false }, decided_after_server: true, catalog: [] };
 // Everything setup would recommend is already on the PC.
 const PLAN_PRESENT = {
@@ -73,6 +82,13 @@ const PLAN_PRESENT = {
     catalog: CATALOG.map((e) => (e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
 };
 const PLAN_SHORT = { ...PLAN, disk: { ...PLAN.disk, free_gb: 2.1 } };
+// The chat model is here; the document model's file is too, but the model server hasn't registered it.
+const PLAN_FILE_FOUND = {
+    ...PLAN,
+    catalog: CATALOG.map((e) => (e.id === EMBED_ID
+        ? { ...e, downloaded: false, size_gb: 0, partial: false }
+        : e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
+};
 // A 16 GB laptop: GAIA keeps 10.7 GB for other apps, so Qwen3.5 2B is the pick (13.1 GB left) and reads
 // images itself; the 4B and Gemma would load but are tight.
 const QWEN_2B = entry({ id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B (Multimodal)', roles: ['chat'], size_gb: 2.01, full_size_gb: 2.01, recommended: true, planned: true, selected: true, need_gb: 4.1, capacity_gb: 10.7, reads_images: true, feature_tier: 'compact' });
@@ -217,7 +233,7 @@ const RUN_AGENT_FAILED = {
 };
 // The model passed; the real chat ran on the chosen gaiacpp, which could not reach the model server.
 const NATIVE_SAID = 'the model server at http://127.0.0.1:13305/api/v1 did not answer (connection refused).';
-const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, the beta agent, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
+const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_FAILED = {
     ...RUN, state: 'failed', error: NATIVE_CHAT_FAILED, models: DONE_ROWS,
     tests: [
@@ -240,6 +256,15 @@ const RUN_NATIVE_AGENT_MISSING = {
         }),
     ],
 };
+// A cloud setup: graphics support didn't arrive, so the search model was never fetched.
+const RUN_CLOUD_BACKEND_FAILED = {
+    ...RUN, state: 'failed', text: 'Setup stopped', chat_model: null, skip_chat_model: true,
+    error: `Model '${EMBED_ID}' is not downloaded`,
+    components: { server: 'done', backend: 'failed' }, component_kinds: { backend: 'transient' },
+    models: [], overall: undefined,
+    tests: [test('server', 'passed', { seconds: 1 })],
+};
+const RUN_CLOUD_READY = { ...RUN_CLOUD_BACKEND_FAILED, state: 'ready', text: 'GAIA is ready', error: null };
 const RUN_READY = { ...RUN, state: 'ready', text: 'GAIA is ready', models: DONE_ROWS.map((m) => ({ ...m, state: 'ready' })) };
 
 // Setup is ready; speech-to-text, added on the Download step, is downloading on its own.
@@ -276,6 +301,7 @@ const SERVER_FAILED = {
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
+const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
 const HARDWARE_BLOCKED ={ ...HARDWARE, compatible: false, blockers: ['Needs 30 GB of disk; 4 GB free.'], warnings: ['Low memory: close other apps before you start.'] };
 
@@ -344,7 +370,7 @@ export async function withSetup(page: Page, { status = { state: 'idle' }, plan =
         'GET /spending/prices/amd': { provider: 'amd', models: [], source: null, note: 'Prices are set by the organization that runs the gateway.' },
         'GET /memory/settings': { enabled: true },
         'GET /settings': SETTINGS,
-        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route) => {
         const url = new URL(route.request().url());
@@ -388,6 +414,11 @@ async function toKey(page: Page): Promise<void> {
     await page.locator('.setup-where-card').nth(1).click();
     await page.locator('.setup-footer .btn-primary').click();
     await expect(page.locator('.setup-form')).toBeVisible();
+}
+
+/** The Agent choice row for one agent program, found by its name: the rows' order is not part of the contract. */
+export function agentRow(scope: Locator, id: 'gaiacpp' | 'gaiapy'): Locator {
+    return scope.locator('[role="radio"]').filter({ has: scope.page().locator('.agent-choice-name', { hasText: new RegExp(`^${id}$`) }) });
 }
 
 // A tag hugs its words; a choice card stretches its spans unless told not to.
@@ -547,6 +578,26 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        // Two GPUs: the checks name both, and "Runs models on" names the one setup sized models for.
+        name: 'check-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await page.locator('.setup-checks-toggle').click();
+            await expect(page.locator('.setup-checks-done .setup-rows')).toContainText(`${DGPU_NAME} · AMD Radeon 8060S`);
+            await expect(page.locator('.found-glance > div').first()).toContainText(IGPU_NAME);
+            await expect(page.locator('.found-glance > div').first()).not.toContainText(DGPU_NAME);
+        },
+    },
+    {
+        name: 'plan-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).toContainText(IGPU_NAME);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).not.toContainText(DGPU_NAME);
+        },
+    },
+    {
         // A Lemonade the user already runs: the choice up front, what GAIA does there behind a disclosure.
         name: 'check-offer',
         answers: { theirs: true },
@@ -680,12 +731,41 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toModels(page);
             const agent = page.locator('.agent-choice');
-            await agent.locator('[role="radio"]').nth(1).click();
-            await expect(agent.locator('[role="radio"]').nth(1)).toHaveAttribute('aria-checked', 'true');
+            await agentRow(agent, 'gaiacpp').click();
+            await expect(agentRow(agent, 'gaiacpp')).toHaveAttribute('aria-checked', 'true');
             await expect(agent.locator('.agent-choice-off.is-quiet')).toBeVisible();
             await agent.locator('.agent-choice-more').click();
             await expectSnugTags(agent);
             await agent.scrollIntoViewIfNeeded();
+        },
+    },
+    {
+        // A model file already on disk is not a download; a picked agent that isn't here is, in megabytes.
+        name: 'models-file-found',
+        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'downloadable' } },
+        reach: async (page) => {
+            await toModels(page);
+            const total = page.locator('.mc-summary .mc-stat-value').first();
+            await expect(total).toHaveText('0.0 GB');
+            await agentRow(page.locator('.agent-choice'), 'gaiacpp').click();
+            await expect(total).toHaveText(/^[0-9]+ MB$/);
+            const found = page.locator('.mc-status').filter({ hasText: /checked during setup|يُفحص أثناء الإعداد/ });
+            await expect(found.first()).toBeVisible();
+            await found.first().scrollIntoViewIfNeeded();
+        },
+    },
+    {
+        // A fresh PC: setup's run installs gaiapy, so both download totals count it.
+        name: 'models-gaiapy-missing',
+        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'installed', gaiapy: 'missing' } },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-facts dd').first()).toHaveText('153 MB');
+            await page.locator('.setup-footer .btn-secondary').click();
+            await expect(page.locator('.mc-list').first()).toBeVisible();
+            const total = page.locator('.mc-summary .mc-stat-value').first();
+            await expect(total).toHaveText('153 MB');
+            await total.scrollIntoViewIfNeeded();
         },
     },
     {
@@ -697,7 +777,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const agent = page.locator('.agent-choice');
             await expect(agent.locator('.agent-choice-why')).toBeVisible();
             await expect(agent.locator('.agent-choice-download')).toBeVisible();
-            await expect(agent.locator('[role="radio"]').nth(1)).not.toHaveAttribute('aria-disabled', 'true');
+            await expect(agentRow(agent, 'gaiacpp')).not.toHaveAttribute('aria-disabled', 'true');
             await agent.scrollIntoViewIfNeeded();
         },
     },
@@ -763,6 +843,20 @@ export const SETUP_SCENES: SetupScene[] = [
             // Which model GAIA will use is a visible choice, and the key field has a visible name.
             await expect(page.locator('.cloud-prices-list.is-pickable input[type="radio"]:checked')).toHaveCount(1);
             await expect(page.locator('.setup-key-label')).toBeVisible();
+            // This screen shares step 2's number with Your setup, so the counter names it too.
+            await expect(page.locator('.setup-topnav bdi')).toHaveCount(2);
+        },
+    },
+    {
+        // Memory and document search turned off: the row says what stays off and where to add it.
+        name: 'key-memory-off',
+        reach: async (page) => {
+            await toKey(page);
+            const memory = page.locator('.setup-local-search input[type="checkbox"]');
+            await expect(memory).toBeChecked();
+            await page.locator('.setup-local-search .mc-row-main').click();
+            await expect(memory).not.toBeChecked();
+            await expect(page.locator('.setup-local-search .mc-note')).toBeVisible();
         },
     },
     {
@@ -857,6 +951,15 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-failed',
         answers: { status: RUN_ROW_FAILED },
         reach: (page) => expect(page.locator('.dl-row.is-failed')).toBeVisible(),
+    },
+    {
+        // A cloud setup can finish without the pieces on this PC: the failed row keeps its Retry.
+        name: 'download-cloud-backend-failed',
+        answers: { status: RUN_CLOUD_BACKEND_FAILED },
+        reach: async (page) => {
+            await expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible();
+            await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
+        },
     },
     {
         name: 'download-agent-failed',
@@ -961,6 +1064,22 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        // Finished without the pieces on this PC: Ready says what waits for them.
+        name: 'ready-cloud-local-missing',
+        answers: { status: RUN_CLOUD_BACKEND_FAILED },
+        reach: async (page) => {
+            const finish = page.locator('.setup-footer .btn-secondary');
+            await expect(finish).toBeVisible();
+            for (const [method, path, json] of [['POST', 'setup/models/skip', PLAN], ['POST', 'setup/run', RUN_CLOUD_READY], ['GET', 'setup/status', RUN_CLOUD_READY]] as const) {
+                await page.route(`**/api/${path}*`, (route) => (route.request().method() === method ? route.fulfill({ json }) : route.fallback()));
+            }
+            await finish.click();
+            await expect(page.locator('.setup-done')).toBeVisible();
+            await expect(page.locator('.setup-hint[role="status"]')).toBeVisible();
+            await expect(page.locator('.setup-failed-extra')).toHaveCount(0);
+        },
+    },
+    {
         name: 'ready-extra-downloading',
         answers: { status: RUN_READY_EXTRA, plan: PLAN_DONE },
         reach: async (page) => {
@@ -971,7 +1090,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);

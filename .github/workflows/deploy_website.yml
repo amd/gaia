@@ -35,9 +35,6 @@ on:
     branches: [main]
     paths:
       - 'website/**'
-      # The hub page renders these; kept in sync with website-ci.yml's filter so
-      # an agent change can never land without the site rebuilding.
-      - 'hub/agents/**/gaia-agent.yaml'
       - '.github/workflows/deploy_website.yml'
   # Daily, so the homepage's download counts don't freeze between pushes.
   schedule:
@@ -64,7 +61,8 @@ jobs:
           node-version: '22'
 
       - name: Install Railway CLI
-        run: npm install -g @railway/cli
+        # Pinned: this job holds RAILWAY_TOKEN. Its install script fetches the CLI binary.
+        run: npm install -g @railway/cli@5.78.0
 
       - name: Assert RAILWAY_TOKEN present
         env:
@@ -75,6 +73,12 @@ jobs:
             echo "::error::missing repo secret RAILWAY_TOKEN — a Railway project token for gaia-agent-hub. See .github/workflows/deploy_website.yml header."
             exit 1
           fi
+
+      # Railway reuses the cached build when the uploaded files are unchanged,
+      # and the build is what fetches the releases. A new file each run forces it.
+      - name: Stamp the upload so Railway rebuilds
+        working-directory: website
+        run: echo "${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" > .deploy-stamp
 
       - name: Deploy
         id: deploy
