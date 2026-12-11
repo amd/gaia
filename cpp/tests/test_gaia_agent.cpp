@@ -4336,6 +4336,23 @@ TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
         << "system prompt must say set_loop_state creates no goal";
 }
 
+TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
+                               "Never run sudo, runas or another elevation command yourself",
+                               "do not try those files by any route",
+                               "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;
