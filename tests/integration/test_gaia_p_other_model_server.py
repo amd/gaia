@@ -1,0 +1,197 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""`gaia -p` against an OpenAI-compatible server that is not GAIA's own.
+
+The real `gaia` command line and the real gaiacpp, in a scratch home, talk to
+a server in this test that has only `/v1/chat/completions` and `/v1/models`
+and wants its key in an `X-Api-Key` header. The run must answer, and the `gaia`
+command must leave the server to gaiacpp: no background service started, and
+no check of the address as if it were GAIA's own model server.
+
+Needs a gaiacpp: `GAIA_TEST_GAIACPP`, else this checkout's `cpp/build`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from tests.integration.harness_contract.world import REPO, gaiacpp_binary
+
+pytestmark = pytest.mark.integration
+
+KEY = "key-for-the-test-server"
+ANSWER = "hello from the test server"
+_SCRUBBED = re.compile(
+    r"^(GAIA_|GAIACPP_|LEMONADE_|PYTHONPATH$)|^(all|http|https|no)_proxy$",
+    re.IGNORECASE,
+)
+
+
+class _Gateway(ThreadingHTTPServer):
+    """A plain OpenAI-compatible server; `requests` is every request it got."""
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.requests = []
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def _reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve(self, method):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        path = self.path.split("?")[0]
+        self.server.requests.append(
+            {
+                "method": method,
+                "path": path,
+                "key": self.headers.get("X-Api-Key"),
+                "authorization": self.headers.get("Authorization"),
+                "client": self.headers.get("User-Agent") or "",
+                "body": body,
+            }
+        )
+        if (method, path) not in {
+            ("GET", "/v1/models"),
+            ("POST", "/v1/chat/completions"),
+        }:
+            return self._reply(404, {"error": "not found"})
+        if self.headers.get("X-Api-Key") != KEY:
+            return self._reply(401, {"error": "missing or wrong X-Api-Key"})
+        if method == "GET":
+            return self._reply(200, {"data": [{"id": "mock"}]})
+        return self._reply(
+            200,
+            {
+                "choices": [{"message": {"role": "assistant", "content": ANSWER}}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                },
+            },
+        )
+
+    def do_GET(self):  # pylint: disable=invalid-name
+        self._serve("GET")
+
+    def do_POST(self):  # pylint: disable=invalid-name
+        self._serve("POST")
+
+    def log_message(self, *args):  # pylint: disable=arguments-differ
+        pass
+
+
+@pytest.fixture
+def gateway():
+    server = _Gateway()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=10)
+
+
+def _scratch_env(home: Path, binary: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if not _SCRUBBED.match(k)}
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        GAIA_HOME=str(home / ".gaia"),
+        GAIA_GAIACPP_PATH=str(binary),
+        PYTHONPATH=str(REPO / "src"),
+        PYTHONIOENCODING="utf-8",
+        TEST_GATEWAY_KEY=KEY,
+    )
+    return env
+
+
+def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway):
+    binary = gaiacpp_binary()
+    if binary is None:
+        pytest.skip(
+            "no gaiacpp to run: build it (cmake -S cpp -B cpp/build && cmake --build "
+            "cpp/build --target gaiacpp) or set GAIA_TEST_GAIACPP to one."
+        )
+    home = tmp_path / "home"
+    (home / ".gaia").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    port = gateway.server_address[1]
+
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gaia.cli",
+            "-p",
+            "hi",
+            "--base-url",
+            f"http://127.0.0.1:{port}/v1",
+            "--model",
+            "mock",
+            "--api-key-env",
+            "TEST_GATEWAY_KEY",
+            "--api-key-header",
+            "X-Api-Key",
+            "--native-tools",
+            "always",
+            "--no-memory",
+            "--no-skills",
+            "--no-session-persistence",
+            "--output-format",
+            "json",
+        ],
+        cwd=work,
+        env=_scratch_env(home, binary),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+
+    seen = [(r["method"], r["path"]) for r in gateway.requests]
+    assert (
+        done.returncode == 0
+    ), f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}\n{seen}"
+    record = json.loads(done.stdout.strip().splitlines()[-1])
+    assert record["is_error"] is False
+    assert record["result"] == ANSWER
+
+    chats = [r for r in gateway.requests if r["path"] == "/v1/chat/completions"]
+    assert chats, seen
+    assert all(r["key"] == KEY for r in chats)
+    assert all(r["authorization"] is None for r in chats)
+    assert chats[0]["body"]["model"] == "mock"
+    # gaiacpp is the only program that may ask this server anything: the check
+    # GAIA makes of its own model server comes from the Python command.
+    from_python = [r for r in gateway.requests if "python" in r["client"].lower()]
+    assert not from_python, from_python
+
+    # Starting the background service takes its start lock and writes its
+    # registry and log here; none of them means it was never asked for.
+    host = home / ".gaia" / "host"
+    left = sorted(p.name for p in host.iterdir()) if host.is_dir() else []
+    assert not {"instance.json", "instance.lock", "daemon.log"} & set(left), left

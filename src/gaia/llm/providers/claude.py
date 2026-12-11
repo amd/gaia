@@ -17,15 +17,16 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
+from gaia.credential_shapes import redact_url_userinfo
+
 from ..base_client import LLMClient
+from ..claude_defaults import DEFAULT_CLAUDE_MODEL
 from ..lemonade_client import is_provider_context_overflow
 from ..local_only import assert_provider_permitted
 from ..surface_hints import TUI_MODEL_SWITCH_HINT
 from .lemonade import _NATIVE_TC_KEY, LemonadeContextOverflowError
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-5"
 
 #: Context window every current Claude model provides, in tokens. Used to size
 #: tool-result truncation: without it the agent squeezes a 200K-context model
@@ -1462,7 +1463,7 @@ class GatewayClaudeProvider(ClaudeProvider):
 
     def _raise_actionable(self, exc: Exception) -> None:
         sdk = self._anthropic
-        where = f"the AMD LLM gateway at {self._base_url}"
+        where = f"the AMD LLM gateway at {redact_url_userinfo(self._base_url)}"
         # APITimeoutError subclasses APIConnectionError; a slow gateway isn't off-VPN.
         if isinstance(exc, sdk.APITimeoutError):
             raise RuntimeError(

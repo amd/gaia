@@ -14,6 +14,7 @@ import { stripIsolates } from '../../../i18n/registry';
 import { announceMobileAccess } from '../../../utils/mobileAccessEvents';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import { ENV, resetPanelState, SID, stubPanelApi } from './testUtils';
+import sessionPanelCss from '../SessionPanel.css?raw';
 
 vi.mock('../../../services/api');
 
@@ -570,6 +571,30 @@ describe('Permission mode', () => {
         expect(mocked.setPermissionMode).not.toHaveBeenCalled();
         expect(full).toHaveAttribute('aria-checked', 'false');
         expect(screen.getByRole('button', { name: 'Turn it on' })).toBeInTheDocument();
+    });
+
+    it('keeps the Arabic Permissions segmented pill on one line by hiding glosses inside .sp-segmented', async () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        try {
+            render(
+                <>
+                    <style>{sessionPanelCss}</style>
+                    <EnvironmentSection sessionId={SID} busy={false} />
+                </>,
+            );
+            const group = await screen.findByRole('radiogroup', { name: /Permission/ });
+            const buttons = within(group).getAllByRole('radio');
+            expect(buttons).toHaveLength(2);
+            for (const btn of buttons) {
+                expect(getComputedStyle(btn).whiteSpace).toBe('nowrap');
+                const gloss = btn.querySelector('.i18n-gloss');
+                expect(gloss).not.toBeNull();
+                expect(getComputedStyle(gloss!).display).toBe('none');
+            }
+        } finally {
+            act(() => useChatStore.getState().setLocale('en'));
+            localStorage.removeItem('gaia-chat-locale');
+        }
     });
 });
 

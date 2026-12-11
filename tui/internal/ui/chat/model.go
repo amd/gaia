@@ -22,10 +22,13 @@ import (
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/gaiainit"
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/components"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
@@ -165,6 +168,8 @@ type ChatModel struct {
 	// the picked agent is the root model's job, so a SelectedMsg is left to
 	// propagate past this package rather than handled here.
 	agentsPanel *agents.Model
+	// developerPanel is the in-chat "/developer" screen (nil unless open).
+	developerPanel *developer.Model
 	// hubClient feeds agentsPanel — injected by the host rather than built
 	// here, so a test can stub which agents "/agents" sees without a real
 	// daemon. Nil only in a ChatModel nothing ever called WithHubClient on;
@@ -462,6 +467,8 @@ type ChatModel struct {
 	// startupmodel.go. saveModel persists a confirmed switch; nil saves nothing.
 	startup   startupModel
 	saveModel func(provider, model string) error
+	// readRunModes reads the Local/Cloud run modes (runmode.go); nil reads config.json.
+	readRunModes func() (preflight.RunModeState, error)
 
 	connected bool
 	// goalFresh says the agent announced a goal since the last tool call, so
@@ -792,7 +799,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if len(next.queued) == 0 || next.streaming || next.startup.pending || next.relayedSwitching ||
 		next.setupChecking || next.setupRunning ||
-		next.providerPanel != nil || next.agentsPanel != nil {
+		next.providerPanel != nil || next.agentsPanel != nil || next.developerPanel != nil {
 		return next, cmd
 	}
 	// A mid-turn message still in flight settles within one loopback
@@ -866,12 +873,13 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(v.ID) {
+			id := m.followFeatures(v.ID)
+			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(id) {
 				m.claudeMode = false
 				m.modelRemote = false
 				m = m.applyLaunchClaude()
 			}
-			return m.submit("/model " + v.ID)
+			return m.submit("/model " + id)
 		default:
 			if size, ok := msg.(tea.WindowSizeMsg); ok {
 				m.width = size.Width
@@ -883,6 +891,22 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.providerPanel = &panel
 			return m, cmd
 		}
+	}
+
+	if m.developerPanel != nil {
+		if _, closed := msg.(developer.ClosedMsg); closed {
+			m.developerPanel = nil
+			return m, nil
+		}
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = size.Width
+			m.height = size.Height
+			m.resize()
+		}
+		updated, cmd := m.developerPanel.Update(msg)
+		panel := updated.(developer.Model)
+		m.developerPanel = &panel
+		return m, cmd
 	}
 
 	if m.agentsPanel != nil {
@@ -987,6 +1011,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case connectorsRevokedMsg:
 		return m.handleConnectorsRevoked(msg)
+
+	case connectorsAllowedMsg:
+		return m.handleConnectorsAllowed(msg)
 
 	case connectorsSignInMsg:
 		return m.handleConnectorsSignIn(msg)
@@ -1834,6 +1861,13 @@ func (m *ChatModel) restoreToComposer(text string) {
 // "/clear" typed mid-turn still clears when it finally lands instead of being
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
+	query = normalizeCommand(query)
+	if why := m.nativeUnavailable(query); why != "" {
+		return m.refuseCommand(why)
+	}
+	if isQuitCommand(query) {
+		return m, tea.Quit
+	}
 	// `/update` takes a free-form version argument, so like /model it is
 	// dispatched before the exact-match switch.
 	if isUpdateCommand(query) {
@@ -1853,6 +1887,12 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isAgentCommand(query) {
 		return m.runAgentCommand(commandArg(query, agentCommand))
 	}
+	if isFeaturesCommand(query) {
+		return m.runFeaturesCommand(commandArg(query, featuresCommand))
+	}
+	if isRetentionCommand(query) {
+		return m.runRetentionCommand(commandArg(query, retentionCommand))
+	}
 	// `/model` takes a free-form argument (a model id), so it can't join the
 	// exact-match switch below like /full-access's fixed variants — it's dispatched
 	// here instead, still before anything falls through to sendQuery.
@@ -1864,6 +1904,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	}
 	if req, ok := parseConnectorsCommand(query); ok {
 		return m.startConnectorsCommand(req)
+	}
+	if isModeCommand(query) {
+		return m.runModeCommand(query)
 	}
 	if isModelCommand(query) {
 		if !m.supportsModelCommand() {
@@ -1877,6 +1920,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			})
 			m.updateViewport()
 			return m, nil
+		}
+		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
+			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {
@@ -1933,6 +1979,17 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		}
 		panel := agents.New(m.hubClient, m.width, m.height)
 		m.agentsPanel = &panel
+		m.palette.open = false
+		return m, panel.Init()
+
+	case "/developer":
+		if m.agentID != setupAgentID {
+			m.messages = append(m.messages, Message{Role: RoleError, Content: "Developer settings are available for the GAIA flagship agent."})
+			m.updateViewport()
+			return m, nil
+		}
+		panel := developer.New(developer.Session{ModelID: m.modelID, Native: m.nativeAgent()}, m.width, m.height)
+		m.developerPanel = &panel
 		m.palette.open = false
 		return m, panel.Init()
 
@@ -2074,6 +2131,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		return m.handleAutomationsCommand(query)
 	}
 
+	if why := m.unrunnableCommand(query); why != "" {
+		return m.refuseCommand(why)
+	}
 	return m.sendQuery(m.withResearch(query))
 }
 
@@ -2756,7 +2816,7 @@ func (m *ChatModel) updateViewport() {
 	// — same indent, same wrap — so the text does not jump when `final` replaces
 	// the streamed tokens with the authoritative copy.
 	if buf := withoutThinking(m.buffer); m.streaming && buf != "" {
-		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(buf))
+		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(buf)))
 		sb.WriteString("\n")
 	}
 
@@ -2973,7 +3033,7 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
 	case RoleAssistant:
-		content := msg.Content
+		content := textutil.SanitizeTerminal(msg.Content)
 		if msg.Rendered != "" {
 			if wrap := m.answerWidth() - 2; msg.renderedWrap != wrap {
 				msg.Rendered = components.RenderMarkdown(msg.Content)
@@ -3191,7 +3251,7 @@ func (m ChatModel) phasePhrase() string {
 		return "Loading more tools"
 	case "reasoning":
 		if m.phase.words > 0 {
-			return "Reasoning · " + commas(m.phase.words) + " words"
+			return "Reasoning · " + commas(m.phase.words) + " " + pluralize("words", m.phase.words)
 		}
 		return "Reasoning"
 	}
@@ -3480,6 +3540,9 @@ func (m ChatModel) View() string {
 	if m.agentsPanel != nil {
 		return m.agentsPanel.View()
 	}
+	if m.developerPanel != nil {
+		return m.developerPanel.View()
+	}
 	if m.width == 0 {
 		return m.renderWelcome()
 	}
@@ -3683,7 +3746,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.NativeAgentBinary + " · Beta)"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"
 	}
 	return identity
 }

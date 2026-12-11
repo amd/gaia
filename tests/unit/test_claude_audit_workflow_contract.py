@@ -198,6 +198,24 @@ def test_the_walkthrough_refuses_to_synthesize_a_partial_sweep(walkthrough: dict
     ), "a night where no guide reported must fail, not synthesize an empty sweep"
 
 
+def test_the_walkthrough_hands_the_action_a_native_claude_binary(walkthrough: dict):
+    """The action's SDK spawns this path without a shell, and Node refuses to spawn a
+    ``.cmd`` that way (EINVAL). Pointing it at npm's ``claude.cmd`` shim killed every
+    guide's executor and judge in under two seconds, on every run.
+    """
+    point = [s for s in _steps(walkthrough) if s.get("id") == "claude_cli"]
+    assert len(point) == 1, "expected one step that resolves the claude binary"
+    run = point[0]["run"]
+    assert (
+        r"@anthropic-ai\claude-code\bin\claude.exe" in run
+    ), "point path_to_claude_code_executable at the package's native claude.exe"
+    assert "claude.cmd" not in run, "a .cmd shim cannot be spawned by the action"
+    for step in _claude_steps(walkthrough):
+        exe = step.get("with", {}).get("path_to_claude_code_executable")
+        if exe is not None:
+            assert exe == "${{ steps.claude_cli.outputs.path }}"
+
+
 def test_the_walkthrough_files_a_partial_night_and_names_the_missing_guides(
     walkthrough: dict,
 ):

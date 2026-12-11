@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "gaia/export.h"
 
 namespace gaia {
@@ -46,8 +48,48 @@ GAIA_API bool isToolCallingModel(const std::string& modelId);
 
 /// What the table says about ``modelId``, or nothing when it is not listed.
 /// An agent with a server to ask (Agent::processQuery) settles an unlisted
-/// model from the server's own catalog instead of assuming "no".
+/// model from the server's own catalog, or a llama.cpp server's /props, instead
+/// of assuming "no".
 GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
+
+/// What a llama.cpp server's ``/props`` says about native tool calls:
+/// ``chat_template_caps.supports_tools`` when it is a boolean, else whether
+/// ``chat_template`` uses a ``tools`` variable. Nothing when it says neither,
+/// so an agent keeps its no-tools default for a server that reports nothing.
+GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
+
+/// The smallest context window GAIA loads ``modelId`` with, or 0 for a model it
+/// does not list. Mirrors ``min_ctx_size`` in Python's ``MODELS``.
+GAIA_API int knownMinContext(const std::string& modelId);
+
+/// Whether ``modelId`` runs with thinking on, sent as
+/// ``chat_template_kwargs.enable_thinking`` on every request. Mirrors
+/// ``thinking`` in Python's ``MODELS`` and matches ids the way Python does:
+/// case-insensitive, with or without a ``user.`` prefix. Nothing for a model
+/// whose template has no such switch, so the request carries none.
+GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
+
+/// Whether ``modelId`` runs with thinking on when ``reasoningEffort`` is sent
+/// on the request, mirroring Python's ``requested_thinking``. Models without
+/// the ``enable_thinking`` switch still return nothing; for models with the
+/// switch, a non-empty ``reasoningEffort`` overrides the default ("off" is
+/// false, any other level is true) so the switch never contradicts the effort.
+GAIA_API std::optional<bool> knownThinking(const std::string& modelId,
+                                           const std::string& reasoningEffort);
+
+/// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
+/// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's
+/// ``MODELS``.
+GAIA_API const std::vector<std::string>& knownThinkingLevels(const std::string& modelId);
+
+/// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,
+/// top_p, top_k, min_p and penalties), or nothing for a model without a profile.
+/// Mirrors ``MODEL_SAMPLING_PROFILES`` in Python and picks the mode the way
+/// ``CardSampling.select`` does: ``enableThinking`` when provided, else the
+/// ``knownThinking`` choice, else the model's default.
+GAIA_API std::optional<nlohmann::json> knownSampling(
+    const std::string& modelId,
+    std::optional<bool> enableThinking = std::nullopt);
 
 /// True for a small model that gets the compact feature set: fewer tools and no
 /// prose copy of the tool list, so every step re-reads a shorter prompt. Mirrors

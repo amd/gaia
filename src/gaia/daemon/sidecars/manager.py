@@ -65,10 +65,12 @@ from gaia.daemon.sidecars.errors import (
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.harnesses import HarnessUnavailableError
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
     windows_hidden_popen_kwargs,
 )
+from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
 logger = get_logger(__name__)
 
@@ -125,87 +127,43 @@ def _major(version: str) -> int:
         ) from e
 
 
+_SECRET_ACL_MESSAGES = AclMessages(
+    missing_pywin32=(
+        "cannot lock down {path} to the current user: pywin32 is not "
+        "installed. There is no fallback — a launch secret without an "
+        "owner-only ACL is readable by other local accounts on NTFS. "
+        "Run `pip install pywin32` (it ships as a core amd-gaia "
+        "dependency on Windows, so a plain `pip install --upgrade "
+        "amd-gaia` also repairs this). See issue #2250."
+    ),
+    null_dacl=(
+        "{path} has no DACL after lockdown (a null DACL grants "
+        "everyone access on Windows) — refusing to spawn with an "
+        "unprotected secret."
+    ),
+    foreign_sid=(
+        "{path} DACL still grants access to a SID other than the "
+        "current user after lockdown — refusing to spawn with a "
+        "secret other local users could read."
+    ),
+    api_failure=(
+        "could not lock down {path} to the current user via a Windows "
+        "DACL: {error}. There is no fallback — fix the ACL/permissions on "
+        "the temp directory and retry."
+    ),
+)
+
+
 def _lock_down_windows_acl(path: Path) -> None:
     """Restrict *path*'s DACL to the current user only — the NTFS analog of
     ``chmod 0600`` (#2250: the POSIX mode bits below are a no-op on Windows).
 
-    Builds a fresh, non-inherited DACL with a single ACE granting the current
-    user full control, then re-reads it to confirm no other SID has access —
-    mirroring the ``mode != 0o600`` guard on POSIX. Any failure (missing
-    pywin32, a SetNamedSecurityInfo error, a foreign SID surviving the
-    lockdown) raises loudly; there is no fallback that leaves the secret
-    readable by other local users.
+    Raises :class:`SidecarSpawnError` on any failure; there is no fallback that
+    leaves the secret readable by other local users.
     """
-    try:
-        import ntsecuritycon
-        import win32api
-        import win32security
-    except ImportError as e:
-        raise SidecarSpawnError(
-            f"cannot lock down {path} to the current user: pywin32 is not "
-            "installed. There is no fallback — a launch secret without an "
-            "owner-only ACL is readable by other local accounts on NTFS. "
-            "Run `pip install pywin32` (it ships as a core amd-gaia "
-            "dependency on Windows, so a plain `pip install --upgrade "
-            "amd-gaia` also repairs this). See issue #2250."
-        ) from e
-
-    try:
-        # Read the SID from the process token, not by name: LookupAccountName
-        # fails with 1332 for the service/machine accounts a daemon runs as.
-        token = win32security.OpenProcessToken(
-            win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
-        )
-        user_sid, _attributes = win32security.GetTokenInformation(
-            token, win32security.TokenUser
-        )
-
-        dacl = win32security.ACL()
-        dacl.AddAccessAllowedAce(
-            win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, user_sid
-        )
-        # PROTECTED_DACL strips inherited ACEs — without it the parent temp
-        # dir's (looser) grants would survive alongside the new ACE.
-        win32security.SetNamedSecurityInfo(
-            str(path),
-            win32security.SE_FILE_OBJECT,
-            win32security.DACL_SECURITY_INFORMATION
-            | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            dacl,
-            None,
-        )
-
-        sd = win32security.GetNamedSecurityInfo(
-            str(path),
-            win32security.SE_FILE_OBJECT,
-            win32security.DACL_SECURITY_INFORMATION,
-        )
-        result_dacl = sd.GetSecurityDescriptorDacl()
-        if result_dacl is None:
-            raise SidecarSpawnError(
-                f"{path} has no DACL after lockdown (a null DACL grants "
-                "everyone access on Windows) — refusing to spawn with an "
-                "unprotected secret."
-            )
-        for i in range(result_dacl.GetAceCount()):
-            _ace_type_flags, _mask, ace_sid = result_dacl.GetAce(i)
-            if ace_sid != user_sid:
-                raise SidecarSpawnError(
-                    f"{path} DACL still grants access to a SID other than the "
-                    "current user after lockdown — refusing to spawn with a "
-                    "secret other local users could read."
-                )
-    except SidecarSpawnError:
-        raise
-    except Exception as e:
-        # pywin32 raises pywintypes.error (not OSError) on API failures.
-        raise SidecarSpawnError(
-            f"could not lock down {path} to the current user via a Windows "
-            f"DACL: {e}. There is no fallback — fix the ACL/permissions on "
-            "the temp directory and retry."
-        ) from e
+    lock_down_to_current_user(
+        path, error_cls=SidecarSpawnError, messages=_SECRET_ACL_MESSAGES
+    )
 
 
 class AgentSidecarManager:
@@ -265,6 +223,9 @@ class AgentSidecarManager:
         # comparing "is a re-ensure asking for a different mode than what's
         # already running" must compare against this, not a moving target.
         self.resolved_mode: Optional[str] = None
+        # True while the spawned program has no dev/user variant (gaiacpp), so a
+        # re-ensure's mode cannot conflict with it.
+        self.mode_agnostic = False
         # Per-session caller-auth token handed to the sidecar on spawn (#1706).
         # Generated once per manager instance; the proxy replays it as a bearer
         # token on every request. Delivered via a 0600 file (#2149).
@@ -418,7 +379,43 @@ class AgentSidecarManager:
             ) from e
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
-        return [str(binary), "--host", self.host, "--port", str(port)], {}
+        self.mode_agnostic = True
+        from gaia.agents.base.model_features import tier_override
+
+        argv = [str(binary), "--host", self.host, "--port", str(port)]
+        try:
+            tier, locked = tier_override()
+        except ValueError as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
+        # Forward the saved developer setting; when GAIA_FEATURE_TIER is set
+        # (locked), gaiacpp reads the env var directly so it keeps precedence.
+        if tier and not locked:
+            argv.extend(["--feature-tier", tier])
+        from gaia import harness_modes
+        from gaia.config import GaiaConfigError
+
+        try:
+            setup = harness_modes.current()
+            flags, left_on = harness_modes.gaiacpp_flags(setup), ()
+            if flags:
+                flags, left_on = harness_modes.gaiacpp_flags_it_takes(
+                    setup, fetch.native_flagship_flags(binary)
+                )
+        except (GaiaConfigError, ValueError, PlatformError) as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
+        argv.extend(flags)
+        if left_on:
+            logger.warning(
+                "This gaiacpp (%s) is older than GAIA and cannot turn off: %s. "
+                "Those stay on in the agent until it is updated (run `gaia init`).",
+                self.installed_binary_version,
+                ", ".join(left_on),
+            )
+        return argv, {}
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
@@ -462,17 +459,26 @@ class AgentSidecarManager:
                         f"The copy at {placed} has no install record to "
                         "verify it against, so it is not started.\n"
                     )
+                command = fetch.install_command(self.spec.agent_id)
+                from_source = (
+                    f"from a GAIA source checkout, set {self.spec.mode_env_var}=dev "
+                    "to run the agent from source.\n"
+                )
+                fix = (
+                    "Fix it one of these ways:\n"
+                    f"  * Install '{self.spec.agent_id}' — run `{command}` (or "
+                    "click Install in the Agent UI). It downloads and verifies the "
+                    "binary and records the install this resolver reads.\n"
+                    f"  * Or, {from_source}"
+                    if command
+                    else f"GAIA publishes no '{self.spec.agent_id}' download, so "
+                    f"{from_source}"
+                )
                 raise SidecarSpawnError(
                     f"Cannot start the {self.spec.display_name} agent: no verified "
                     f"sidecar binary is available in user mode. {e}\n"
                     f"{unrecorded}"
-                    "Fix it one of these ways:\n"
-                    f"  * Install '{self.spec.agent_id}' — run "
-                    f"`{fetch.install_command(self.spec.agent_id)}` (or click "
-                    "Install in the Agent UI). It downloads and verifies the binary and "
-                    "records the install this resolver reads.\n"
-                    f"  * Or, from a GAIA source checkout, set "
-                    f"{self.spec.mode_env_var}=dev to run the agent from source.\n"
+                    f"{fix}"
                     f"Sidecar logs: {self.log_dir}.{docs}"
                 ) from e
             self.installed_binary_version = result.version
@@ -866,10 +872,15 @@ class AgentSidecarManager:
         except SidecarInhibitedError:
             raise
         except (SidecarSpawnError, HealthTimeoutError) as e:
-            self._record_start_failure(e)
+            from gaia.llm.failure_record import record_note
+
+            note = record_note(self._record_start_failure(e))
+            if note:
+                # In place: a per-raise ``kind`` lives on the instance.
+                e.args = (f"{e}\n{note}",)
             raise
 
-    def _record_start_failure(self, exc: BaseException) -> None:
+    def _record_start_failure(self, exc: BaseException) -> Optional[str]:
         """Save a local fault record for a sidecar that never came up."""
         from gaia.llm.failure_record import record_local_failure
 
@@ -886,6 +897,7 @@ class AgentSidecarManager:
                 self.spec.agent_id,
                 record_id,
             )
+        return record_id
 
     def _start_locked(self, max_attempts: int) -> str:
         if self.is_running:
@@ -893,6 +905,7 @@ class AgentSidecarManager:
         # Captured once per spawn attempt sequence — NOT re-read from the live
         # (env-driven) `mode` property afterward.
         self.resolved_mode = self.mode
+        self.mode_agnostic = False
         last_exit_err: Optional[SidecarSpawnError] = None
         for attempt in range(1, max_attempts + 1):
             self.port = find_free_port(self.host)
@@ -1106,7 +1119,7 @@ class AgentSidecarManager:
                     proc.kill()
                 else:
                     subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        [taskkill_exe(), "/PID", str(proc.pid), "/T", "/F"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         check=False,
@@ -1114,8 +1127,10 @@ class AgentSidecarManager:
                     )
             else:
                 os.killpg(proc.pid, sig)
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError:
             pass
+        except OSError as e:
+            logger.warning("Could not signal sidecar pid %s: %s", proc.pid, e)
 
     def _wait_tree_gone(self, proc: subprocess.Popen, timeout: float) -> bool:
         """Wait for the leader AND (POSIX) every group member to exit."""

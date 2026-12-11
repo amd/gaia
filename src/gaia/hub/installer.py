@@ -602,10 +602,35 @@ def _pip_timeout() -> float:
     return _seconds_from_env(PIP_TIMEOUT_ENV, PIP_TIMEOUT_SECONDS)
 
 
+def _known_uv_binaries() -> List[str]:
+    """uv where its installers put it, for a GUI launch whose PATH lacks them."""
+    from gaia.home import gaia_home
+
+    name = "uv.exe" if os.name == "nt" else "uv"
+    on_path = shutil.which("uv")
+    found: List[str] = []
+    for folder in (
+        gaia_home() / "bin",
+        Path.home() / ".local" / "bin",
+        Path.home() / ".cargo" / "bin",
+    ):
+        candidate = folder / name
+        if not candidate.is_file():
+            continue
+        if on_path and os.path.normcase(str(candidate)) == os.path.normcase(on_path):
+            continue
+        found.append(str(candidate))
+    return found
+
+
 def _pip_frontends() -> List[List[str]]:
+    # Without --python, uv resolves for whichever Python it finds first, not
+    # the one GAIA runs on.
+    for_this_python = ["--python", sys.executable]
     return [
-        ["uv", "pip", "install"],
-        [sys.executable, "-m", "uv", "pip", "install"],
+        ["uv", "pip", "install", *for_this_python],
+        *([uv, "pip", "install", *for_this_python] for uv in _known_uv_binaries()),
+        [sys.executable, "-m", "uv", "pip", "install", *for_this_python],
         [sys.executable, "-m", "pip", "install"],
     ]
 
@@ -1834,7 +1859,11 @@ def install(
     Raises:
         InstallInProgressError, ChecksumError, DiskSpaceError,
         CompatibilityError, TrustRequiredError, InstallError.
+        SkillHumanOnlyError: an agent tool, not the user, is running it.
     """
+    from gaia.skills.human_only import AGENT_INSTALL_MESSAGE, require_user_terminal
+
+    require_user_terminal("gaia agent install", AGENT_INSTALL_MESSAGE)
     refuse_retired_agent(agent_id)
     fetcher = fetcher or catalog_mod.fetch_bytes
     run_pip = run_pip or _default_run_pip

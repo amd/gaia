@@ -7,6 +7,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/amd/gaia/tui/internal/catalog"
 )
 
 // Recommended is a model GAIA points users at ahead of the rest of Lemonade's
@@ -123,4 +126,18 @@ func RecommendedFor(provider string) []Recommended {
 		}
 	}
 	return out
+}
+
+// LocalLabel is the name a local model id is shown under: its recommendation's
+// label, a text-only twin's display name, else the id without "user.".
+func LocalLabel(id string) string {
+	if twin, ok := catalog.TextTwinRegistration(id); ok {
+		return twin.DisplayName
+	}
+	for _, r := range RecommendedFor("local") {
+		if r.Label != "" && (SameLocalID(id, r.ID) || SameLocalID(id, r.RegisterAs)) {
+			return r.Label
+		}
+	}
+	return strings.TrimPrefix(id, "user.")
 }

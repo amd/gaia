@@ -117,7 +117,7 @@ run_fake() {
 # init_command.py) and the larger default a big machine picks, as downloaded.
 start_fake() {
   run_fake --model Gemma-4-E4B-it-GGUF --model user.embeddinggemma-300m-GGUF \
-    --model Qwen3.6-35B-A3B-GGUF
+    --model Qwen4-35B-A3B-GGUF
 }
 stop_fake() { kill "$(cat "${WORK}/fake.pid" 2>/dev/null)" 2>/dev/null || true; }
 
@@ -278,7 +278,8 @@ setup_journey() {
   (
     cd "${REPO}/src/gaia/apps/webui"
     export PLAYWRIGHT_BROWSERS_PATH="${WORK}/playwright-browsers"
-    npm ci --ignore-scripts
+    # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+    npx -y npm@11 ci --ignore-scripts
     npx playwright install --with-deps chromium
     GAIA_E2E_BASE_URL="http://127.0.0.1:${port}" GAIA_E2E_SCREENS="${LOGS}/setup-screens" \
       npx playwright test -c e2e/playwright.config.ts --project=en

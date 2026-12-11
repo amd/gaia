@@ -11,12 +11,13 @@ import asyncio
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from gaia.agents.base import file_snapshots
-from gaia.config import GaiaConfigError
+from gaia.agents.base.history_compaction import forget_chat
+from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
@@ -52,7 +53,12 @@ from ..models import (
 )
 from ..run_manager import run_manager
 from ..security import flagship_only
-from ..utils import UPLOAD_LINK_RE, message_to_response, session_to_response
+from ..utils import (
+    UPLOAD_LINK_RE,
+    forget_document_cache,
+    message_to_response,
+    session_to_response,
+)
 from .memory import _get_store as get_memory_store
 
 logger = logging.getLogger(__name__)
@@ -191,13 +197,13 @@ def _reject_unknown_agent_type(agent_type: str | None) -> None:
     load_error = registry.get_load_error(agent_type)
     reason = f" It failed to load: {load_error}." if load_error else ""
     # The app lists only registered agents, so an unknown non-gaia id comes
-    # from an API caller, who can install it from the Agent Hub on the host.
+    # from an API caller; GAIA publishes no other agent, so it must be custom.
     install = (
         f" To install the GAIA agent: {AGENT_UI_SETUP_HINT}"
         if agent_type == "gaia"
         else (
-            " Or install it from the Agent Hub on the GAIA host with "
-            f"`gaia hub install {agent_type} --trust`, then try again."
+            f" A custom agent loads from {gaia_agents_dir()} on the GAIA host "
+            "when GAIA starts; add it there, restart GAIA, then try again."
         )
     )
     raise HTTPException(
@@ -487,23 +493,20 @@ def _log_unended(log, session_id: str, agent: str, reason: str, error) -> None:
     )
 
 
-@router.delete("/api/sessions/{session_id}")
-async def delete_session(
-    session_id: str,
-    http_request: Request,
-    db: ChatDatabase = Depends(get_db),
-):
-    """Delete a session and its messages.
+class SessionDeleteError(Exception):
+    """A chat could not be deleted; it is left in place to delete again."""
+
+
+async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
+    """Delete *session* with everything kept about it. False when already gone.
 
     A turn still running on the session is stopped first, and the delete waits
     for it to finish: the turn is still using the session's agent and will
     persist its answer to the session row.
     """
-    session = db.get_session(session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    session_id = session["id"]
     run_manager.cancel(session_id)
-    session_locks = http_request.app.state.session_locks
+    session_locks = app.state.session_locks
     # Every turn and goal tick holds this lock for its whole run.
     async with session_locks.setdefault(session_id, asyncio.Lock()):
         # First, so a failure leaves the chat in place to delete again.
@@ -511,16 +514,14 @@ async def delete_session(
             await asyncio.to_thread(get_memory_store().delete_session, session_id)
         except (sqlite3.Error, OSError) as e:
             logger.error("Could not delete the memory of %s: %s", session_id, e)
-            raise HTTPException(
-                status_code=500,
-                detail=(
-                    f"The chat was not deleted: its conversation in Memory "
-                    f"could not be removed ({e}). Try again; the GAIA log has "
-                    f"the details."
-                ),
+            raise SessionDeleteError(
+                f"The chat was not deleted: its conversation in Memory "
+                f"could not be removed ({e}). Try again; the GAIA log has "
+                f"the details."
             ) from e
+        uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found")
+            return False
         session_locks.pop(session_id, None)
         evict_session_agent(session_id)
         forget_relayed_context(session_id)
@@ -533,10 +534,45 @@ async def delete_session(
                 _end_sidecar_session, session_id, session.get("agent_type")
             )
     try:
+        await asyncio.to_thread(forget_chat, f"session:{session_id}")
+    except OSError as e:
+        # The chat is gone; its summary file expires with the retention limit.
+        logger.error("Could not delete the chat summary of %s: %s", session_id, e)
+    try:
         await asyncio.to_thread(file_snapshots.delete_session, session_id)
     except OSError as e:
         # The chat is gone; its undo copies expire with the retention limit.
         logger.error("Could not remove undo history of %s: %s", session_id, e)
+    # An upload no document or other chat still holds leaves no search cache.
+    for file_hash in db.unreferenced_hashes(uploads):
+        try:
+            await asyncio.to_thread(forget_document_cache, file_hash)
+        except (OSError, ValueError) as e:
+            logger.error(
+                "Could not remove the search cache of a file from %s: %s. "
+                "Delete GAIA's cache/rag folder to remove it.",
+                session_id,
+                e,
+            )
+    return True
+
+
+@router.delete("/api/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Delete a session and its messages."""
+    session = db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        deleted = await remove_session(http_request.app, db, session)
+    except SessionDeleteError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": True}
 
 
@@ -600,15 +636,57 @@ async def get_messages(
     )
 
 
+def _stored_time(stamp: str) -> datetime:
+    """A message's stored time; the database's own default is naive UTC."""
+    dt = datetime.fromisoformat(stamp)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+async def _forget_deleted_turns(
+    db: ChatDatabase, session_id: str, message_id: int, and_below: bool
+) -> None:
+    """Delete from memory the turns of the messages about to be deleted.
+
+    First, like a chat delete, so a failure leaves the messages in place to
+    delete again rather than gone from the chat but still searchable.
+    """
+    from gaia.agents.base.memory import MemoryMixin
+
+    # A question with no saved answer has no turn end to match against.
+    turns = [
+        (
+            m["role"],
+            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
+            _stored_time(m["turn_ended_at"]),
+        )
+        for m in db.get_conversation_messages(session_id, message_id, and_below)
+        if m["turn_ended_at"]
+    ]
+    if not turns:
+        return
+    try:
+        await asyncio.to_thread(get_memory_store().delete_turns, session_id, turns)
+    except (sqlite3.Error, OSError) as e:
+        logger.error("Could not delete the memory of %s: %s", session_id, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"The message was not deleted: its copy in Memory could not be "
+                f"removed ({e}). Try again; the GAIA log has the details."
+            ),
+        ) from e
+
+
 @router.delete("/api/sessions/{session_id}/messages/{message_id}")
 async def delete_message(
     session_id: str, message_id: int, db: ChatDatabase = Depends(get_db)
 ):
-    """Delete a single message from a session."""
+    """Delete a single message from a session, and its turn in memory."""
     session = db.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=False)
     if not db.delete_message(session_id, message_id):
         raise HTTPException(status_code=404, detail="Message not found")
     return {"deleted": True}
@@ -627,6 +705,7 @@ async def delete_messages_from(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=True)
     count = db.delete_messages_from(session_id, message_id)
     if count == 0:
         raise HTTPException(status_code=404, detail="Message not found")

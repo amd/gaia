@@ -44,6 +44,7 @@ import {
   isPlaceholderSha,
   loadLock,
   resolveEntry,
+  taskkillExe,
 } from "./platform.js";
 
 const log = createLogger("lifecycle");
@@ -57,15 +58,15 @@ export const DEFAULT_PORT = 8141;
 export const RESERVED_PORT = 4001;
 
 /** The apiVersion this package is built against (`server.py: API_VERSION`). */
-export const API_VERSION = "2.31";
+export const API_VERSION = "2.34";
 
 /** The agent id in the sidecar's route prefix (`/v1/gaia/...`). */
 export const AGENT_ID = "gaia";
 
-/** MUST equal `gaia_agent.caller_auth.TOKEN_FILE_ENV_VAR`. */
+/** MUST equal `gaiapy.caller_auth.TOKEN_FILE_ENV_VAR`. */
 export const TOKEN_FILE_ENV_VAR = "GAIA_GAIA_SIDECAR_TOKEN_FILE";
 
-/** MUST equal `gaia_agent.caller_auth.TOKEN_ENV_VAR` (legacy, token in the env). */
+/** MUST equal `gaiapy.caller_auth.TOKEN_ENV_VAR` (legacy, token in the env). */
 export const TOKEN_ENV_VAR = "GAIA_GAIA_SIDECAR_TOKEN";
 
 /** A fresh per-session caller-auth token: 32 random bytes, URL-safe. */
@@ -258,7 +259,7 @@ function killTreeSync(sidecar: Sidecar): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (process.platform === "win32") {
-      const r = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      const r = spawnSync(taskkillExe(), ["/PID", String(child.pid), "/T", "/F"], {
         stdio: ["ignore", "ignore", "pipe"],
         encoding: "utf8",
       });
@@ -577,7 +578,7 @@ function majorOf(v: string): number {
 }
 
 export interface VersionCheckOptions {
-  /** apiVersion this package was built against. Default API_VERSION ("2.31"). */
+  /** apiVersion this package was built against. Default API_VERSION ("2.34"). */
   expectedApiVersion?: string;
 }
 
@@ -629,24 +630,33 @@ export async function shutdown(sidecar: Sidecar, timeoutMs = 5000): Promise<void
   let killDiagnostic = "";
 
   if (process.platform === "win32") {
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let taskkillErr = "";
-    killer.stderr?.on("data", (d) => {
-      taskkillErr += String(d);
-    });
-    killer.on("error", (e) => {
-      killDiagnostic = `taskkill could not be launched: ${e.message}`;
+    let exe: string | undefined;
+    try {
+      exe = taskkillExe();
+    } catch (e) {
+      killDiagnostic = `taskkill could not be located: ${(e as Error).message}`;
       log.error(killDiagnostic);
-    });
-    killer.on("exit", (code) => {
-      if (code === 0) return;
-      killDiagnostic =
-        `taskkill /PID ${pid} /T /F exited ${String(code)}: ` +
-        `${taskkillErr.trim() || "(no output)"}`;
-      log.error(killDiagnostic);
-    });
+    }
+    if (exe !== undefined) {
+      const killer = spawn(exe, ["/PID", String(pid), "/T", "/F"], {
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let taskkillErr = "";
+      killer.stderr?.on("data", (d) => {
+        taskkillErr += String(d);
+      });
+      killer.on("error", (e) => {
+        killDiagnostic = `taskkill could not be launched: ${e.message}`;
+        log.error(killDiagnostic);
+      });
+      killer.on("exit", (code) => {
+        if (code === 0) return;
+        killDiagnostic =
+          `taskkill /PID ${pid} /T /F exited ${String(code)}: ` +
+          `${taskkillErr.trim() || "(no output)"}`;
+        log.error(killDiagnostic);
+      });
+    }
   } else {
     try {
       process.kill(-pid, "SIGTERM"); // negative pid → the whole process group

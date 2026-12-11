@@ -308,7 +308,11 @@ def _agent(backend):
         agent = _Agent(
             silent_mode=True, skip_lemonade=True, model_id=DEFAULT_MODEL_NAME
         )
-    agent.chat = SimpleNamespace(llm_client=SimpleNamespace(_backend=backend))
+    agent.chat = SimpleNamespace(
+        llm_client=SimpleNamespace(_backend=backend),
+        effective_model=DEFAULT_MODEL_NAME,
+        config=SimpleNamespace(use_claude=False),
+    )
     return agent
 
 
@@ -481,7 +485,9 @@ def test_flm_crash_during_load_record_says_why(home, monkeypatch):
     monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
     monkeypatch.setattr(lc, "_chosen_ctx_size", lambda *_: None)
     monkeypatch.setattr(lc, "_model_ctx_size", lambda *_: 131072)
-    monkeypatch.setattr(lc, "fit_ctx_to_free_memory", lambda m, ctx, url=None: 65536)
+    monkeypatch.setattr(
+        lc, "fit_ctx_to_free_memory", lambda m, ctx, url=None, **_: 65536
+    )
     ctx = lc.resolve_ctx_size(model=model, base_url=LOCAL)
     assert ctx == 65536
 

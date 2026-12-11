@@ -41,6 +41,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from gaia.llm.display_adapters import iter_display_adapters
+
 #: Multiplier on the weights' size for runtime buffers that scale with the model.
 MEMORY_OVERHEAD_FACTOR = 1.05
 #: Fixed headroom for compute buffers and a small KV cache.
@@ -102,6 +104,9 @@ class MachineCapacity:
     #: An AMD APU's BIOS carve-out: RAM reserved for the GPU that no other app
     #: can use; 0 without one.
     carve_out_gb: float = 0.0
+    #: Lemonade's name for the GPU whose memory ``memory_gb`` is, or ``None``
+    #: when the pool is system RAM or Lemonade named no device.
+    gpu_name: Optional[str] = None
 
     @property
     def on_gpu(self) -> bool:
@@ -280,10 +285,62 @@ def _gpu_entries(devices: Dict[str, Any]) -> List[Tuple[str, bool, Dict[str, Any
     return out
 
 
-#: Windows' display-adapter class; each adapter's subkey records its memory.
-_DISPLAY_CLASS_KEY = (
-    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-)
+def _load_entries(
+    entries: List[Tuple[str, bool, Dict[str, Any]]],
+) -> List[Tuple[str, bool, Dict[str, Any]]]:
+    """The GPUs llama.cpp loads a model on: the discrete ones, else the integrated.
+
+    llama.cpp's default device selection adds integrated GPUs only when it
+    finds no discrete one (``llama_model_load_from_file`` in ``src/llama.cpp``).
+    """
+    discrete = [e for e in entries if not e[1]]
+    return discrete or entries
+
+
+def _device_name(gpu: Dict[str, Any]) -> Optional[str]:
+    name = gpu.get("name")
+    return (name.strip() or None) if isinstance(name, str) else None
+
+
+def gpu_count(devices: Dict[str, Any]) -> int:
+    """How many GPUs Lemonade's ``devices`` list as usable."""
+    return len(_gpu_entries(devices))
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    """One GPU Lemonade reports, with its own memory."""
+
+    #: Lemonade's name for it, or ``None`` when it gave none.
+    name: Optional[str]
+    vendor: str
+    integrated: bool
+    #: GB it can load into (an AMD iGPU's carve-out plus shared RAM), or
+    #: ``None`` when Lemonade did not report it.
+    memory_gb: Optional[float]
+
+
+def reported_gpus(info: Dict[str, Any]) -> List[GpuDevice]:
+    """Every available GPU in Lemonade's ``/system-info``, in report order.
+
+    Raises :class:`ModelFitError` where :func:`capacity_from_system_info`
+    would: an AMD iGPU reported with no ``Physical Memory`` to size it by.
+    """
+    if not isinstance(info, dict):
+        raise ModelFitError("Lemonade /system-info did not return an object")
+    physical = _physical_memory_gb(info)
+    gpus = []
+    for vendor, integrated, gpu in _gpu_entries(info.get("devices") or {}):
+        if vendor == "AMD" and integrated:
+            split = _igpu_memory(gpu, physical)
+            memory = split.carve_out_gb + split.shared_gb if split else None
+        else:
+            memory = _num(gpu.get("vram_gb")) or None
+        gpus.append(GpuDevice(_device_name(gpu), vendor, integrated, memory))
+    return gpus
+
+
+_MEMORY_SIZE_VALUE = "HardwareInformation.qwMemorySize"
 
 
 def _windows_adapter_memory_gb(name: Any) -> float:
@@ -295,31 +352,12 @@ def _windows_adapter_memory_gb(name: Any) -> float:
     """
     if sys.platform != "win32" or not isinstance(name, str) or not name:
         return 0.0
-    import winreg  # pylint: disable=import-error
-
-    try:
-        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _DISPLAY_CLASS_KEY)
-    except OSError:
-        return 0.0
-    with root:
-        index = 0
-        while True:
-            try:
-                subkey = winreg.EnumKey(root, index)
-            except OSError:
-                return 0.0
-            index += 1
-            try:
-                with winreg.OpenKey(root, subkey) as adapter:
-                    if winreg.QueryValueEx(adapter, "DriverDesc")[0] != name:
-                        continue
-                    size = winreg.QueryValueEx(
-                        adapter, "HardwareInformation.qwMemorySize"
-                    )[0]
-            except OSError:
-                # "Properties" and other non-adapter subkeys refuse the read.
-                continue
-            return int(size) / 1024**3 if isinstance(size, int) else 0.0
+    for values in iter_display_adapters(_MEMORY_SIZE_VALUE):
+        if values["DriverDesc"] != name or _MEMORY_SIZE_VALUE not in values:
+            continue
+        size = values[_MEMORY_SIZE_VALUE]
+        return int(size) / 1024**3 if isinstance(size, int) else 0.0
+    return 0.0
 
 
 @dataclass(frozen=True)
@@ -382,23 +420,30 @@ def windows_shared_gb(physical_gb: float, carve_out_gb: float) -> float:
 
 def _gpu_pool(
     devices: Dict[str, Any], physical_gb: float
-) -> Optional[Tuple[float, str, float]]:
-    """The memory llama.cpp loads into, or ``None`` when no GPU is reported.
+) -> Optional[Tuple[float, str, float, Optional[str]]]:
+    """The memory llama.cpp loads into, as ``(GB, source, carve-out GB, GPU
+    name)``, or ``None`` when no GPU is reported.
 
-    Raises :class:`ModelFitError` when a GPU is reported without its memory:
-    judging such a PC on system RAM would call an 82 GB model a fit for a
-    24 GB graphics card.
+    On a PC with an integrated and a discrete GPU this is the discrete one's,
+    where llama.cpp loads. Raises :class:`ModelFitError` when that GPU is
+    reported without its memory: judging such a PC on system RAM would call
+    an 82 GB model a fit for a 24 GB graphics card.
     """
-    entries = _gpu_entries(devices)
+    entries = _load_entries(_gpu_entries(devices))
     for vendor, integrated, gpu in entries:
         if vendor != "AMD" or not integrated:
             continue
         split = _igpu_memory(gpu, physical_gb)
         if split is not None:
-            return split.carve_out_gb + split.shared_gb, "AMD iGPU", split.carve_out_gb
+            return (
+                split.carve_out_gb + split.shared_gb,
+                "AMD iGPU",
+                split.carve_out_gb,
+                _device_name(gpu),
+            )
     for vendor, _, gpu in entries:
         if _num(gpu.get("vram_gb")):
-            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0
+            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0, _device_name(gpu)
     if entries:
         names = ", ".join(str(g.get("name") or vendor) for vendor, _, g in entries)
         raise ModelFitError(
@@ -426,7 +471,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
                 "'Physical Memory', so GAIA cannot tell which models fit. "
                 "Update Lemonade (`gaia init`) and retry."
             )
-        pool = (ram, SYSTEM_RAM, 0.0)
+        pool = (ram, SYSTEM_RAM, 0.0, None)
     from gaia.llm import npu_linux
 
     disk, _ = model_store_free_gb(info)
@@ -441,6 +486,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
         npu_setup_matters=bool(npu_gb) and npu_linux.applies_to(info),
         installed_ram_gb=_installed_ram_gb(info, ram),
         carve_out_gb=pool[2],
+        gpu_name=pool[3],
     )
 
 
@@ -700,7 +746,7 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb
     swap = os_memory.swap_free_gb
-    entries = _gpu_entries(info.get("devices") or {})
+    entries = _load_entries(_gpu_entries(info.get("devices") or {}))
     if not entries:
         if _physical_memory_gb(info) <= 0:
             raise ModelFitError(

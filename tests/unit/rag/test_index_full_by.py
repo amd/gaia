@@ -10,13 +10,11 @@ of ten attached books are searched.
 from unittest.mock import patch
 
 import numpy as np
-import pytest
 
 from gaia.rag.sdk import RAGSDK, RAGConfig
 
 
 def _index(tmp_path, **config):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

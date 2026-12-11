@@ -20,6 +20,8 @@ namespace gaia {
 
 /// A lock shared by every process on this machine that names it, held until
 /// destroyed. Released by the OS if the holder dies, so a crash never wedges it.
+/// On POSIX it is `<temp>/gaia-<name>.lock`; a link, folder or file with a
+/// second name there is refused, and an existing file's mode is left alone.
 class GAIA_API MachineLock {
 public:
     /// name: letters, digits, '-' and '_' only.
@@ -56,6 +58,9 @@ public:
     explicit CommandCancelScope(std::function<bool()> cancelled);
     ~CommandCancelScope();
 
+    /// True when a scope alive on this thread says to stop.
+    static bool requested();
+
     CommandCancelScope(const CommandCancelScope&) = delete;
     CommandCancelScope& operator=(const CommandCancelScope&) = delete;
 
@@ -70,13 +75,12 @@ private:
 /// with support for timeouts, output capping, working directory override,
 /// and environment variable injection.
 ///
-/// @note NOT fully thread-safe when `cwd` or `env` parameters are used.
-/// Working directory (chdir) and environment variables (setenv) are
-/// process-wide on both POSIX and Windows. Concurrent calls with
-/// different cwd/env values will interfere. Safe for concurrent use
-/// only when cwd and env are both empty (the default). Use ShellSession
-/// below when you need either: it applies both inside the child shell and
-/// so never mutates the calling process.
+/// @note NOT fully thread-safe when the `cwd` parameter is used: the working
+/// directory is changed with a process-wide chdir, so concurrent calls with
+/// different folders interfere. `env` is safe: the variables are given to the
+/// child alone and this process's environment is never changed. Use
+/// ShellSession below for a working folder: it applies it inside the child
+/// shell and so never mutates the calling process.
 ///
 /// Example:
 /// @code
@@ -92,7 +96,8 @@ public:
     /// @param command         Shell command string to execute
     /// @param timeoutMs       Timeout in milliseconds (0 = no timeout, default 30000)
     /// @param cwd             Working directory (empty = inherit current)
-    /// @param env             Additional environment variables (merged with current)
+    /// @param env             Additional environment variables (merged with current). A name that is empty or holds
+    ///                        '=', or a NUL byte in a name or value, throws std::invalid_argument.
     /// @param maxOutputBytes  Maximum bytes to capture per stream (default 64 KB)
     /// @return ProcessResult with captured output and exit code
     static ProcessResult run(
@@ -131,8 +136,8 @@ public:
 /// command exactly as before.
 ///
 /// Thread-safety, and why this is better than ProcessRunner::run(cwd, env):
-/// `run()` implements cwd and env with process-wide `chdir`/`setenv`, so two
-/// concurrent calls with different values corrupt each other. A ShellSession
+/// `run()` implements cwd with a process-wide `chdir`, so two concurrent
+/// calls with different folders corrupt each other. A ShellSession
 /// never mutates the parent process — the working directory and the variables
 /// are applied inside the child shell — so distinct sessions are safe to use
 /// concurrently. Calls on the *same* session are serialized by an internal
@@ -160,7 +165,8 @@ public:
 ///     editor, `sudo`, `npm login`) returns immediately instead of sitting
 ///     until the timeout, because a tool call has no way to answer it.
 ///   - A timeout or a cancel (see CommandCancelScope) ends the command's whole
-///     tree, not just the shell: its process group on POSIX, its job on
+///     tree, not just the shell: every descendant on Linux, even one in a
+///     session of its own; its process group on macOS; its job on
 ///     Windows. A build or test command spawns children, and leaving them
 ///     running is what makes a timed-out build loop worse than useless.
 ///
@@ -200,6 +206,9 @@ public:
 
     /// Current working directory of the session.
     std::string cwd() const;
+
+    /// The directory the session started in, which reset() returns to.
+    std::string startCwd() const;
 
     /// Set the working directory. Returns false when the path is not an
     /// existing directory (and leaves the session unchanged).

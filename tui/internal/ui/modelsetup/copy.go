@@ -42,13 +42,14 @@ const (
 	noDetails       = "(nothing more to show)"
 	keepTryingLabel = "Keep trying if the connection drops (up to 2 minutes)"
 
-	statusOnPC      = "on PC"
-	statusUnknown   = "size unknown"
-	markRecommended = "* recommended"
-	markNPU         = "NPU"
-	fitUnknownChip  = "fit unknown"
-	fitUnknownLine  = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
-	mayBeSlow       = "It may be very slow or fail to load."
+	statusOnPC         = "on PC"
+	statusUnknown      = "size unknown"
+	markRecommended    = "* recommended"
+	markNPU            = "NPU"
+	fitUnknownChip     = "fit unknown"
+	fitUnknownLine     = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
+	fitNeedUnknownLine = "GAIA doesn't know how much memory this model needs, so it can't tell if it fits."
+	mayBeSlow          = "It may be very slow or fail to load."
 
 	installedGroup = "%d more already in Lemonade (press l)"
 	installedHide  = "Already in Lemonade (press l to hide)"
@@ -368,7 +369,7 @@ func failureLine(kind, name, drive string, doneGB, leftGB float64) string {
 		return fmt.Sprintf("Ran out of disk space on %s after %s of %s. Free %s and press r. Nothing was lost; the download continues from where it stopped.",
 			drive, textutil.FormatGB(doneGB), name, textutil.FormatGB(leftGB))
 	case "network":
-		return "The connection dropped while downloading " + name + ". Press r to continue from where it stopped."
+		return "GAIA couldn’t reach the download server for " + name + ". Check your internet connection or proxy, then press r. Anything already downloaded is kept."
 	case "verify":
 		return name + " downloaded but didn't load. Press r to delete it and download it again."
 	case "memory":

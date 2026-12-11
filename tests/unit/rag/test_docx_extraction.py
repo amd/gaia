@@ -39,7 +39,7 @@ def rag(tmp_path: Path) -> RAGSDK:
     """A RAGSDK instance scoped to tmp_path with heavy ML deps stubbed out.
 
     Same pattern as test_pptx_extraction.py — stubs sentence-transformers,
-    faiss, VLM, and chat/LLM initialization.
+    the vector index, VLM, and chat/LLM initialization.
     """
     config = RAGConfig(
         cache_dir=str(tmp_path / ".gaia"),
@@ -358,6 +358,17 @@ class TestDocxErrors:
 
         with pytest.raises(ValueError, match="broken_report.docx"):
             rag._extract_text_from_docx(str(docx_path))
+
+    def test_index_reports_a_damaged_docx_as_corrupted(self, rag, tmp_path):
+        """Indexing a damaged .docx says it is corrupted, as a damaged PDF does."""
+        docx_path = tmp_path / "corrupt.docx"
+        docx_path.write_bytes(b"this is not a docx file at all")
+
+        rag.path_validator.add_allowed_path(str(tmp_path))
+        result = rag.index_document(str(docx_path))
+
+        assert result["docx_status"] == "corrupted"
+        assert "corrupt.docx" in result["error"]
 
 
 # ---------------------------------------------------------------------------

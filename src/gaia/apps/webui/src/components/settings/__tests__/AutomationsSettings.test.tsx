@@ -6,6 +6,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationsSettings, daysPhrase, everyPhrase } from '../AutomationsSettings';
+import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { translator } from '../../../i18n/useT';
 import type { Automation } from '../../../services/automationsApi';
@@ -46,7 +47,8 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.unstubAllGlobals();
-    useChatStore.setState({ locale: 'en' });
+    useActiveAgentStore.setState({ current: null });
+    useChatStore.setState({ locale: 'en', settingsSection: null });
 });
 
 describe('AutomationsSettings', () => {
@@ -64,6 +66,17 @@ describe('AutomationsSettings', () => {
         const ci = screen.getByText('Main CI').closest('li')!;
         expect(within(ci).getByText('Its check has failed 3 times in a row.')).toBeTruthy();
         expect(screen.queryByText(/Nothing delivers these yet/)).toBeNull();
+    });
+
+    it('words an automation on weekdays as one phrase, not "Every day" beside "Days: Weekdays"', async () => {
+        const next = new Date(2026, 11, 1, 8, 0).getTime() / 1000;
+        const weekday = { ...DIGEST, name: 'Seattle weather', every_seconds: 86400, days: 'mon,tue,wed,thu,fri', quiet: '', next_at: next };
+        routes = { 'GET /automations': () => ({ body: { automations: [weekday], delivers: true } }) };
+        render(<AutomationsSettings />);
+        const card = (await screen.findByText('Seattle weather')).closest('li')!;
+        expect(within(card).getByText('Weekdays at 8:00 AM')).toBeTruthy();
+        expect(within(card).queryByText('Every day')).toBeNull();
+        expect(card.textContent).not.toMatch(/Days:/);
     });
 
     it('says how to add one when there are none', async () => {
@@ -122,6 +135,16 @@ describe('AutomationsSettings', () => {
         expect(await screen.findByText(/No automations yet/)).toBeTruthy();
     });
 
+    it('keeps the chat hint in the remove dialog on both agents', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
+        render(<AutomationsSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+        const sheet = screen.getByRole('alertdialog');
+        expect(sheet.textContent).toMatch(/ask GAIA in chat/);
+        expect(sheet.textContent).not.toMatch(/switch to Full-featured/);
+    });
+
     it('shows the backend reason when a change fails', async () => {
         routes = {
             'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }),
@@ -139,6 +162,23 @@ describe('AutomationsSettings', () => {
         routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('Inbox digest')).toBeTruthy();
+    });
+
+    it('shows the chat-creation hints with no unavailable notice on gaiacpp', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
+        render(<AutomationsSettings />);
+        expect(await screen.findByText(/Ask GAIA in chat/)).toBeTruthy();
+        expect(screen.queryByRole('note')).toBeNull();
+    });
+
+    it('renders the Arabic chat-creation hints with no unavailable notice on gaiacpp', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        useChatStore.setState({ locale: 'ar' });
+        routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
+        render(<AutomationsSettings />);
+        expect(await screen.findByText(/اطلب من GAIA في المحادثة/)).toBeTruthy();
+        expect(screen.queryByRole('note')).toBeNull();
     });
 });
 
