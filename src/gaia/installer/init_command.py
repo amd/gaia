@@ -2825,17 +2825,29 @@ class InitCommand:
         if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
-        cfg = GaiaConfig.load()
+        system_info = client.get_system_info()
+        saved = GaiaConfig.load().llamacpp_backend
         # Keep a backend the user already chose (e.g. ROCm or CPU) instead of
         # overwriting it back to Vulkan.
-        if cfg.llamacpp_backend:
-            return self._install_backend(f"llamacpp:{cfg.llamacpp_backend}", "llamacpp")
+        if saved:
+            runnable = {
+                b["name"].lower()
+                for b in available_llamacpp_backends(system_info, experimental=True)
+            }
+            if saved not in runnable:
+                self._print_error(
+                    f"llama.cpp's '{saved}' backend, saved as llamacpp_backend in "
+                    "~/.gaia/config.json, isn't one Lemonade can run on this PC. Run "
+                    "`gaia config set llamacpp_backend auto` to let Lemonade pick, or "
+                    "choose another in Settings → Advanced → Model server, then run "
+                    "`gaia init` again."
+                )
+                return False
+            return self._install_backend(f"llamacpp:{saved}", "llamacpp")
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
         tested = [
             b["name"]
-            for b in available_llamacpp_backends(
-                client.get_system_info(), experimental=False
-            )
+            for b in available_llamacpp_backends(system_info, experimental=False)
         ]
         if tested:
             backend = tested[0]
