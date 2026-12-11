@@ -5,6 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "shell_words.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -1167,6 +1168,8 @@ bool namesNoFile(const std::vector<std::string>& words, size_t i) {
 #endif
 // Entries one command's credential check may look at; past that the command is asked about.
 constexpr size_t kMaxCredentialScan = 20000;
+// Entries a refusal's check may look at, as gaiapy's _TREE_CHECK_LIMIT; past that the search is refused.
+constexpr size_t kMaxCredentialTreeCheck = 100000;
 
 // Programs that print what is in the files they are given.
 bool printsFileContents(const std::string& program) {
@@ -1217,18 +1220,19 @@ bool wildcardMayMatch(const std::string& pattern, const fs::path& entry) {
 // True when a search down `root` would read a credential file, or the tree can't be walked to its end.
 // With --include patterns grep reads only the files they match.
 bool treeHoldsCredentialFile(const fs::path& root, const std::vector<std::string>& includes, bool followLinks,
-                             size_t& scanned) {
+                             size_t& scanned, std::string* found = nullptr, size_t limit = kMaxCredentialScan) {
     auto options = fs::directory_options::skip_permission_denied;
     if (followLinks) options |= fs::directory_options::follow_directory_symlink;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(root, options, ec), end; !ec && it != end; it.increment(ec)) {
-        if (++scanned > kMaxCredentialScan) return true;
+        if (++scanned > limit) return true;
         std::error_code entryError;
         if (it->is_directory(entryError) || !namesCredentialFile(*it)) continue;
-        if (includes.empty()) return true;
-        for (const std::string& include : includes) {
-            if (wildcardMayMatch(include, it->path())) return true;
-        }
+        bool read = includes.empty();
+        for (const std::string& include : includes) read = read || wildcardMayMatch(include, it->path());
+        if (!read) continue;
+        if (found) *found = it->path().u8string();
+        return true;
     }
     return static_cast<bool>(ec);
 }
@@ -1307,6 +1311,102 @@ std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
     return includes;
 }
 }  // namespace
+
+namespace detail {
+FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, const std::string& cwd) {
+    // gaiapy's _CONTENT_READERS; test_shell_tier_fixture.py pins both lists.
+    static const std::set<std::string> contentReaders = {
+        "cat", "type", "more", "less", "head", "tail", "nl", "tac", "strings", "xxd", "od", "base64", "base32",
+        "grep", "egrep", "fgrep", "rg", "findstr", "get-content", "gc", "select-string", "sls", "zcat", "bat",
+        "batcat", "hexdump"};
+    static const std::set<std::string> greps = {"grep", "egrep", "fgrep"};
+    // gaiapy's _TREE_SEARCHERS and rg: they walk the folder they are given, or their own, with no option.
+    static const std::set<std::string> treeSearchers = {"rg", "rgrep", "ugrep", "ug", "ag", "ack", "ack-grep",
+                                                        "sift", "pt"};
+    FolderWideRead out;
+    if (words.empty()) return out;
+    const std::string& program = words[0];
+    std::vector<std::string> asGrep = words;
+    asGrep[0] = "grep";
+    const bool grep = greps.count(program) != 0;
+    const auto has = [&](std::initializer_list<const char*> options) {
+        return std::any_of(words.begin() + 1, words.end(), [&](const std::string& w) {
+            return std::any_of(options.begin(), options.end(),
+                               [&](const char* o) { return lowerAscii(w) == o; });
+        });
+    };
+    const bool findRuns = program == "find" && has({"-exec", "-execdir", "-ok", "-okdir"});
+    const bool searchesDown = (grep && readsItsFolder(asGrep)) || treeSearchers.count(program) != 0 || findRuns ||
+                              (program == "findstr" && has({"/s"}));
+    if (!contentReaders.count(program) && !searchesDown) return out;
+    const std::vector<std::string> includes = grep && searchesDown ? grepIncludes(words) : std::vector<std::string>{};
+    const bool follows = followsLinks(grep ? asGrep : words);
+    const size_t pattern = grep ? grepSearchTextIndex(asGrep) : 0;
+    const fs::path base = fs::u8path(fromShellPath(cwd));
+    size_t scanned = 0;
+    const auto searched = [&](const fs::path& folder) {
+        std::string found;
+        if (!treeHoldsCredentialFile(folder, includes, follows, scanned, &found, kMaxCredentialTreeCheck)) return false;
+        out.search = true;
+        out.file = found;
+        if (found.empty()) out.folder = folder.u8string();
+        return true;
+    };
+    bool namedPlace = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.empty() || w[0] == '-') {
+            // find's start folders come before its first test.
+            if (findRuns && !w.empty() && w != "-L" && w != "-H" && w != "-P") break;
+            continue;
+        }
+        const bool wildcard = w.find_first_of("*?[") != std::string::npos;
+        if (i == pattern && !wildcard) continue;
+        const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
+        const fs::path at = p.has_root_directory() || p.has_root_name() ? p : base / p;
+        std::error_code ec;
+        if (!wildcard) {
+            if (fs::is_directory(at, ec)) {
+                namedPlace = true;
+                if (searchesDown && searched(at)) return out;
+            } else if (fs::exists(at, ec)) {
+                namedPlace = true;
+            }
+            continue;
+        }
+        namedPlace = true;
+        const std::string name = at.filename().u8string();
+        const fs::path parent = at.parent_path();
+        if (name.find_first_of("*?[") == std::string::npos) {
+            // dir*/.env: the name is spelled out, whichever folders the wildcard picks.
+            if (isCredentialFileName(name)) {
+                out.file = w;
+                return out;
+            }
+            continue;
+        }
+        if (!fs::is_directory(parent, ec)) continue;
+        for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++scanned > kMaxCredentialTreeCheck) {
+                out.folder = parent.u8string();
+                return out;
+            }
+            if (!wildcardMayMatch(name, it->path())) continue;
+            std::error_code entryError;
+            if (it->is_directory(entryError)) {
+                if (searchesDown && searched(it->path())) return out;
+            } else if (namesCredentialFile(*it)) {
+                out.file = it->path().u8string();
+                return out;
+            }
+        }
+    }
+    // A search given no place reads the folder the shell is in.
+    if (searchesDown && !namedPlace) searched(base);
+    return out;
+}
+}  // namespace detail
 
 bool Workspace::linksStayInside(const std::string& dir) const {
     const std::vector<std::string> roots = this->roots();

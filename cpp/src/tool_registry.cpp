@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -505,6 +506,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 4. Execute
     try {
+        const ChildEnvScope marked(toolChildEnv_);
+        if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};

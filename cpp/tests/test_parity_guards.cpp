@@ -10,11 +10,13 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
@@ -22,8 +24,10 @@
 #include <gaia/media_tools.h>
 #include <gaia/memory_store.h>
 #include <gaia/planted_instructions.h>
+#include <gaia/process.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 #include "path_utils.h"
@@ -325,11 +329,13 @@ TEST(ProtectedWriteTest, RefusesStartupFilesHooksAndGaiaSettings) {
                               home.dir / ".gaia" / "config.json", home.dir / ".gaia" / "policy.json",
                               home.dir / ".gaia" / "mcp_servers.json", home.dir / ".gaia" / "skills" / "x" / "SKILL.md",
                               home.dir / ".gaia" / "security" / "allowed_tools.json",
+                              home.dir / ".gaia" / "notes.txt", home.dir / ".gaia" / "memory.db",
+                              home.dir / ".gaia" / "sessions" / "s1.json",
                               home.dir / ".config" / "gaiacpp" / "config.json"}) {
         EXPECT_NE(protectedWriteReason(p.u8string()), "") << p.u8string();
     }
     for (const fs::path& p : {repo / "src" / "main.py", repo / "bashrc.md", repo / ".github" / "ci.yml",
-                              home.dir / ".gaia" / "notes.txt", home.dir / "Documents" / "report.docx"}) {
+                              home.dir / ".gaia" / "documents" / "notes.txt", home.dir / "Documents" / "report.docx"}) {
         EXPECT_EQ(protectedWriteReason(p.u8string()), "") << p.u8string();
     }
 }
@@ -364,6 +370,209 @@ TEST(ProtectedWriteTest, FullAccessStillCantWriteThere) {
                                                         {"old_string", "a"}, {"new_string", "b"}});
     EXPECT_EQ(edit.value("status", ""), "error") << edit.dump();
     fs::remove_all(work);
+}
+
+namespace {
+
+std::string filled(std::string text, const std::string& from, const std::string& to) {
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+        text.replace(at, from.size(), to);
+    }
+    return text;
+}
+
+}  // namespace
+
+// tests/unit/test_guard_parity_fixtures.py holds the Python agent to the same cases.
+TEST(ProtectedWriteTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "write_guard_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/write_guard_cases.json is missing";
+    const json fixture = json::parse(in);
+    TempHome home;
+    testsupport::EnvGuard configDir{"GAIA_CONFIG_DIR"};
+    const std::string windir = paths::envValue("WINDIR").empty() ? "C:\\Windows" : paths::envValue("WINDIR");
+    const auto expand = [&](const std::string& text) {
+        return filled(filled(text, "{home}", home.dir.u8string()), "{windir}", windir);
+    };
+    home.gaiaHome.set(expand(fixture["env"]["GAIA_HOME"].get<std::string>()));
+    configDir.set(expand(fixture["env"]["GAIA_CONFIG_DIR"].get<std::string>()));
+#ifdef _WIN32
+    const std::string thisOs = "windows";
+#else
+    const std::string thisOs = "posix";
+#endif
+    int refusedCases = 0, allowedCases = 0;
+    for (const auto& c : fixture["cases"]) {
+        if (c.value("os", thisOs) != thisOs) continue;
+        const std::string path = expand(c["path"].get<std::string>());
+        const std::string why = protectedWriteReason(path);
+        EXPECT_EQ(!why.empty(), c["blocked"].get<bool>()) << path << ": " << (why.empty() ? "allowed" : why);
+        ++(c["blocked"].get<bool>() ? refusedCases : allowedCases);
+    }
+    EXPECT_GT(refusedCases, 20);
+    EXPECT_GT(allowedCases, 8);
+}
+
+TEST(ProtectedWriteTest, ALinkIntoGaiasHomeIsRefused) {
+    TempHome home;
+    fs::create_directories(home.dir / ".gaia" / "sessions");
+    std::error_code ec;
+    fs::create_directory_symlink(home.dir / ".gaia" / "sessions", home.dir / "shortcut", ec);
+    if (ec) GTEST_SKIP() << "this machine can't create symlinks: " << ec.message();
+    EXPECT_NE(protectedWriteReason((home.dir / "shortcut" / "s1.json").u8string()), "");
+}
+
+TEST(ProtectedWriteTest, TheFileToolsRefuseGaiasHomeButNotItsDocuments) {
+    TempHome home;
+    const fs::path memory = home.dir / ".gaia" / "memory.db";
+    put(memory, "kept");
+    const json write = FileIOTools::fileWrite().callback({{"path", memory.u8string()}, {"content", "replaced"}});
+    EXPECT_TRUE(write.contains("error")) << write.dump();
+    EXPECT_NE(write.value("error", "").find("GAIA's own folder"), std::string::npos) << write.dump();
+    const json edit = FileIOTools::fileEdit().callback(
+        {{"path", memory.u8string()}, {"old_string", "kept"}, {"new_string", "replaced"}});
+    EXPECT_TRUE(edit.contains("error")) << edit.dump();
+    std::ifstream after(memory, std::ios::binary);
+    std::stringstream text;
+    text << after.rdbuf();
+    EXPECT_EQ(text.str(), "kept");
+
+    const fs::path note = home.dir / ".gaia" / "documents" / "note.txt";
+    const json saved = FileIOTools::fileWrite().callback({{"path", note.u8string()}, {"content", "hello"}});
+    EXPECT_EQ(saved.value("success", false), true) << saved.dump();
+    EXPECT_TRUE(fs::exists(note));
+}
+
+// ---- 3b. ...and a shell command nobody is asked about doesn't change those folders ------
+
+namespace {
+
+// The write guard's folder a command would change, found as GaiaAgent::shellProtectedFolder finds it.
+std::string guardedFolderIn(const std::string& command, const fs::path& cwd) {
+    for (const auto& path : judgeShellCommand(command, cwd.u8string(), {}, nullptr).changed) {
+        const std::string folder = protectedFolderOf(path);
+        if (!folder.empty()) return folder;
+    }
+    return "";
+}
+
+// An agent whose folders hold the home, so GAIA's own folder is inside them, with a shell in home/work.
+struct ShellRig {
+    TempHome home;
+    fs::path work = home.dir / "work";
+    fs::path settings = home.dir / ".gaia" / "settings.json";
+    bench::MockLlmServer mock;
+    std::unique_ptr<GaiaAgent> agent;
+    int asked = 0;
+    ToolConfirmResult answer = ToolConfirmResult::ALLOW_ONCE;
+
+    explicit ShellRig(bool unattended, bool fullAccess = false) {
+        put(work / "a.txt", "a\n");
+        fs::create_directories(home.dir / ".gaia" / "documents");
+        GaiaAgent::Options o = optionsFor(home.dir, fullAccess);
+        o.unattended = unattended;
+        o.shell = std::make_shared<ShellSession>(work.u8string());
+        agent = std::make_unique<GaiaAgent>(cfgFor(mock), o);
+        agent->toolRegistry().setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return answer;
+        });
+    }
+
+    json run(const std::string& command) {
+        return agent->toolRegistry().executeTool("bash_execute", {{"command", command}});
+    }
+    std::string copyToSettings() const { return "cp a.txt " + settings.generic_u8string(); }
+};
+
+}  // namespace
+
+// tests/unit/test_guard_parity_fixtures.py holds the Python agent's shell guard to the same cases.
+TEST(ProtectedShellTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "shell_write_guard_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/shell_write_guard_cases.json is missing";
+    const json fixture = json::parse(in);
+    TempHome home;
+    const fs::path work = home.dir / "work";
+    fs::create_directories(work);
+    const std::string windir = paths::envValue("WINDIR").empty() ? "C:\\Windows" : paths::envValue("WINDIR");
+    const auto expand = [&](const std::string& text) {
+        return filled(filled(text, "{home}", home.dir.generic_u8string()), "{windir}",
+                      fs::u8path(windir).generic_u8string());
+    };
+#ifdef _WIN32
+    const std::string thisOs = "windows";
+#else
+    const std::string thisOs = "posix";
+#endif
+    int protectedCases = 0, openCases = 0;
+    for (const auto& c : fixture["cases"]) {
+        if (c.value("os", thisOs) != thisOs) continue;
+        const std::string command = expand(c["command"].get<std::string>());
+        const std::string folder = guardedFolderIn(command, work);
+        EXPECT_EQ(!folder.empty(), c["protected"].get<bool>()) << command << ": " << (folder.empty() ? "open" : folder);
+        ++(c["protected"].get<bool>() ? protectedCases : openCases);
+    }
+    EXPECT_GT(protectedCases, 10);
+    EXPECT_GT(openCases, 8);
+}
+
+TEST(ProtectedShellTest, AWildcardCountsAsTheFolderItIsReadFrom) {
+    TempHome home;
+    const std::string gaia = (home.dir / ".gaia").generic_u8string();
+    EXPECT_NE(guardedFolderIn("rm " + gaia + "/sessions/*.json", home.dir), "");
+    EXPECT_EQ(guardedFolderIn("rm " + gaia + "/documents/*.txt", home.dir), "");
+    EXPECT_EQ(guardedFolderIn("cat " + gaia + "/config.json", home.dir), "") << "a read changes nothing";
+    EXPECT_EQ(guardedFolderIn("rm old.txt; cat " + gaia + "/config.json", home.dir), "")
+        << "one command's delete is not the next command's";
+}
+
+TEST(ProtectedShellTest, ARunNobodyAnswersNeverChangesGaiasFolder) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    ShellRig rig(/*unattended=*/true);
+    const json refused = rig.run(rig.copyToSettings());
+    const std::string error = refused.value("error", "");
+    EXPECT_NE(error.find("reaches the protected folder"), std::string::npos) << refused.dump();
+    EXPECT_NE(error.find("stays off limits whatever anyone approves"), std::string::npos) << refused.dump();
+    EXPECT_FALSE(fs::exists(rig.settings));
+    EXPECT_EQ(rig.asked, 0) << "a refusal never shows a card";
+
+    const json inside = rig.run("cp a.txt b.txt");
+    EXPECT_FALSE(inside.contains("error")) << inside.dump();
+    EXPECT_TRUE(fs::exists(rig.work / "b.txt"));
+    const fs::path document = rig.home.dir / ".gaia" / "documents" / "a.txt";
+    const json content = rig.run("cp a.txt " + document.generic_u8string());
+    EXPECT_FALSE(content.contains("error")) << content.dump();
+    EXPECT_TRUE(fs::exists(document)) << "the user's files in GAIA's folder stay writable";
+}
+
+TEST(ProtectedShellTest, APreApprovedRunGetsTheSameRefusal) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    ShellRig rig(/*unattended=*/false);
+    rig.agent->setPreApproval([] { return true; });
+    rig.answer = ToolConfirmResult::UNATTENDED;
+    const json refused = rig.run(rig.copyToSettings());
+    EXPECT_NE(refused.value("error", "").find("stays off limits whatever anyone approves"), std::string::npos)
+        << refused.dump();
+    EXPECT_EQ(refused.value("error", "").find("file_write"), std::string::npos)
+        << "the write tools refuse that folder too: " << refused.dump();
+    EXPECT_FALSE(fs::exists(rig.settings));
+}
+
+// As on the Python agent: a person is asked and may say yes, and full access asks nothing.
+TEST(ProtectedShellTest, APersonIsStillAskedAndFullAccessStillRuns) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no bash on this machine";
+    {
+        ShellRig rig(/*unattended=*/false);
+        const json ran = rig.run(rig.copyToSettings());
+        EXPECT_FALSE(ran.contains("error")) << ran.dump();
+        EXPECT_EQ(rig.asked, 1);
+        EXPECT_TRUE(fs::exists(rig.settings));
+    }
+    ShellRig full(/*unattended=*/true, /*fullAccess=*/true);
+    const json ran = full.run(full.copyToSettings());
+    EXPECT_FALSE(ran.contains("error")) << ran.dump();
+    EXPECT_TRUE(fs::exists(full.settings));
 }
 
 // ---- 4. "Always" never covers another call ---------------------------------------------
@@ -490,6 +699,238 @@ TEST(ShellCredentialTest, FullAccessRefusesWithoutRunningOrAsking) {
     EXPECT_EQ(r.dump().find("API_KEY=abc"), std::string::npos);
     EXPECT_EQ(asked, 0);
     fs::remove_all(work);
+}
+
+// ---- 6b. The shell's three answers: run, ask, refuse ------------------------------------
+
+namespace {
+
+enum class Mode { Ask, PreApproved, NobodyAnswers, FullAccess };
+
+// An agent whose one folder holds the shared fixture's files, with a shell standing in it.
+struct TierRig {
+    TempHome home;
+    fs::path work = home.dir / "work";
+    testsupport::EnvGuard marker{kAgentChildEnvVar};
+    bench::MockLlmServer mock;
+    std::shared_ptr<ShellSession> shell;
+    std::unique_ptr<GaiaAgent> agent;
+    int asked = 0;
+    ToolConfirmResult answer = ToolConfirmResult::DENY;
+
+    explicit TierRig(Mode mode = Mode::Ask) {
+        std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "shell_tier_cases.json");
+        if (!in) throw std::runtime_error("tests/fixtures/shell_tier_cases.json is missing");
+        fixture = json::parse(in);
+        for (const auto& [name, text] : fixture["files"].items()) put(work / fs::u8path(name), text.get<std::string>());
+        // A stand-in for the gaia CLI that says what it was given and whether an agent started it.
+        put(work / "gaia", "#!/bin/sh\necho \"gaia ran: $1 [$GAIA_AGENT_CHILD]\"\n");
+        fs::permissions(work / "gaia", fs::perms::owner_exec, fs::perm_options::add);
+        put(work / "show.sh", "echo \"marker=[$GAIA_AGENT_CHILD]\"\n");
+        put(work / "clear.sh", "unset GAIA_AGENT_CHILD\n");
+        testsupport::unsetEnv(kAgentChildEnvVar);
+        GaiaAgent::Options o = optionsFor(work, mode == Mode::FullAccess);
+        o.unattended = mode == Mode::NobodyAnswers;
+        shell = std::make_shared<ShellSession>(work.u8string(), BashTools::detectShell());
+        o.shell = shell;
+        agent = std::make_unique<GaiaAgent>(cfgFor(mock), o);
+        if (mode == Mode::PreApproved) agent->setPreApproval([] { return true; });
+        // A run nobody answers approves what it is asked, as --dangerously-skip-permissions does.
+        if (mode != Mode::Ask) answer = ToolConfirmResult::ALLOW_ONCE;
+        if (mode == Mode::PreApproved) answer = ToolConfirmResult::UNATTENDED;
+        agent->toolRegistry().setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return answer;
+        });
+    }
+
+    json run(const std::string& command) {
+        asked = 0;
+        const json result = agent->toolRegistry().executeTool("bash_execute", {{"command", command}});
+        shell->setCwd(work.u8string());
+        return result;
+    }
+
+    // "run", "ask" or "refuse", as the fixture names them.
+    std::string verdict(const std::string& command) {
+        const json result = run(command);
+        if (asked > 0) return "ask";
+        return result.contains("exit_code") ? "run" : "refuse";
+    }
+
+    json fixture;
+};
+
+bool noBash() { return BashTools::detectShell().empty(); }
+
+}  // namespace
+
+// tests/unit/test_shell_tier_fixture.py holds the Python agent to the same cases.
+TEST(ShellTierTest, AgreesWithThePythonAgentOnTheSharedCases) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    std::map<std::string, int> seen;
+    for (const auto& c : rig.fixture["cases"]) {
+        const std::string command = c["command"].get<std::string>();
+        EXPECT_EQ(rig.verdict(command), c["verdict"].get<std::string>()) << command;
+        ++seen[c["verdict"].get<std::string>()];
+    }
+    EXPECT_GT(seen["refuse"], 20);
+    EXPECT_GT(seen["ask"], 15);
+    EXPECT_GT(seen["run"], 8);
+}
+
+TEST(ShellTierTest, AWildcardOrASearchNeverTakesInACredentialFile) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved, Mode::NobodyAnswers}) {
+        TierRig rig(mode);
+        for (const char* command : {"cat *", "cat .en?", "head -5 .e*", "grep KEY sub/*", "grep -rh KEY",
+                                    "grep -r KEY sub", "rg KEY", "cat * | sort", "find . -type f -exec cat {} +"}) {
+            const json refused = rig.run(command);
+            EXPECT_EQ(refused.value("executed", true), false) << command << ": " << refused.dump();
+            EXPECT_NE(refused.value("error", "").find("even after approval"), std::string::npos)
+                << command << ": " << refused.dump();
+            EXPECT_EQ(refused.dump().find("KEY=1"), std::string::npos) << command;
+            EXPECT_EQ(rig.asked, 0) << command << ": a refusal never shows a card";
+        }
+    }
+}
+
+TEST(ShellTierTest, AFolderWithNoCredentialFileIsStillReadAndSearched) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved}) {
+        TierRig rig(mode);
+        for (const char* command : {"cat clean/*", "grep -r a clean", "cat notes.txt"}) {
+            const json ran = rig.run(command);
+            EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+            EXPECT_EQ(rig.asked, 0) << command;
+        }
+    }
+}
+
+// Stricter than the Python agent on a name spelled out, and no stricter than before on a wildcard.
+TEST(ShellTierTest, FullAccessKeepsItsOwnCredentialRule) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json named = rig.run("cat .env");
+    EXPECT_EQ(named.value("executed", true), false) << named.dump();
+    const json wildcard = rig.run("cat sub/.e*");
+    EXPECT_EQ(wildcard.value("exit_code", -1), 0) << wildcard.dump();
+    EXPECT_NE(wildcard.value("stdout", "").find("KEY=1"), std::string::npos) << wildcard.dump();
+}
+
+TEST(ShellTierTest, SkillAndTrustCommandsAreTheUsersToRun) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    for (const Mode mode : {Mode::Ask, Mode::PreApproved, Mode::NobodyAnswers}) {
+        TierRig rig(mode);
+        for (const char* command : {"./gaia skill install x", "./gaia trust add .", "./gaia project trust .",
+                                    "sh -c \"./gaia skill list\"", "GAIA_AGENT_CHILD= ./gaia chat"}) {
+            const json refused = rig.run(command);
+            const std::string error = refused.value("error", "");
+            EXPECT_EQ(refused.value("executed", true), false) << command << ": " << refused.dump();
+            EXPECT_EQ(error.rfind("Not offered: `" + std::string(command) + "`", 0), 0u) << refused.dump();
+            EXPECT_NE(error.find("is not permitted for GAIA"), std::string::npos) << refused.dump();
+            EXPECT_NE(error.find("no approval lets the agent run it"), std::string::npos) << refused.dump();
+            EXPECT_EQ(refused.dump().find("gaia ran"), std::string::npos) << command;
+            EXPECT_EQ(rig.asked, 0) << command << ": a refusal never shows a card";
+        }
+    }
+}
+
+// What gets past the wording is stopped by the CLI itself, which reads the marker.
+TEST(ShellTierTest, EveryCommandIsMarkedAsStartedByAnAgent) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    rig.answer = ToolConfirmResult::ALLOW_ONCE;
+    const json first = rig.run("sh show.sh");
+    EXPECT_NE(first.value("stdout", "").find("marker=[1]"), std::string::npos) << first.dump();
+    const json wrapped = rig.run("sh -c ./gaia");
+    EXPECT_NE(wrapped.value("stdout", "").find("gaia ran:  [1]"), std::string::npos) << wrapped.dump();
+    // A command that unsets the marker in the shell does not unset it for the next one.
+    rig.run(". ./clear.sh");
+    const json later = rig.run("sh show.sh");
+    EXPECT_NE(later.value("stdout", "").find("marker=[1]"), std::string::npos) << later.dump();
+    EXPECT_EQ(rig.shell->environment().count(kAgentChildEnvVar), 0u) << "the marker is not the session's to keep";
+}
+
+// As on the Python agent: full access runs the line as asked, unmarked.
+TEST(ShellTierTest, FullAccessRunsThemUnmarked) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json ran = rig.run("./gaia skill list");
+    EXPECT_NE(ran.value("stdout", "").find("gaia ran: skill []"), std::string::npos) << ran.dump();
+    const json shown = rig.run("sh show.sh");
+    EXPECT_NE(shown.value("stdout", "").find("marker=[]"), std::string::npos) << shown.dump();
+}
+
+// A chat switched to full access keeps its shell: the marker must not stay behind in it.
+TEST(ShellTierTest, AShellSharedWithAFullAccessAgentLosesTheMarker) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    rig.answer = ToolConfirmResult::ALLOW_ONCE;
+    EXPECT_NE(rig.run("sh show.sh").value("stdout", "").find("marker=[1]"), std::string::npos);
+    GaiaAgent::Options o = optionsFor(rig.work, /*fullAccess=*/true);
+    o.shell = rig.shell;
+    GaiaAgent full(cfgFor(rig.mock), o);
+    full.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json shown = full.toolRegistry().executeTool("bash_execute", {{"command", "sh show.sh"}});
+    EXPECT_NE(shown.value("stdout", "").find("marker=[]"), std::string::npos) << shown.dump();
+    EXPECT_NE(rig.run("sh show.sh").value("stdout", "").find("marker=[1]"), std::string::npos)
+        << "and it is back for the agent that asks";
+}
+
+TEST(ShellTierTest, ADotFileAsksAndNothingElseDoes) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig;
+    for (const char* command : {"cat .env.staging", "cat .git-credentials", "ls .config", "cat .config/app.txt",
+                                "head -3 ./.env.staging", "cd .config"}) {
+        const json denied = rig.run(command);
+        EXPECT_EQ(rig.asked, 1) << command << ": " << denied.dump();
+        EXPECT_EQ(denied.dump().find("KEY=2"), std::string::npos) << command;
+    }
+    for (const char* command : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a"}) {
+        const json ran = rig.run(command);
+        EXPECT_EQ(rig.asked, 0) << command;
+        EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+    }
+}
+
+TEST(ShellTierTest, APreApprovedRunLeavesADotFileUnread) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::PreApproved);
+    for (const char* command : {"cat .env.staging", "cat .git-credentials", "cat .config/app.txt"}) {
+        const json refused = rig.run(command);
+        EXPECT_NE(refused.value("error", "").find("needs your approval"), std::string::npos)
+            << command << ": " << refused.dump();
+        EXPECT_FALSE(refused.contains("stdout")) << command << ": " << refused.dump();
+    }
+    const json plain = rig.run("cat notes.txt");
+    EXPECT_NE(plain.value("stdout", "").find("hello"), std::string::npos) << plain.dump();
+}
+
+TEST(ShellTierTest, FullAccessReadsADotFile) {
+    if (noBash()) GTEST_SKIP() << "no bash on this machine";
+    TierRig rig(Mode::FullAccess);
+    const json ran = rig.run("cat .env.staging");
+    EXPECT_NE(ran.value("stdout", "").find("KEY=2"), std::string::npos) << ran.dump();
+}
+
+TEST(ShellTierTest, OnlyTheUsersGaiaCommandsAreNamed) {
+    for (const char* line : {"gaia skill list", "GAIA skill list", "/usr/bin/gaia trust add .", "gaia.exe project trust .",
+                             "gaia-cli skill list", "python -m gaia skill list", "python -mgaia skill list",
+                             "gaia --verbose skill list", "gaia --config x.json trust list", "x=$(gaia skill list)",
+                             "echo ok && gaia trust list", "bash -c 'gaia skill trust foo'",
+                             "python -c \"import gaia.skills.install\"", "python -m gaia.skills.cli install x"}) {
+        EXPECT_NE(humanOnlyShellCommand(line), "") << line;
+    }
+    EXPECT_EQ(humanOnlyShellCommand("gaia trust add ."), "gaia trust");
+    EXPECT_EQ(humanOnlyShellCommand("env -u gaia_agent_child gaia chat"), kAgentChildEnvVar);
+    for (const char* line : {"gaia chat", "gaia init", "gaia agent install x", "gaia memory status", "gaia chat skill",
+                             "echo \"gaia skill\"", "git commit -m \"document gaia skill install\"",
+                             "cat gaia/skill/notes.md", "cd gaia && ls skill", "grep -r 'gaia skill' docs",
+                             "python -c \"import gaia.skills\"", "ls skills"}) {
+        EXPECT_EQ(humanOnlyShellCommand(line), "") << line;
+    }
 }
 
 // ---- 7. A cloned repository's skills wait for trust -------------------------------------

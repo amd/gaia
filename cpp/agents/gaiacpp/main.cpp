@@ -45,7 +45,9 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "bash_tools.h"
 #include "embedded_skills.h"
+#include "gaia/shell_audit.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -1325,6 +1327,11 @@ void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& s
     } redirect;
     agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
                             nullptr, cli.allowedTools);
+    // The stdio server installs its own: there full access can change while it runs.
+    if (cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+        agent.toolRegistry().setRunObserver(gaia::shellAuditObserver(
+            [] { return true; }, [] { return gaia::BashTools::defaultSession().cwd(); }));
+    }
 }
 
 std::string readAll(std::istream& in) {

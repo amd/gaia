@@ -799,15 +799,6 @@ TEST(GaiaSetupInit, LemonadeVersionParsingMatchesCalVerAndSemVer) {
     EXPECT_EQ(lemonadeVersionMeetsMin("not-a-version", floor), std::nullopt);
 }
 
-TEST(GaiaSetupInit, ModelIdsMatchToleratesUserPrefixAndCase) {
-    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
-    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
-    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
-    EXPECT_FALSE(modelIdsMatch("", ""));
-    EXPECT_FALSE(modelIdsMatch("user.", "user."));
-    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
-}
-
 TEST(GaiaSetupInit, ProbeInitReadinessChecksModelPresenceCloudModelsAndVersion) {
     bench::MockLlmServer mock;
     LemonadeClient client(LemonadeClientConfig{mock.baseUrl()});

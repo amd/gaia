@@ -22,6 +22,7 @@
 #include "gaia/secrets.h"
 #include "text_util.h"
 #include "path_utils.h"
+#include "shell_words.h"
 
 #ifdef _WIN32
 #   include <windows.h>
@@ -422,6 +423,7 @@ void AllowedToolsStore::save() const {
 }
 
 using detail::lowerAscii;
+using detail::programName;
 
 bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std::vector<std::string>>& segments) {
     segments.assign(1, {});
@@ -495,6 +497,18 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     return !segments.back().empty();
 }
 
+namespace {
+// True when a folder or file name in `word` starts with a dot, `.` itself aside.
+bool namesDotPath(const std::string& word) {
+    for (size_t from = 0; from < word.size();) {
+        const size_t stop = (std::min)(word.find_first_of("/\\", from), word.size());
+        if (word[from] == '.' && stop - from > 1) return true;
+        from = stop + 1;
+    }
+    return false;
+}
+}  // namespace
+
 bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
     // Throwing away output or merging stderr writes nothing. Each shell has its
@@ -566,6 +580,8 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
+            // No list keeps up with dot-files (.env.staging, .git-credentials), so naming one asks.
+            if (a[0] != '-' && namesDotPath(a)) return false;
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;
@@ -578,16 +594,9 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     return true;
 }
 
-namespace {
-struct CredentialWords {
-    std::vector<std::vector<std::string>> segments{{}};
-    std::vector<std::string> inputs;  // words after `<`
-};
-
-// Words by segment, tolerant where isReadOnlyShellCommand is strict: any shell's operators end a
-// command, `$(` and backquotes open one, and a redirection's target is set aside.
-CredentialWords credentialWords(const std::string& command) {
-    CredentialWords out;
+namespace detail {
+ShellWords shellWords(const std::string& command) {
+    ShellWords out;
     std::string word;
     bool inWord = false;
     enum class Next { Word, Input, Output, HereDoc } next = Next::Word;
@@ -647,16 +656,30 @@ CredentialWords credentialWords(const std::string& command) {
     return out;
 }
 
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = lowerAscii(word);
-    for (const char* ext : {".exe", ".com", ".cmd", ".bat"}) {
-        const size_t n = std::strlen(ext);
-        if (word.size() > n && word.compare(word.size() - n, n, ext) == 0) word.resize(word.size() - n);
+size_t programIndex(const std::vector<std::string>& seg) {
+    static const std::set<std::string> wrappers = {"sudo", "env", "command", "nohup", "time", "nice", "exec",
+                                                   "builtin", "xargs", "busybox", "doas"};
+    size_t at = 0;
+    bool afterWrapper = false;
+    while (at < seg.size()) {
+        const std::string& w = seg[at];
+        const size_t eq = w.find('=');
+        const bool assignment = eq != std::string::npos && eq > 0 && w.find_first_of("/\\") > eq &&
+                                (std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_');
+        if (assignment || wrappers.count(programName(w))) {
+            afterWrapper = afterWrapper || !assignment;
+            ++at;
+        } else if (afterWrapper && !w.empty() && w[0] == '-') {
+            ++at;
+        } else {
+            break;
+        }
     }
-    return word;
+    return at;
 }
+}  // namespace detail
+
+namespace {
 
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
 std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {
@@ -673,7 +696,7 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 }
 }  // namespace
 
-std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
+std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd, bool folderWide) {
     namespace fs = std::filesystem;
     // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
@@ -683,41 +706,43 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
         "cp", "copy", "xcopy", "robocopy", "scp", "rsync", "copy-item", "cpi", "certutil", "openssl", "source", "."};
     static const std::set<std::string> copiers = {"cp", "copy", "xcopy", "robocopy", "scp", "rsync", "copy-item", "cpi"};
     static const std::set<std::string> uploaders = {"curl", "wget", "http", "https", "xh", "httpie"};
-    static const std::set<std::string> wrappers = {"sudo", "env", "command", "nohup", "time", "nice", "exec",
-                                                   "builtin", "xargs", "busybox", "doas"};
     std::error_code ec;
     const fs::path base = cwd.empty() ? fs::current_path(ec) : fs::u8path(cwd);
     const auto refusal = [](const std::string& what, const std::string& word, const std::string& why) {
         return "Not run: " + what + " '" + word + "' would put a credential file in the output. " + why +
                " Shell commands may not read it, even after approval.";
     };
-    const CredentialWords parsed = credentialWords(command);
+    const detail::ShellWords parsed = detail::shellWords(command);
     for (const auto& word : parsed.inputs) {
         const std::string why = credentialWord(word, base);
         if (!why.empty()) return refusal("reading", word, why);
     }
     for (const auto& seg : parsed.segments) {
-        size_t at = 0;
         // Variable settings, wrappers and their options run nothing of their own.
-        bool afterWrapper = false;
-        while (at < seg.size()) {
-            const std::string& w = seg[at];
-            const size_t eq = w.find('=');
-            const bool assignment = eq != std::string::npos && eq > 0 && w.find_first_of("/\\") > eq &&
-                                    (std::isalpha(static_cast<unsigned char>(w[0])) || w[0] == '_');
-            if (assignment || wrappers.count(programName(w))) {
-                afterWrapper = afterWrapper || !assignment;
-                ++at;
-            } else if (afterWrapper && w[0] == '-') {
-                ++at;
-            } else {
-                break;
-            }
-        }
+        const size_t at = detail::programIndex(seg);
         if (at >= seg.size()) continue;
         const std::string program = programName(seg[at]);
         const bool reads = readers.count(program) != 0;
         const bool uploads = uploaders.count(program) != 0;
+        if (folderWide) {
+            std::vector<std::string> words(seg.begin() + static_cast<std::ptrdiff_t>(at), seg.end());
+            words[0] = program;
+            const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string());
+            if (found.search) {
+                return "Not run: `" + seg[at] + "` searches every file under a folder, and " +
+                       (found.file.empty() ? "'" + found.folder + "' is too large or can't be read to its end, so it "
+                                             "can't be checked for credential files (.env, *.pem, ...)."
+                                           : "that takes in the credential file '" + found.file + "'.") +
+                       " Credential files never take part in a search, even after approval.";
+            }
+            if (found) {
+                return "Not run: `" + seg[at] + "` reading a wildcard " +
+                       (found.file.empty() ? "in '" + found.folder + "' can't be checked for credential files "
+                                             "(.env, *.pem, ...)."
+                                           : "would put the credential file '" + found.file + "' in the output.") +
+                       " Shell commands may not read it, even after approval.";
+            }
+        }
         if (!reads && !uploads) continue;
         std::vector<std::string> operands;
         for (size_t i = at + 1; i < seg.size(); ++i) {
@@ -745,6 +770,105 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
         }
     }
     return "";
+}
+
+namespace {
+// A word without escapes, edge punctuation, folder or launcher suffix, as gaiapy's _bare_word reads it.
+std::string bareWord(const std::string& token) {
+    std::string word;
+    for (const char c : token) {
+        if (c != '^' && c != '`') word += c;
+    }
+    static const std::string edges = " \t\r\n\"'$(){}[]&;|,";
+    const size_t first = word.find_first_not_of(edges);
+    if (first == std::string::npos) return "";
+    word = lowerAscii(word.substr(first, word.find_last_not_of(edges) - first + 1));
+    const size_t slash = word.find_last_of("/\\");
+    if (slash != std::string::npos) word = word.substr(slash + 1);
+    static const std::set<std::string> gaiaPrograms = {"gaia", "gaia-cli", "gaia.cli"};
+    if (word.rfind("-m", 0) == 0 && gaiaPrograms.count(word.substr(2))) return word.substr(2);
+    for (const char* suffix : {".exe", ".cmd", ".bat", ".ps1"}) {
+        const size_t n = std::strlen(suffix);
+        if (word.size() >= n && word.compare(word.size() - n, n, suffix) == 0) return word.substr(0, word.size() - n);
+    }
+    return word;
+}
+
+// The `gaia <subcommand>` among `words` that only the user may run, or "".
+std::string humanOnlyGaiaCall(const std::vector<std::string>& words) {
+    static const std::set<std::string> gaiaPrograms = {"gaia", "gaia-cli", "gaia.cli"};
+    static const std::set<std::string> humanOnly = {"skill", "trust", "project"};
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (!gaiaPrograms.count(bareWord(words[i]))) continue;
+        bool takesValue = false;
+        for (size_t k = i + 1; k < words.size(); ++k) {
+            const std::string& word = words[k];
+            const std::string first = bareWord(word.substr(0, word.find_first_of(" \t\r\n")));
+            if (humanOnly.count(first)) return "gaia " + first;
+            if (!word.empty() && word[0] == '-') {
+                takesValue = word.find('=') == std::string::npos;
+                continue;
+            }
+            if (!takesValue) break;
+            takesValue = false;
+        }
+    }
+    return "";
+}
+
+// True for a Python module that changes skill or folder trust, or installs agent code, when run.
+bool isTrustModule(const std::string& bare) {
+    static const std::vector<std::string> modules = {
+        "gaia.cli",           "gaia.__main__",        "gaia.project_trust",  "gaia.project_trust_cli",
+        "gaia.skills.cli",    "gaia.skills.capture",  "gaia.skills.install", "gaia.skills.signing",
+        "gaia.skills.drift",  "gaia.skills.publish",  "gaia.skills.link",    "gaia.skills.migrate",
+        "gaia.skills.human_only", "gaia.hub.installer", "gaia.installer.export_import"};
+    for (const std::string& module : modules) {
+        if (bare.rfind(module, 0) != 0) continue;
+        if (bare.size() == module.size()) return true;
+        const unsigned char next = static_cast<unsigned char>(bare[module.size()]);
+        if (!std::isalnum(next) && next != '_') return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string humanOnlyShellCommand(const std::string& command) {
+    // Clearing the marker is the one way past the commands' own refusal.
+    if (lowerAscii(command).find(lowerAscii(kAgentChildEnvVar)) != std::string::npos) return kAgentChildEnvVar;
+    // Programs that run a string they are given as a script.
+    static const std::set<std::string> interpreters = {
+        "sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "python", "python3", "py",
+        "node", "perl", "ruby", "php", "eval", "ssh", "wsl", "su", "watch", "timeout", "xargs", "env", "sudo"};
+    for (const auto& seg : detail::shellWords(command).segments) {
+        std::vector<std::string> words = seg;
+        const bool runsScript = std::any_of(seg.begin(), seg.end(), [&](const std::string& word) {
+            return interpreters.count(detail::programName(word)) != 0;
+        });
+        if (runsScript) {
+            // A script's strings are read too: one of them may be what it runs.
+            for (const std::string& word : seg) {
+                for (size_t from = 0; from < word.size();) {
+                    const size_t stop = (std::min)(word.find_first_of(" \t\r\n'\",;()[]{}", from), word.size());
+                    if (stop > from) {
+                        const std::string piece = word.substr(from, stop - from);
+                        if (isTrustModule(bareWord(piece))) return "gaia skill";
+                        words.push_back(piece);
+                    }
+                    from = stop + 1;
+                }
+            }
+        }
+        const std::string call = humanOnlyGaiaCall(words);
+        if (!call.empty()) return call;
+    }
+    return "";
+}
+
+std::string humanOnlyRefusal(const std::string& command, const std::string& spelled) {
+    return "Not offered: `" + command + "` \xE2\x80\x94 '" + spelled +
+           "' is not permitted for GAIA: promoting, installing or trusting a skill, and trusting a folder's "
+           "guidance, is the user's decision, made from their own terminal, and no approval lets the agent run it.";
 }
 
 // internetRefusal and webFetchRefusal are in internet_refusal.cpp.

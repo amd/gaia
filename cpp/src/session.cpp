@@ -261,6 +261,12 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
     }
 
     if (!j.contains("messages") || !j["messages"].is_array()) {
+        // The Python agent keeps its sessions in the same folder, as chat_history.
+        if (j.is_object() && j.contains("chat_history") && j["chat_history"].is_array()) {
+            throw std::runtime_error("Session file '" + path + "' was saved by the Python agent (gaiapy), which "
+                                     "stores a chat in a form gaiacpp does not read. Resume it with the Python "
+                                     "agent, or start a new session here.");
+        }
         throw std::runtime_error(
             "Session file '" + path + "' is malformed: missing 'messages' array");
     }

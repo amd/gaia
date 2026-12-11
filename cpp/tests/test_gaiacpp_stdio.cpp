@@ -3173,9 +3173,9 @@ TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
     expectCanonical(parseEvents(child->out.lines()));
 }
 
-// A credential file read through the shell by a pattern asks first. .netrc's "password VALUE"
-// has no separator, so once printed no text pattern would hide it.
-TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
+// A credential file read through the shell by a pattern is refused with no card. .netrc's
+// "password VALUE" has no separator, so once printed no text pattern would hide it.
+TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
     const std::string secret = "Zq7vXk2Lmw9PbR";
     for (const std::string command :
@@ -3193,10 +3193,11 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
             return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
         });
         ASSERT_TRUE(gate.is_object()) << seen(*child);
-        EXPECT_EQ(gate["type"], "needs_confirmation") << seen(*child);
+        EXPECT_EQ(gate["type"], "tool_result") << seen(*child);
+        EXPECT_NE(gate.dump().find("credential file"), std::string::npos) << seen(*child);
         if (gate["type"] == "needs_confirmation") {
             child->send(
-                json{{"gaia_control", "tool_decision"}, {"decision", "deny"}, {"confirm_id", gate["confirm_id"]}}.dump());
+                json{{"gaia_control", "tool_decision"}, {"decision", "allow"}, {"confirm_id", gate["confirm_id"]}}.dump());
         }
         ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
         child->closeStdin();

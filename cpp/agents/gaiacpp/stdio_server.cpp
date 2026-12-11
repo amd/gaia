@@ -24,9 +24,11 @@
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "bash_tools.h"
 #include "cli_setup.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -808,6 +810,13 @@ int StdioServer::run() {
         agent_.setOutputHandler(std::move(events));
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        // With nobody asked, the audit log is the only record of what the shell ran.
+        agent_.toolRegistry().setRunObserver(shellAuditObserver(
+            [this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return fullAccess_;
+            },
+            [] { return BashTools::defaultSession().cwd(); }));
         if (options_.preApproveTools) {
             agent_.setPreApproval([this] {
                 std::lock_guard<std::mutex> lock(mutex_);

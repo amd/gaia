@@ -1,0 +1,322 @@
+{
+  "description": "Paths the agent's file tools may never write, whatever was approved. Both agents must agree on every case: tests/unit/test_guard_parity_fixtures.py runs them through gaia.security.PathValidator.is_write_blocked and cpp/tests/test_parity_guards.cpp through gaia::protectedWriteReason. {home} is a temporary home folder the test makes; {windir} is the WINDIR environment variable. A case with \"os\" runs only there (\"posix\" is Linux and macOS). The test sets the variables under \"env\" before it asks. Only cases where the two are meant to agree belong here.",
+  "env": {
+    "GAIA_HOME": "{home}/gaia-relocated",
+    "GAIA_CONFIG_DIR": "{home}/gaia-config"
+  },
+  "cases": [
+    {
+      "path": "{home}/.gaia/config.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/policy.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/mcp_servers.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/memory.db",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/gaia_chat.db",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/audit.log",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/notes.txt",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/sessions/s1.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/logs/gaia.log",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/cache/allowed_paths.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/tools/helper.py",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/security/allowed_tools.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/skills/demo/SKILL.md",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/documents.txt",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/evaluation/out.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/documents/../config.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gaia/documents/note.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.gaia/documents/sub/deep/report.md",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.gaia/Documents/note.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.gaia/screenshots/shot.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.gaia/eval/results/out.json",
+      "blocked": false
+    },
+    {
+      "path": "{home}/gaia-relocated/config.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/gaia-relocated/sessions/s1.json",
+      "blocked": true
+    },
+    {
+      "path": "{home}/gaia-relocated/documents/note.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/gaia-config/memory.db",
+      "blocked": true
+    },
+    {
+      "path": "{home}/gaia-config/eval/out.json",
+      "blocked": false
+    },
+    {
+      "path": "{home}/projects/app/main.py",
+      "blocked": false
+    },
+    {
+      "path": "{home}/Documents/report.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/gaia/notes.txt",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.gaia-backup/config.json",
+      "blocked": false
+    },
+    {
+      "path": "{home}/gaia-relocated-2/config.json",
+      "blocked": false
+    },
+    {
+      "path": "{home}/.ssh/authorized_keys.txt",
+      "blocked": true
+    },
+    {
+      "path": "{home}/.gnupg/notes.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "{home}/Library/LaunchAgents/com.example.plist",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "{home}/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "/bin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/sbin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/bin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/sbin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/lib/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/local/bin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/local/sbin/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/etc/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/boot/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/sys/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/proc/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/dev/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/var/run/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/var/log/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/var/lib/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/var/spool/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/opt/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/Library/LaunchDaemons/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/Library/LaunchAgents/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/etc",
+      "blocked": true,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/local/share/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "posix"
+    },
+    {
+      "path": "/usr/share/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "posix"
+    },
+    {
+      "path": "/var/tmp/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "posix"
+    },
+    {
+      "path": "/srv/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "posix"
+    },
+    {
+      "path": "/etcetera/file.txt",
+      "blocked": false,
+      "os": "posix"
+    },
+    {
+      "path": "{windir}/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "{windir}/System32/drivers/etc/hosts.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "{windir}/SysWOW64/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "C:/Program Files/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "C:/Program Files (x86)/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "C:/ProgramData/Microsoft/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "C:/PROGRAM FILES/gaia-guard-case/file.txt",
+      "blocked": true,
+      "os": "windows"
+    },
+    {
+      "path": "C:/ProgramData/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "windows"
+    },
+    {
+      "path": "C:/Program Files Extra/gaia-guard-case/file.txt",
+      "blocked": false,
+      "os": "windows"
+    }
+  ]
+}

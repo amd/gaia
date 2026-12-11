@@ -574,6 +574,12 @@ const Names& changingPrograms() {
     return names;
 }
 
+// Make, move or delete every file their words name.
+const Names& alteringPrograms() {
+    static const Names names = {"rm", "rmdir", "unlink", "mv", "mkdir", "touch", "ln", "link"};
+    return names;
+}
+
 // Run by the shell itself, never looked up as a file.
 const Names& shellBuiltins() {
     static const Names names = {":", "true", "false", "echo", "printf", "pwd", "exit", "return", "break", "continue",
@@ -1203,6 +1209,20 @@ private:
     void path(const Field& field, const State& st, bool write = false) {
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
+        }
+        if ((write || alters_) && !field.unknown) {
+            std::string target = field.text();
+            if (field.wildcard) {
+                const std::string fixed = field.pattern.substr(0, field.pattern.find_first_of("*?["));
+                const size_t slash = fixed.rfind('/');
+                target = slash == std::string::npos ? std::string(".") : unescaped(fixed.substr(0, slash + 1));
+            }
+            for (const auto& base : st.folders) {
+                const std::string place = joined(base, target);
+                // /dev/null and the standard streams are not files in a folder.
+                if (place.rfind("/dev/", 0) == 0 && !Workspace::isGitBashDevicePath(place)) continue;
+                out_.changed.push_back(place);
+            }
         }
         if (!ws_) return;
         if (field.unknown) {
@@ -2078,6 +2098,7 @@ private:
     void bounded(const std::vector<Field>& fields, size_t from, const State& st, const std::string& name) {
         const auto text = [&](size_t i) { return fields[i].unknown ? std::string() : fields[i].text(); };
         changing_ = changingPrograms().count(name) > 0;
+        alters_ = alteringPrograms().count(name) > 0;
         std::string shortFlags;
         bool dereference = false, expression = false, scriptFile = false;
         for (size_t i = from + 1; i < fields.size(); ++i) {
@@ -2483,7 +2504,7 @@ private:
     void simple(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, State& st, bool pipedIn) {
         if (++commands_ > 1) out_.compound = true;
-        changing_ = false;
+        changing_ = alters_ = false;
         std::vector<std::string> subs;
         std::vector<Field> fields;
         bool programMulti = false;
@@ -2604,6 +2625,7 @@ private:
     bool multi_ = false;
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
+    bool alters_ = false;    // ...and every file it names is made, moved or deleted
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;
