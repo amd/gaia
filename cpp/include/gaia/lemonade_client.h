@@ -101,7 +101,9 @@ GAIA_API int loadedContextSize(const json& entry);
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
 ///   - checkModelLoaded()       → case-insensitive model search in listModels
+///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
+///   - setParams()              → POST /params
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
 ///   - chatCompletions()        → POST /chat/completions, returns raw response body
@@ -175,10 +177,17 @@ public:
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
+    /// Get inference statistics from the server.
+    /// Mirrors Python get_stats().
+    json getStats();
+
     /// Get system hardware information.
     /// @param verbose  Include detailed hardware info
     /// Mirrors Python get_system_info().
     json getSystemInfo(bool verbose = false);
+
+    /// Set server-side parameters.
+    json setParams(const json& params);
 
     /// Download a model with POST /pull. A built-in model is pulled by name
     /// alone; `checkpoint` / `recipe` register a new one and are only valid for

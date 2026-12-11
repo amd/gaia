@@ -705,10 +705,20 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
     return false;
 }
 
+json LemonadeClient::getStats() {
+    std::string body = httpGet("/stats", 10);
+    return parseBoundedJson(body);
+}
+
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
     std::string body = httpGet(path, 10);
+    return parseBoundedJson(body);
+}
+
+json LemonadeClient::setParams(const json& params) {
+    std::string body = httpPost("/params", params.dump(), 30);
     return parseBoundedJson(body);
 }
 
