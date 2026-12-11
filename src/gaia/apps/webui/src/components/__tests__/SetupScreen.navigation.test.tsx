@@ -149,6 +149,38 @@ describe('moving between steps during a run', () => {
     });
 });
 
+describe('Back from the Download step', () => {
+    async function customize() {
+        mockedApi.startSetup.mockResolvedValue(RUNNING);
+        mockedApi.getSetupStatus.mockResolvedValueOnce({ state: 'idle' }).mockResolvedValue(RUNNING);
+        render(<SetupScreen onReady={vi.fn()} />);
+        await toPlan();
+        fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+    }
+
+    it('returns to Your setup when the run started there, even after a visit to Customize', async () => {
+        await customize();
+        fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
+        await screen.findByRole('region', { name: 'Recommended setup' });
+        fireEvent.click(screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ }));
+        await screen.findByRole('button', { name: 'Cancel' });
+        fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
+        await screen.findByRole('heading', { name: 'Your setup' });
+        expect(screen.queryByRole('heading', { name: 'Choose your agent and models' })).toBeNull();
+        expect(stepNav().getByText('Step 2 of 5').parentElement).toHaveTextContent(/^Step 2 of 5$/);
+    });
+
+    it('returns to Customize when the run started there', async () => {
+        await customize();
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('button', { name: 'Cancel' });
+        fireEvent.click(stepNav().getByRole('button', { name: 'Previous step' }));
+        await screen.findByRole('heading', { name: 'Choose your agent and models' });
+        expect(stepNav().getByText('Step 2 of 5').parentElement).toHaveTextContent('Step 2 of 5 · Choose your agent and models');
+    });
+});
+
 describe('a screen opened from a step', () => {
     it('names itself beside the step number, so Back and Continue visibly move', async () => {
         render(<SetupScreen onReady={vi.fn()} />);

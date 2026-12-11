@@ -953,6 +953,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             return;
         }
         setViewing(null);
+        // Leaving Customize for Your setup: a run started there must Back to Your setup.
+        if (id === 'plan') setCustomizing(false);
         setPhase(id === 'test' || id === 'ready' ? 'download' : id);
     }, [phase]);
 
