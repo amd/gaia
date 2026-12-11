@@ -65,6 +65,7 @@ from gaia.connectors.errors import (
     ConnectionRevokedError,
     ConnectorsError,
     ConsentDeniedError,
+    CredentialAlreadyExistsError,
     FlowInProgressError,
     FlowTimeoutError,
     InvalidConfigValueError,
@@ -87,6 +88,7 @@ from gaia.connectors.handler import (
     _HANDLER_REGISTRY,
     configure,
     disconnect,
+    generate,
     health_check,
 )
 from gaia.connectors.mcp_server import (
@@ -323,6 +325,17 @@ def _raise_http_for(exc: ConnectorsError) -> HTTPException:
                 "message": str(exc),
             },
             headers={"Retry-After": "1"},
+        )
+    if isinstance(exc, CredentialAlreadyExistsError):
+        # The connector already holds a credential; minting would re-own the
+        # account. The UI turns this into "Disconnect first".
+        return HTTPException(
+            status_code=409,
+            detail={
+                "error": "credential_already_exists",
+                "connector_id": exc.connector_id,
+                "message": str(exc),
+            },
         )
     if isinstance(exc, ConfigurationError):
         # Tagged, so a client can tell "set up this provider" from other 503s.
@@ -646,6 +659,9 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
         "oauth_setup_fields": [_field_summary(f) for f in spec.oauth_setup_fields],
         # Label, example and help for each ``mcp_env_keys`` entry.
         "config_fields": [_field_summary(f) for f in spec.config_schema],
+        # GAIA can create the credential itself (see the /generate route),
+        # so the tile offers "Generate" beside the paste field.
+        "can_generate": spec.mcp_mint is not None,
     }
 
 
@@ -962,6 +978,41 @@ async def configure_connector(
     await _emitter.emit(
         "connector.configured",
         {"connector_id": connector_id, "account_id": result.get("account_id")},
+    )
+    return result
+
+
+@router.post("/{connector_id}/generate", dependencies=[Depends(_require_ui_header)])
+async def generate_connector_credential(connector_id: str) -> Dict[str, Any]:
+    """Create a connector's credential, store it, and return it once.
+
+    The returned ``key`` is the only time it leaves the keyring: the UI shows
+    it for the user to copy, then drops it. Minting over an existing key is
+    refused with 409 — a new key is a new owner.
+    """
+    spec = _spec_for(connector_id)
+    if spec.mcp_mint is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{connector_id!r} does not support generating a credential. "
+                "Paste one instead."
+            ),
+        )
+    # A connect-time mint needs the key store, which may have locked itself.
+    retry_keyring()
+    try:
+        result = await generate(connector_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown connector: {connector_id!r}"
+        )
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
+
+    await _emitter.emit(
+        "connector.configured",
+        {"connector_id": connector_id, "account_id": None},
     )
     return result
 

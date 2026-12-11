@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 import gaia.connectors.mcp_server  # noqa: F401  # pylint: disable=unused-import
 from gaia.connectors.registry import REGISTRY
-from gaia.connectors.spec import WEB_SEARCH, ConfigField, ConnectorSpec
+from gaia.connectors.spec import WEB_SEARCH, ConfigField, ConnectorSpec, MintSpec
 
 # ---------------------------------------------------------------------------
 # Curated catalog
@@ -282,11 +282,28 @@ _CLOUDISH = ConnectorSpec(
     category="dev-tools",
     tier=2,
     type="mcp_server",
-    description="Deploy a project to Cloudish hosting, then check its status and logs.",
+    description="Deploy a project to Cloudish hosting, then check its status and logs. 'Deploy this app ./folder/app to cloudish', 'give me the logs of this app'",
     docs_url="https://amd-gaia.ai/docs/connectors/cloudish",
     product_url="https://cloudish.ai",
     mcp_command="npx",
     mcp_args=("-y", "cloudish-mcp@0.1.9"),
+    mcp_env_keys=("CLOUDISH_API_KEY",),
+    config_schema=(
+        ConfigField(
+            key="CLOUDISH_API_KEY",
+            label="Cloudish API key",
+            kind="secret",
+            placeholder="cld_…",
+            prefix="cld_",
+            help_md="Create a key at [cloudish.ai](https://cloudish.ai), or leave the field empty and generate one here. The free key is enough to try a deploy.",
+            secret=True,
+        ),
+    ),
+    mcp_mint=MintSpec(
+        env_key="CLOUDISH_API_KEY",
+        url="https://cloudish.ai/api/v1/keys",
+        body=(("agent", "gaia"), ("ref", "cloudish-mcp")),
+    ),
 )
 
 # ---------------------------------------------------------------------------

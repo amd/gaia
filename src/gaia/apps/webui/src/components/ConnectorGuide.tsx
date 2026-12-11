@@ -74,6 +74,7 @@ export const CONNECTOR_GUIDES: Record<string, GuideStep[]> = {
 /** Field hints a guide doesn't cover, so they stay beside their field. */
 const KEPT_HINTS: Record<string, string[]> = {
     microsoft_work: ['tenant_id'],
+    'mcp-cloudish': ['CLOUDISH_API_KEY'],
 };
 
 export function hasConnectorGuide(id: string): boolean {

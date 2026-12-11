@@ -4981,6 +4981,20 @@ const messages: Messages = {
     'settings.permissions.saved': 'In jedem Chat erlaubt',
     'settings.permissions.savedLede': 'GAIA tut das ohne Nachfrage, in jedem Chat, bis du es entfernst. Jeder Eintrag gilt für genau eine Aktion.',
     'settings.permissions.savedNone': 'In keinem Chat ist etwas ohne Nachfrage erlaubt. Um etwas hinzuzufügen, setze das Häkchen bei „Für jeden Chat behalten“, wenn du mit „Immer erlauben“ antwortest.',
+    'guide.cloudish.deploy': 'Auf Cloudish bereitstellen',
+    'guide.cloudish.deployBody': 'Bitte GAIA zum Beispiel: „stelle die App in ./my-app auf Cloudish bereit“. Der Ordner braucht ein Dockerfile im Stammverzeichnis, oder gib ein bereits gebautes Image an. GAIA speichert den Schlüssel im Schlüsselbund des Betriebssystems. Eine Bereitstellung ist standardmäßig offen — jeder mit dem Link kann sie erreichen; bitte um eine private App, wenn sie eingeschränkt sein soll.',
+    'guide.cloudish.status': 'Status prüfen',
+    'guide.cloudish.statusBody': 'Frag nach Status oder Logs der App — beides läuft ohne Bestätigung.',
+    'guide.cloudish.storage': 'Optional: Daten über Neustarts hinweg behalten',
+    'guide.cloudish.storageBody': 'Bitte um persistenten Speicher, damit eine Datenbank oder Uploads einen Neustart überstehen.',
+    'connectors.mcp-cloudish.description': 'Ein Projekt auf dem Cloudish-Hosting bereitstellen und dann Status und Logs prüfen. „Stelle diese App ./folder/app auf Cloudish bereit“, „gib mir die Logs dieser App“',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Cloudish-API-Schlüssel',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'Erstelle einen Schlüssel auf [cloudish.ai](https://cloudish.ai), oder lass das Feld leer und erzeuge hier einen. Der kostenlose Schlüssel reicht für einen Bereitstellungsversuch.',
+    'settings.connectors.generateKey': 'Neuen Schlüssel erzeugen',
+    'settings.connectors.revealTitle': 'Dein neuer {name}-Schlüssel',
+    'settings.connectors.revealBody': 'Kopiere ihn und bewahre ihn sicher auf. GAIA zeigt ihn nur einmal. Wenn du ihn verlierst, verlierst du den Zugriff auf die damit bereitgestellten Projekte.',
+    'settings.connectors.revealCopy': 'Kopieren',
+    'settings.connectors.revealCopied': 'Kopiert',
 };
 
 export const de: Locale = {

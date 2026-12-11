@@ -1,7 +1,7 @@
 ---
 title: "Cloudish"
 icon: "cloud"
-description: "Deploy a project to Cloudish hosting, then check its status and logs."
+description: "Deploy a project to Cloudish hosting, then check its status and logs. 'Deploy this app ./folder/app to cloudish', 'give me the logs of this app'"
 ---
 
 <Info>
@@ -14,20 +14,29 @@ The Cloudish connector is an **MCP server** — GAIA spawns the
 [`cloudish-mcp`](https://www.npmjs.com/package/cloudish-mcp) process on
 demand and routes tool calls through it. It needs Node.js with `npx`.
 
-No key or Cloudish account is needed up front. On its first run,
-`cloudish-mcp` creates a Cloudish key and saves it to `~/.cloudish/key`
-(mode `0600`). Every later run — from GAIA or any other MCP host on the
-machine — reuses that key, so you keep the same Cloudish owner without
-pasting anything.
+It needs one **Cloudish API key** (starts with `cld_`). Paste a key you
+already have, or let GAIA create one in the connector's form. Either way the
+key is stored in your OS keyring and passed to the server as
+`CLOUDISH_API_KEY` at launch — GAIA never writes it to a file, and the model
+never sees it.
 
 The connector is opt-in. Until you connect it and activate it for an
 agent, nothing about Cloudish reaches the model.
 
-## Step 1 — Connect it (no key needed)
+## Step 1 — Connect it
 
 1. Launch the Agent UI: `gaia chat --ui`.
 2. **Settings** (gear) → **Connectors** → click the **Cloudish** tile.
-3. Click **Connect**. There is no form to fill.
+3. Click **Generate a new key** to create one, or paste a key you already
+   have and click **Save**. GAIA stores it in your OS keyring.
+
+A generated key is shown once, right in the form — copy it if you want to
+use it on another computer, because GAIA cannot show it again. The CLI takes
+a pasted key:
+
+```bash
+gaia connectors configure mcp-cloudish --set CLOUDISH_API_KEY=cld_...
+```
 
 ## Step 2 — Grant and activate it for an agent
 
@@ -79,16 +88,24 @@ The app must write its database or uploads under that path to keep them
 across restarts. A volume app runs as a single replica, since a second
 copy would have no storage of its own.
 
+### Who can open a deployed app
+
+A deploy is **open by default**: anyone with the app's URL can reach it.
+When you don't want the link to be enough, ask GAIA to deploy it privately
+(`access: "private"`, owner only), or to make it `public` (open and listed).
+
 ### Your key
 
-The key lives in `~/.cloudish/key`, shared by every MCP host on the
-machine. To use a different key, either put it in that file or set
-`CLOUDISH_API_KEY` before launching the host — the environment wins over
-the file. `CLOUDISH_KEY_FILE` points at another path.
+The key lives in your OS keyring; `~/.gaia/mcp_servers.json` holds only a
+`$keyring` reference. GAIA passes it to `cloudish-mcp` as
+`CLOUDISH_API_KEY` at launch, and never writes it to a file.
 
-Delete the file to mint a new key; a new key is a new Cloudish owner, so
-existing projects under the old one are not updated. The key never enters
-the model's context — `claim_link` returns only a URL.
+A generated key is shown once and cannot be retrieved later. If you need it
+on another machine, copy it from that one-time reveal and paste it in the
+same form there. A new key is a new Cloudish owner, so projects under the
+old key are not updated: **Disconnect** first if you mean to switch keys.
+
+The key never enters the model's context — `claim_link` returns only a URL.
 
 ### Folder deploys stay local
 
@@ -114,9 +131,14 @@ The Cloudish server is a Node package launched via `npx`. Install Node.js
 ### The deploy fails with "no credits left"
 
 The key's free grant is spent. Ask GAIA for the claim link (*"give me the
-Cloudish claim link"*) and add credits there, or add credits to the key at
-[cloudish.ai](https://cloudish.ai) and put a funded key in
-`~/.cloudish/key`.
+Cloudish claim link"*) and add credits there, or paste a funded key in the
+connector form (Disconnect first, then Save).
+
+### The key is no longer accepted
+
+The key was revoked or replaced. Click **Disconnect** on the tile and paste
+the current key — or **Generate a new key**. Regenerating creates a new
+Cloudish owner, so projects made with the old key stay under it.
 
 ### "it is outside the working folder and your home directory"
 
