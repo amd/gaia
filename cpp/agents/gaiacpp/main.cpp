@@ -1765,6 +1765,9 @@ int runPrint(const Cli& cli) {
     const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
+    // Helpers are separate agents: their retries are theirs to count, and the totals carry them too.
+    const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
+    const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
     gaia::json out = {{"status", status},
                       {"is_error", status != "success"},
@@ -1778,6 +1781,8 @@ int runPrint(const Cli& cli) {
                       {"num_llm_calls", result.value("llm_calls", 0)},
                       {"num_tool_calls", result.value("tool_calls", 0)},
                       {"error_count", result.value("tool_errors", 0)},
+                      {"llm_retries", llmRetries},
+                      {"rate_limited", rateLimited},
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
@@ -2177,7 +2182,8 @@ int main(int argc, char** argv) {
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0}};
+                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;
                     }
