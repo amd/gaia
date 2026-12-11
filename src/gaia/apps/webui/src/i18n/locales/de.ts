@@ -3435,6 +3435,8 @@ const messages: Messages = {
     'settings.connectors.grantOnConnect': 'Diesen Agents beim Verbinden Zugriff gewähren:',
     'settings.connectors.grantLater': 'Du kannst das jederzeit unten unter „Freigaben pro Agent“ ändern.',
     'settings.connectors.disconnect': 'Trennen',
+    'settings.connectors.disconnectGeneratedTitle': 'Ist dein API-Schlüssel gespeichert?',
+    'settings.connectors.disconnectGeneratedBody': 'GAIA hat die einzige Kopie dieses Schlüssels. Beim Trennen wird er gelöscht, und damit bereitgestellte Apps sind nicht mehr erreichbar. Kopiere den Schlüssel vorher — oder schalte Cloudish stattdessen für den Chat aus.',
     'settings.connectors.saveConnect': 'Speichern und verbinden',
     'settings.connectors.code': 'Mit einem Code anmelden',
     'settings.connectors.codeTitle': 'Einen kurzen Code auf einer Webseite eingeben – keine Browser-Weiterleitung oder App-Registrierung nötig',

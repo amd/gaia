@@ -1197,6 +1197,8 @@ function MCPServerConfigureBody({
     // The minted key, shown once and dropped when the panel closes.
     const [revealedKey, setRevealedKey] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    // A key GAIA generated has no other copy, so removing it asks first.
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
     useEffect(() => {
@@ -1286,6 +1288,8 @@ function MCPServerConfigureBody({
             await api.disconnectConnector(connector.id);
             onClearCheck();
             setValues(Object.fromEntries(connector.mcp_env_keys.map((k) => [k, ''])));
+            setRevealedKey(null);
+            setCopied(false);
             onChanged();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -1427,6 +1431,22 @@ function MCPServerConfigureBody({
                     </button>
                 </div>
             )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                    busy={busy}
+                >
+                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                </ConfirmSheet>
+            )}
             <div className="configure-actions">
                 {canGenerate && (
                     <button
@@ -1467,7 +1487,11 @@ function MCPServerConfigureBody({
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => void handleDisconnect()}
+                        onClick={() => {
+                            // A generated key has no other copy: ask before deleting it.
+                            if (connector.can_generate) setDisconnectAsk(true);
+                            else void handleDisconnect();
+                        }}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>

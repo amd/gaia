@@ -3593,6 +3593,8 @@ export const enMessages = {
     'settings.connectors.grantOnConnect': 'Grant access to these agents when you connect:',
     'settings.connectors.grantLater': 'You can change these any time under Per-agent grants below.',
     'settings.connectors.disconnect': 'Disconnect',
+    'settings.connectors.disconnectGeneratedTitle': 'Are you sure your API key is saved?',
+    'settings.connectors.disconnectGeneratedBody': 'GAIA keeps the only copy of this key. Disconnecting deletes it, and apps deployed with it can no longer be reached. To keep them, copy the key first — or turn Cloudish off for chat instead.',
     'settings.connectors.generateKey': 'Generate a new key',
     'settings.connectors.revealTitle': 'Your new {name} key',
     'settings.connectors.revealBody': 'Copy it and keep it safe. GAIA shows it only once. If you lose it, you lose access to the projects deployed with it.',

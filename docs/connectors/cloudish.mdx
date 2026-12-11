@@ -100,6 +100,10 @@ The key lives in your OS keyring; `~/.gaia/mcp_servers.json` holds only a
 `$keyring` reference. GAIA passes it to `cloudish-mcp` as
 `CLOUDISH_API_KEY` at launch, and never writes it to a file.
 
+Generating a key calls `cloudish.ai` from GAIA's backend, so it needs
+network access. Connector setup is not covered by
+[Local only](/reference/cli#local-only), as with the other MCP connectors.
+
 A generated key is shown once and cannot be retrieved later. If you need it
 on another machine, copy it from that one-time reveal and paste it in the
 same form there. A new key is a new Cloudish owner, so projects under the

@@ -488,6 +488,32 @@ describe('MCP connector configure panel', () => {
 
         expect(screen.queryByRole('button', { name: 'Generate a new key' })).toBeNull();
     });
+
+    it('asks before disconnecting a connector whose key GAIA generated', async () => {
+        const row = mcpRow({
+            id: 'mcp-cloudish',
+            display_name: 'Cloudish',
+            configured: true,
+            can_generate: true,
+            mcp_env_keys: ['CLOUDISH_API_KEY'],
+            config_fields: [cloudishKeyField],
+        });
+        mocked.getConnector.mockResolvedValue(row);
+        await openTile(row);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+
+        const sheet = screen.getByRole('alertdialog');
+        expect(
+            within(sheet).getByText('Are you sure your API key is saved?'),
+        ).toBeInTheDocument();
+        expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Disconnect' }));
+        await waitFor(() =>
+            expect(mocked.disconnectConnector).toHaveBeenCalledWith('mcp-cloudish'),
+        );
+    });
 });
 
 const cloudishKeyField = {

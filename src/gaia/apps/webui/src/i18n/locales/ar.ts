@@ -3590,6 +3590,8 @@ const messages: Messages = {
     'settings.connectors.grantOnConnect': 'امنح هؤلاء الوكلاء حق الوصول عند الاتصال:',
     'settings.connectors.grantLater': 'يمكنك تغيير ذلك في أي وقت من أذونات الوكلاء أدناه.',
     'settings.connectors.disconnect': 'قطع الاتصال',
+    'settings.connectors.disconnectGeneratedTitle': 'هل حفظت مفتاح API الخاص بك؟',
+    'settings.connectors.disconnectGeneratedBody': 'يملك GAIA النسخة الوحيدة من هذا المفتاح. قطع الاتصال يحذفه، ولن يمكن الوصول إلى التطبيقات المنشورة به. انسخ المفتاح أولًا — أو أوقف Cloudish في المحادثة بدلًا من ذلك.',
     'settings.connectors.generateKey': 'إنشاء مفتاح جديد',
     'settings.connectors.revealTitle': 'مفتاح {name} الجديد',
     'settings.connectors.revealBody': 'انسخه واحفظه في مكان آمن. يعرضه GAIA مرة واحدة فقط. إذا فقدته، ستفقد الوصول إلى المشاريع المنشورة به.',

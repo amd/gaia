@@ -3534,6 +3534,8 @@ const messages: Messages = {
     'settings.connectors.grantOnConnect': 'Conceder acesso a estes agentes ao conectar:',
     'settings.connectors.grantLater': 'Você pode alterar isso a qualquer momento em Permissões por agente, abaixo.',
     'settings.connectors.disconnect': 'Desconectar',
+    'settings.connectors.disconnectGeneratedTitle': 'Você já salvou sua chave de API?',
+    'settings.connectors.disconnectGeneratedBody': 'A GAIA tem a única cópia desta chave. Desconectar apaga a chave, e os apps implantados com ela deixam de ficar acessíveis. Copie a chave antes — ou desative o Cloudish no chat em vez disso.',
     'settings.connectors.generateKey': 'Gerar uma chave nova',
     'settings.connectors.revealTitle': 'Sua nova chave do {name}',
     'settings.connectors.revealBody': 'Copie e guarde em local seguro. A GAIA mostra a chave só uma vez. Se você perdê-la, perde o acesso aos projetos implantados com ela.',
