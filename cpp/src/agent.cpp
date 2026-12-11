@@ -46,6 +46,23 @@ double closingReserveSec(int limitSec) {
     return (std::min)((std::max)(30.0, 0.08 * limitSec), limitSec / 4.0);
 }
 
+// A call that only reads or looks things up. A turn of nothing else (a summary, a question about
+// documents, web research) has no change to check, so its answer is not sent back.
+bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
+    static const std::set<std::string> kReading = {
+        "analyze_image", "check_cli_setup", "env_inspect", "file_read", "file_search",
+        "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
+        "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations",
+        "list_indexed_documents", "list_mcp_prompts", "list_mcp_resources", "list_skills",
+        "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
+        "search_code", "search_past_conversations", "search_tools", "take_screenshot",
+        "transcribe_audio", "web_fetch", "web_search",
+    };
+    if (kReading.count(name)) return true;
+    // A gated tool this call would not ask about: a read-only shell command such as ls or cat.
+    return tool && tool->policy == ToolPolicy::CONFIRM && tool->needsConfirm && !tool->needsConfirm(args);
+}
+
 // A missing key fails the first request that needs it, so tools that use no model still run.
 std::string keyIfSet(const AgentConfig& config) {
     try {
@@ -3411,7 +3428,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool anyToolSucceeded = false;
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
-    int toolsWorked = 0;    // tools that worked this turn: a turn that did no work has nothing to check
+    int toolsWorked = 0;    // tools that changed something or ran code: a turn of reading has nothing to check
     int cutOffsThisTurn = 0;  // the same, in all: one tool call between them doesn't reset it
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
@@ -3430,7 +3447,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteText.clear();
     };
     auto toolSucceeded = [&](const std::string& name, const json& args) {
-        ++toolsWorked;
+        std::string named = name;
+        const ToolInfo* tool = tools_.findTool(name);
+        if (!tool) {
+            if (std::string resolved = tools_.resolveName(name); !resolved.empty()) {
+                named = std::move(resolved);
+                tool = tools_.findTool(named);
+            }
+        }
+        if (!onlyReads(tool, named, args)) ++toolsWorked;
         anyToolSucceeded = true;
         emptyNudged = false;
         cutOffsInARow = 0;

@@ -2992,6 +2992,58 @@ TEST(AgentHeadlessChecks, AnAnswerWithNoWorkBeforeItIsNotSentBack) {
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
+// Reading tools and read-only commands, beside the test agent's own.
+class ReadingAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        toolRegistry().registerTool(
+            "file_read", "Read a file", [](const json&) -> json { return json{{"content", "three notes"}}; },
+            {{"path", ToolParamType::STRING, true, "Path"}});
+        ToolInfo look;
+        look.name = "look";
+        look.description = "A gated tool whose call here asks nothing, as a read-only shell command";
+        look.callback = [](const json&) -> json { return json{{"output", "a b c"}}; };
+        look.policy = ToolPolicy::CONFIRM;
+        look.needsConfirm = [](const json&) { return false; };
+        toolRegistry().registerTool(std::move(look));
+    }
+};
+
+// A summary or a research run changes nothing: its answer is not sent back to be checked.
+TEST(AgentHeadlessChecks, AnAnswerAfterOnlyReadingIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "look", "{}"));
+    mock.pushResponse(answerReply("A summary of the notes."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("summarize README.md")["result"], "A summary of the notes.");
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
+// Reading first doesn't excuse a change after it: that answer is still checked.
+TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Done and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
+}
+
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
