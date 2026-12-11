@@ -9,7 +9,7 @@ and tool output all mask, so a shape added here is masked everywhere.
 import functools
 import os
 import re
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 REDACTED = "[redacted]"
 
@@ -63,16 +63,16 @@ _PEM_KEY_TAIL = "PRIVATE KEY-----"
 _PEM_HEADER_MAX = 80
 
 
-def mask_private_keys(text: str) -> str:
-    """*text* with each PEM private key, BEGIN line to END line, masked.
+def private_key_spans(text: str) -> List[Tuple[int, int]]:
+    """``(start, end)`` of each PEM private key in *text*, BEGIN line to END line.
 
-    A block cut short (no END line) is masked to the end of *text*.
-    Certificates and public keys are left alone.
+    A block cut short (no END line) runs to the end of *text*. Certificates
+    and public keys are not included.
     """
+    spans: List[Tuple[int, int]] = []
     if not text or _PEM_BEGIN not in text:
-        return text
-    out = []
-    kept = at = 0
+        return spans
+    at = 0
     while (at := text.find(_PEM_BEGIN, at)) >= 0:
         dashes = text.find("-----", at + len(_PEM_BEGIN))
         if dashes < 0:
@@ -92,9 +92,21 @@ def mask_private_keys(text: str) -> str:
             close = text.find("-----", footer + 9)
             if close >= 0:
                 end = close + 5
-        out.append(text[kept:at])
-        out.append(REDACTED_PRIVATE_KEY)
-        kept = at = end
+        spans.append((at, end))
+        at = end
+    return spans
+
+
+def mask_private_keys(text: str, marker: str = REDACTED_PRIVATE_KEY) -> str:
+    """*text* with each span from :func:`private_key_spans` replaced by *marker*."""
+    out = []
+    kept = 0
+    for start, end in private_key_spans(text):
+        out.append(text[kept:start])
+        out.append(marker)
+        kept = end
+    if not out:
+        return text
     out.append(text[kept:])
     return "".join(out)
 
@@ -324,7 +336,7 @@ def redact_file_text(text: str) -> str:
     text = _FILE_SECRET_QUERY.sub(_mask_file_query, text)
     for pattern in _TOKENS:
         text = pattern.sub(_mask_file_token, text)
-    return text
+    return mask_private_keys(text)
 
 
 def redact_file_content(value: Any) -> Any:
