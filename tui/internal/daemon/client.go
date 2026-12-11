@@ -905,8 +905,8 @@ func callerDevSrcDir(agentID string) (string, error) {
 	return filepath.Join(root, "hub", "agents", agentID, "python"), nil
 }
 
-// SavedFlagshipHarness returns the saved flagship_agent, "" when none was
-// chosen. The CLI sets it: this package can't read config.json without an
+// SavedFlagshipHarness returns the flagship_agent that runs: the saved one,
+// else the default. The CLI sets it: this package can't read config.json without an
 // import cycle. Left nil, dev mode always resolves a checkout.
 var SavedFlagshipHarness func() (string, error)
 

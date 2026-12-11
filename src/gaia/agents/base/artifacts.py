@@ -49,7 +49,7 @@ class ArtifactStore:
             del self._expired[next(iter(self._expired))]
 
     def put(self, text: str) -> str:
-        size = len(text.encode("utf-8"))
+        size = len(_encode(text))
         with self._lock:
             now = time.monotonic()
             self._sweep(now)

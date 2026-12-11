@@ -29,13 +29,15 @@ and talks to Lemonade; for `gaiacpp` the Go side asks Lemonade directly.
 ### Which agent program runs
 
 The flagship has two programs behind it: the Python one, `gaia-agent`, and the
-native one, `gaiacpp`. `gaia-cli` runs `gaia-agent` unless `gaiacpp` is asked
-for, the same default as the Agent UI and the daemon, so an installed `gaiacpp`
-the user never picked can't take away `--use-claude` or `--resume`. The header says
-which is answering: `agent gaia v<x> (gaiacpp · Beta)` for the native agent, plain
+native one, `gaiacpp`. `gaia-cli` runs `gaiacpp` unless `gaia-agent` is asked
+for, on a PC `gaiacpp` is built for (Windows x64, Linux x64, Apple-silicon macOS),
+the same default as the Agent UI and the daemon; elsewhere it runs `gaia-agent`.
+`--use-claude` and `--resume` need `gaia-agent`, so they are refused on `gaiacpp`
+with that remedy. The header says
+which is answering: `agent gaia v<x> (Fast and light)` for the native agent, plain
 `agent gaia v<x>` for the Python one.
 
-When `gaiacpp` is asked for by name, it is looked for in this order, and the
+When `gaiacpp` is asked for by name or is the default, it is looked for in this order, and the
 first match wins:
 
 1. The file `GAIA_GAIACPP_PATH` names, when it is set and is a file
@@ -73,7 +75,7 @@ Which program a launch runs is decided by the first of these that is set
 | 1 | `--agent-program` | A name or a path, from the table below | Pinned |
 | 2 | `GAIA_TUI_AGENT` | The same | Pinned |
 | 3 | `flagship_agent` in `~/.gaia/config.json` | `gaiapy` (runs `gaia-agent`) or `gaiacpp`; any other value stops the launch with an error naming the file and the key | Free |
-| 4 | Nothing | `gaia-agent`, even when `gaiacpp` is installed | Free |
+| 4 | Nothing | `gaiacpp` on a PC it is built for, else `gaia-agent`. A missing `gaiacpp` opens the recovery screen (download it, or use Full-featured), never a quiet switch | Free |
 
 It applies to the flagship only: an agent run by any other id ignores it and
 never reads the saved choice. A named or saved program that is not found is an error

@@ -237,6 +237,10 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
+    // A helper's answer goes to the agent, which checks the work; and its time is the helper
+    // limit, not the task's limit counted again from the helper's start.
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 0;
     // The run budget is this turn's: helpers stop when its clock or tokens (theirs included) run out.
     cfg.maxTurnTokens = 0;
     cfg.maxTurnSeconds = 0;
@@ -366,7 +370,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 fail(why, "");
             } else {
                 HelperAgent helper(cfg, workspace_, withheld, allowed);
-                const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                // Its own limit, or the task's time limit if that comes first.
+                auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                if (const auto left = turnTimeLeft(); left && *left < deadline - t0) deadline = t0 + *left;
                 std::atomic<bool> timedOut{false};
                 // The run budget is this turn's: each helper's tokens count toward it as they are spent.
                 helper.countTokensToward(*this);

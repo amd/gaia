@@ -16,6 +16,7 @@
 #include "gaia/shell_guard.h"
 #include "gaia/tool_registry.h"
 #include "gaia/utf8.h"
+#include "think_tags.h"
 
 namespace gaia {
 
@@ -693,31 +694,8 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
     std::lock_guard<std::mutex> lock(streamMutex_);
     // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
     // tag prefix is held back.
-    std::string text = held_ + token;
-    held_.clear();
-    std::string visibleText;
-    size_t i = 0;
-    while (i < text.size()) {
-        const std::string marker = inThink_ ? "</think>" : "<think>";
-        const size_t at = text.find(marker, i);
-        if (at == std::string::npos) {
-            size_t keep = 0;
-            for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
-                if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
-                    keep = k;
-                    break;
-                }
-            }
-            if (!inThink_) visibleText += text.substr(i, text.size() - i - keep);
-            held_ = text.substr(text.size() - keep);
-            break;
-        }
-        if (!inThink_) visibleText += text.substr(i, at - i);
-        inThink_ = !inThink_;
-        i = at + marker.size();
-    }
     // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
-    pending_ += visibleText;
+    pending_ += detail::splitThinkTags(token, inThink_, held_).outside;
     if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
 }
 

@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -358,6 +360,7 @@ struct RateLimitedSearch : LocalServer {
 };
 
 json search(const std::string& endpoints) {
+    WebTools::clearSearchCacheForTests();
     setEnv("GAIA_WEB_SEARCH_URL", endpoints.c_str());
     ToolRegistry reg;
     WebTools::registerAll(reg);
@@ -462,6 +465,180 @@ TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
     EXPECT_LT(took, 2.0) << r.dump();
     EXPECT_EQ(s.served.load(), 1) << "a stopped search is not retried";
     EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+}
+
+// ---- web_search fallback providers and the result cache -------------------
+// Another search service is asked only once DuckDuckGo turns a search away, and only one the
+// user set a key or URL for. With none set, no request leaves for Tavily, Brave or SearXNG.
+
+namespace {
+
+/// Points GAIA_HOME at an empty folder, so no Settings > Connectors entry on this PC is read.
+struct EmptyGaiaHome {
+    std::filesystem::path dir;
+    std::string previous;
+    EmptyGaiaHome() {
+        if (const char* v = std::getenv("GAIA_HOME")) previous = v;
+        dir = std::filesystem::temp_directory_path() /
+              ("gaia-ws-home-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(dir);
+        setEnv("GAIA_HOME", dir.string().c_str());
+    }
+    ~EmptyGaiaHome() {
+        setEnv("GAIA_HOME", previous.c_str());
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+/// Stand-ins for Tavily (POST /search) and Brave Search (GET /res/v1/web/search).
+struct FallbackProviders {
+    std::mutex mu;
+    std::string tavilyAuth, braveToken, braveQuery;
+    LocalServer tavily, brave;  // after what their handlers touch, so they stop first
+    FallbackProviders() {
+        tavily.srv.Post("/search", [this](const httplib::Request& req, httplib::Response& res) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                tavilyAuth = req.get_header_value("Authorization");
+            }
+            res.set_content(R"({"results":[{"title":"From Tavily","url":"https://example.org/t","content":"T."}]})",
+                            "application/json");
+        });
+        brave.srv.Get("/res/v1/web/search", [this](const httplib::Request& req, httplib::Response& res) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                braveToken = req.get_header_value("X-Subscription-Token");
+                braveQuery = req.get_param_value("q");
+            }
+            res.set_content(
+                R"({"web":{"results":[{"title":"From Brave","url":"https://example.org/b","description":"B."}]}})",
+                "application/json");
+        });
+        tavily.start();
+        brave.start();
+        setEnv("GAIA_TAVILY_SEARCH_URL", ("http" + tavily.at("/search")).c_str());
+        setEnv("GAIA_BRAVE_SEARCH_URL", ("http" + brave.at("/res/v1/web/search")).c_str());
+        setEnv("TAVILY_API_KEY", "");
+        setEnv("BRAVE_API_KEY", "");
+        setEnv("SEARXNG_URL", "");
+    }
+    ~FallbackProviders() {
+        for (const char* name :
+             {"GAIA_TAVILY_SEARCH_URL", "GAIA_BRAVE_SEARCH_URL", "TAVILY_API_KEY", "BRAVE_API_KEY", "SEARXNG_URL"}) {
+            setEnv(name, "");
+        }
+    }
+};
+
+}  // namespace
+
+TEST(WebSearchFallback, WithNoKeySetNoOtherProviderIsAskedAndTheRateLimitStands) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + ddg.at("/s");
+
+    const json first = search(endpoint);
+    EXPECT_EQ(first.value("search_unavailable", false), true) << first.dump();
+    EXPECT_TRUE(has(first.value("error", ""), "Search is rate-limited")) << first.dump();
+    const json during = search(endpoint);
+    EXPECT_EQ(during.value("search_unavailable", false), true) << during.dump();
+
+    EXPECT_EQ(providers.tavily.hits.load(), 0) << "Tavily was asked with no key set";
+    EXPECT_EQ(providers.brave.hits.load(), 0) << "Brave Search was asked with no key set";
+    EXPECT_FALSE(has(first.value("error", ""), "other search providers")) << first.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, ATavilyKeyIsUsedOnlyAfterDuckDuckGoTurnsTheSearchAway) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    RateLimitedSearch fine(0, "");
+    AllowPrivateFetch allow;
+
+    const json served = search("http" + fine.at("/s"));
+    EXPECT_EQ(served.value("provider", ""), "duckduckgo") << served.dump();
+    EXPECT_EQ(providers.tavily.hits.load(), 0) << "Tavily is not asked while DuckDuckGo answers";
+
+    RateLimitedSearch blocked(100, "0");
+    const json r = search("http" + blocked.at("/s"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("provider", ""), "tavily") << r.dump();
+    EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo") << r.dump();
+    ASSERT_EQ(r.value("count", 0), 1) << r.dump();
+    EXPECT_EQ(r["results"][0].value("url", ""), "https://example.org/t");
+    EXPECT_EQ(providers.tavily.hits.load(), 1);
+    EXPECT_EQ(providers.brave.hits.load(), 0) << "Brave Search has no key";
+    std::lock_guard<std::mutex> lock(providers.mu);
+    EXPECT_EQ(providers.tavilyAuth, "Bearer tvly-test");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, ABraveKeyAnswersDuringTheWaitWithoutAskingDuckDuckGoAgain) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + ddg.at("/s");
+    search(endpoint);
+    const int sent = ddg.served.load();
+
+    setEnv("BRAVE_API_KEY", "brave-test");
+    setEnv("GAIA_WEB_SEARCH_URL", endpoint.c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_search", {{"query", "amd gaia"}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+
+    EXPECT_EQ(ddg.served.load(), sent) << "DuckDuckGo was asked during its wait";
+    EXPECT_EQ(r.value("provider", ""), "brave") << r.dump();
+    EXPECT_EQ(r["results"][0].value("title", ""), "From Brave") << r.dump();
+    std::lock_guard<std::mutex> lock(providers.mu);
+    EXPECT_EQ(providers.braveToken, "brave-test");
+    EXPECT_EQ(providers.braveQuery, "amd gaia");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, AProviderThatFailsIsNamedInTheRateLimitError) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    setEnv("GAIA_TAVILY_SEARCH_URL", "http://127.0.0.1:1/search");
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const json r = search("http" + ddg.at("/s"));
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Tavily")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Do not call web_search again now")) << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchCache, ARepeatedQueryIsAnsweredWithoutSearchingAgain) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch ddg(0, "");
+    AllowPrivateFetch allow;
+    setEnv("GAIA_WEB_SEARCH_URL", ("http" + ddg.at("/s")).c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json first = reg.executeTool("web_search", {{"query", "Ryzen AI"}});
+    const json again = reg.executeTool("web_search", {{"query", "  ryzen ai "}});
+    const json more = reg.executeTool("web_search", {{"query", "Ryzen AI"}, {"num_results", 3}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+
+    EXPECT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_FALSE(first.contains("from_cache")) << first.dump();
+    EXPECT_EQ(again.value("from_cache", false), true) << again.dump();
+    EXPECT_EQ(again.value("query", ""), "ryzen ai") << "the cached answer names the query asked";
+    EXPECT_EQ(ddg.served.load(), 2) << "only a different num_results searches again";
+    EXPECT_FALSE(more.contains("from_cache")) << more.dump();
+    WebTools::resetSearchCooldownsForTests();
 }
 
 // ---- Address screen -------------------------------------------------------

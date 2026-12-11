@@ -282,16 +282,19 @@ export interface AgentProgramsAnswers {
     poll?: object;
     /** The agent in use. */
     current?: 'gaiapy' | 'gaiacpp';
+    /** gaiapy missing is a fresh PC, where setup's run installs it. */
+    gaiapy?: 'installed' | 'missing';
 }
 
 /** The agent programs as this PC would report them, and the gaiacpp download's answers. */
-export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy' }: AgentProgramsAnswers = {}): Promise<void> {
+export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
     const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[1]
         : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
             : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
             : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.', unavailable_code: 'no_release' };
-    const listing = { ...AGENT_PROGRAMS, current, programs: [AGENT_PROGRAMS.programs[0], cpp], download };
+    const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
+    const listing = { ...AGENT_PROGRAMS, current, programs: [py, cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
         const { pathname } = new URL(route.request().url());
         if (pathname === '/api/agent-programs') await route.fulfill({ json: listing });
@@ -356,6 +359,17 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+export const MODEL_CONTEXT = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
+    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
+};
+
+/** The answered chat's history against its local model's window, which holds it. */
+export const CHAT_CONTEXT_FIT = {
+    model: 'Gemma-4-E4B-it-GGUF', local: true, window: 131072, turns: 1, history_tokens: 2800, history_budget: 65536,
+    overhead_measured: true, summaries: { available: true, blocker: null },
+};
+
 /** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
 const VISION_PLAN = {
     profile: 'gaia',
@@ -406,6 +420,8 @@ const ROUTES: Record<string, unknown> = {
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
+    [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
+    'GET /providers/local/context': MODEL_CONTEXT,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -568,11 +584,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.deepseek-v4p1', context_length: 131072, downloaded: true, labels: [], rank: 2, note: 'long documents', evidence: null, price: null },
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
-
-export const MODEL_CONTEXT = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
-    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
-};
 
 export const CONTEXT_CAP = {
     max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,

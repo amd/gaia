@@ -796,6 +796,10 @@ _needs_windows = pytest.mark.skipif(
 def test_the_real_child_reads_the_exact_prompt(tmp_path, monkeypatch, prompt):
     # Stdin is a file there: a console call that shared it once read it to EOF.
     monkeypatch.setattr(attempts, "_CHILD_MAIN", _ECHO_PROMPT + attempts._CHILD_MAIN)
+    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    config = tmp_path / "config.json"
+    config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(config))
     record = attempts._run_attempt(prompt, tmp_path, [])
     assert record == {"result": (prompt + attempts.ATTEMPT_INSTRUCTIONS).strip()}
 

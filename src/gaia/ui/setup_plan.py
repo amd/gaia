@@ -536,7 +536,8 @@ def _catalog(
                 "size_gb": remaining,
                 # Shown only: Settings' decimal GB, not the server's GiB figure.
                 "full_size_gb": model_choice.download_size_gb(model_id, full),
-                "partial": partial_gb > 0,
+                # Nothing left to fetch is not an interrupted download to resume.
+                "partial": partial_gb > 0 and bool(remaining),
                 "partial_gb": partial_gb,
                 "downloaded": downloaded if client is not None else None,
                 "in_lemonade": entry is not None,
@@ -593,13 +594,14 @@ def build_plan(
     profile's, as ``gaia init --download-model`` does. *skip_chat_model* None
     skips the chat model's download while chat runs on a cloud model.
     """
-    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.config import GaiaConfigError
     from gaia.installer.init_command import (
         INIT_PROFILES,
         is_embedding_model_id,
         resolve_init_chat_model,
         with_chat_model,
     )
+    from gaia.llm.backend_support import experimental_backends_on
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
         recommend_default_chat_model,
@@ -654,7 +656,7 @@ def build_plan(
             except LemonadeClientError as e:
                 logger.warning("Setup plan: /system-info failed: %s", e)
         disk = model_choice.model_store(system_info, local=_is_local(lemonade))
-        experimental = GaiaConfig.load().experimental_backends
+        experimental = experimental_backends_on()
         catalog = _catalog(
             client,
             profile,
