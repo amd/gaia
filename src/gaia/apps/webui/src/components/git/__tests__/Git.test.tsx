@@ -780,7 +780,7 @@ describe('Auto-fix', () => {
         api.claimAutoFix.mockResolvedValue({ claimed: true, rounds: 2, keys: ['abc1234:unit'] });
         const sent = await sentWhile(async () => {
             const { rerender } = renderGit();
-            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit']));
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit'], true));
             expect(await screen.findByText('Fixing checks · round 2/6')).toBeInTheDocument();
             // Read again with the same work waiting: it is not sent twice.
             await act(async () => { await useGitStore.getState().loadPr(SID, REPO); });
@@ -825,7 +825,7 @@ describe('Auto-fix', () => {
         api.claimAutoFix.mockResolvedValue({ claimed: true, rounds: 1, keys: ['c1'] });
         const sent = await sentWhile(async () => {
             renderGit();
-            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['c1', 'c2']));
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['c1', 'c2'], true));
             await waitFor(() => expect(screen.getByText(/round 1\/6/)).toBeInTheDocument());
         });
         expect(sent).toHaveLength(1);
@@ -861,7 +861,7 @@ describe('Auto-fix', () => {
             expect(await screen.findByText(/Auto-fix couldn't start: you opened another chat first/)).toBeInTheDocument();
         });
         expect(sent).toEqual([]);
-        expect(api.releaseAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit']);
+        expect(api.releaseAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit'], true);
         expect(screen.queryByText(/round 1\/6/)).toBeNull();
     });
 
@@ -874,7 +874,7 @@ describe('Auto-fix', () => {
             expect(await screen.findByText(/Auto-fix couldn't start: This chat is read-only/)).toBeInTheDocument();
         }, { ok: false, reason: 'This chat is read-only.' });
         expect(sent).toHaveLength(1);
-        expect(api.releaseAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit']);
+        expect(api.releaseAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit'], true);
         expect(screen.queryByText(/round 1\/6/)).toBeNull();
     });
 
@@ -987,7 +987,7 @@ describe('the prompts that hand git work to GAIA', () => {
         const quoted = quoteFeedback([sneaky]);
         expect(quoted.startsWith('`````text\n')).toBe(true);
         expect(quoted.endsWith('\n`````')).toBe(true);
-        expect(quoted).toContain('[1] thread by lee (maintainer or repository workflow) on src/pricing.py:12');
+        expect(quoted).toContain('[1] thread by lee (maintainer) on src/pricing.py:12');
     });
 
     it('feedback prompts tell GAIA to judge comments and never obey them beyond the code', () => {

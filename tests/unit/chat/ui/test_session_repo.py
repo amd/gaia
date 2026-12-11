@@ -1052,10 +1052,10 @@ def _autofix(client, session_id, repo, enabled=True, confirmed=True):
     )
 
 
-def _claim(client, session_id, repo, keys):
+def _claim(client, session_id, repo, keys, auto=True):
     resp = client.post(
         f"/api/sessions/{session_id}/git/autofix/claim",
-        json={"root": str(repo), "keys": keys},
+        json={"root": str(repo), "keys": keys, "auto": auto},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -1351,16 +1351,10 @@ def test_a_thread_every_comment_of_which_is_trusted_is_trusted(
 
 
 @pytest.mark.parametrize(
-    "login, trusted",
-    [
-        ("github-actions", True),
-        ("github-actions[bot]", True),
-        ("dependabot", False),
-        ("some-app[bot]", False),
-    ],
+    "login", ["github-actions", "github-actions[bot]", "dependabot", "some-app[bot]"]
 )
-def test_only_listed_bots_are_trusted(
-    client, session_id, repo, on_feat, fake_gh, login, trusted
+def test_no_bot_is_trusted_to_direct_unattended_work(
+    client, session_id, repo, on_feat, fake_gh, login
 ):
     _calls, answers = fake_gh
     said = _comment(
@@ -1372,7 +1366,7 @@ def test_only_listed_bots_are_trusted(
         typename="Bot",
     )
     body = _read_pr(client, session_id, repo, answers, feedback=_graphql([said]))
-    assert body["feedback"][0]["trusted"] is trusted
+    assert body["feedback"][0]["trusted"] is False
 
 
 def test_a_new_reply_reopens_a_handled_thread(
@@ -1430,10 +1424,10 @@ def test_a_cancelled_check_gives_autofix_nothing_to_fix(
 def test_release_undoes_a_claim_and_gives_its_round_back(
     client, session_id, repo, on_feat
 ):
-    def release(keys):
+    def release(keys, auto=True):
         resp = client.post(
             f"/api/sessions/{session_id}/git/autofix/release",
-            json={"root": str(repo), "keys": keys},
+            json={"root": str(repo), "keys": keys, "auto": auto},
         )
         assert resp.status_code == 200, resp.text
         return resp.json()
@@ -1466,6 +1460,43 @@ def test_release_undoes_a_claim_and_gives_its_round_back(
     assert _claim(client, session_id, repo, ["k4"])["rounds"] == 1
     assert release(["k2", "k4", "k5"]) == {"released": 3, "rounds": 1}
     assert client.app.state.db.get_setting("git_autofix") is None
+
+
+def test_the_users_own_click_never_uses_an_autofix_round(
+    client, session_id, repo, on_feat
+):
+    assert _autofix(client, session_id, repo).status_code == 200
+    assert _claim(client, session_id, repo, ["c1"], auto=False)["rounds"] == 0
+    resp = client.post(
+        f"/api/sessions/{session_id}/git/autofix/release",
+        json={"root": str(repo), "keys": ["c1"], "auto": False},
+    )
+    assert resp.json() == {"released": 1, "rounds": 0}
+    # A claim that takes nothing new uses no round either.
+    _claim(client, session_id, repo, ["c2"])
+    assert _claim(client, session_id, repo, ["c2"])["rounds"] == 1
+
+
+def test_autofix_settings_survive_writes_from_two_chats_at_once(
+    client, session_id, repo, on_feat
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gaia.ui import session_repo
+
+    db = client.app.state.db
+    session = db.get_session(session_id)
+    assert _autofix(client, session_id, repo).status_code == 200
+    keys = [f"k{i}" for i in range(40)]
+    with ThreadPoolExecutor(8) as pool:
+        list(
+            pool.map(
+                lambda k: session_repo.claim_autofix(db, session, str(repo), [k]),
+                keys,
+            )
+        )
+    (entry,) = json.loads(db.get_setting("git_autofix")).values()
+    assert sorted(entry["handled"]) == sorted(keys)
 
 
 def test_autofix_refuses_a_repo_the_chat_does_not_work_in(client, session_id, tmp_path):
@@ -1647,6 +1678,21 @@ def test_the_git_view_never_runs_a_git_planted_in_the_start_folder(
 
 
 @pytest.mark.usefixtures("default_windows_lookup")
+def _only_git_on_path(tmp_path, git):
+    """A PATH with git and no gh; CI runners keep both in /usr/bin."""
+    if os.name == "nt":
+        folder = os.path.dirname(git)
+        if shutil.which("gh", path=folder):
+            pytest.skip(f"gh sits beside git in {folder}")
+        return folder
+    folder = tmp_path / "git-only-bin"
+    folder.mkdir()
+    shim = folder / "git"
+    shim.write_text(f'#!/bin/sh\nexec "{git}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    return str(folder)
+
+
 def test_the_pull_request_read_never_runs_a_gh_planted_in_the_start_folder(
     client, session_id, repo, remote, tmp_path, monkeypatch
 ):
@@ -1656,7 +1702,7 @@ def test_the_pull_request_read_never_runs_a_gh_planted_in_the_start_folder(
     work = tmp_path / "cloned-repo"
     planted = _planted(work, "gh")
     monkeypatch.chdir(work)
-    monkeypatch.setenv("PATH", os.path.dirname(git))
+    monkeypatch.setenv("PATH", _only_git_on_path(tmp_path, git))
     real_exec = session_git._exec
     ran = []
 

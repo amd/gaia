@@ -1168,8 +1168,8 @@ Deleting a chat deletes its copies.
     review thread, its comments as `login: text` lines). Hidden comments,
     empty ones, resolved threads and anything the pull request's author wrote
     last are left out. `trusted` is true for the repository's owner, members
-    and collaborators, and for the `github-actions` bot; other bots are listed
-    but not trusted. A thread is trusted only when every comment in it is, and
+    and collaborators. Bots are listed but never trusted, since a workflow can
+    quote text anyone wrote. A thread is trusted only when every comment in it is, and
     its `id` is `<thread id>:<last comment id>`, so a new reply makes a handled
     thread unhandled again. Each `body` is cut at 2,000 characters.
 
@@ -1200,22 +1200,23 @@ Deleting a chat deletes its copies.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/autofix/claim">
-    **Request:** `{"root": "...", "keys": ["conflicts:<sha>", ...]}` (1–50 keys)
+    **Request:** `{"root": "...", "keys": ["conflicts:<sha>", ...], "auto": false}` (1–50 keys)
 
     Marks the keys from `autofix.next`, or feedback `id`s, as handled, so
     they are not offered again; this works whether or not Auto-fix is on.
-    While it is on, each claim uses one round. Returns `{"claimed", "keys",
+    A claim Auto-fix makes (`auto: true`) while it is on uses one round when
+    it marks anything new; the user's own click does not. Returns `{"claimed", "keys",
     "rounds"}`: `keys` are the ones this call newly marked handled, in the
     order sent, and `claimed` is their count. **400** and **409** as for
     `git/autofix`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/autofix/release">
-    **Request:** `{"root": "...", "keys": ["checks:<sha>", ...]}` (1–50 keys)
+    **Request:** `{"root": "...", "keys": ["checks:<sha>", ...], "auto": false}` (1–50 keys)
 
     Undoes a claim whose work was never sent to GAIA: the keys are no longer
-    handled, and while Auto-fix is on and at least one key was released, the
-    round the claim used is given back (never below 0). Returns
+    handled, and for an Auto-fix claim (`auto: true`) while it is on, with at
+    least one key released, the round the claim used is given back (never below 0). Returns
     `{"released", "rounds"}`. **400** and **409** as for `git/autofix`.
   </Accordion>
 

@@ -51,6 +51,8 @@ class AutofixClaimRequest(BaseModel):
     keys: List[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
         ..., min_length=1, max_length=50
     )
+    # True when Auto-fix made the claim, which uses one of its rounds.
+    auto: bool = False
 
 
 class SummaryRequest(BaseModel):
@@ -178,6 +180,7 @@ async def git_autofix_claim(
         _session(db, session_id),
         body.root,
         body.keys,
+        body.auto,
     )
 
 
@@ -197,6 +200,7 @@ async def git_autofix_release(
         _session(db, session_id),
         body.root,
         body.keys,
+        body.auto,
     )
 
 

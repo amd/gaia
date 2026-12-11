@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -62,8 +63,8 @@ _AUTOFIX_HANDLED_MAX = 500
 _FEEDBACK_MAX = 30
 _FEEDBACK_BODY_MAX = 2000
 _TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
-# Any app can comment as a bot; only these may direct work unattended.
-_TRUSTED_BOTS = {"github-actions"}
+# One per process: the settings below are each one JSON value read, changed and written back.
+_SETTINGS_LOCK = threading.RLock()
 _INCLUDE_DEPTH = 5
 _INCLUDE_MISSING = b"\x00missing\x00"
 # A pull request read longer ago than this says nothing about now.
@@ -192,9 +193,10 @@ def trust(
     fingerprint = _config_print(known)
     if fingerprint is None:
         raise GitActionError(f"{known} has no git config GAIA can read.")
-    trusted = _trusted(db)
-    trusted[_key(known)] = fingerprint
-    db.set_setting(_TRUSTED_KEY, json.dumps(trusted))
+    with _SETTINGS_LOCK:
+        trusted = _trusted(db)
+        trusted[_key(known)] = fingerprint
+        db.set_setting(_TRUSTED_KEY, json.dumps(trusted))
     logger.info("The user trusted the git config of %s", known)
     return {"root": known}
 
@@ -954,8 +956,8 @@ def _author(node: Dict[str, Any]) -> Tuple[str, bool]:
     who = node.get("author") or {}
     login = who.get("login") or "ghost"
     if who.get("__typename") == "Bot":
-        # GraphQL names a bot without the `[bot]` suffix the REST API adds.
-        return login, login.lower().removesuffix("[bot]") in _TRUSTED_BOTS
+        # A workflow can quote text anyone wrote, so a bot never directs work unattended.
+        return login, False
     return login, node.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
 
 
@@ -1164,65 +1166,77 @@ def set_autofix(
         raise GitActionError(f"{what}: it was not confirmed.")
     root, _info = _require_repo(db, session, root)
     key = _autofix_key(session["id"], root, _current_branch(root, what))
-    entries = _autofix_entries(db)
-    if enabled:
-        entries[key] = {"enabled": True, "handled": [], "rounds": 0}
-    elif key in entries:
-        entries[key]["enabled"] = False
-    _save_autofix(db, entries)
+    with _SETTINGS_LOCK:
+        entries = _autofix_entries(db)
+        if enabled:
+            entries[key] = {"enabled": True, "handled": [], "rounds": 0}
+        elif key in entries:
+            entries[key]["enabled"] = False
+        _save_autofix(db, entries)
     logger.info("Auto-fix %s for %s", "on" if enabled else "off", root)
     return {"enabled": enabled}
 
 
 def claim_autofix(
-    db: ChatDatabase, session: Dict[str, Any], root: str, keys: List[str]
+    db: ChatDatabase,
+    session: Dict[str, Any],
+    root: str,
+    keys: List[str],
+    auto: bool = False,
 ) -> Dict[str, Any]:
     """Mark *keys* handled, so neither Auto-fix nor the user is sent them again.
 
-    A claim while Auto-fix is on uses one of its rounds.
+    An Auto-fix claim (*auto*) uses one of its rounds; the user's own click does not.
     """
     what = "Nothing was marked handled"
     root, _info = _require_repo(db, session, root)
     key = _autofix_key(session["id"], root, _current_branch(root, what))
-    entries = _autofix_entries(db)
-    entry = entries.setdefault(key, {"enabled": False, "handled": [], "rounds": 0})
-    handled = list(entry.get("handled") or [])
-    new = [k for k in dict.fromkeys(keys) if k not in handled]
-    entry["handled"] = (handled + new)[-_AUTOFIX_HANDLED_MAX:]
-    entry["rounds"] = int(entry.get("rounds") or 0)
-    if entry.get("enabled"):
-        entry["rounds"] += 1
-    _save_autofix(db, entries)
+    with _SETTINGS_LOCK:
+        entries = _autofix_entries(db)
+        entry = entries.setdefault(key, {"enabled": False, "handled": [], "rounds": 0})
+        handled = list(entry.get("handled") or [])
+        new = [k for k in dict.fromkeys(keys) if k not in handled]
+        entry["handled"] = (handled + new)[-_AUTOFIX_HANDLED_MAX:]
+        entry["rounds"] = int(entry.get("rounds") or 0)
+        if auto and entry.get("enabled") and new:
+            entry["rounds"] += 1
+        _save_autofix(db, entries)
     return {"claimed": len(new), "keys": new, "rounds": entry["rounds"]}
 
 
 def release_autofix(
-    db: ChatDatabase, session: Dict[str, Any], root: str, keys: List[str]
+    db: ChatDatabase,
+    session: Dict[str, Any],
+    root: str,
+    keys: List[str],
+    auto: bool = False,
 ) -> Dict[str, Any]:
-    """Undo a claim whose work was never sent, giving Auto-fix its round back."""
+    """Undo a claim whose work was never sent; an Auto-fix claim gets its round back."""
     what = "Nothing was released"
     root, _info = _require_repo(db, session, root)
     key = _autofix_key(session["id"], root, _current_branch(root, what))
-    entries = _autofix_entries(db)
-    entry = entries.get(key)
-    if entry is None:
-        return {"released": 0, "rounds": 0}
-    handled = list(entry.get("handled") or [])
-    drop = set(keys)
-    entry["handled"] = [k for k in handled if k not in drop]
-    released = len(handled) - len(entry["handled"])
-    entry["rounds"] = int(entry.get("rounds") or 0)
-    if entry.get("enabled") and released:
-        entry["rounds"] = max(0, entry["rounds"] - 1)
-    _save_autofix(db, entries)
+    with _SETTINGS_LOCK:
+        entries = _autofix_entries(db)
+        entry = entries.get(key)
+        if entry is None:
+            return {"released": 0, "rounds": 0}
+        handled = list(entry.get("handled") or [])
+        drop = set(keys)
+        entry["handled"] = [k for k in handled if k not in drop]
+        released = len(handled) - len(entry["handled"])
+        entry["rounds"] = int(entry.get("rounds") or 0)
+        if auto and entry.get("enabled") and released:
+            entry["rounds"] = max(0, entry["rounds"] - 1)
+        _save_autofix(db, entries)
     return {"released": released, "rounds": entry["rounds"]}
 
 
 def _forget_autofix(db: ChatDatabase, root: str) -> None:
-    entries = _autofix_entries(db)
-    left = {k: e for k, e in entries.items() if json.loads(k)[1] != _key(root)}
-    if len(left) != len(entries):
-        _save_autofix(db, left)
+    with _SETTINGS_LOCK:
+        entries = _autofix_entries(db)
+        left = {k: e for k, e in entries.items() if json.loads(k)[1] != _key(root)}
+        if len(left) != len(entries):
+            _save_autofix(db, left)
 
 
 def pull_request(
@@ -1446,9 +1460,12 @@ def create_worktree(db: ChatDatabase, repo: str, branch: str) -> Tuple[str, str]
         raise GitActionError(f"{what}: {path} already exists.")
     path.parent.mkdir(parents=True, exist_ok=True)
     _git_write(root, "worktree", "add", "-b", branch, str(path), "HEAD")
-    known = [w for w in _managed_worktrees(db) if _key(w["path"]) != _key(str(path))]
-    known.append({"path": str(path), "repo": str(main_root), "branch": branch})
-    db.set_setting(_WORKTREES_KEY, json.dumps(known))
+    with _SETTINGS_LOCK:
+        known = [
+            w for w in _managed_worktrees(db) if _key(w["path"]) != _key(str(path))
+        ]
+        known.append({"path": str(path), "repo": str(main_root), "branch": branch})
+        db.set_setting(_WORKTREES_KEY, json.dumps(known))
     logger.info("Created worktree %s on %s", path, branch)
     inside = _rel(str(target), root)
     return str(path), str(path if inside == "." else path / inside)
@@ -1467,8 +1484,9 @@ def discard_worktree(db: ChatDatabase, path: str) -> None:
 
 
 def _forget_worktree(db: ChatDatabase, path: str) -> None:
-    left = [w for w in _managed_worktrees(db) if _key(w["path"]) != _key(path)]
-    db.set_setting(_WORKTREES_KEY, json.dumps(left) if left else None)
+    with _SETTINGS_LOCK:
+        left = [w for w in _managed_worktrees(db) if _key(w["path"]) != _key(path)]
+        db.set_setting(_WORKTREES_KEY, json.dumps(left) if left else None)
     _forget_autofix(db, path)
 
 

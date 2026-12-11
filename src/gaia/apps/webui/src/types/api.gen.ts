@@ -421,6 +421,7 @@ export interface AuthorizeRequest {
   scopes?: string[];
 }
 export interface AutofixClaimRequest {
+  auto?: boolean;
   /**
    * @minItems 1
    * @maxItems 50

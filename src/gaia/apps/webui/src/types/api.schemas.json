@@ -918,6 +918,11 @@
   },
   "AutofixClaimRequest": {
     "properties": {
+      "auto": {
+        "default": false,
+        "title": "Auto",
+        "type": "boolean"
+      },
       "keys": {
         "items": {
           "maxLength": 200,

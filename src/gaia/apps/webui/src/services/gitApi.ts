@@ -39,15 +39,16 @@ export async function setAutoFix(sessionId: string, root: string, enabled: boole
 
 /**
  * Mark *keys* as being handled now, so the same work is never sent to GAIA twice.
+ * Only an Auto-fix claim (*auto*) uses one of its rounds.
  * The reply's `keys` are the ones this call took; another window may hold the rest.
  */
-export async function claimAutoFix(sessionId: string, root: string, keys: string[]): Promise<{ claimed: boolean; rounds: number; keys: string[] }> {
-    return apiFetch('POST', `${gitPath(sessionId)}/autofix/claim`, { root, keys });
+export async function claimAutoFix(sessionId: string, root: string, keys: string[], auto = false): Promise<{ claimed: boolean; rounds: number; keys: string[] }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/autofix/claim`, { root, keys, auto });
 }
 
 /** Give back *keys* whose prompt never reached GAIA, so the next read can claim them again. */
-export async function releaseAutoFix(sessionId: string, root: string, keys: string[]): Promise<{ rounds: number }> {
-    return apiFetch('POST', `${gitPath(sessionId)}/autofix/release`, { root, keys });
+export async function releaseAutoFix(sessionId: string, root: string, keys: string[], auto = false): Promise<{ rounds: number }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/autofix/release`, { root, keys, auto });
 }
 
 /** Put one hunk back as committed. *expected* is the hunk as shown, so a file that changed since is refused. */

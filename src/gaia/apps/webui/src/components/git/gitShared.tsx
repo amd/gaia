@@ -243,7 +243,7 @@ export function useAutoFix(sessionId: string, repo: GitRepoStatus | null, busy: 
         void (async () => {
             let res: Awaited<ReturnType<typeof gitApi.claimAutoFix>>;
             try {
-                res = await gitApi.claimAutoFix(sessionId, repo.root, next.keys);
+                res = await gitApi.claimAutoFix(sessionId, repo.root, next.keys, true);
                 if (!Array.isArray(res.keys)) throw new Error('The Auto-fix claim reply has no keys; the GAIA server is older than this app.');
             } catch (err) {
                 fail(requestErrorText(err));
@@ -254,7 +254,7 @@ export function useAutoFix(sessionId: string, repo: GitRepoStatus | null, busy: 
             if (taken.length === 0) return;
             const giveBack = async (why: string) => {
                 try {
-                    await gitApi.releaseAutoFix(sessionId, repo.root, taken);
+                    await gitApi.releaseAutoFix(sessionId, repo.root, taken, true);
                 } catch (err) {
                     why = `${why} (${requestErrorText(err)})`;
                 }
@@ -508,7 +508,7 @@ export function resolveOperationPrompt(repo: GitRepoStatus, sole: boolean): stri
 export function quoteFeedback(items: PrFeedback[]): string {
     const text = items.map((f, i) => {
         const where = f.path ? ` on ${f.path}${f.line != null ? `:${f.line}` : ''}` : '';
-        const who = `${f.author}${f.trusted ? ' (maintainer or repository workflow)' : ''}`;
+        const who = `${f.author}${f.trusted ? ' (maintainer)' : ''}`;
         return `[${i + 1}] ${f.kind} by ${who}${where}, ${f.url}\n${f.body.trim()}`;
     }).join('\n\n');
     return fenced(text);

@@ -1988,7 +1988,7 @@ const messages: Messages = {
     'git.fb.handledOnly.other': 'تعليقات المراجعة: {n}، كلها معالَجة',
     'git.fb.address.one': 'معالجة التعليقات ({n})',
     'git.fb.address.other': 'معالجة التعليقات ({n})',
-    'git.fb.trusted': 'مشرف أو روبوت موثوق',
+    'git.fb.trusted': 'مشرف',
     'git.fb.open': 'عرض على GitHub',
     'git.fb.claimError': 'لم يُرسل شيء إلى GAIA: {error}',
     'git.fb.allTaken': 'GAIA تعمل على هذه التعليقات بالفعل.',

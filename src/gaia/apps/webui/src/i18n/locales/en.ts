@@ -1989,7 +1989,7 @@ export const enMessages = {
     'git.fb.handledOnly.other': '{n} review comments, all handled',
     'git.fb.address.one': 'Address {n} comment',
     'git.fb.address.other': 'Address {n} comments',
-    'git.fb.trusted': 'Maintainer or trusted bot',
+    'git.fb.trusted': 'Maintainer',
     'git.fb.open': 'View on GitHub',
     'git.fb.claimError': 'Nothing sent to GAIA: {error}',
     'git.fb.allTaken': 'GAIA is already on these comments.',

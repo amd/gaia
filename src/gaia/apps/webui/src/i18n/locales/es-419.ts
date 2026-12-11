@@ -1949,7 +1949,7 @@ const messages: Messages = {
     'git.fb.handledOnly.other': '{n} comentarios de revisión, todos atendidos',
     'git.fb.address.one': 'Atender {n} comentario',
     'git.fb.address.other': 'Atender {n} comentarios',
-    'git.fb.trusted': 'Mantenedor o bot de confianza',
+    'git.fb.trusted': 'Mantenedor',
     'git.fb.open': 'Ver en GitHub',
     'git.fb.claimError': 'No se envió nada a GAIA: {error}',
     'git.fb.allTaken': 'GAIA ya está trabajando en estos comentarios.',
