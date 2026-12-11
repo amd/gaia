@@ -423,6 +423,7 @@ void AllowedToolsStore::save() const {
 }
 
 using detail::lowerAscii;
+using detail::programName;
 
 bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std::vector<std::string>>& segments) {
     segments.assign(1, {});
@@ -655,17 +656,6 @@ ShellWords shellWords(const std::string& command) {
     return out;
 }
 
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = lowerAscii(word);
-    for (const char* ext : {".exe", ".com", ".cmd", ".bat"}) {
-        const size_t n = std::strlen(ext);
-        if (word.size() > n && word.compare(word.size() - n, n, ext) == 0) word.resize(word.size() - n);
-    }
-    return word;
-}
-
 size_t programIndex(const std::vector<std::string>& seg) {
     static const std::set<std::string> wrappers = {"sudo", "env", "command", "nohup", "time", "nice", "exec",
                                                    "builtin", "xargs", "busybox", "doas"};
@@ -690,7 +680,6 @@ size_t programIndex(const std::vector<std::string>& seg) {
 }  // namespace detail
 
 namespace {
-using detail::programName;
 
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
 std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {

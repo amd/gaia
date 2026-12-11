@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "text_util.h"
+
 namespace gaia::detail {
 
 struct ShellWords {
@@ -19,9 +21,6 @@ struct ShellWords {
 /// Words by segment: any shell's operators end a command, `$(` and backquotes open one, and a
 /// redirection's target is set aside. Quotes are removed and nothing is expanded.
 ShellWords shellWords(const std::string& command);
-
-/// `word` as a program name: lower case, no folder, no .exe/.com/.cmd/.bat.
-std::string programName(std::string word);
 
 /// Where the program of `segment` is, past variable settings, wrappers (sudo, env, xargs) and
 /// their options; segment.size() when it names none.
