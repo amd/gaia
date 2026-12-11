@@ -188,7 +188,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Customize",
-        "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\non the PC, the **Download** step gets it first, with its own progress bar,\nwhile the models wait; then it becomes the agent and the models download. If\nthat download fails, or GAIA can't switch to it, setup stops there and offers\nto try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says\n**Not installed** and the reason is shown under it. A gaiacpp left by another\nGAIA release is tagged **Out of date**, with an **Update** button that\ndownloads this release's copy. You can switch later in Settings › Agent & model. The models are grouped by job, and picking\na chat model updates the jobs that depend on it:",
+        "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\non the PC, the **Download** step gets it first, with its own progress bar,\nwhile the models wait; then it becomes the agent and the models download, and\nthe download total on the page counts it. Setup installs gaiapy when it isn't\non the PC, whichever agent you pick, so on a fresh PC the total counts gaiapy\ntoo. An agent already on the PC adds nothing to the total, and neither does a model whose file is already in the\nmodel folder: its row says **On this PC, checked during setup**. If\nthat download fails, or GAIA can't switch to it, setup stops there and offers\nto try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says\n**Not installed** and the reason is shown under it. A gaiacpp left by another\nGAIA release is tagged **Out of date**, with an **Update** button that\ndownloads this release's copy. You can switch later in Settings › Agent & model. The models are grouped by job, and picking\na chat model updates the jobs that depend on it:",
     ),
     (
         "agent_ui",
@@ -1303,7 +1303,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first",
-        "An email prompt too long for the screen scrolls with `↑`/`↓`/`PgUp`/`PgDn`, and\n`y` only works once its last line has been on screen, because you are approving\nexactly what goes out. `n` and `Esc` work throughout.\n\nA prompt nobody answers expires after 10 minutes. The agent is told it **timed\nout**, not that you refused, so it asks whether you still want it rather than\ngiving up on something you never saw.",
+        "A prompt too long for the screen, such as a multi-line script, scrolls with\n`↑`/`↓`/`PgUp`/`PgDn`: it shows which lines are on screen and keeps the answer\nkeys in view. For an email, `y` only works once its last line has been on\nscreen, because you are approving exactly what goes out. `n` and `Esc` work\nthroughout.\n\nA prompt nobody answers expires after 10 minutes. The agent is told it **timed\nout**, not that you refused, so it asks whether you still want it rather than\ngiving up on something you never saw.",
     ),
     (
         "tui",
