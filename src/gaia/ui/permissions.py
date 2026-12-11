@@ -20,18 +20,22 @@ the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
 - **relayed grants**: "always allow" answers a relayed sidecar agent holds in
   its own session. Kept here as the sidecar reported them, so the chat lists
   them beside its own; revoking one goes through the sidecar.
+- **saved grants**: "always allow" answers the person chose to keep for every
+  chat (:mod:`gaia.ui.saved_grants`). Every turn starts with them, and adding
+  or removing one reaches turns already running.
 
-State is in memory only on purpose: consent given in one run of GAIA must not
-silently approve tools in the next.
+A chat's own state is in memory only on purpose: consent given in one chat or
+run of GAIA carries over only where the person said so, as a saved grant.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from gaia.agents.base.tool_grants import grant_scope
+from gaia.agents.base.tool_grants import GrantScope, grant_scope
 from gaia.logger import get_logger
+from gaia.ui import saved_grants
 
 logger = get_logger(__name__)
 
@@ -60,7 +64,7 @@ class SessionPermissions:
     def __init__(self, full_access: bool = False) -> None:
         self._lock = threading.Lock()
         self._full_access = full_access
-        self._grants: Dict[str, str] = {}
+        self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
         self._handler: Any = None
@@ -85,7 +89,10 @@ class SessionPermissions:
     def grants(self) -> List[Dict[str, str]]:
         """Every grant in this chat: its own, then the relayed agent's."""
         with self._lock:
-            merged = {**self._grants, **self._relayed}
+            merged = {
+                **{k: scope.label for k, scope in self._grants.items()},
+                **self._relayed,
+            }
             return [{"key": k, "label": v} for k, v in merged.items()]
 
     @property
@@ -116,26 +123,37 @@ class SessionPermissions:
         if scope is None:
             return None
         with self._lock:
-            self._grants[scope.key] = scope.label
+            self._grants[scope.key] = scope
         return scope.label
 
     def revoke(self, key: Optional[str] = None) -> int:
-        """Revoke one grant, or every grant when *key* is None. Returns the count."""
+        """Revoke one grant, or every grant when *key* is None. Returns the count.
+
+        Takes effect on the next gated call, including one in a running turn.
+        A family another remaining grant also covers stays granted.
+        """
         with self._lock:
-            keys = list(self._grants) if key is None else [key]
-            removed = 0
-            for k in keys:
-                if self._grants.pop(k, None) is not None:
-                    removed += 1
-                if self._handler is not None:
-                    self._handler.session_grants().discard(k)
-            return removed
+            targets = list(self._grants) if key is None else [key]
+            removed = [self._grants.pop(k) for k in targets if k in self._grants]
+            if self._handler is not None and removed:
+                # The turn checks calls against each family, not the combined key.
+                kept = {f for scope in self._grants.values() for f in scope.keys}
+                kept |= saved_grants.families()
+                dropped = {f for scope in removed for f in scope.keys} - kept
+                self._handler.session_grants().difference_update(dropped)
+                for scope in removed:
+                    self._handler.session_grant_scopes().pop(scope.key, None)
+            return len(removed)
 
     def attach(self, handler: Any) -> None:
         """Give a turn's handler this chat's mode and grants."""
         with self._lock:
             self._apply(handler)
-            handler.session_grants().update(self._grants)
+            handler.session_grants().update(
+                f for scope in self._grants.values() for f in scope.keys
+            )
+            handler.session_grants().update(saved_grants.families())
+            handler.session_grant_scopes().update(self._grants)
             handler.confirm_timeout_seconds = CONFIRM_TIMEOUT_SECONDS
             self._handler = handler
 
@@ -143,6 +161,21 @@ class SessionPermissions:
         with self._lock:
             if self._handler is handler:
                 self._handler = None
+
+    def saved_grants_changed(self, added: Set[str], removed: Set[str]) -> None:
+        """Carry a saved grant added or removed to this chat's running turn.
+
+        A removed family stays when this chat's own grant, or another saved
+        grant, still covers it.
+        """
+        with self._lock:
+            if self._handler is None:
+                return
+            grants = self._handler.session_grants()
+            grants.update(added)
+            kept = {f for scope in self._grants.values() for f in scope.keys}
+            kept |= saved_grants.families()
+            grants.difference_update(removed - kept)
 
     def _apply(self, handler: Any) -> None:
         handler.auto_approve_gated_tools = self._full_access
@@ -191,6 +224,14 @@ def forget_session(session_id: str) -> None:
     """Drop a deleted chat's permissions so its grants cannot outlive it."""
     with _registry_lock:
         _registry.pop(session_id, None)
+
+
+def saved_grants_changed(
+    added: Set[str] = frozenset(), removed: Set[str] = frozenset()
+) -> None:
+    """Tell every chat's running turn that saved grant families changed."""
+    for perms in all_sessions().values():
+        perms.saved_grants_changed(set(added), set(removed))
 
 
 def reset_all() -> None:

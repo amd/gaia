@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,15 +11,49 @@
 
 namespace gaia {
 
+namespace {
+
+// Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
+std::string normalizedModelId(const std::string& modelId) {
+    const auto first = modelId.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
+    id = detail::lowerAscii(std::move(id));
+    if (id.rfind("user.", 0) == 0) id.erase(0, 5);
+    return id;
+}
+
+// Python's vision_original: a text-only twin (the same weights registered without
+// the vision projector) reads as the model it shares weights with, so no lookup
+// here can answer differently for the two. Any other id comes back unchanged.
+std::string visionOriginal(const std::string& modelId) {
+    // Mirrors text_twins in src/gaia/harness_modes.json: {twin, original}.
+    static const std::vector<std::pair<std::string, std::string>> kTextTwins = {
+        {"user.Qwen3.5-2B-Text-GGUF", "Qwen3.5-2B-GGUF"},
+        {"user.Qwen3.5-4B-Text-GGUF", "Qwen3.5-4B-GGUF"},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [twin, original] : kTextTwins) {
+        if (normalizedModelId(twin) == wanted) return original;
+    }
+    return modelId;
+}
+
+} // namespace
+
 const std::vector<ModelCapability>& knownModels() {
     // Mirrors MODELS in src/gaia/llm/lemonade_client.py (see header note).
-    // The embedders are false because they never chat.
+    // The embedders are false because they never chat. The text-only twins are
+    // rows because MODELS lists them; visionOriginal answers every lookup for them.
     static const std::vector<ModelCapability> kModels = {
         {"kokoro-v1",                  true},
         {"Gemma-4-E4B-it-GGUF",        true},
         {"Qwen3.5-4B-GGUF",            true},
         {"Qwen3.5-2B-GGUF",            true},
+        {"user.Qwen3.5-4B-Text-GGUF",  true},
+        {"user.Qwen3.5-2B-Text-GGUF",  true},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen4-35B-A3B-GGUF",         true},
         {"Qwen3.6-35B-A3B-GGUF",       true},
         {"Muse-Glimmer-30B-GGUF",      true},
         {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true},
@@ -37,8 +73,9 @@ const std::vector<ModelCapability>& knownModels() {
 }
 
 std::optional<bool> knownToolCalling(const std::string& modelId) {
+    const std::string id = visionOriginal(modelId);
     for (const auto& m : knownModels()) {
-        if (m.modelId == modelId) return m.toolCalling;
+        if (m.modelId == id) return m.toolCalling;
     }
     return std::nullopt;
 }
@@ -66,22 +103,7 @@ std::optional<bool> propsToolCalling(const nlohmann::json& props) {
     return false;
 }
 
-namespace {
-
-// Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
-std::string normalizedModelId(const std::string& modelId) {
-    const auto first = modelId.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return {};
-    std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(id.begin(), id.end(), id.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (id.rfind("user.", 0) == 0) id.erase(0, 5);
-    return id;
-}
-
-} // namespace
-
-std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
+std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::optional<bool> enableThinking) {
     // Mirrors MODEL_SAMPLING_PROFILES in Python: {id, thinks by default, thinking, non-thinking}.
     // A reasoning model sampled near greedy loops in its reasoning until the reply limit.
     struct Row {
@@ -98,20 +120,53 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
         {"gpt-oss-120b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
         {"Qwen3.5-4B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.5-2B-GGUF", false, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"Qwen4-35B-A3B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.6-35B-A3B-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.6-35B-A3B-MTP-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"user.Qwen3.8-Flash-Next-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5})"},
         {"Muse-Glimmer-30B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":64,"min_p":0.0})", nullptr},
     };
-    const std::string wanted = normalizedModelId(modelId);
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& row : kSampling) {
         if (normalizedModelId(row.id) != wanted) continue;
-        const bool thinks = knownThinking(modelId).value_or(row.thinksByDefault);
+        const bool thinks = enableThinking.value_or(knownThinking(modelId).value_or(row.thinksByDefault));
         const char* chosen = thinks ? row.thinking : row.nonThinking;
         if (!chosen) chosen = row.thinking ? row.thinking : row.nonThinking;
-        return nlohmann::json::parse(chosen);
+        return parseBoundedJson(chosen);
     }
     return std::nullopt;
+}
+
+int knownMinContext(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, int>> kMinContext = {
+        {"kokoro-v1",                        4096},
+        {"Gemma-4-E4B-it-GGUF",              65536},
+        {"Qwen3.5-4B-GGUF",                  65536},
+        {"Qwen3.5-2B-GGUF",                  65536},
+        {"user.Qwen3.5-4B-Text-GGUF",        65536},
+        {"user.Qwen3.5-2B-Text-GGUF",        65536},
+        {"user.Qwen3.8-Flash-Next-GGUF",     65536},
+        {"Qwen4-35B-A3B-GGUF",               65536},
+        {"Qwen3.6-35B-A3B-GGUF",             65536},
+        {"Muse-Glimmer-30B-GGUF",            65536},
+        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", 65536},
+        {"gpt-oss-20b-GGUF",                 65536},
+        {"gpt-oss-120b-mxfp-GGUF",           65536},
+        {"gpt-oss-120b-GGUF",                65536},
+        {"gemma4-it-e2b-FLM",                32768},
+        {"gemma4-it-e4b-FLM",                65536},
+        {"Qwen3.5-35B-A3B-GGUF",             32768},
+        {"Qwen3-0.6B-GGUF",                  4096},
+        {"Qwen3-VL-4B-Instruct-GGUF",        8192},
+        {"Qwen3-8B-GGUF",                    16384},
+        {"user.embeddinggemma-300m-GGUF",    2048},
+        {"embed-gemma-300m-FLM",             2048},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [id, tokens] : kMinContext) {
+        if (normalizedModelId(id) == wanted) return tokens;
+    }
+    return 0;
 }
 
 std::optional<bool> knownThinking(const std::string& modelId) {
@@ -120,14 +175,39 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     static const std::vector<std::pair<std::string, bool>> kThinking = {
         {"Qwen3.5-4B-GGUF",              false},
         {"Qwen3.5-2B-GGUF",              false},
+        {"user.Qwen3.5-4B-Text-GGUF",    false},
+        {"user.Qwen3.5-2B-Text-GGUF",    false},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen4-35B-A3B-GGUF",           true},
         {"Qwen3.6-35B-A3B-GGUF",         true},
     };
-    const std::string wanted = normalizedModelId(modelId);
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& [id, thinking] : kThinking) {
         if (normalizedModelId(id) == wanted) return thinking;
     }
     return std::nullopt;
+}
+
+std::optional<bool> knownThinking(const std::string& modelId, const std::string& reasoningEffort) {
+    const auto base = knownThinking(modelId);
+    if (!base.has_value()) return std::nullopt;
+    const auto first = reasoningEffort.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return base;
+    std::string effort = reasoningEffort.substr(first, reasoningEffort.find_last_not_of(" \t\r\n") - first + 1);
+    effort = detail::lowerAscii(std::move(effort));
+    return effort != "off";
+}
+
+const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, std::vector<std::string>>> kThinkingLevels = {
+        {"Qwen4-35B-A3B-GGUF", {"low", "high", "xhigh"}},
+    };
+    static const std::vector<std::string> kNoChoice;
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& [id, levels] : kThinkingLevels) {
+        if (normalizedModelId(id) == wanted) return levels;
+    }
+    return kNoChoice;
 }
 
 bool isCompactModel(const std::string& modelId) {
@@ -141,13 +221,13 @@ bool isCompactModel(const std::string& modelId) {
         "LFM2.5-8B-A1B", "user.Nemotron-3-Nano-4B-GGUF", "user.Granite-4.1-3B-GGUF",
         "user.LFM3-1.7B-GGUF",
     };
-    return std::find(kCompact.begin(), kCompact.end(), modelId) != kCompact.end();
+    return std::find(kCompact.begin(), kCompact.end(), visionOriginal(modelId)) != kCompact.end();
 }
 
 const std::vector<std::string>& compactWithheldTools() {
     static const std::vector<std::string> kWithheld = {
         "git_status", "git_diff", "git_log", "git_show",  // bash runs git
-        "index_codebase", "search_code",                  // grep and file_search find code
+        "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
     };

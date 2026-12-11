@@ -169,11 +169,13 @@ RAG (Retrieval-Augmented Generation) enables chatting with documents — includi
 </Tabs>
 
 <Note>
-  **Document Indexing Requirements:** Text in images and scans is read by a Vision Language Model (VLM): a tested vision model that is already loaded, then your default chat model when it can read images, which `Gemma-4-E4B-it-GGUF`, `Qwen3.6-35B-A3B-GGUF`, `Qwen3.5-4B-GGUF` and `Qwen3.5-2B-GGUF` all can, and otherwise `Gemma-4-E4B-it-GGUF`. If that model isn't downloaded but another tested one is, such as `Qwen3.6-35B-A3B-GGUF`, GAIA reads images with the one on disk instead of asking you to download it. While chat runs on the NPU, GAIA never loads a second model beside it: `gemma4-it-e4b-FLM` reads images itself, and with an NPU model that doesn't, images are not read and GAIA says so. `gaia init` already downloads these. It skips Gemma on a PC whose default is a Qwen3.5 model, which reads images itself, and when you set a `default_model`; if that model can't read images, download Gemma yourself:
+  **Document Indexing Requirements:** Text in images and scans is read by a Vision Language Model (VLM): a tested vision model that is already loaded, then your default chat model when it can read images, which `Gemma-4-E4B-it-GGUF`, `Qwen4-35B-A3B-GGUF`, `Qwen3.5-4B-GGUF` and `Qwen3.5-2B-GGUF` all can, and otherwise `Gemma-4-E4B-it-GGUF`. If that model isn't downloaded but another tested one is, such as `Qwen4-35B-A3B-GGUF`, GAIA reads images with the one on disk instead of asking you to download it. While chat runs on the NPU, GAIA never loads a second model beside it: `gemma4-it-e4b-FLM` reads images itself, and with an NPU model that doesn't, images are not read and GAIA says so. `gaia init` already downloads these. It skips Gemma on a PC whose default is a Qwen3.5 model, which reads images itself, and when you set a `default_model`; if that model can't read images, download Gemma yourself:
   ```bash
   lemonade pull Gemma-4-E4B-it-GGUF
   ```
   Or download it in the Lemonade Model Manager (`http://localhost:13305`).
+
+  To choose the model that reads images, or to go back to the chat model after picking another, use **Reading images** in the Agent UI's **Settings → Image creation**.
 
   - **Image files** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.tif`, `.tiff`) are indexed only through the VLM. Without it, indexing the image fails and says how to get the VLM. Index images one at a time: folder indexing skips them.
   - **PDF and PPTX files** still index without the VLM, but only their text layer. Text inside their images is not indexed.
@@ -339,6 +341,10 @@ after its agent was rebuilt starts on the full list. Loading a skill
 adds the tools it needs, and unloading it takes them away unless another loaded skill needs
 them. The agent gets a tool's full documentation from `search_tools`, or automatically if it
 calls a tool with the wrong arguments.
+
+Tools from connected MCP servers wait the same way. Until a turn needs one, the prompt ends
+with a short menu naming them, one line per server, so the agent knows to find one with
+`search_tools`. The agent's own tools are never held back for them.
 
 This applies to local models, where every token is read on your hardware. Cloud models
 keep every tool in full. If the embedder is unreachable, the session offers every tool

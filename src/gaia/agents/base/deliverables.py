@@ -54,6 +54,7 @@ from typing import (
 from gaia.agents.base.claims import admits_unverified
 from gaia.agents.base.grounding import (
     _EXEC_WORDS,
+    _MAGNITUDES,
     _TABLE_RULE,
     Finding,
     _arg_strings,
@@ -84,6 +85,8 @@ MAX_SHEETS = 10
 MAX_CLAIMS = 200
 #: Values named per file in the correction and the note.
 _SHOWN = 5
+#: Room the listed figures may take, so the note's own cap never cuts one.
+_SHOWN_CHARS = 60
 
 
 @dataclass
@@ -388,22 +391,6 @@ def input_paths(records: Sequence[Dict[str, Any]]) -> List[str]:
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _CODES = r"USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR"
 _SYMBOLS = r"US\$|C\$|A\$|\$|€|£|¥"
-#: "$14.5M", "$500k", "$14.5 million", "$2.1bn": the scale after a figure.
-_MAGNITUDES = {
-    "k": 1e3,
-    "thousand": 1e3,
-    "m": 1e6,
-    "mm": 1e6,
-    "mn": 1e6,
-    "mil": 1e6,
-    "million": 1e6,
-    "b": 1e9,
-    "bn": 1e9,
-    "billion": 1e9,
-    "t": 1e12,
-    "tn": 1e12,
-    "trillion": 1e12,
-}
 _MAG = r"(?i:thousand|million|billion|trillion|mil|mn|mm|bn|tn|[kmbt])(?!\w)"
 _MONEY = re.compile(
     rf"(?:{_SYMBOLS}|\b(?:{_CODES})\s?)\s?(?P<a>{_NUM})(?:\s?(?P<ma>{_MAG}))?"
@@ -2185,6 +2172,17 @@ def asks_for_invented_data(query: str, written: Collection[str] = ()) -> bool:
     return not _points_at_real_data(tokens, words, known)
 
 
+def _listed(values: Sequence[str], room: Optional[int] = None) -> str:
+    """Up to :data:`_SHOWN` whole *values*, within *room* characters, then a count."""
+    kept: List[str] = []
+    for value in values[:_SHOWN]:
+        if kept and room is not None and len(", ".join([*kept, value])) > room:
+            break
+        kept.append(value)
+    rest = len(values) - len(kept)
+    return ", ".join(kept) + (f" and {rest} more" if rest else "")
+
+
 def file_findings(
     files: Mapping[str, Sequence[Block]],
     records: Sequence[Dict[str, Any]],
@@ -2282,14 +2280,13 @@ def file_findings(
         if not missing:
             continue
         shown = list(dict.fromkeys(c.shown for c in missing))
-        listed = ", ".join(shown[:_SHOWN]) + (
-            f" and {len(shown) - _SHOWN} more" if len(shown) > _SHOWN else ""
-        )
+        listed = _listed(shown, _SHOWN_CHARS)
         name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
         findings.append(
             Finding(
                 FILE,
-                f"`{name}` has figures no tool result this turn supports: {listed}.",
+                f"`{name}` has figures no tool result this turn supports: "
+                f"{_listed(shown)}.",
                 f"`{name}` has figures I found no source for this turn: {listed}",
             )
         )

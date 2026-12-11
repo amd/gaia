@@ -15,6 +15,7 @@
 # - pr-comment (pull_request_review_comment): ❌ Only non-fork PRs - GitHub doesn't expose secrets to this event on forks
 # - auto-fix (issues): ✅ Auto-fixes locatable bugs. DEFAULT is always a PR (creates branch, PR, comments
 #   on issue with test steps) — a comment-only patch just makes the developer open the PR by hand.
+#   The agent's token is read-only; auto-fix-publish (no Claude) pushes the branch and opens the PR.
 #   Fixes that can't be validated in-job (Electron/.cjs, OS-specific, need hardware/Lemonade/a live install)
 #   or that the agent isn't fully sure of still get a PR — opened as a DRAFT with a manual test plan.
 #   The audits start it by dispatch (scripts/audit/promote_autofix.py), because a `bug` label
@@ -85,6 +86,9 @@
 #
 # IMPORTANT: Never add steps that execute code from the PR (npm install, pip install, make, etc.)
 #
+# Every job passes --disallowedTools Agent,Task: a background subagent outlives the
+# one-shot session, so its review is lost and nothing gets posted.
+#
 # `allowed_non_write_users: "*"` on pr-review and issue-handler bypasses the action's
 # built-in actor-permission gate so fork PRs from external contributors get auto-reviewed
 # without a maintainer having to babysit. The action's own warning calls this "extreme
@@ -149,8 +153,8 @@ on:
 # Least-privilege default. The fork-facing review/comment jobs run under
 # pull_request_target with attacker-controlled diffs in scope, so they get
 # contents: read and declare only the write scopes they actually use (comments).
-# Only auto-fix — which creates branches/commits — gets contents: write, via its
-# own per-job permissions block.
+# Only auto-fix-publish — which pushes the fix branch and has no LLM step — gets
+# contents: write, via its own per-job permissions block.
 permissions:
   contents: read
 
@@ -191,6 +195,8 @@ jobs:
       # Allow fork-PR authors (no write perms) to trigger auto-review.
       # See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Run the gaia-testing skill to produce real-world evidence before the review.
       # Gated inside claude-run.yml to same-repo PRs touching a testable surface — never fork code.
       generate_evidence: true
@@ -468,6 +474,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Lightweight re-review on each push (synchronize): same model as the full review, but a
   # prompt that flags only NEW regressions and stays silent otherwise.
@@ -501,6 +508,8 @@ jobs:
     with:
       # Re-review fork-PR pushes too; same trade-off as pr-review (see file header).
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Claude writes the re-review here; claude-run.yml posts it. require_comment stays false —
       # REVIEW.md makes silence the correct default for a re-review, so no file means no comment.
       comment_file: /tmp/rereview.md
@@ -611,6 +620,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Respond to @claude in PR review comments (non-fork PRs only - secrets unavailable on forks)
   #
@@ -733,6 +743,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
         --permission-mode default
 
   # Decides whether a comment WITHOUT @claude is a follow-up Claude should consider
@@ -1026,6 +1037,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Issue triage: label / dedupe / chase repro steps on newly opened issues.
   #
@@ -1153,6 +1165,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Read,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # issue-triage labels with GITHUB_TOKEN, and that `labeled` event starts no workflow, so
   # a `bug` it adds never reached auto-fix. Dispatch it instead. An issue that already had
@@ -1217,11 +1230,12 @@ jobs:
   # is fetched via `gh issue view` (not YAML interpolation) and handled as data per
   # the prompt's injection rules. That exfiltration surface is UNCHANGED here.
   #
-  # The only delta over issue-handler is repo-write scope (contents: write +
-  # pull-requests: write, vs issue-handler's comment-only). A successful injection
-  # could push an `autofix/*` branch or open a PR with attacker-influenced content
-  # — bounded by branch protection on main, mandatory human review, and the
-  # GITHUB_TOKEN being unable to approve or merge its own PR.
+  # The agent never holds a write token: this job is contents: read, so its token
+  # can't push, tag or touch releases. It commits locally, and auto-fix-publish — no LLM,
+  # its own runner — re-checks that branch (util/autofix_publish.py) before pushing
+  # `autofix/issue-N` and opening the PR. A successful injection can at most get
+  # attacker-influenced content into that PR, bounded by branch protection on main,
+  # mandatory human review, and the GITHUB_TOKEN being unable to approve its own PR.
   #
   # COST: runs on the Claude Max subscription (CLAUDE_CODE_OAUTH_TOKEN), so there
   # is no per-fix dollar cost — only shared subscription rate-pool usage. Most
@@ -1243,12 +1257,15 @@ jobs:
         contains(github.event.issue.labels.*.name, 'bug')))
     runs-on: ubuntu-latest
     permissions:
-      contents: write        # create the autofix branch + commit
+      contents: read         # read-only: auto-fix-publish pushes the branch
       issues: write          # comment on the issue, label it needs-human
-      pull-requests: write   # open the fix PR
+      pull-requests: read    # find an open fix PR
       actions: read          # read the CI run logs an issue cites
-    # Queue, never cancel: a second start must not kill a fix mid-push. It waits, then
-    # the first step skips it if the first run opened a PR.
+    outputs:
+      outcome: ${{ steps.outcome.outputs.outcome }}
+    # Queue, never cancel: a second start must not kill a fix mid-run. It waits, then
+    # the first step skips it if a PR is open by then; if not, auto-fix-publish drops
+    # the duplicate fix.
     concurrency:
       group: claude-auto-fix-${{ github.event.issue.number || inputs.issue_number }}
       cancel-in-progress: false
@@ -1293,6 +1310,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      # Recorded before Claude runs, so the fix is packaged against what it started from.
+      - name: Record the base commit
+        if: steps.existing.outputs.pr == ''
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
         if: steps.existing.outputs.pr == ''
@@ -1304,10 +1328,10 @@ jobs:
         if: steps.existing.outputs.pr == ''
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
-          # faiss-cpu + pypdf are required by tests/unit/test_doc_examples_runnable.py;
+          # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
-                                  keyring httpx respx faiss-cpu pypdf
+                                  keyring httpx respx pypdf
           uv pip install --system -e ".[api]"
 
       - name: Pick the Claude account
@@ -1472,7 +1496,7 @@ jobs:
             you stop, write `/tmp/autofix-outcome.md`. Its first line is exactly one of
             `Outcome: A`, `Outcome: B`, `Outcome: C` or `Outcome: FAILED`, and its second line
             is one plain sentence saying why. A workflow step reads it: a missing file, or `A`
-            with no open PR from `autofix/issue-${{ env.ISSUE_NUMBER }}`, fails the job. Write
+            without the committed branch and PR files PHASE 4 asks for, fails the job. Write
             `FAILED` when validation failed or a command you needed kept failing. Never put
             security details in it.
 
@@ -1534,25 +1558,22 @@ jobs:
             run the final repro here is normal for these fixes and is NOT a reason to abandon or
             downgrade to a comment — proceed to Phase 4 and open the PR (as a draft, per PHASE 4).
 
-            ## PHASE 4: CREATE PR AND COMMENT ON ISSUE
+            ## PHASE 4: HAND OVER THE PR
 
-            1. Push the branch:
-               `git push origin autofix/issue-${{ env.ISSUE_NUMBER }}`
+            Your token is read-only, so do NOT push or run `gh pr create`. Leave the fix committed
+            on `autofix/issue-${{ env.ISSUE_NUMBER }}` and write these files in `/tmp/autofix/`; a
+            later step checks the branch, pushes it, opens the PR and posts your issue comment.
 
-            2. Create the PR (write body to /tmp/pr-body.md first). Add `--draft` whenever the
-               fix needs a human before merge — i.e. it could NOT be fully validated in this job
-               (non-Python code, OS-specific, needs hardware/Lemonade/a live install) OR you are
-               not fully confident it's correct. A draft PR with open questions is still far more
-               useful than a comment patch — open it:
-               ```
-               gh pr create \
-                 --title "fix(<scope>): <description>" \
-                 --body-file /tmp/pr-body.md \
-                 --base main \
-                 --head autofix/issue-${{ env.ISSUE_NUMBER }}
-               ```
+            1. `/tmp/autofix/pr-title.txt` — one line, conventional commits:
+               `fix(<scope>): <description>`
 
-               PR body format (/tmp/pr-body.md) — part 1 (the summary + the Test plan)
+            2. `/tmp/autofix/draft` — `yes` whenever the fix needs a human before merge — i.e. it
+               could NOT be fully validated in this job (non-Python code, OS-specific, needs
+               hardware/Lemonade/a live install) OR you are not fully confident it's correct.
+               Otherwise `no`. A draft PR with open questions is still far more useful than a
+               comment patch.
+
+            3. `/tmp/autofix/pr-body.md` — part 1 (the summary + the Test plan)
                stays VISIBLE; deep implementation detail goes in the collapsed part 2:
                ```
                <1 paragraph: before-state (what was broken), after-state (what now works).
@@ -1585,15 +1606,12 @@ jobs:
                > <platform/hardware> by <concrete steps> before merging.
                ```
 
-            3. **Post a follow-up comment on the issue** so the developer who
-               reported the bug knows the fix exists and how to test it.
-               Write body to /tmp/issue-comment.md first, then:
-               `gh issue comment ${{ env.ISSUE_NUMBER }} --body-file /tmp/issue-comment.md`
+            4. `/tmp/autofix/issue-comment.md` — the follow-up comment, so the developer who
+               reported the bug knows the fix exists and how to test it. Don't post it yourself;
+               the step that opens the PR posts it under a line linking the PR.
 
                Comment format:
                ```
-               Opened #<PR number> with a fix.
-
                **What was fixed:** <1 sentence — root cause and what changed>
 
                **How to verify:**
@@ -1608,19 +1626,21 @@ jobs:
                <platform>; steps above. A maintainer can validate and merge.
                ```
 
-            4. **Write the outcome file** (`Outcome: A`), then stop.
+            5. **Write the outcome file** (`Outcome: A`), then stop.
 
             ## HARD CONSTRAINTS (non-negotiable)
 
             - Validate before you commit; never open a PR on FAILING lint/tests (PHASE 3 gates
               this). Lint/tests not COVERING a non-Python fix is not a failure — see PHASE 3.
             - No Claude attribution anywhere — commits, PR body, comments — including Co-Authored-By.
-            - Stay in scope: only the files the fix needs.
+            - Stay in scope: only the files the fix needs. Never change `.github/` or
+              `.gitmodules`, and keep the branch to plain commits on the base, at most 20, no
+              merges — the step that pushes refuses anything else.
             - Run no git command that writes `.git/config`: `git config`, `git push -u` /
               `--set-upstream`, `git branch -D` / `-m` / `--set-upstream-to`, `git remote`. On this
               runner such a write leaves `.git/config.lock` behind, and every later config write
-              then fails with "could not lock config file". The git identity and push credentials
-              are already set up. If you see that error, abandon as in PHASE 3 and quote it.
+              then fails with "could not lock config file". The git identity is already set up.
+              If you see that error, abandon as in PHASE 3 and quote it.
             - This JOB must never execute against the Lemonade server, AMD hardware, or external
               services — do not run them here. This does NOT bar fixing bugs that need those to
               validate: open the PR (as a draft) and put that validation in the manual test plan
@@ -1634,6 +1654,7 @@ jobs:
             --max-turns 100
             --model claude-opus-5-5
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # The run's only record of a decline, and the check that a claimed PR exists. The
       # file is model-written from untrusted issue text: it goes to the summary only,
@@ -1642,37 +1663,21 @@ jobs:
         id: outcome
         if: steps.claude.outcome == 'success'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
           OUTCOME_FILE: /tmp/autofix-outcome.md
+          HANDOVER_DIR: /tmp/autofix
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
-          # Open PRs that fix this issue: from its autofix branch, or any PR linked to close
-          # it (a human's fix under another branch name). Retried: one API blip is not news.
-          open_fix_prs() {
-            local attempt branch linked
-            for attempt in 1 2 3; do
-              if branch=$(gh pr list --repo "$REPO" --head "autofix/issue-$ISSUE_NUMBER" \
-                            --state open --json number --jq '.[].number') &&
-                 linked=$(gh issue view "$ISSUE_NUMBER" --repo "$REPO" \
-                            --json closedByPullRequestsReferences \
-                            --jq '.closedByPullRequestsReferences[].number'); then
-                printf '%s\n%s\n' "$branch" "$linked" | sed '/^$/d' | sort -un | head -n 1
-                return 0
-              fi
-              sleep $((attempt * 10))
-            done
-            return 1
-          }
           # Claude often ends on a decline with the outcome in its last reply and no file.
           # Recover the stated `Outcome:` line from the transcript; never invent one.
           if [ ! -s "$OUTCOME_FILE" ] && [ -s "${EXEC_FILE:-}" ]; then
             python util/autofix_outcome.py "$EXEC_FILE" "$OUTCOME_FILE" "$GITHUB_STEP_SUMMARY"
           fi
-          # A fix PR from this run's branch is the outcome, whatever Claude said last.
-          if [ ! -s "$OUTCOME_FILE" ] && pr=$(open_fix_prs) && [ -n "$pr" ]; then
-            printf 'Outcome: A\nFix PR #%s is open; Claude did not write the outcome file.\n' "$pr" > "$OUTCOME_FILE"
+          # A committed fix branch plus its PR title is outcome A, whatever Claude said last;
+          # packaging and auto-fix-publish still check all of it.
+          if [ ! -s "$OUTCOME_FILE" ] && [ -s "$HANDOVER_DIR/pr-title.txt" ] &&
+             git rev-parse --verify --quiet "refs/heads/autofix/issue-$ISSUE_NUMBER" >/dev/null; then
+            printf 'Outcome: A\nClaude committed a fix and wrote its PR files but no outcome file.\n' > "$OUTCOME_FILE"
           fi
           if [ ! -s "$OUTCOME_FILE" ]; then
             echo "::error title=Auto-fix ended without an outcome::#$ISSUE_NUMBER: Claude stopped without writing $OUTCOME_FILE or stating an outcome, so nothing says whether it fixed, proposed or declined. Its last reply is in the job summary."
@@ -1686,17 +1691,7 @@ jobs:
             cat "$OUTCOME_FILE"
           } >> "$GITHUB_STEP_SUMMARY"
           case "$outcome" in
-            A)
-              if ! pr=$(open_fix_prs); then
-                # GitHub's API, not the fix, failed: no red X and no issue comment for it.
-                echo "::warning title=Auto-fix PR not verified::#$ISSUE_NUMBER: outcome A, but the PR lookup kept failing, so nothing confirms the PR."
-                exit 0
-              fi
-              if [ -z "$pr" ]; then
-                echo "::error title=Auto-fix PR missing::#$ISSUE_NUMBER: outcome A, but no open PR comes from autofix/issue-$ISSUE_NUMBER or is linked to close the issue."
-                exit 1
-              fi
-              echo "Fix PR #$pr is open for #$ISSUE_NUMBER." ;;
+            A) echo "Claude committed a fix for #$ISSUE_NUMBER; the next steps package it for auto-fix-publish." ;;
             B|C) echo "Outcome $outcome for #$ISSUE_NUMBER; the job summary says why." ;;
             # An abandoned fix already told the issue why, so a second comment would be noise.
             FAILED) echo "::warning title=Auto-fix abandoned::#$ISSUE_NUMBER: the job summary says why." ;;
@@ -1704,6 +1699,25 @@ jobs:
               echo "::error title=Auto-fix outcome unreadable::#$ISSUE_NUMBER: the first line of $OUTCOME_FILE is not 'Outcome: A|B|C|FAILED'."
               exit 1 ;;
           esac
+
+      # This runner ran the agent, so nothing here is trusted: auto-fix-publish re-checks
+      # the bundle from scratch. Packaging only fails a malformed fix early, on this run.
+      - name: Package the fix
+        if: steps.outcome.outputs.outcome == 'A'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          python util/autofix_publish.py package --issue "$ISSUE_NUMBER" --base "$BASE_SHA" \
+            --meta-dir /tmp/autofix --out "$RUNNER_TEMP/autofix-fix"
+
+      - name: Upload the fix
+        if: steps.outcome.outputs.outcome == 'A'
+        uses: actions/upload-artifact@v7
+        with:
+          name: autofix-fix
+          path: ${{ runner.temp }}/autofix-fix
+          if-no-files-found: error
+          retention-days: 1
 
       # auto-fix has no continue-on-error (a code-writing job must fail loudly), but
       # a failure here — including a dep-install abort before Claude runs — is otherwise
@@ -1741,6 +1755,100 @@ jobs:
             [ "$labelled" = 1 ] || note="the needs-human label could not be added"
             gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "⚠️ The automated fix attempt ran but didn't complete cleanly, so this needs a maintainer ($note). cc @kovtcharov-amd"
           fi
+          if [ "$labelled" = 0 ]; then
+            echo "::error title=needs-human label failed::could not label issue #$ISSUE_NUMBER needs-human; add it by hand."
+            exit 1
+          fi
+
+  # Pushes the fix the read-only auto-fix agent committed and opens its PR. The only
+  # job that holds contents: write for auto-fix, so no LLM runs here and nothing from
+  # the fix is checked out or executed: the checker comes from main, and it re-checks
+  # the bundle from scratch because the agent's runner is untrusted.
+  auto-fix-publish:
+    needs: auto-fix
+    if: success() && needs.auto-fix.outputs.outcome == 'A'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push autofix/issue-N
+      issues: write          # comment on the issue, label it needs-human
+      pull-requests: write   # open the fix PR
+    concurrency:
+      group: claude-auto-fix-publish-${{ github.event.issue.number || inputs.issue_number }}
+      cancel-in-progress: false
+    env:
+      ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+      FIX_DIR: ${{ github.workspace }}/../autofix-fix
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download the fix
+        uses: actions/download-artifact@v8
+        with:
+          name: autofix-fix
+          path: ${{ env.FIX_DIR }}
+
+      - name: Check the fix
+        run: |
+          python3 util/autofix_publish.py verify --issue "$ISSUE_NUMBER" --dir "$FIX_DIR" \
+            --main-ref origin/main
+
+      - name: Push the branch and open the PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch="autofix/issue-$ISSUE_NUMBER"
+          # Another run for this issue may have opened one while this job queued.
+          open=$(gh pr list --repo "$REPO" --head "$branch" --state open --json number --jq '.[].number')
+          if [ -n "$open" ]; then
+            echo "::notice title=Auto-fix PR already open::#$ISSUE_NUMBER already has fix PR #$open, so this fix was not pushed."
+            exit 0
+          fi
+          # The same commit already on origin is a re-run after a failed PR create; carry on.
+          # Anything else there (e.g. from a closed fix PR) would reject the push; say so.
+          remote=$(git ls-remote --heads origin "$branch" | cut -f1)
+          if [ -z "$remote" ]; then
+            git push origin "refs/heads/$branch:refs/heads/$branch"
+          elif [ "$remote" != "$(git rev-parse "refs/heads/$branch")" ]; then
+            echo "::error title=Auto-fix branch exists::$branch is already on origin with other commits and no open PR. Delete it, then re-run this job to publish the fix."
+            exit 1
+          else
+            # A maintainer closing this fix's PR is a decision; a re-run must not undo it.
+            closed=$(gh pr list --repo "$REPO" --head "$branch" --state closed --json number --jq '.[].number')
+            if [ -n "$closed" ]; then
+              echo "::error title=Auto-fix PR was closed::#$closed already proposed this exact fix and was closed, so it was not reopened."
+              exit 1
+            fi
+          fi
+          draft=""
+          if [ "$(cat "$FIX_DIR/draft")" = yes ]; then draft="--draft"; fi
+          url=$(gh pr create --repo "$REPO" --base main --head "$branch" \
+            --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md" ${draft:+"$draft"})
+          pr=${url##*/}
+          { printf 'Opened #%s with a fix.\n\n' "$pr"; cat "$FIX_DIR/issue-comment.md"; } > "$RUNNER_TEMP/issue-comment.md"
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/issue-comment.md"
+          echo "Fix PR #$pr is open for #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Notify on publish failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          labelled=1
+          { gh label create needs-human --repo "$REPO" --color D93F0B \
+              --description "An automated fix stalled; a maintainer has to pick it up" --force \
+            && gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label needs-human; } \
+            || labelled=0
+          note="labelled needs-human"
+          [ "$labelled" = 1 ] || note="the needs-human label could not be added"
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "⚠️ An automated fix was ready but couldn't be published, so this needs a maintainer ($note). cc @kovtcharov-amd"
           if [ "$labelled" = 0 ]; then
             echo "::error title=needs-human label failed::could not label issue #$ISSUE_NUMBER needs-human; add it by hand."
             exit 1

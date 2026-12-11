@@ -2001,3 +2001,43 @@ def test_an_agent_reads_its_id_scope_then_its_class_scope():
     assert agent.learned_skill_scopes() == ("installed:gaia", "FlagshipLike")
     del agent._gaia_namespaced_agent_id
     assert agent.learned_skill_scopes() == ("FlagshipLike",)
+
+
+def _staged(store, session: str, status: str = "staged") -> str:
+    return store.put_delta(
+        "repo-backlog",
+        "installed:gaia",
+        "replace_snippet",
+        "commands",
+        "0" * 64,
+        {"old": "--limit 20", "new": "--limit 50"},
+        {"source": "user_instruction", "session": session},
+        status=status,
+    )
+
+
+def test_deleting_a_chat_deletes_the_suggestions_nobody_approved_from_it(store):
+    waiting = _staged(store, "chat-1")
+    other_chat = _staged(store, "chat-2")
+    approved = _staged(store, "chat-1", status="active")
+    # A row edited by hand must not stop the chat from being deleted.
+    with store._locked():
+        store._conn.execute(
+            "UPDATE skill_deltas SET provenance = 'not json' WHERE id = ?",
+            (other_chat,),
+        )
+        store._conn.commit()
+    store.delete_session("chat-1")
+    with store._locked():
+        left = {row[0] for row in store._conn.execute("SELECT id FROM skill_deltas")}
+    assert waiting not in left
+    assert {other_chat, approved} <= left
+
+
+def test_erasing_memory_deletes_every_suggestion_nobody_approved(store):
+    waiting = _staged(store, "chat-1")
+    approved = _staged(store, "chat-1", status="active")
+    store.clear_all()
+    left = {d["id"] for d in store.search_deltas(include_superseded=True)}
+    assert waiting not in left
+    assert approved in left

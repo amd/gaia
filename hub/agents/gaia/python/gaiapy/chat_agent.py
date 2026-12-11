@@ -109,7 +109,12 @@ from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 # so the UI settings router shares it without depending on this wheel (#1102).
 from gaia.agents.base.script_preview import changed_script_refusal
 from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F401
-from gaia.agents.base.tool_loader import ToolLoader, thin_tool_schema
+from gaia.agents.base.tool_loader import (
+    ToolLoader,
+    format_tool_docs,
+    is_mcp_tool,
+    thin_tool_schema,
+)
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import (
     NOT_EXECUTED,
@@ -169,11 +174,12 @@ from gaia.llm.lemonade_client import (
     resolve_default_vision_model,
     resolve_lemonade_base_url,
 )
-from gaia.mcp.mixin import MCPClientMixin
+from gaia.mcp.mixin import MCPClientMixin, format_unlisted_mcp_tools
 from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.sd.mixin import SDToolsMixin
 from gaia.security import (
     PathValidator,
+    acquire_folder_scratch_dir,
     acquire_scratch_dir,
     ensure_scratch_dir,
     narrow_allowed_paths,
@@ -319,6 +325,12 @@ def _python_path_refused(agent: Any, path: str, full_access: bool) -> bool:
     if full_access:
         return validator.withheld_root(path) is not None
     return not validator.is_path_allowed(path)
+
+
+def _skill_script(agent: Any, path: str) -> bool:
+    """Whether *path* is a bundled script of a skill loaded in this session."""
+    runnable = getattr(agent.path_validator, "is_runnable", None)
+    return bool(callable(runnable) and runnable(path))
 
 
 def _server_refusal(
@@ -708,11 +720,17 @@ def _start_failure(program: str, run_dir: Path, exc: OSError) -> Dict[str, Any]:
 
 #: Without it the model told Agent UI users it has no scheduler.
 _AGENT_UI_SCHEDULE_LINE = (
-    "\nRecurring tasks: the Agent UI runs a prompt on a schedule from "
-    '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
+    "Recurring tasks: the Agent UI runs a prompt on a schedule from "
+    '**Scheduled** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
-    "is unavailable.\n"
+    "is unavailable."
+)
+
+#: Every other front end has no scheduler, unless the calendar skill is offered.
+_NO_SCHEDULE_LINE = (
+    "Recurring tasks: scheduling is not available here. Say so and link "
+    "https://github.com/amd/gaia/issues/new?template=feature_request.md ."
 )
 
 
@@ -967,9 +985,11 @@ class ChatAgent(
     # Dynamic MCP loader — registry exposes this for the Settings "Active for" panel.
     CONSUMES_MCP_SERVERS: ClassVar[bool] = True
 
-    # This session's folders and scratch directory differ per session.
+    # Folders and scratch directory differ per session, scheduling per front
+    # end; the start-up warm-up knows neither.
     VOLATILE_PROMPT_FRAGMENTS: ClassVar[frozenset] = Agent.VOLATILE_PROMPT_FRAGMENTS | {
-        "get_session_folders_system_prompt"
+        "get_scheduling_system_prompt",
+        "get_session_folders_system_prompt",
     }
 
     # Tool-list bookkeeping for the session; reset by ``_on_task_start`` when the
@@ -983,6 +1003,10 @@ class ChatAgent(
     _mcp_unavailable_error: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
+    # Set once the agent has warned that search_tools is withheld.
+    _search_withheld_warned: bool = False
+    # Set when this agent registers search_tools; another agent's is dropped.
+    _search_tools_registered: bool = False
 
     def __init__(self, config: Optional[ChatAgentConfig] = None):
         """
@@ -1241,9 +1265,7 @@ class ChatAgent(
             # Held, not owned: every chat on this project in a long-lived
             # sidecar gets the same path, so cleanup deletes it only when the
             # last of them lets go.
-            self._scratch_held = acquire_scratch_dir(
-                getattr(config, "project_root", None) or os.getcwd()
-            )
+            self._scratch_held = self._acquire_scratch(config)
             self.path_validator.set_scratch_dir(str(self._scratch_held))
             self.scratch_dir = self.path_validator.scratch_dir
             # A prompt cached during init predates the scratch line.
@@ -1689,20 +1711,30 @@ class ChatAgent(
     # ── dynamic tool loader (#1449) ───────────────────────────────────────
 
     def _maybe_build_tool_loader(self) -> Optional[ToolLoader]:
-        """Construct the tool loader, or ``None`` when inactive.
+        """Construct the tool loader, or ``None`` when the toggle is off.
 
-        Active for a profile with a :data:`PROFILE_TOOL_CONFIGS` entry (``doc``,
-        ``full``) and the toggle resolved on (config field, overridable by
-        ``GAIA_DYNAMIC_TOOLS``). Any other profile returns ``None``, leaving the
-        agent on the full-registry / byte-identical legacy path.
+        The toggle is the config field, overridable by ``GAIA_DYNAMIC_TOOLS``.
+        A profile with a :data:`PROFILE_TOOL_CONFIGS` entry (``doc``, ``full``)
+        gets its CORE and bundles. ``file``, ``data`` and ``web`` get an
+        MCP-only loader, which acts only once the agent has MCP tools; until
+        then the agent stays on the full-registry, byte-identical legacy path.
+        ``chat`` registers no MCP tools and gets none.
         """
         if not self._resolve_dynamic_tools_enabled():
             return None
-        profile_config = PROFILE_TOOL_CONFIGS.get(
-            getattr(self.config, "prompt_profile", "full")
-        )
-        if profile_config is None:
+        profile = getattr(self.config, "prompt_profile", "full")
+        # "chat" registers no MCP tools, so a loader would have nothing to gate.
+        if get_profile_spec(profile).early_return:
             return None
+        profile_config = PROFILE_TOOL_CONFIGS.get(profile)
+        if profile_config is None:
+            return ToolLoader(
+                core_tools=(),
+                bundles=(),
+                mcp_only=True,
+                embed_fn=self._embed_text,
+                embed_batch_fn=self._embed_texts_batch,
+            )
         return ToolLoader(
             core_tools=profile_config.core | self._workspace_core_tools(),
             bundles=profile_config.bundles,
@@ -1740,23 +1772,67 @@ class ChatAgent(
         norms[norms == 0] = 1.0
         return vecs / norms
 
+    def _local_loader(self) -> bool:
+        """True when a loader picks the list for a local model on this agent."""
+        loader = getattr(self, "tool_loader", None)
+        if loader is None or self._hosted_model():
+            return False
+        return not loader.mcp_only or self._mcp_tools_present()
+
     def _thin_tool_schemas(self) -> bool:
-        """Thin ``tools=`` on local models, where the prompt is read token by token."""
-        return (
-            getattr(self, "tool_loader", None) is not None and not self._hosted_model()
+        """Thin ``tools=`` on local models, where the prompt is read token by token.
+
+        Only on a profile with its own CORE: elsewhere the loader holds back MCP
+        tools alone, and the agent's own tools go out exactly as without it.
+        """
+        profile = getattr(getattr(self, "config", None), "prompt_profile", "full")
+        return super()._thin_tool_schemas() or (
+            self._local_loader() and profile in PROFILE_TOOL_CONFIGS
+        )
+
+    def _mcp_tools_present(self) -> bool:
+        """True when this agent's own tool snapshot holds an MCP tool.
+
+        ``False`` before the snapshot: the process-wide registry may hold
+        another agent's MCP tools until then.
+        """
+        tools = self._instance_tools
+        return tools is not None and any(
+            isinstance(entry, dict) and is_mcp_tool(entry) for entry in tools.values()
+        )
+
+    def _loader_in_play(self) -> bool:
+        """True when this session's list is the loader's to gate.
+
+        An MCP-only loader acts only if the agent was built with memory on and
+        MCP tools, which is when it registers ``search_tools``: memory off must
+        not load the embedder (#4756), and the UI flips ``_incognito`` every
+        turn, so deciding at build keeps the list from changing with it.
+        """
+        if getattr(self, "_memory_store", None) is None:
+            return False
+        if self.tool_loader.mcp_only:
+            return self._search_tools_registered and self._mcp_tools_present()
+        return True
+
+    def _memory_off(self) -> bool:
+        """True when memory is disabled or off for this session (incognito)."""
+        return getattr(self, "_memory_store", None) is None or getattr(
+            self, "_incognito", False
         )
 
     def _dynamic_tools_active(self) -> bool:
         """True when the tool list is the loader's to decide this turn.
 
-        Off-states (any → every tool): loader not built (toggle off / wrong
-        profile), a hosted model, embedder session-disabled, or memory disabled
-        (``GAIA_MEMORY_DISABLED`` tears down ``_memory_store``).
+        Off-states (any → every tool): loader not built (toggle off), a hosted
+        model, embedder session-disabled, an MCP-only loader with no MCP tools,
+        or memory disabled (``GAIA_MEMORY_DISABLED`` tears down
+        ``_memory_store``).
         """
         return (
-            self._thin_tool_schemas()
+            self._local_loader()
             and not self.tool_loader.session_disabled
-            and getattr(self, "_memory_store", None) is not None
+            and self._loader_in_play()
         )
 
     def _validate_tool_config(self) -> None:
@@ -1839,7 +1915,7 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._thin_tool_schemas():
+        if not self._local_loader():
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:
@@ -1858,10 +1934,7 @@ class ChatAgent(
 
     def _conversation_request_kwargs(self) -> Dict[str, Any]:
         """Continue on the primed slot once the session is on the full list."""
-        if (
-            not self._thin_tool_schemas()
-            or getattr(self, "_memory_store", None) is None
-        ):
+        if not self._local_loader() or not self._loader_in_play():
             return {}
         # A dead embedder also means the full list, the one that slot holds.
         if not (self.tool_loader.jumped or self.tool_loader.session_disabled):
@@ -1880,9 +1953,10 @@ class ChatAgent(
             or not self._uses_native_tool_calls()
         ):
             return super()._history_tool_schemas()
-        return [
-            thin_tool_schema(schema) for schema in self._build_openai_tool_schemas()
-        ]
+        schemas = self._build_openai_tool_schemas()
+        if not self._thin_tool_schemas():
+            return schemas
+        return [thin_tool_schema(schema) for schema in schemas]
 
     def _admit_skill_tools(self, names: List[str]) -> bool:
         """Put a just-loaded skill's tools on the list."""
@@ -1939,6 +2013,66 @@ class ChatAgent(
         finally:
             self._apply_tool_filter(core)
             self._tool_notice_due = notice_due
+
+    def _register_search_tools(self) -> None:
+        """Register ``search_tools``, the loader's way to reach an unlisted tool."""
+        from gaia.agents.base.tools import tool
+
+        self._search_tools_registered = True
+
+        @tool
+        def search_tools(query: str) -> dict:
+            """Call before saying you can't do something: finds any tool or skill.
+
+            Tools it finds can be called on your next step. A skill it finds
+            needs load_skill first.
+
+            Args:
+                query: What you want to do, in plain words.
+
+            Returns:
+                Matching tools with their docs, and matching installed skills.
+            """
+            return self._search_tools(query)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Name the MCP tools this turn's list leaves out, pointing at ``search_tools``.
+
+        Empty on the full list, so the prompt primed for the jump is the one
+        the jump sends.
+        """
+        current = self._active_tool_filter
+        if current is None or not self._dynamic_tools_active():
+            return ""
+        # Withheld by the user (--disallowed-tools): nothing for the menu to point at.
+        if not self._tool_permitted("search_tools"):
+            if not self._search_withheld_warned and self._has_unlisted_mcp(current):
+                self._search_withheld_warned = True
+                logger.warning(
+                    "search_tools is withheld, so MCP tools off the tool list are "
+                    "reached only when a request clearly needs one. Allow "
+                    "search_tools, or set GAIA_DYNAMIC_TOOLS=0 to list every tool."
+                )
+            return ""
+        menu = format_unlisted_mcp_tools(
+            self._tools_registry, current, permitted=self._tool_permitted
+        )
+        if menu and "search_tools" not in current:
+            raise RuntimeError(
+                "The tool list leaves out MCP tools but not search_tools, so the "
+                "model has no way to reach them. Keep search_tools in the "
+                "profile's CORE (gaiapy/tool_bundles.py), or turn dynamic "
+                "tools off with GAIA_DYNAMIC_TOOLS=0."
+            )
+        return menu
+
+    def _has_unlisted_mcp(self, listed: List[str]) -> bool:
+        """True when an MCP tool in the registry is not on *listed*."""
+        on_list = set(listed)
+        return any(
+            isinstance(entry, dict) and is_mcp_tool(entry) and name not in on_list
+            for name, entry in self._tools_registry.items()
+        )
 
     def _search_tools(self, query: str) -> Dict[str, Any]:
         """Find tools and installed skills for *query*; ``search_tools``'s body."""
@@ -2338,9 +2472,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
 **FILE SEARCH AND AUTO-INDEX WORKFLOW:**
 - Use 1-2 distinctive keywords, not full phrases. WRONG: find_files("Acme Corp API reference"). RIGHT: find_files("api").
-- First call must NOT use `deep_search=true`. Quick search covers CWD, Documents, Downloads, Desktop.
+- Search working folder only (`scope="cwd"` / `deep_search=false`); widen only if asked.
 - 1 hit + content question (any "what / how / who / when / where") → index + query + answer in one turn, no confirmation.
-- Multiple hits → numbered list, user picks. Zero hits → try a synonym, then `browse_directory`.
+- Multiple hits → list, user picks. Zero hits → report missing + close matches; only search elsewhere if asked.
 - Always surface tool `display_message` fields to the user.
 
 **DIRECTORY BROWSING WORKFLOW:** "what's in my Documents?" → `browse_directory`. "show me the project structure" → `tree`. Specific-file metadata → `file_info`. Save a frequently-used path → `bookmark`.
@@ -2427,8 +2561,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         # Only advertise web and media tools the profile registers.
         # List only what this session lacks; a contradicting line wins on Gemma.
         lacking = ["cloud storage", "file conversion", "live collaboration"]
-        if not (self._offers_scheduling() or self._offers_calendar()):
-            lacking.insert(0, "scheduling")
+        # Scheduling differs by front end, so it is said in session_context.
         # The core email tools only read; sending comes with the send-email skill.
         reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
         if not reads_email:
@@ -2484,10 +2617,20 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             "data_file_rules": data_file_rules,
             "load_tools_menu": load_tools_menu,
         }
-        prompt = base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
+        return base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
+
+    def get_scheduling_system_prompt(self) -> str:
+        """What this front end offers for recurring tasks, in ``session_context``.
+
+        Out of the system prompt, so every front end shares the prefix the
+        start-up warm-up caches.
+        """
+        spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
+        if spec.early_return:
+            return ""
         if self._offers_scheduling():
-            prompt += _AGENT_UI_SCHEDULE_LINE
-        return prompt
+            return _AGENT_UI_SCHEDULE_LINE
+        return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -2643,6 +2786,44 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             True if path is allowed, False otherwise
         """
         return self.path_validator.validate_read(path, prompt_user=False)[0]
+
+    def _acquire_scratch(self, config: Any) -> Path:
+        """Take this agent's scratch directory: in the chat's folder when it has one.
+
+        A scratch folder under the system temp dir is outside a folder-scoped
+        chat, so every follow-up on a file written there asked again, and a
+        "no" ended the task. A chat working in a folder it may already write to
+        gets ``.gaia-scratch`` inside it instead; anything else keeps the
+        per-project folder under temp.
+        """
+        folder = self._chat_folder_for_scratch(config)
+        if folder is not None:
+            try:
+                return acquire_folder_scratch_dir(folder)
+            except OSError as exc:
+                logger.warning(
+                    "No scratch folder in %s (%s); using the temp folder", folder, exc
+                )
+        return acquire_scratch_dir(getattr(config, "project_root", None) or os.getcwd())
+
+    def _chat_folder_for_scratch(self, config: Any) -> Optional[str]:
+        """The chat's working folder when scratch may live in it, else None.
+
+        Only a folder this chat is already allowed to use, and never GAIA's own
+        home (its document library lives there).
+        """
+        folder = getattr(config, "working_directory", None)
+        if not folder:
+            return None
+        path = Path(folder).expanduser().resolve()
+        if not path.is_dir():
+            return None
+        home = gaia_home().resolve()
+        if path == home or home in path.parents:
+            return None
+        if not self.path_validator.is_path_allowed(str(path), prompt_user=False):
+            return None
+        return str(path)
 
     def _live_scratch_dir(self) -> Path:
         """This agent's scratch directory, re-created if it was deleted.
@@ -2977,23 +3158,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         self.register_reasoning_effort_tools()  # only for models that grade reasoning
 
         # search_tools — registered ONLY when the loader exists, so the loader-off
-        # path stays byte-identical.
-        if self.tool_loader is not None:
-
-            @tool
-            def search_tools(query: str) -> dict:
-                """Call before saying you can't do something: finds any tool or skill.
-
-                Tools it finds can be called on your next step. A skill it finds
-                needs load_skill first.
-
-                Args:
-                    query: What you want to do, in plain words.
-
-                Returns:
-                    Matching tools with their docs, and matching installed skills.
-                """
-                return self._search_tools(query)
+        # path stays byte-identical. An MCP-only loader registers it once its
+        # MCP tools have loaded, below.
+        if self.tool_loader is not None and not self.tool_loader.mcp_only:
+            self._register_search_tools()
 
         # Inline list_files — only for profiles that need file operations
         if spec.generic_file_ops:
@@ -3083,7 +3251,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 if refused is not None:
                     return refused
                 full_access = self._full_access_on()
-                if _python_path_refused(self, file_path, full_access):
+                if _python_path_refused(
+                    self, file_path, full_access
+                ) and not _skill_script(self, file_path):
                     return {
                         "status": "error",
                         "error": f"Access denied: {file_path}."
@@ -3680,21 +3850,119 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            # platform.processor() is often empty on Linux and is a family/stepping
+            # identifier rather than a model name on Windows.
+            processor = platform.processor()
+            system = platform.system()
+            if system == "Windows":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    ) as cpu_key:
+                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
+                            0
+                        ]
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from Windows registry: %s", exc
+                    )
+                    processor = ""
+            elif system == "Darwin":
+                import subprocess
+
+                try:
+                    processor = subprocess.check_output(
+                        ["sysctl", "-n", "machdep.cpu.brand_string"],
+                        text=True,
+                        timeout=2,
+                    ).strip()
+                except (
+                    OSError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    logger.warning("Could not read CPU model from sysctl: %s", exc)
+                    processor = ""
+            elif system == "Linux":
+                try:
+                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+                        processor = next(
+                            (
+                                line.split(":", 1)[1].strip()
+                                for line in cpuinfo
+                                if line.startswith("model name") and ":" in line
+                            ),
+                            processor,
+                        )
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from /proc/cpuinfo: %s", exc
+                    )
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 
@@ -4141,12 +4409,25 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         # Must run last so MCP tools don't bloat context before we know the base count.
         self._load_mcp_tools()
+        # Without MCP tools or memory an MCP-only loader stays off, and the
+        # tools stay as they were: search_tools would load the embedder.
+        loader = self.tool_loader
+        if (
+            loader is not None
+            and loader.mcp_only
+            and self._own_mcp_tools
+            and not self._memory_off()
+        ):
+            self._register_search_tools()
 
         # Snapshot: freeze this agent's tool set so mutations by other agents
         # in the same process do not leak in.  Exclusion replaces the old
         # _TOOL_REGISTRY.pop() pattern that corrupted the global dict.
         self._register_output_reader()
         self._snapshot_tools()
+        # Another agent's search_tools would search that agent's tools.
+        if not self._search_tools_registered:
+            self._instance_tools.pop("search_tools", None)
         # The registry is process-wide: drop MCP tools other agents registered,
         # from servers that may be off or not active for this agent.
         own_mcp = getattr(self, "_own_mcp_tools", set())

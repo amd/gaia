@@ -6,7 +6,7 @@ package update
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -15,18 +15,30 @@ import (
 	"testing"
 )
 
-// serveScript serves body as both install scripts and counts the downloads.
-func serveScript(t *testing.T, body string) *atomic.Int32 {
+// serveScript serves body as the release's one-line installer and counts the
+// installer downloads against it.
+func serveScript(t *testing.T, tag, body string) *atomic.Int32 {
 	t.Helper()
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		fmt.Fprint(w, body)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sums":
+			io.WriteString(w, sha256Hex(body)+"  install.sh\n")
+		case "/install.sh":
+			hits.Add(1)
+			io.WriteString(w, body)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(srv.Close)
-	prevPS, prevSH := installPS1URL, installSHURL
-	installPS1URL, installSHURL = srv.URL+"/install.ps1", srv.URL+"/install.sh"
-	t.Cleanup(func() { installPS1URL, installSHURL = prevPS, prevSH })
+	r := Release{Tag: tag, Assets: []Asset{
+		{Name: "install.sh", URL: srv.URL + "/install.sh"},
+		{Name: installerSums, URL: srv.URL + "/sums"},
+	}}
+	prev := releaseForScript
+	releaseForScript = func(context.Context, string) (Release, error) { return r, nil }
+	t.Cleanup(func() { releaseForScript = prev })
 	return &hits
 }
 
@@ -43,7 +55,7 @@ func TestInstallCLIRunsTheInstallerForThisReleaseInCLIOnlyMode(t *testing.T) {
 	}
 	tmp := withTempDir(t)
 	withCurrent(t, "0.26.0-rc.2")
-	hits := serveScript(t, `echo "tag=$GAIA_RELEASE_TAG cli_only=$GAIA_CLI_ONLY"; echo "to stderr" >&2`)
+	hits := serveScript(t, "v0.26.0-rc2", `echo "tag=$GAIA_RELEASE_TAG cli_only=$GAIA_CLI_ONLY"; echo "to stderr" >&2`)
 
 	var out bytes.Buffer
 	if err := InstallCLI(context.Background(), &out); err != nil {
@@ -67,7 +79,7 @@ func TestAFailedCLIInstallSaysSo(t *testing.T) {
 	}
 	withTempDir(t)
 	withCurrent(t, "0.26.0")
-	serveScript(t, "exit 3")
+	serveScript(t, "v0.26.0", "exit 3")
 
 	err := InstallCLI(context.Background(), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "installer stopped") {
@@ -82,7 +94,7 @@ func TestADevBuildInstallsNoCLI(t *testing.T) {
 	prev := goos
 	goos = "linux"
 	t.Cleanup(func() { goos = prev })
-	hits := serveScript(t, "exit 0")
+	hits := serveScript(t, "v0.26.0", "exit 0")
 
 	err := InstallCLI(context.Background(), &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "unreleased build") {
@@ -98,7 +110,7 @@ func TestWindowsHasNoCLIOnlyInstall(t *testing.T) {
 	prev := goos
 	goos = "windows"
 	t.Cleanup(func() { goos = prev })
-	hits := serveScript(t, "exit 0")
+	hits := serveScript(t, "v0.26.0", "exit 0")
 
 	if CanInstallCLI() {
 		t.Error("Windows claims a CLI-only install")

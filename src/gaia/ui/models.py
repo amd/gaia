@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from gaia.browser.picked import MAX_ELEMENTS as _MAX_PAGE_ELEMENTS
 from gaia.browser.picked import PageElement
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.version import __version__ as _gaia_version
 
 # ── System ──────────────────────────────────────────────────────────────────
@@ -18,10 +19,11 @@ def _lemonade_web_origin() -> str:
     """Origin (``scheme://host:port``) of the Lemonade server GAIA talks to."""
     from urllib.parse import urlparse
 
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
     parsed = urlparse(resolve_lemonade_base_url())
-    return f"{parsed.scheme}://{parsed.netloc}"
+    return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
 
 
 class DownloadProgress(BaseModel):
@@ -92,6 +94,8 @@ class SystemStatus(BaseModel):
     model_labels: Optional[List[str]] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     # Last inference stats
     tokens_per_second: Optional[float] = None
     time_to_first_token: Optional[float] = None
@@ -102,7 +106,7 @@ class SystemStatus(BaseModel):
     model_downloaded: Optional[bool] = None  # None=unknown, True/False if checked
     # Required model for GAIA Chat; None when an unreadable config hides it
     # (``config_error`` then says why).
-    default_model_name: Optional[str] = "Gemma-4-E4B-it-GGUF"
+    default_model_name: Optional[str] = DEFAULT_MODEL_NAME
     # True for a cloud model: nothing to download, load or resize locally.
     default_model_is_cloud: bool = False
     # Catalog-reported size of ``default_model_name``. Populated alongside
@@ -157,6 +161,8 @@ class BackendOption(BaseModel):
 
     name: str
     state: str  # installed | installable | update_required
+    # False for one GAIA hasn't tested, offered only with Experimental backends on.
+    tested: bool = True
 
 
 class ModelServerInfo(BaseModel):
@@ -180,6 +186,10 @@ class ModelServerInfo(BaseModel):
     available_backends: List[BackendOption] = Field(default_factory=list)
     # The saved choice; None means Auto (Lemonade decides).
     preferred_backend: Optional[str] = None
+    # False when the saved choice is a backend GAIA hasn't tested.
+    preferred_backend_tested: bool = True
+    # Offer backends GAIA hasn't tested, and their models.
+    experimental_backends: bool = False
     # Set when /system-info could not be read; backends then show as unknown.
     system_info_error: Optional[str] = None
 
@@ -239,6 +249,12 @@ class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
     backend: str
+
+
+class ExperimentalBackendsRequest(BaseModel):
+    """Turn the Experimental backends switch on or off."""
+
+    enabled: bool
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────
@@ -324,9 +340,6 @@ class SettingsResponse(BaseModel):
 
     custom_model: Optional[str] = None
     model_status: Optional[ModelStatus] = None
-    context_size: Optional[int] = (
-        None  # Persisted ctx_size override; None = use default
-    )
     # "manual" | "goal_driven". "autonomous" is unshipped (#2005), rejected on
     # write, and migrated to "goal_driven" when the database opens.
     agent_mode: str = "goal_driven"
@@ -336,6 +349,11 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Summarize a chat's older turns instead of dropping them: the saved
+    # setting, or GAIA_HISTORY_COMPACTION when that is set.
+    history_compaction: bool = True
+    # True when GAIA_HISTORY_COMPACTION decided it, so the switch cannot change it.
+    history_compaction_locked: bool = False
     # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
     # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
     developer_mode: bool = False
@@ -399,15 +417,6 @@ class SettingsUpdateRequest(BaseModel):
             )
         return value
 
-    context_size: Optional[int] = Field(
-        None,
-        description=(
-            "Context window size in tokens for model loading. "
-            "Must be >= 32768 (the minimum required by GAIA Chat). "
-            "Set to null to reset to the default (32768)."
-        ),
-        ge=32768,
-    )
     agent_mode: Optional[str] = Field(
         None,
         description=(
@@ -471,6 +480,15 @@ class SettingsUpdateRequest(BaseModel):
             "prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides "
             "this at runtime when set. Omit the field to leave the persisted "
             "value unchanged."
+        ),
+    )
+    history_compaction: Optional[bool] = Field(
+        None,
+        description=(
+            "Summarize a chat's older turns into one note once they outgrow the "
+            "model's context window, instead of dropping them. "
+            "GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to "
+            "leave the saved value unchanged."
         ),
     )
     network_policy: Optional[Literal["cloud_allowed", "local_ai_only"]] = Field(
@@ -747,6 +765,8 @@ class AgentStepResponse(BaseModel):
     refused: Optional[bool] = None
     # GAIA turned this call down itself; no prompt was shown, so not the user's no.
     autoDeclined: Optional[bool] = None
+    # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
+    skipped: Optional[bool] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
@@ -797,7 +817,8 @@ class InferenceStatsResponse(BaseModel):
     steps: Optional[int] = None
     # The model that wrote the answer; unset on answers saved before it was recorded.
     model: Optional[str] = None
-    # Set when the answer was kept from "Retry with…": how long it took, loading included.
+    # How long the answer took: from the turn's opening message, less waiting_seconds;
+    # for one kept from "Retry with…", how long its model took, loading included.
     seconds: Optional[float] = None
     # True only for an answer kept from "Retry with…".
     retried: Optional[bool] = None
@@ -941,7 +962,8 @@ class DocumentResponse(BaseModel):
     last_error: Optional[str] = None
     # Set with last_error when retrying can't help until the file is fixed:
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
-    # (nothing to index) or "unsupported_workbook" (.xls or password-protected).
+    # (nothing to index), "unsupported_workbook" (.xls or password-protected)
+    # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy": the file is fine; retry later.
     error_kind: Optional[str] = None
 
@@ -989,6 +1011,19 @@ class QuickLink(BaseModel):
     icon: str = "folder"
 
 
+class FolderRefusal(BaseModel):
+    """Structured reason a chat cannot be given a browsed folder."""
+
+    code: Literal[
+        "filesystem_root",
+        "home_directory",
+        "contains_protected",
+        "inside_protected",
+    ]
+    target: str
+    protected_path: Optional[str] = None
+
+
 class BrowseResponse(BaseModel):
     """Response from the file/folder browse endpoint."""
 
@@ -998,6 +1033,7 @@ class BrowseResponse(BaseModel):
     quick_links: List[QuickLink] = Field(default_factory=list)
     # Why a chat can't be given this folder (home, a drive root, ...); None if it can.
     folder_refusal: Optional[str] = None
+    folder_refusal_detail: Optional[FolderRefusal] = None
 
 
 # ── Folder Indexing ────────────────────────────────────────────────────────
@@ -1025,7 +1061,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
+    # ``model_server_busy``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 
@@ -1081,6 +1118,8 @@ class OpenFileRequest(BaseModel):
     reveal: bool = True
     # Open the file itself in its default app; documents and images only.
     launch: bool = False
+    # The chat asking: a folder it was granted opens even outside the home folder.
+    session_id: Optional[str] = None
 
 
 class FileStatusRequest(BaseModel):

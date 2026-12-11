@@ -1,8 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Package gaiamodel adds and removes local models from a Hugging Face link by
-// asking the `gaia` CLI (`gaia model check|add|remove --json`).
+// Package gaiamodel checks and adds local models from a Hugging Face link by
+// asking the `gaia` CLI (`gaia model check|add --json`). Removing one needs no
+// CLI: lemonade.Client.RemoveCustomModel does it.
 //
 // It shells out rather than checking links in Go for the reason gaiaslack
 // does: gaia.llm.custom_models owns what "valid and supported" means — the
@@ -42,6 +43,13 @@ var Binary = func() (string, error) {
 	return bin, nil
 }
 
+// Missing reports whether there is no `gaia` CLI to check links with, as on an
+// install of only gaia-cli and gaiacpp.
+func Missing() bool {
+	_, err := Binary()
+	return err != nil
+}
+
 // Check is one check run on a link.
 type Check struct {
 	ID     string `json:"id"`
@@ -75,13 +83,6 @@ type Report struct {
 	SizeGB      float64   `json:"size_gb"`
 }
 
-// Removed is what `gaia model remove` did.
-type Removed struct {
-	ID          string   `json:"removed"`
-	DisplayName string   `json:"display_name"`
-	Cleared     []string `json:"cleared"`
-}
-
 // CheckLink checks url without saving or downloading anything. quant "" lets
 // GAIA pick one that fits. A refused link is a Report with OK false, not an
 // error; an error means the question could not be asked.
@@ -112,16 +113,6 @@ func Add(ctx context.Context, link, quant string) (Report, error) {
 		return *reply.Nested, nil
 	}
 	return reply.Report, nil
-}
-
-// Remove removes a model the user added, and its download.
-func Remove(ctx context.Context, id string) (Removed, error) {
-	if !safeArg.MatchString(id) {
-		return Removed{}, fmt.Errorf("%q is not a model id", id)
-	}
-	var r Removed
-	err := run(ctx, &r, "model", "remove", "--json", "--", id)
-	return r, err
 }
 
 // safeArg is what may reach the CLI from a paste: URL path characters only,

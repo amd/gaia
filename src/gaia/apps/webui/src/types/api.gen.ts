@@ -9,6 +9,7 @@
 export interface ApiSchemas {
   AccountUpdateRequest: AccountUpdateRequest;
   ActivationRequest: ActivationRequest;
+  AddProviderRequest: AddProviderRequest;
   AdminClearRequest: AdminClearRequest;
   AdminSeedItem: AdminSeedItem;
   AdminSeedRequest: AdminSeedRequest;
@@ -30,11 +31,14 @@ export interface ApiSchemas {
   CancelStreamRequest: CancelStreamRequest;
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
+  ChatRetentionSettings: ChatRetentionSettings;
+  CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
+  ContextCapRequest: ContextCapRequest;
   ContextRequest: ContextRequest;
   CpuUsage: CpuUsage;
   CreateScheduleRequest: CreateScheduleRequest;
@@ -53,6 +57,8 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  ExperimentalBackendsRequest: ExperimentalBackendsRequest;
+  FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
   FilePreviewResponse: FilePreviewResponse;
@@ -63,6 +69,7 @@ export interface ApiSchemas {
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
   FolderFailure: FolderFailure;
+  FolderRefusal: FolderRefusal;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -103,6 +110,7 @@ export interface ApiSchemas {
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
+  ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
   PageElement: PageElement;
@@ -111,9 +119,11 @@ export interface ApiSchemas {
   PermissionModeRequest: PermissionModeRequest;
   PickedRect: PickedRect;
   PolicyNotice: PolicyNotice;
+  PowerUsage: PowerUsage;
   PreflightReport: PreflightReport;
   PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
+  RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
@@ -151,6 +161,8 @@ export interface ApiSchemas {
   TargetRequest: TargetRequest;
   TaskCreate: TaskCreate;
   TaskStatusUpdate: TaskStatusUpdate;
+  TemperatureUsage: TemperatureUsage;
+  ThinkingRequest: ThinkingRequest;
   ToolConfirmRequest: ToolConfirmRequest;
   TurnRouteResponse: TurnRouteResponse;
   TurnSummaryCost: TurnSummaryCost;
@@ -167,11 +179,20 @@ export interface ApiSchemas {
   UnloadModelResponse: UnloadModelResponse;
   UpdateScheduleRequest: UpdateScheduleRequest;
   UpdateSessionRequest: UpdateSessionRequest;
+  UsageDay: UsageDay;
+  UsageModel: UsageModel;
+  UsageReport: UsageReport;
+  UsageSpeedDay: UsageSpeedDay;
+  UsageSpeedSeries: UsageSpeedSeries;
+  UsageTimeSplit: UsageTimeSplit;
+  UsageTokens: UsageTokens;
+  UsageTotals: UsageTotals;
   UserInputRequest: UserInputRequest;
   ValidationError: ValidationError;
   VisionModelRequest: VisionModelRequest;
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
+  WindowVisibility: WindowVisibility;
   WorkInProgress: WorkInProgress;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
@@ -194,6 +215,16 @@ export interface AccountUpdateRequest {
  */
 export interface ActivationRequest {
   scopes?: string[] | null;
+}
+/**
+ * An OpenAI-compatible provider to add: its name, API address and key.
+ */
+export interface AddProviderRequest {
+  api_key: string;
+  auth_header_name?: string | null;
+  auth_header_prefix?: string | null;
+  base_url: string;
+  name: string;
 }
 /**
  * Request body for the eval-only :func:`admin_clear` endpoint.
@@ -292,6 +323,7 @@ export interface AgentStepResponse {
   render?: string | null;
   result?: string | null;
   ruleIds?: string[] | null;
+  skipped?: boolean | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -389,6 +421,7 @@ export interface AuthorizeRequest {
 export interface BackendOption {
   name: string;
   state: string;
+  tested?: boolean;
 }
 export interface BodyUploadDocumentBlobApiDocumentsUploadPost {
   file: string;
@@ -403,6 +436,7 @@ export interface BrowseResponse {
   current_path: string;
   entries: FileEntry[];
   folder_refusal?: string | null;
+  folder_refusal_detail?: FolderRefusal | null;
   parent_path?: string | null;
   quick_links?: QuickLink[];
 }
@@ -419,6 +453,14 @@ export interface FileEntry {
    * Either 'file' or 'folder'
    */
   type: string;
+}
+/**
+ * Structured reason a chat cannot be given a browsed folder.
+ */
+export interface FolderRefusal {
+  code: "filesystem_root" | "home_directory" | "contains_protected" | "inside_protected";
+  protected_path?: string | null;
+  target: string;
 }
 /**
  * A quick-access link to a common filesystem location.
@@ -497,6 +539,22 @@ export interface PickedRect {
   x: number;
   y: number;
 }
+/**
+ * ``days``: 0 keeps everything; otherwise chats older than this are deleted.
+ */
+export interface ChatRetentionSettings {
+  days: number;
+}
+export interface CloudUsageTokens {
+  answers: number;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+  unpriced: number;
+  usd: number;
+}
 export interface CommitRequest {
   /**
    * True only after the user saw and confirmed the commit.
@@ -518,6 +576,13 @@ export interface ConnectRequest {
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
   base_url?: string | null;
+}
+/**
+ * ``max_context_tokens`` None or 0 removes the cap.
+ */
+export interface ContextCapRequest {
+  max_context_tokens?: number | null;
+  model?: string | null;
 }
 /**
  * ``ctx_size`` None returns the model to GAIA's automatic size.
@@ -705,6 +770,18 @@ export interface EvalMailboxRequest {
   attached: boolean;
 }
 /**
+ * Turn the Experimental backends switch on or off.
+ */
+export interface ExperimentalBackendsRequest {
+  enabled: boolean;
+}
+export interface FeaturesUpdate {
+  mode: string;
+  overrides?: {
+    [k: string]: boolean | undefined;
+  };
+}
+/**
  * Response with file content preview.
  */
 export interface FilePreviewResponse {
@@ -859,6 +936,7 @@ export interface ValidationError {
 export interface ImageModel {
   default_size: string;
   default_steps: number;
+  download_progress?: DownloadProgress | null;
   downloaded: boolean;
   downloads_on_first_use: boolean;
   id: string;
@@ -1206,10 +1284,12 @@ export interface ModelServerInfo {
   embedding_model?: LoadedModelInfo | null;
   embedding_note?: string | null;
   error?: string | null;
+  experimental_backends?: boolean;
   loaded_models?: LoadedModelInfo[];
   owner: string;
   port?: number | null;
   preferred_backend?: string | null;
+  preferred_backend_tested?: boolean;
   reachable?: boolean;
   system_info_error?: string | null;
   version?: string | null;
@@ -1222,6 +1302,12 @@ export interface ModelStatus {
   downloaded?: boolean;
   found?: boolean;
   loaded?: boolean;
+}
+/**
+ * A folder of models another Lemonade downloaded, or null for the default.
+ */
+export interface ModelsFolderRequest {
+  path?: string | null;
 }
 export interface NetworkUsage {
   /**
@@ -1258,6 +1344,7 @@ export interface OpenFileRequest {
   launch?: boolean;
   path: string;
   reveal?: boolean;
+  session_id?: string | null;
 }
 /**
  * Request to parse a natural language schedule description.
@@ -1325,6 +1412,17 @@ export interface PolicyNotice {
   severity: "info" | "warning";
   url?: string | null;
 }
+export interface PowerUsage {
+  /**
+   * Watts per sample, oldest first; null where there was no reading.
+   */
+  history: (number | null)[];
+  /**
+   * What the figure covers: the processor package's own meter, the AMD graphics driver, a discharging battery, or a Mac's whole-system input.
+   */
+  source: "chip" | "graphics" | "battery" | "system";
+  watts: number;
+}
 /**
  * Result of the first-run hardware scan.
  */
@@ -1334,6 +1432,7 @@ export interface PreflightReport {
   detected_platform?: string | null;
   disk_free_gb?: number | null;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   lemonade_error?: string | null;
   lemonade_running?: boolean;
@@ -1355,6 +1454,12 @@ export interface PullRequestRequest {
   confirmed?: boolean;
   root: string;
   title: string;
+}
+export interface RateCard {
+  cached: number;
+  input: number;
+  model: string;
+  output: number;
 }
 export interface RemoveModelRequest {
   model_id: string;
@@ -1378,9 +1483,55 @@ export interface ResourceUsage {
    */
   npus_error?: string | null;
   /**
+   * Null on a PC without a battery.
+   */
+  on_battery?: boolean | null;
+  /**
+   * Null where this PC has no power reading.
+   */
+  power?: PowerUsage | null;
+  /**
+   * Why power stopped reading after failing several times in a row.
+   */
+  power_error?: string | null;
+  /**
    * False until the first sample is in.
    */
   ready: boolean;
+  /**
+   * Null where this PC has no temperature reading.
+   */
+  temperature?: TemperatureUsage | null;
+  /**
+   * Why temperature stopped reading after failing several times.
+   */
+  temperature_error?: string | null;
+}
+export interface TemperatureUsage {
+  /**
+   * Degrees where the OS gives them; null on macOS, which gives a level.
+   */
+  celsius: number | null;
+  /**
+   * Degrees, or the level's index (0 normal … 3 critical), oldest first.
+   */
+  history: (number | null)[];
+  /**
+   * macOS's heat level; null elsewhere.
+   */
+  level: ("normal" | "fair" | "serious" | "critical") | null;
+  /**
+   * A Windows thermal zone, the CPU's own sensor, or macOS's heat level.
+   */
+  source: "board" | "cpu" | "system";
+  /**
+   * The speed it is held to, in percent of full, where reported.
+   */
+  speed_percent: number | null;
+  /**
+   * True while the PC cuts its speed to cool off; null when it can't tell.
+   */
+  throttled: boolean | null;
 }
 /**
  * ``confirm`` is required to reload a model on a server GAIA does not run.
@@ -1531,7 +1682,6 @@ export interface SessionSearchResult {
  */
 export interface SettingsResponse {
   agent_mode?: string;
-  context_size?: number | null;
   custom_model?: string | null;
   developer_coder?: "gaia" | "claude-code";
   developer_coder_claude_code_installed?: boolean;
@@ -1549,6 +1699,8 @@ export interface SettingsResponse {
   feature_tier_locked?: boolean;
   flagship_agent?: string;
   gaiacpp_available?: boolean;
+  history_compaction?: boolean;
+  history_compaction_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
   policy_notices?: PolicyNotice[];
@@ -1562,10 +1714,6 @@ export interface SettingsUpdateRequest {
    * Agent operating mode. One of: 'manual' (request/response only), 'goal_driven' (execute approved goals). Default: 'goal_driven'. 'autonomous' (observe, infer, and execute own goals) is not implemented yet and is rejected (#2005).
    */
   agent_mode?: string | null;
-  /**
-   * Context window size in tokens for model loading. Must be >= 32768 (the minimum required by GAIA Chat). Set to null to reset to the default (32768).
-   */
-  context_size?: number | null;
   /**
    * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
    */
@@ -1594,6 +1742,10 @@ export interface SettingsUpdateRequest {
    * Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
+  /**
+   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
+   */
+  history_compaction?: boolean | null;
   /**
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */
@@ -1684,6 +1836,7 @@ export interface SystemStatus {
   embedding_model_loaded?: boolean;
   expected_model_loaded?: boolean;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   init_state?: string;
   init_tasks?: InitTaskInfo[];
@@ -1739,16 +1892,26 @@ export interface TaskStatusUpdate {
   status: string;
 }
 /**
+ * ``level`` None returns the model to its own default.
+ */
+export interface ThinkingRequest {
+  level?: string | null;
+  model: string;
+}
+/**
  * Request body for the tool confirmation endpoint.
  *
  * ``always`` answers "allow" and grants this exact invocation for the rest of
- * the chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the
- * prompt being answered, so a late click cannot approve a newer prompt.
+ * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
+ * grant is kept for every chat, across restarts, instead
+ * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
+ * answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
   confirm_id?: string | null;
+  everywhere?: boolean;
   session_id: string;
 }
 export interface UndoRequest {
@@ -1792,6 +1955,67 @@ export interface UpdateSessionRequest {
   title?: string | null;
   title_is_custom?: boolean | null;
 }
+export interface UsageDay {
+  cloud: UsageTokens;
+  date: string;
+  local: UsageTokens;
+}
+export interface UsageTokens {
+  answers: number;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+}
+export interface UsageModel {
+  answers: number;
+  first_token_seconds: number | null;
+  local: boolean;
+  model: string | null;
+  place: string | null;
+  time: UsageTimeSplit;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_per_second: number | null;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+  unpriced: number;
+  usd: number | null;
+}
+export interface UsageTimeSplit {
+  answers: number;
+  loading: number | null;
+  model: number | null;
+  other: number | null;
+  tools: number | null;
+}
+export interface UsageReport {
+  by_day: UsageDay[];
+  days: number;
+  models: UsageModel[];
+  price_source: string;
+  rate_cards: RateCard[];
+  since: string;
+  speed_by_day: UsageSpeedSeries[];
+  totals: UsageTotals;
+}
+export interface UsageSpeedSeries {
+  days: UsageSpeedDay[];
+  model: string;
+  prompt_band: "short" | "medium" | "long";
+}
+export interface UsageSpeedDay {
+  answers: number;
+  date: string;
+  slower: boolean;
+  tokens_per_second: number;
+}
+export interface UsageTotals {
+  cloud: CloudUsageTokens;
+  local: UsageTokens;
+}
 /**
  * Request body for answering a mid-run ``needs_input`` question.
  */
@@ -1805,6 +2029,12 @@ export interface UserInputRequest {
  */
 export interface VisionModelRequest {
   model_id?: string | null;
+}
+/**
+ * Whether the desktop app's window is out of sight.
+ */
+export interface WindowVisibility {
+  hidden: boolean;
 }
 /**
  * Work that quitting or unloading the model would cut short.

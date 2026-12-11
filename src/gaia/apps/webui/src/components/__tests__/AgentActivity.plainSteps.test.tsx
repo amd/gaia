@@ -145,6 +145,23 @@ describe('identical calls', () => {
         expect(screen.getByLabelText('3 identical calls')).toHaveTextContent('×3');
     });
 
+    it('marks a group whose every call failed as failed, not done', () => {
+        const steps = [failedRead(1), retryThought(2), failedRead(3)];
+        render(<AgentActivity steps={steps} isActive={false} />);
+        const summary = screen.getByRole('button', { name: /^Reading web page failed ×2$/ });
+
+        expect(summary.querySelector('.is-error')).not.toBeNull();
+        expect(summary.querySelector('.flow-steps-done')).toBeNull();
+    });
+
+    it('keeps the done check on a group where a call worked', () => {
+        const steps = [failedRead(1), retryThought(2), call(3, 'Reading file: a.txt')];
+        const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+        const summary = container.querySelector('.flow-steps-summary')!;
+
+        expect(summary.querySelector('.is-error')).toBeNull();
+    });
+
     it('keeps calls with different arguments apart', () => {
         const rows = consolidateSteps([call(1, 'Reading file: a.txt'), call(2, 'Reading file: b.txt')], false);
 

@@ -50,6 +50,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "setup": "Setup",
     "mode": "Run mode",
     "model": "Agent & model",
+    "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
     "skills": "Skills",
@@ -174,6 +175,9 @@ PLACES: Dict[str, Place] = {
     "settings.model": _tab(
         "model", "model", "context size", "gaiacpp", "agent program"
     ),
+    "settings.features": _tab(
+        "features", "features", "light mode", "lightweight", "use less memory"
+    ),
     "settings.images": _tab("images", "image creation", "image size", "picture"),
     "settings.permissions": _tab("permissions", "permission"),
     "settings.skills": _tab("skills", "skill"),
@@ -210,7 +214,7 @@ PLACES: Dict[str, Place] = {
         "docs.title",
     ),
     "page.schedules": Place(
-        "Scheduled tasks",
+        "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
     ),
@@ -236,12 +240,22 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "portuguese", "right to left", "spanish", "español"),
+        (
+            "language",
+            "arabic",
+            "portuguese",
+            "right to left",
+            "spanish",
+            "español",
+            "german",
+            "deutsch",
+        ),
         (
             "English",
             "العربية (Arabic)",
             "Português do Brasil",
             "Español Latino Americano",
+            "Deutsch",
         ),
     ),
     "resource_usage": Control(

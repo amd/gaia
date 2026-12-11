@@ -10,6 +10,7 @@ import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, S
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
@@ -21,6 +22,7 @@ export type SettingsSection =
     | 'setup'
     | 'mode'
     | 'model'
+    | 'features'
     | 'images'
     | 'permissions'
     | 'skills'
@@ -113,19 +115,40 @@ export function readLocale(): string {
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): void {
+function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
+        return true;
     } catch (err) {
         log.system.warn(
             `Preference "${key}" not saved -- it will reset on reload. ` +
                 'localStorage is blocked -- check private-browsing or site-data settings.',
             err,
         );
+        return false;
     }
 }
 
 const QUEUES_KEY = 'gaia-chat-message-queues';
+const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
+// If saving Stop fails, don't put that chat's sendable queue back on disk.
+const memoryOnlyQueues = new Set<string>();
+
+function writeQueues(queues: Record<string, QueuedMessage[]>): void {
+    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id)));
+    writePref(QUEUES_KEY, JSON.stringify(saved));
+}
+
+function readQueuesReturningToDraft(): string[] {
+    try {
+        const saved: unknown = JSON.parse(readPref(QUEUES_RETURNING_KEY, '[]'));
+        if (Array.isArray(saved) && saved.every((id) => typeof id === 'string')) return saved;
+        log.system.warn('Saved queue stop requests are not a list of chat IDs.');
+    } catch (err) {
+        log.system.warn('Could not read saved queue stop requests.', err);
+    }
+    return [];
+}
 
 /** Queued messages saved before a reload; unreadable ones are reported, not guessed at. */
 function readQueues(): Record<string, QueuedMessage[]> {
@@ -216,6 +239,9 @@ interface ChatState {
     /** Chats whose queued message found the chat busy, waiting a moment before trying again. */
     queueHolds: Record<string, boolean>;
     setQueueHold: (sessionId: string, hold: boolean) => void;
+    /** Stop returns these chats' pending messages to the composer instead of sending them. */
+    queuesReturningToDraft: string[];
+    setQueueReturningToDraft: (sessionId: string, returning: boolean) => boolean;
 
     // Messages (for current session)
     messages: Message[];
@@ -329,6 +355,7 @@ interface ChatState {
     /** The section Settings was last closed on, so it reopens there this session. */
     lastSettingsSection: SettingsSection;
     showMemoryDashboard: boolean;
+    showUsageDashboard: boolean;
     showSchedules: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
@@ -342,8 +369,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
-    /** Whether Local only (`local_ai_only`) blocks cloud models and web research. */
-    localOnly: boolean;
+    /** The next new chat starts with the internet on; off keeps even its first turn offline. */
+    draftInternet: boolean;
     /**
      * Research mode, per chat: while on, each message is sent as a `/research`
      * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
@@ -380,6 +407,7 @@ interface ChatState {
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
+    setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
@@ -388,7 +416,7 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
-    setLocalOnly: (localOnly: boolean) => void;
+    setDraftInternet: (on: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
     setResearch: (sessionId: string | null, on: boolean) => void;
     /**
@@ -415,8 +443,8 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
     return () => removedListeners.delete(listener);
 }
 
-/** The sidebar's Memory, Scheduled tasks and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showSchedules: false, showDocLibrary: false };
+/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
 
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
@@ -481,7 +509,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const messageQueues = { ...state.messageQueues };
             if (after.length) messageQueues[sessionId] = after;
             else delete messageQueues[sessionId];
-            writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+            writeQueues(messageQueues);
             return { messageQueues };
         }),
     queueHolds: {},
@@ -493,6 +521,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
             else delete queueHolds[sessionId];
             return { queueHolds };
         }),
+    queuesReturningToDraft: readQueuesReturningToDraft(),
+    setQueueReturningToDraft: (sessionId, returning) => {
+        const state = get();
+        if (state.queuesReturningToDraft.includes(sessionId) === returning) return !memoryOnlyQueues.has(sessionId);
+        const queuesReturningToDraft = returning
+            ? [...state.queuesReturningToDraft, sessionId]
+            : state.queuesReturningToDraft.filter((id) => id !== sessionId);
+        const saved = writePref(QUEUES_RETURNING_KEY, JSON.stringify(queuesReturningToDraft));
+        if (returning && !saved) {
+            memoryOnlyQueues.add(sessionId);
+            writeQueues(state.messageQueues);
+        } else {
+            memoryOnlyQueues.delete(sessionId);
+        }
+        set({ queuesReturningToDraft });
+        return saved;
+    },
     setSessions: (sessions) =>
         set((state) => ({
             // Filter out any sessions that are pending backend deletion so poll
@@ -501,12 +546,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showSchedules: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
     // The chat's queued messages go with it; the delete button says so first.
     removeSession: (id) => {
+        memoryOnlyQueues.delete(id);
         set((state) => {
             const next: Partial<ChatState> = {
                 sessions: state.sessions.filter((s) => s.id !== id),
@@ -516,13 +562,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (state.messageQueues[id]) {
                 const messageQueues = { ...state.messageQueues };
                 delete messageQueues[id];
-                writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+                writeQueues(messageQueues);
                 next.messageQueues = messageQueues;
             }
             if (state.queueHolds[id]) {
                 const queueHolds = { ...state.queueHolds };
                 delete queueHolds[id];
                 next.queueHolds = queueHolds;
+            }
+            if (state.queuesReturningToDraft.includes(id)) {
+                next.queuesReturningToDraft = state.queuesReturningToDraft.filter((sessionId) => sessionId !== id);
+                writePref(QUEUES_RETURNING_KEY, JSON.stringify(next.queuesReturningToDraft));
             }
             return next;
         });
@@ -718,6 +768,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     settingsJump: null,
     lastSettingsSection: 'general',
     showMemoryDashboard: false,
+    showUsageDashboard: false,
     showSchedules: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
@@ -725,7 +776,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
-    localOnly: false,
+    draftInternet: true,
     research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
@@ -762,7 +813,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },
-    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
@@ -801,6 +852,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
     setShowMemoryDashboard: (show) =>
         set(show ? { ...NO_DESTINATION, showMemoryDashboard: true } : { showMemoryDashboard: false }),
+    setShowUsageDashboard: (show) =>
+        set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),
@@ -817,15 +870,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
-    setLocalOnly: (localOnly) => set(() => (localOnly ? { localOnly: true, research: {} } : { localOnly: false })),
+    setDraftInternet: (on) => set({ draftInternet: on }),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
-        if (state.localOnly || !state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
+        if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
         const research = { ...state.research, [sessionId]: true };
         delete research[NEW_CHAT_RESEARCH];
         return { research };
     }),
     setResearch: (sessionId, on) => set((state) => {
-        if (on && state.localOnly) return {};
         const research = { ...state.research };
         const key = sessionId ?? NEW_CHAT_RESEARCH;
         if (on) research[key] = true;

@@ -90,6 +90,16 @@ on:
         required: false
         default: ''
         type: string
+      platforms:
+        description: >-
+          The packages to build: any of darwin-arm64 darwin-x64 linux-x64. A
+          call that builds darwin-x64 alone names its artifact
+          tui-installers-macos-intel, so publish.yml can build the Intel Mac
+          package in a call nothing waits for. linux-arm64's core (install.sh
+          only, no package) freezes whenever linux-x64 is asked for.
+        required: false
+        default: 'darwin-arm64 darwin-x64 linux-x64'
+        type: string
       build_binaries:
         description: >-
           Build the six binaries here. false: reuse the tui-binaries artifact
@@ -126,6 +136,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: tui/go.mod
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
           cache-dependency-path: tui/go.sum
 
       - uses: actions/setup-python@v7
@@ -231,7 +243,7 @@ jobs:
     uses: ./.github/workflows/build_core.yml
     with:
       # linux-arm64 builds no package; publish.yml attaches it for install.sh.
-      platforms: 'darwin-arm64 darwin-x64 linux-x64 linux-arm64'
+      platforms: ${{ inputs.platforms }}${{ contains(format(' {0} ', inputs.platforms), ' linux-x64 ') && ' linux-arm64' || '' }}
       version: ${{ inputs.version }}
       artifact_prefix: ${{ inputs.artifact_prefix }}tui-
       flagship: ${{ inputs.sidecar == 'artifact' && 'artifact' || '' }}
@@ -311,29 +323,68 @@ jobs:
       - id: done
         run: echo "ok=true" >> "$GITHUB_OUTPUT"
 
+  # One leg per packaging host, holding only the platforms asked for. Runs
+  # beside the core freeze, so it adds no time. An Intel-only leg packages and
+  # checks one .pkg in about two minutes, so its timeouts are short: it is the
+  # leg publish.yml builds beside the release.
+  plan:
+    name: Plan the installers
+    if: inputs.installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.plan.outputs.legs }}
+    steps:
+      - id: plan
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          wanted = os.environ["PLATFORMS"].split()
+          known = ("darwin-arm64", "darwin-x64", "linux-x64")
+          stray = [p for p in wanted if p not in known]
+          if stray or not wanted:
+              print(f"::error::platforms must name one or more of {' '.join(known)} (got '{os.environ['PLATFORMS']}').")
+              sys.exit(1)
+          legs = []
+          mac = [p for p in known[:2] if p in wanted]
+          if mac:
+              # macos-latest is arm64: it packages both and installs the arm64 one.
+              intel_only = "darwin-arm64" not in mac
+              legs.append({
+                  "label": "macos-intel" if intel_only else "macos",
+                  "os": "macos-latest",
+                  "platforms": " ".join(mac),
+                  "build_timeout": 15 if intel_only else 45,
+                  "smoke_timeout": 10 if intel_only else 30,
+              })
+          if "linux-x64" in wanted:
+              legs.append({"label": "linux", "os": "ubuntu-latest", "platforms": "linux-x64",
+                           "build_timeout": 45, "smoke_timeout": 30})
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"legs={json.dumps(legs)}", file=out)
+          print(json.dumps(legs, indent=2))
+          PY
+
   tui-installers:
     name: Build installers (${{ matrix.label }})
-    needs: [tui-build, core, gaiacpp]
+    needs: [tui-build, core, gaiacpp, plan]
     if: >-
       !cancelled() && inputs.installers &&
+      needs.plan.result == 'success' &&
       needs.core.result == 'success' &&
       (needs.gaiacpp.result == 'success' ||
        (!inputs.build_binaries && needs.gaiacpp.result == 'skipped')) &&
       (needs.tui-build.result == 'success' ||
        (!inputs.build_binaries && needs.tui-build.result == 'skipped'))
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.build_timeout }}
     strategy:
       # One platform's packaging tool breaking must not hide the other.
       fail-fast: false
       matrix:
-        include:
-          - label: macos
-            os: macos-latest
-            platforms: darwin-arm64 darwin-x64
-          - label: linux
-            os: ubuntu-latest
-            platforms: linux-x64
+        include: ${{ fromJSON(needs.plan.outputs.legs) }}
     defaults:
       run:
         shell: bash
@@ -511,7 +562,7 @@ jobs:
       # without that step turns this leg red. See installer/tui/macos/README.md,
       # "The payload binaries must already be signed".
       - name: Build the macOS packages
-        if: matrix.label == 'macos'
+        if: startsWith(matrix.label, 'macos')
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -546,8 +597,8 @@ jobs:
         if: matrix.label == 'linux'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm ruby ruby-dev build-essential
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rpm ruby ruby-dev build-essential
           sudo gem install --no-document fpm
           fpm --version
           rpmbuild --version
@@ -575,20 +626,16 @@ jobs:
   # and often the payload sitting in the working directory.
   tui-installers-smoke:
     name: Smoke-test installer (${{ matrix.label }})
-    needs: tui-installers
+    needs: [tui-installers, plan]
     # Explicit: with build_binaries false, tui-build's skip would otherwise
     # skip this through GitHub's implicit success().
     if: ${{ !cancelled() && needs.tui-installers.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.smoke_timeout }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: macos
-            os: macos-latest
-          - label: linux
-            os: ubuntu-latest
+        include: ${{ fromJSON(needs.plan.outputs.legs) }}
     defaults:
       run:
         shell: bash
@@ -617,13 +664,15 @@ jobs:
           path: dist
 
       - name: macOS — install, verify, uninstall
-        if: matrix.label == 'macos'
+        if: startsWith(matrix.label, 'macos')
         env:
           VERSION: ${{ inputs.version }}
           GAIACPP: ${{ inputs.gaiacpp }}
           SIDECAR: ${{ inputs.sidecar }}
+          PLATFORMS: ${{ matrix.platforms }}
         run: |
           set -euo pipefail
+          want() { case " ${PLATFORMS} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
           # 0 when the release builds gaiacpp for $1, 1 when it builds none.
           gaiacpp_built() {
             local rc=0
@@ -638,6 +687,51 @@ jobs:
           test ! -e /usr/local/bin/gaiacpp || { echo "::error::gaiacpp already present - runner is not clean"; exit 1; }
           arm64_pkg="$(python3 installer/tui/artifacts.py names --version "${VERSION}" --platform darwin-arm64)"
           x64_pkg="$(python3 installer/tui/artifacts.py names --version "${VERSION}" --platform darwin-x64)"
+
+          if want darwin-x64; then
+            # Absent when the flagship publishes no Intel sidecar -- see the Stage
+            # payloads step. Not a failure here: the publish step is the one that
+            # decides which platforms a release must carry.
+            if [ ! -f "dist/${x64_pkg}" ]; then
+              echo "no ${x64_pkg} in this build - skipping the Intel payload check"
+            else
+              echo "--- x64 package payload ---"
+              # --expand-full, not --payload-files: productbuild emits a PRODUCT
+              # archive and pkgutil only lists payloads of COMPONENT packages.
+              x64_tmp="$(mktemp -d)"
+              trap 'rm -rf "${x64_tmp}"' EXIT
+              pkgutil --expand-full "dist/${x64_pkg}" "${x64_tmp}/expanded"
+              find "${x64_tmp}/expanded" -maxdepth 4 -path '*/Payload/*' -print
+              # Each component's Payload is rooted at its own install location, so
+              # the binaries sit directly under it -- and a `usr` there would mean
+              # a component reclaimed the parent directories.
+              for b in gaia-cli gaia-agent LICENSE.md gaia _internal; do
+                test -n "$(find "${x64_tmp}/expanded" -path "*/Payload/${b}" -print -quit)" \
+                  || { echo "::error::the x64 package does not carry ${b}"; exit 1; }
+              done
+              if [ "${SIDECAR}" != stub ]; then
+                test -n "$(find "${x64_tmp}/expanded" -path '*/Payload/gaia-agent.install.json' -print -quit)" \
+                  || { echo "::error::the x64 package does not carry gaia-agent.install.json, so the daemon would refuse its gaia-agent"; exit 1; }
+              fi
+              x64_gaiacpp="$(find "${x64_tmp}/expanded" -path '*/Payload/gaiacpp' -print -quit)"
+              if gaiacpp_built darwin-x64; then
+                test -n "${x64_gaiacpp}" || { echo "::error::the x64 package does not carry gaiacpp"; exit 1; }
+              else
+                # Another platform's build would be found first on PATH and fail to start.
+                test -z "${x64_gaiacpp}" || { echo "::error::the x64 package carries a gaiacpp, but none is built for darwin-x64"; exit 1; }
+              fi
+              if [ -n "$(find "${x64_tmp}/expanded" -path '*/Payload/usr' -print -quit)" ]; then
+                echo "::error::the x64 package carries a /usr directory entry; installing it would reset /usr/local to root:wheel and break Homebrew on Intel"
+                exit 1
+              fi
+              rm -rf "${x64_tmp}"
+              trap - EXIT
+            fi
+          fi
+          if ! want darwin-arm64; then
+            echo "OK - checked the Intel package; this leg builds no arm64 package to install"
+            exit 0
+          fi
 
           # The Homebrew-on-Intel state, reproduced: /usr/local and its two
           # subdirectories owned by the user, group admin, group-writable. A
@@ -707,45 +801,6 @@ jobs:
             echo "::error::installing changed the ownership or mode of a /usr/local directory. That is what breaks Homebrew on an Intel Mac; neither component may carry a directory entry above its own install location."
             diff <(echo "${before_dirs}") <(echo "${after_dirs}") || true
             exit 1
-          fi
-
-          # Absent when the flagship publishes no Intel sidecar -- see the Stage
-          # payloads step. Not a failure here: the publish step is the one that
-          # decides which platforms a release must carry.
-          if [ ! -f "dist/${x64_pkg}" ]; then
-            echo "no ${x64_pkg} in this build - skipping the Intel payload check"
-          else
-            echo "--- x64 package payload ---"
-            # --expand-full, not --payload-files: productbuild emits a PRODUCT
-            # archive and pkgutil only lists payloads of COMPONENT packages.
-            x64_tmp="$(mktemp -d)"
-            trap 'rm -rf "${x64_tmp}"' EXIT
-            pkgutil --expand-full "dist/${x64_pkg}" "${x64_tmp}/expanded"
-            find "${x64_tmp}/expanded" -maxdepth 4 -path '*/Payload/*' -print
-            # Each component's Payload is rooted at its own install location, so
-            # the binaries sit directly under it -- and a `usr` there would mean
-            # a component reclaimed the parent directories.
-            for b in gaia-cli gaia-agent LICENSE.md gaia _internal; do
-              test -n "$(find "${x64_tmp}/expanded" -path "*/Payload/${b}" -print -quit)" \
-                || { echo "::error::the x64 package does not carry ${b}"; exit 1; }
-            done
-            if [ "${SIDECAR}" != stub ]; then
-              test -n "$(find "${x64_tmp}/expanded" -path '*/Payload/gaia-agent.install.json' -print -quit)" \
-                || { echo "::error::the x64 package does not carry gaia-agent.install.json, so the daemon would refuse its gaia-agent"; exit 1; }
-            fi
-            x64_gaiacpp="$(find "${x64_tmp}/expanded" -path '*/Payload/gaiacpp' -print -quit)"
-            if gaiacpp_built darwin-x64; then
-              test -n "${x64_gaiacpp}" || { echo "::error::the x64 package does not carry gaiacpp"; exit 1; }
-            else
-              # Another platform's build would be found first on PATH and fail to start.
-              test -z "${x64_gaiacpp}" || { echo "::error::the x64 package carries a gaiacpp, but none is built for darwin-x64"; exit 1; }
-            fi
-            if [ -n "$(find "${x64_tmp}/expanded" -path '*/Payload/usr' -print -quit)" ]; then
-              echo "::error::the x64 package carries a /usr directory entry; installing it would reset /usr/local to root:wheel and break Homebrew on Intel"
-              exit 1
-            fi
-            rm -rf "${x64_tmp}"
-            trap - EXIT
           fi
 
           # A .pkg ships no uninstaller by macOS convention, so removal is the

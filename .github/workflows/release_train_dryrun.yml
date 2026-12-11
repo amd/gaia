@@ -60,6 +60,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   PYTHONUTF8: '1'
 
 jobs:
@@ -168,7 +174,13 @@ jobs:
         run: |
           set -euo pipefail
           # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
-          npx -y npm@11 ci
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           test -f dist/index.html || { echo "::error::dist/index.html was not built"; exit 1; }
           node --check bin/gaia-ui.cjs
@@ -188,8 +200,8 @@ jobs:
         run: |
           set -euo pipefail
           python util/verify_wheel_dist.py src/gaia/apps/webui/dist
-          python -m pip install build twine
-          python -m build
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
           python util/verify_wheel_dist.py --wheel "$(ls dist/*.whl)"
           twine check dist/*
 
@@ -543,7 +555,13 @@ jobs:
           set -euo pipefail
           cp "${RUNNER_TEMP}/flagship/binaries.lock.json" binaries.lock.json
           # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
-          npx -y npm@11 ci
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/flagship"
 

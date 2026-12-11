@@ -109,8 +109,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Release builds restore no cache: any job that writes main's cache could poison them.
       - uses: actions/cache@v6
-        if: inputs.agent_ui_release != ''
+        if: inputs.agent_ui_release != '' && !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
         with:
           path: agent-ui
           key: agent-ui-setup-${{ inputs.agent_ui_release }}

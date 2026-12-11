@@ -20,7 +20,13 @@
 
 #include <httplib.h>
 
-namespace bench {
+// gaia_testing compiles this under its own namespace, so the installed library
+// defines no bench:: symbols that could collide with an embedder's.
+#ifndef GAIA_MOCK_LLM_SERVER_NAMESPACE
+#define GAIA_MOCK_LLM_SERVER_NAMESPACE bench
+#endif
+
+namespace GAIA_MOCK_LLM_SERVER_NAMESPACE {
 
 // Default chat completion response — agent returns a final answer immediately.
 static const std::string kDefaultAnswer = R"({"choices":[{"message":{"content":"{\"thought\":\"done\",\"goal\":\"complete\",\"answer\":\"benchmark result\"}"}}]})";
@@ -85,6 +91,19 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
+    /// Overload 2b: explicit status code and Retry-After header.
+    void pushResponse(const std::string& body, int status, const std::string& retryAfter) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.retryAfter = retryAfter;
+        responseQueue_.push_back(std::move(qr));
+    }
+
+    /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
+    void pushDelayedResponse(const std::string& body, int status, int delayMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.delayMs = delayMs;
+        responseQueue_.push_back(std::move(qr));
+    }
 
     void pushResponses(const std::string& body, int n) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -96,11 +115,11 @@ public:
     /// Hold the next /chat/completions response until `release` is ready.
     /// Used to deterministically test concurrent entry: the first call
     /// blocks inside the handler while the second thread attempts entry.
-    /// The handler consumes this hold once and returns the default answer.
-    void holdNextResponse(std::shared_future<void> release) {
+    /// The handler consumes this hold once and returns the queued response.
+    void holdNextResponse(std::shared_future<void> release, const std::string& body = kDefaultAnswer) {
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr;
-        qr.body = kDefaultAnswer;
+        qr.body = body;
         qr.status = 200;
         qr.releaseHold = std::move(release);
         responseQueue_.push_back(std::move(qr));
@@ -127,6 +146,9 @@ public:
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
 
+    /// Number of GETs to /test/slow that have reached the server so far.
+    int slowRequestCount() const { return slowCount_.load(); }
+
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -148,6 +170,12 @@ public:
         loadError_ = body;
     }
 
+    /// All captured request bodies posted to /api/v1/load, in order.
+    std::vector<std::string> receivedLoadBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedLoadBodies_;
+    }
+
     /// All captured request bodies posted to /api/v1/chat/completions, in order.
     std::vector<std::string> receivedBodies() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -160,24 +188,67 @@ public:
         return receivedAuth_;
     }
 
+    /// The @p name header of each /chat/completions request ("" when absent).
+    std::vector<std::string> receivedHeader(const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& h : receivedHeaders_) {
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
+    /// The @p name header of each client request to @p path ("" when absent), any method.
+    std::vector<std::string> receivedHeaderOn(const std::string& path, const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& [p, h] : requestHeaders_) {
+            if (p != path) continue;
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
+    /// Authorization header of each /health request ("" when absent).
+    std::vector<std::string> receivedHealthAuthorization() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedHealthAuth_;
+    }
+
 private:
     struct QueuedResponse {
         std::string body;
         int status = 200;
+        int delayMs = 0;  // how long the handler waits before answering
+        std::string retryAfter;              // Retry-After header when not empty
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
     void registerHandlers() {
-        server_->Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+        server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response&) {
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                std::lock_guard<std::mutex> lk(mu_);
+                requestHeaders_.emplace_back(req.path, req.headers);
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
+        server_->Get("/api/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
+            // The mock's own readiness probe isn't a client request.
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
+            }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
 
-        server_->Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+        server_->Post("/api/v1/load", [this](const httplib::Request& req, httplib::Response& res) {
             ++loadCount_;
             res.status = loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
+            receivedLoadBodies_.push_back(req.body);
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
         });
 
@@ -196,6 +267,7 @@ private:
                               std::lock_guard<std::mutex> lk(mu_);
                               receivedBodies_.push_back(req.body);
                               receivedAuth_.push_back(req.get_header_value("Authorization"));
+                              receivedHeaders_.push_back(req.headers);
                           }
                           ++requestCount_;
 
@@ -231,7 +303,11 @@ private:
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }
+                          if (qr.delayMs > 0) {
+                              std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
+                          }
                           res.status = qr.status;
+                          if (!qr.retryAfter.empty()) res.set_header("Retry-After", qr.retryAfter);
                           res.set_content(qr.body, "application/json");
                       });
 
@@ -300,7 +376,8 @@ private:
         });
 
         // Responds after a delay — drives read-timeout tests.
-        server_->Get("/test/slow", [](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/test/slow", [this](const httplib::Request&, httplib::Response& res) {
+            ++slowCount_;
             std::this_thread::sleep_for(std::chrono::seconds(2));
             res.set_content("late", "text/plain");
         });
@@ -343,7 +420,7 @@ private:
         cli.set_read_timeout(1);
 
         for (int attempt = 0; attempt < 50; ++attempt) {
-            auto res = cli.Get("/api/v1/health");
+            auto res = cli.Get("/api/v1/health", httplib::Headers{{"X-Gaia-Mock-Ready", "1"}});
             if (res && res->status == 200) {
                 return;
             }
@@ -363,11 +440,16 @@ private:
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
+    std::vector<std::string> receivedLoadBodies_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
+    std::vector<httplib::Headers> receivedHeaders_;
+    std::vector<std::pair<std::string, httplib::Headers>> requestHeaders_;
+    std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 
-} // namespace bench
+} // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

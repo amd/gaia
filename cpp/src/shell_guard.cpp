@@ -12,6 +12,7 @@
 
 #include "gaia/types.h"
 #include "gaia/workspace.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -659,7 +660,7 @@ bool isLocalHost(std::string host) {
     } else if (std::count(host.begin(), host.end(), ':') == 1) {
         host.erase(host.find(':'));
     }
-    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    host = gaia::detail::lowerAscii(std::move(host));
     return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.rfind("127.", 0) == 0;
 }
 
@@ -787,11 +788,6 @@ bool awkProgramIsPlain(const std::string& program) {
     return true;
 }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 // A program's name for a message a person reads: a plain name as written, anything else (a path
 // with spaces, a name with a hidden character in it) as "this program".
 std::string named(const std::string& program) {
@@ -911,8 +907,8 @@ private:
         const auto mine = env_.find(name);
         if (mine != env_.end()) return {{mine->second}, false};
         // Not set anywhere this check can see: the shell or the command may give it a value.
-        const char* inherited = std::getenv(name.c_str());
-        return inherited ? Value{{inherited}, false} : Value{{}, true};
+        std::string inherited;
+        return readEnvVar(name.c_str(), inherited) ? Value{{inherited}, false} : Value{{}, true};
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.
@@ -930,7 +926,7 @@ private:
                 values = it->second.values;
             } else if (exported != env_.end()) {
                 values.push_back(exported->second);
-            } else if (const char* inherited = std::getenv(text.substr(i, end - i).c_str())) {
+            } else if (std::string inherited; readEnvVar(text.substr(i, end - i).c_str(), inherited)) {
                 values.push_back(inherited);
             }
             for (const auto& v : values) {
@@ -1277,7 +1273,9 @@ private:
         }
         const std::string target = operands[0].text();
         // Unset is the usual case, and then `cd name` means the folder here.
-        const bool cdPathSet = st.vars.count("CDPATH") || env_.count("CDPATH") || std::getenv("CDPATH") != nullptr;
+        std::string inheritedCdPath;
+        const bool cdPathSet =
+            st.vars.count("CDPATH") || env_.count("CDPATH") || readEnvVar("CDPATH", inheritedCdPath);
         const Value cdPath = cdPathSet ? lookup("CDPATH", st) : Value{{""}, false};
         const bool searched = cdPath.unknown || (!cdPath.values.empty() && !cdPath.values[0].empty());
         if (operands.size() > 1 || operands[0].unknown || target == "-" ||
@@ -1486,7 +1484,7 @@ private:
                 return;
             }
         }
-        name = lowered(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
+        name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
 
         for (const auto& variable : call.prefixEnv) {
@@ -1904,7 +1902,7 @@ private:
     // do shell script "..." hands a line to /bin/sh, and a web address is opened by whatever handles it.
     void shellInAppleScript(const std::string& code, const State& st) {
         static const std::string marker = "do shell script";
-        const std::string lower = lowered(code);
+        const std::string lower = gaia::detail::lowerAscii(code);
         for (size_t at = code.find("://"); at != std::string::npos; at = code.find("://", at + 1)) {
             size_t begin = at, end = at;
             while (begin > 0 && isNameChar(code[begin - 1])) --begin;
@@ -2014,14 +2012,44 @@ private:
         for (size_t j = i + 1; j < fields.size(); ++j) {
             const std::string t = fields[j].unknown ? "" : fields[j].text();
             if (sub == "archive" && t.rfind("--remote", 0) == 0) online = true;
-            // A repository in a folder on this PC is not another computer: a path, not a host or a saved name.
-            const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
-                                 t.rfind("~/", 0) == 0 || t == "." || t == "..";
-            if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote") &&
-                !isOption(fields[j]) && written && t.find("://") == std::string::npos) {
-                online = false;
+        }
+        // A repository in a folder on this PC is not another computer: a path, not a host or a saved
+        // name. Only the repository word counts: the first word that isn't an option, after options
+        // known to take no value (in `git pull -s . origin`, the . is -s's value and origin the
+        // repository). Pushes and every other command stay online: where they land depends on settings
+        // and hooks the command line doesn't show.
+        if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote")) {
+            static const Names noValue = {"-q", "--quiet", "-v", "--verbose", "--bare", "--mirror", "--ff-only", "--ff",
+                                          "--no-ff", "--rebase", "--no-rebase", "--tags", "--no-tags", "-t", "-p",
+                                          "--prune", "-f", "--force", "--heads", "--refs", "-h", "--no-checkout",
+                                          "-n", "--single-branch", "--no-single-branch", "--progress", "--no-progress",
+                                          "--no-recurse-submodules", "--no-edit", "--stat", "--no-stat", "--shared",
+                                          "-s", "-l", "--local", "--no-local", "--no-hardlinks", "--update-head-ok"};
+            for (size_t j = i + 1; j < fields.size(); ++j) {
+                if (fields[j].unknown) break;
+                const std::string t = fields[j].text();
+                if (isOption(fields[j])) {
+                    // A clone's branch, depth and remote name take a value that names no host.
+                    static const Names cloneValue = {"-b", "--branch", "--depth", "-o", "--origin"};
+                    if (sub == "clone" && cloneValue.count(t) && j + 1 < fields.size() && !fields[j + 1].unknown) {
+                        ++j;
+                        continue;
+                    }
+                    if (sub == "clone" && (t.rfind("--branch=", 0) == 0 || t.rfind("--depth=", 0) == 0 ||
+                                           t.rfind("--origin=", 0) == 0)) {
+                        continue;
+                    }
+                    // -s is --shared for clone and --strategy (with a value) for pull.
+                    const bool flag = noValue.count(t) > 0 && !(t == "-s" && sub != "clone") &&
+                                      !(t == "-l" && sub != "clone") && !(t == "-t" && sub == "clone");
+                    if (flag) continue;
+                    break;  // an option this rule doesn't know may take the next word as its value
+                }
+                const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
+                                     t.rfind("~/", 0) == 0 || t == "." || t == "..";
+                if (written && t.find("://") == std::string::npos && t.find("::") == std::string::npos) online = false;
+                break;
             }
-            if (t.rfind("file://", 0) == 0) online = false;
         }
         if (online) network("git " + sub + (sub == "remote" || sub == "submodule" || sub == "lfs" ? " " + named(second) : ""));
         // Only plumbing that runs nothing the repository's own settings name; the rest asks first.
@@ -2201,6 +2229,12 @@ private:
                     }
                 }
             }
+        }
+        // A size is not the files' contents: a folder named here gets a run card, never a grant of it.
+        if (std::none_of(fields.begin() + from + 1, fields.end(), [](const Field& f) { return f.unknown; })) {
+            std::vector<std::string> args;
+            for (size_t i = from + 1; i < fields.size(); ++i) args.push_back(fields[i].text());
+            if (Workspace::reportsOnlySizes(name, args)) return;
         }
         operands(fields, first, st, inPlaceWriters().count(name) > 0, skipFirst);
         if (name == "sort" || name == "shuf" || name == "tree" || name == "iconv") {

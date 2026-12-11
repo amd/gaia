@@ -333,6 +333,56 @@ class TestWorkflowStructure:
 
 
 # ---------------------------------------------------------------------------
+# C++ tests reading repo fixtures
+# ---------------------------------------------------------------------------
+
+
+class TestCppFixtures:
+    CPP_TEST = (
+        'std::ifstream a(fs::path(GAIA_REPO_FIXTURES_DIR) / "deep" / "a.json");\n'
+        'std::ifstream b(std::string(GAIA_REPO_FIXTURES_DIR) + "/b.json");\n'
+        'auto dir = fs::u8path(GAIA_REPO_FIXTURES_DIR) / "docs";\n'
+        'auto gone = fs::path(GAIA_REPO_FIXTURES_DIR) / "not_tracked.json";\n'
+    )
+    FIXTURES = {
+        "tests/fixtures/deep/a.json": "{}",
+        "tests/fixtures/b.json": "{}",
+        "tests/fixtures/docs/x.pdf": "",
+        "tests/fixtures/docs/y.docx": "",
+        "tests/fixtures/unread.json": "{}",
+    }
+
+    def _files(self, paths, steps="      - run: ctest --test-dir cpp/build\n"):
+        return {
+            WF: _workflow(paths, steps),
+            "cpp/tests/test_x.cpp": self.CPP_TEST,
+            **self.FIXTURES,
+        }
+
+    def test_a_ctest_lane_must_trigger_on_the_fixtures_its_tests_read(self, tmp_path):
+        assert _missing(_gaps(tmp_path, self._files([WF, "cpp/**"]))) == {
+            "tests/fixtures/deep/a.json",
+            "tests/fixtures/b.json",
+            "tests/fixtures/docs/x.pdf",
+            "tests/fixtures/docs/y.docx",
+        }
+
+    def test_filter_covering_them_passes(self, tmp_path):
+        paths = [
+            WF,
+            "cpp/**",
+            "tests/fixtures/deep/a.json",
+            "tests/fixtures/b.json",
+            "tests/fixtures/docs/**",
+        ]
+        assert _missing(_gaps(tmp_path, self._files(paths))) == set()
+
+    def test_a_lane_that_runs_no_ctest_does_not_depend_on_them(self, tmp_path):
+        files = self._files([WF, "cpp/**"], steps="      - run: cmake --build x\n")
+        assert _missing(_gaps(tmp_path, files)) == set()
+
+
+# ---------------------------------------------------------------------------
 # Orphans and the allowlist
 # ---------------------------------------------------------------------------
 

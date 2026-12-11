@@ -22,8 +22,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
-
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 import numpy as np
 
 try:
@@ -34,15 +33,7 @@ except ImportError:
     except ImportError:
         PdfReader = None
 
-# Not just ImportError: an arch-mismatched faiss build raises RuntimeError/OSError
-# at import. Treat that the same as "not installed" so a bad install can't crash
-# every module that transitively imports RAG; the loud, actionable error is
-# deferred to RAGSDK._check_dependencies() at point of use.
 # RAG embeds via Lemonade (self.embedder.embeddings); never sentence-transformers.
-try:
-    import faiss
-except Exception:  # pylint: disable=broad-except
-    faiss = None
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
@@ -90,6 +81,7 @@ from gaia.utils.file_lock import (
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
+from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -338,6 +330,70 @@ class PresentationReadError(ValueError):
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
+# Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
+# and a few KB of zip can declare gigabytes of sheet XML.
+XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+XLSX_MAX_ROWS = 500_000
+XLSX_MAX_CELLS = 2_000_000
+
+_XLSX_SHEET_PART = re.compile(r"xl/worksheets/[^/]+\.xml")
+
+
+def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
+    return SpreadsheetReadError(
+        f"Could not index {name}: it is too large to read safely ({what}). "
+        "Split it into smaller workbooks, or save a copy with only the sheets "
+        "you need, then index that.",
+        "workbook_too_large",
+    )
+
+
+def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+    """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Reads the zip's own size headers and streams the sheet XML, so nothing is
+    held in memory. zipfile never unpacks a member past its declared size, so
+    the declared sizes bound what the full read can unpack.
+
+    Raises:
+        SpreadsheetReadError: ``workbook_too_large`` past a cap.
+        zipfile.BadZipFile: The file is not a zip.
+        xml.etree.ElementTree.ParseError: A sheet is not valid XML.
+    """
+    from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+        iterparse,
+    )
+
+    with zipfile.ZipFile(xlsx_path) as zf:
+        members = zf.infolist()
+        unpacked = sum(m.file_size for m in members)
+        if unpacked > XLSX_MAX_UNCOMPRESSED_BYTES:
+            raise _workbook_too_large(
+                name,
+                f"{unpacked / 1024 / 1024:,.0f} MB unpacked, over the "
+                f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
+            )
+        rows = cells = 0
+        for member in members:
+            if not _XLSX_SHEET_PART.fullmatch(member.filename):
+                continue
+            with zf.open(member) as sheet:
+                for _event, element in iterparse(sheet):
+                    tag = element.tag.rsplit("}", 1)[-1]
+                    if tag == "c":
+                        cells += 1
+                        if cells > XLSX_MAX_CELLS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_CELLS:,} cells"
+                            )
+                    elif tag == "row":
+                        rows += 1
+                        if rows > XLSX_MAX_ROWS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_ROWS:,} rows"
+                            )
+                        element.clear()
+
 
 def _missing_package_hint(*packages: str) -> str:
     from gaia.agents.install_hints import (  # pylint: disable=import-outside-toplevel
@@ -502,6 +558,60 @@ class _EmbedderSwapLock:
 
 
 _EMBEDDER_SWAP = _EmbedderSwapLock()
+
+#: How long after the last document is embedded the embedder is reloaded.
+#: llama.cpp grows a buffer of about 1 MiB of host RAM per token of the longest
+#: input and keeps it until the process is replaced (0.7 GB after one document).
+EMBEDDER_RELEASE_DELAY_S = 20.0
+
+
+class _EmbedderRelease:
+    """Reloads the embedder once indexing has gone quiet, freeing what it grew.
+
+    One reload follows a run of documents, however many were indexed.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def schedule(self, client: Any, model: str, log: Any) -> None:
+        timer = threading.Timer(
+            EMBEDDER_RELEASE_DELAY_S, self.release, args=(client, model, log)
+        )
+        timer.daemon = True
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = timer
+        timer.start()
+
+    @staticmethod
+    def release(client: Any, model: str, log: Any) -> None:
+        from gaia.daemon.broker_client import model_lease
+
+        try:
+            with model_lease(model, priority="background"), _EMBEDDER_SWAP.swap():
+                client.unload_model(model, ignore_if_not_loaded=True)
+                client.load_model(model, llamacpp_args=EMBEDDER_LLAMACPP_ARGS)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # A timer thread has no caller to raise to.
+            log.warning(
+                f"Could not reload the embedding model {model} to free the memory "
+                f"indexing used ({e}). It keeps that memory until the next "
+                "document is indexed or GAIA restarts."
+            )
+            return
+        log.info(f"Reloaded the embedding model {model} to free indexing memory")
+
+
+_EMBEDDER_RELEASE = _EmbedderRelease()
 
 
 class EmbeddingUnavailableError(RuntimeError):
@@ -685,6 +795,57 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
     return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+
+
+def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
+    """``vectors_<digest>.npy`` for *chunks* embedded by *embedding_model*."""
+    digest = hashlib.sha256(embedding_model.encode("utf-8"))
+    for chunk in chunks:
+        digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
+    return f"vectors_{digest.hexdigest()[:24]}.npy"
+
+
+def forget_cached_document(
+    file_hash: str,
+    embedding_models: Iterable[str],
+    cache_dir: Optional[str] = None,
+) -> List[Path]:
+    """Delete the RAG cache files made from a document's bytes.
+
+    *file_hash* is the document's SHA-256 hex digest. Its extracted text, its
+    chunk caches (under any path and chunking) and the vectors
+    *embedding_models* made of those chunks are removed. Returns the removed
+    paths.
+
+    Raises:
+        ValueError: When *file_hash* is not a SHA-256 hex digest.
+        OSError: When a cache file cannot be read or removed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", file_hash or ""):
+        raise ValueError(f"not a SHA-256 hex digest: {file_hash!r}")
+    folder = Path(cache_dir or default_rag_cache_dir())
+    if not folder.is_dir():
+        return []
+    content = file_hash[:32]
+    owned = re.compile(
+        rf"^[0-9a-f]{{16}}_{content}(?:_[0-9a-f]{{8}})?\.json(?:\.sig)?$"
+        rf"|^[0-9a-f]{{16}}_{content}_extracted\.md$"
+    )
+    removed: List[Path] = []
+    with file_lock(folder / _CACHE_LOCK_NAME):
+        entries = sorted(e for e in folder.iterdir() if owned.match(e.name))
+        vectors = set()
+        for entry in entries:
+            if entry.suffix != ".json" or entry.is_symlink():
+                continue
+            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            for model in embedding_models:
+                vectors.add(folder / _vectors_file_name(model, chunks))
+        for path in [*entries, *sorted(vectors)]:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
 
 
 @dataclass
@@ -953,8 +1114,8 @@ class RAGSDK:
         self._words_cache = {}  # {file_path: ((first_idx,), n_chunks), words)}
         self.chunk_to_file = {}  # {chunk_idx: file_path} for reverse lookup
 
-        # Per-file FAISS indices and embeddings (CACHED for performance)
-        self.file_indices = {}  # {file_path: faiss.Index}
+        # Per-file vector indices and embeddings (CACHED for performance)
+        self.file_indices = {}  # {file_path: FlatIndex}
         self.file_embeddings = {}  # {file_path: numpy.array}
 
         # Per-file metadata (for /dump command and stats)
@@ -997,48 +1158,15 @@ class RAGSDK:
 
     def _check_dependencies(self):
         """Check if required dependencies are available."""
-        missing = []
         if PdfReader is None:
-            missing.append("pypdf (or PyPDF2)")
-        if faiss is None:
-            missing.append("faiss-cpu")
-
-        if missing:
             from gaia.agents.install_hints import (  # pylint: disable=import-outside-toplevel
                 missing_extra_hint,
             )
 
-            error_msg = (
-                f"\n❌ Error: Missing required RAG dependencies: {', '.join(missing)}\n\n"
+            raise ImportError(
+                "\n❌ Error: Missing required RAG dependencies: pypdf (or PyPDF2)\n\n"
                 f"{missing_extra_hint('rag')}\n"
             )
-            # A package that is installed but failed to import (broken native
-            # deps) needs a different fix than a missing one — name the cause.
-            # Re-import on this (already-failing) path to recover the reason,
-            # skipping genuinely-missing packages (ImportError) which the
-            # install instructions above already cover.
-            broken = []
-            if faiss is None:
-                try:
-                    # Use the import statement (__import__), not
-                    # importlib.import_module — the latter bypasses
-                    # builtins.__import__, so this path can't be exercised
-                    # by tests that intercept imports, and re-running the
-                    # real import is what re-surfaces the native cause.
-                    __import__("faiss")
-                except ImportError:
-                    pass  # genuinely missing → covered by install instructions
-                except Exception as exc:  # pylint: disable=broad-except
-                    broken.append(f"  faiss: {exc}")
-            if broken:
-                error_msg += (
-                    "\nThe package(s) below are installed but failed to load — "
-                    "reinstalling won't help until the underlying error is fixed "
-                    "(e.g. an arch-mismatched faiss build):\n"
-                    + "\n".join(broken)
-                    + "\n"
-                )
-            raise ImportError(error_msg)
 
     def _log_read_failure(
         self, error: BaseException, file_path: str, message: str
@@ -2944,7 +3072,9 @@ These positions indicate where to split the text."""
         Raises:
             SpreadsheetReadError: The file is not a readable .xlsx workbook
                 (``corrupted``), is a legacy .xls or password-protected one
-                (``unsupported_workbook``), or has no cell values (``empty_file``).
+                (``unsupported_workbook``), unpacks past the size, row or cell
+                caps (``workbook_too_large``), or has no cell values
+                (``empty_file``).
             ImportError: openpyxl is not installed.
         """
         try:
@@ -2954,6 +3084,10 @@ These positions indicate where to split the text."""
                 "openpyxl is required to read Excel files. "
                 + _missing_package_hint("openpyxl")
             ) from e
+        from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+            ParseError,
+        )
+
         from openpyxl.utils.exceptions import (  # pylint: disable=import-outside-toplevel
             InvalidFileException,
         )
@@ -2971,11 +3105,12 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
+                _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
-            except (zipfile.BadZipFile, KeyError) as e:
+            except (zipfile.BadZipFile, KeyError, ParseError) as e:
                 self.log.warning(f"openpyxl could not open {xlsx_path}: {e!r}")
                 raise SpreadsheetReadError(
                     f"Could not read {name}: it is not a valid .xlsx workbook. "
@@ -2990,6 +3125,13 @@ These positions indicate where to split the text."""
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
+                # iter_rows walks the whole grid, so two far-apart cells are a bomb too.
+                if sheet.max_row * sheet.max_column > XLSX_MAX_CELLS:
+                    raise _workbook_too_large(
+                        name,
+                        f"sheet {sheet.title!r} spans {sheet.max_row:,} rows by "
+                        f"{sheet.max_column:,} columns",
+                    )
                 parts.append(f"Sheet: {sheet.title}")
 
                 # Collect rows, skipping entirely blank rows
@@ -3674,12 +3816,10 @@ These positions indicate where to split the text."""
         """Get approximately the last n tokens from text."""
         return last_tokens(text, n_tokens)
 
-    def _create_faiss_index(self, embeddings: "np.ndarray"):
-        """Build a FAISS L2 index from precomputed embeddings."""
-        dimension = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dimension)
-        # pylint: disable=no-value-for-parameter
-        index.add(embeddings.astype("float32"))
+    def _create_flat_index(self, embeddings: "np.ndarray") -> FlatIndex:
+        """Build an exact L2 index from precomputed embeddings."""
+        index = FlatIndex(embeddings.shape[1], METRIC_L2)
+        index.add(embeddings)
         return index
 
     def _vectors_path(self, chunks: List[str]) -> str:
@@ -3689,11 +3829,9 @@ These positions indicate where to split the text."""
         embedded, so different text never reads them and the same text, indexed
         again from a new temp copy, adds no second file.
         """
-        digest = hashlib.sha256(self.config.embedding_model.encode("utf-8"))
-        for chunk in chunks:
-            digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
         return os.path.join(
-            self.config.cache_dir, f"vectors_{digest.hexdigest()[:24]}.npy"
+            self.config.cache_dir,
+            _vectors_file_name(self.config.embedding_model, chunks),
         )
 
     def _load_vectors(self, path: str, count: int) -> Optional["np.ndarray"]:
@@ -3728,7 +3866,7 @@ These positions indicate where to split the text."""
         wait_callback: Optional[Callable[[int], None]] = None,
         cache_path: Optional[str] = None,
     ) -> tuple:
-        """Create FAISS vector index from chunks with progress reporting.
+        """Create the vector index from chunks with progress reporting.
 
         ``progress_callback(done, total)`` is called before the first chunk is
         embedded and after every ``PROGRESS_SLICE_CHUNKS`` chunks.
@@ -3746,7 +3884,7 @@ These positions indicate where to split the text."""
         if saved is not None:
             if progress_callback is not None and chunks:
                 progress_callback(len(chunks), len(chunks))
-            index = self._create_faiss_index(saved)
+            index = self._create_flat_index(saved)
             self.log.info(f"📚 Index ready with {index.ntotal} saved vectors")
             if return_embeddings:
                 return index, chunks, saved
@@ -3763,6 +3901,7 @@ These positions indicate where to split the text."""
             print(f"{'='*60}")
 
         embed_start = time_module.time()
+        _EMBEDDER_RELEASE.cancel()
         if progress_callback is None or not chunks:
             embeddings = self._encode_texts(
                 chunks,
@@ -3784,6 +3923,15 @@ These positions indicate where to split the text."""
                 progress_callback(start + len(part), len(chunks))
             embeddings = np.concatenate(parts)
         embed_duration = time_module.time() - embed_start
+        # A server the user runs is never unloaded by GAIA.
+        if (
+            chunks
+            and self.use_lemonade_embeddings
+            and not self.llm_client.is_users_server()
+        ):
+            _EMBEDDER_RELEASE.schedule(
+                self.llm_client, self.config.embedding_model, self.log
+            )
         if vectors_path:
             try:
                 self._save_vectors(vectors_path, embeddings)
@@ -3799,14 +3947,13 @@ These positions indicate where to split the text."""
                 f"  ⏱️  Embedding time: {embed_duration:.2f}s ({len(chunks)/embed_duration:.1f} chunks/sec)"
             )
 
-        # Create FAISS index
-        self.log.info("🏗️  Building FAISS search index...")
+        self.log.info("🏗️  Building search index...")
 
         if self.config.show_stats:
-            print("\n  🏗️  Building FAISS search index...")
+            print("\n  🏗️  Building search index...")
 
         index_start = time_module.time()
-        index = self._create_faiss_index(embeddings)
+        index = self._create_flat_index(embeddings)
         index_duration = time_module.time() - index_start
 
         if self.config.show_stats:
@@ -3831,9 +3978,8 @@ These positions indicate where to split the text."""
 
         Never mutates ``self.index``: a query snapshot may be searching it.
         """
-        grown = faiss.clone_index(self.index)
-        # pylint: disable=no-value-for-parameter
-        grown.add(embeddings.astype("float32"))
+        grown = self.index.copy()
+        grown.add(embeddings)
         return grown
 
     def _index_without_rows(self, removed: set):
@@ -3850,7 +3996,7 @@ These positions indicate where to split the text."""
             )
         keep = np.ones(total, dtype=bool)
         keep[sorted(removed)] = False
-        return self._create_faiss_index(self.index.reconstruct_n(0, total)[keep])
+        return self._create_flat_index(self.index.reconstruct_n(0, total)[keep])
 
     def _snapshot_query_state(self) -> Dict[str, Any]:
         """Capture a consistent read snapshot for query operations."""
@@ -4305,7 +4451,8 @@ These positions indicate where to split the text."""
                 "error_type": str (some failures: "file_locked",
                     "cache_busy" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
-                    "unsupported_workbook" or "empty_file"),
+                    "unsupported_workbook", "workbook_too_large" or
+                    "empty_file"),
                 "pptx_status": str ("readable", or "corrupted" for a damaged file)
             }
 
@@ -4542,7 +4689,7 @@ These positions indicate where to split the text."""
 
                     # Everything that can fail runs before the old generation
                     # is dropped, so a failed re-index keeps serving it.
-                    file_index = self._create_faiss_index(file_embeddings)
+                    file_index = self._create_flat_index(file_embeddings)
                     if not self._drop_other_generation(file_path, stats):
                         return stats
 
@@ -4749,7 +4896,7 @@ These positions indicate where to split the text."""
                 if self.config.show_stats:
                     print("🔍 Building per-file search index...")
 
-                file_index = self._create_faiss_index(file_embeddings)
+                file_index = self._create_flat_index(file_embeddings)
 
                 # Persist before publishing any searchable state or ownership maps.
                 if self.config.show_stats:
@@ -5002,7 +5149,7 @@ These positions indicate where to split the text."""
 
         This is much faster than the global search because:
         1. Uses pre-computed embeddings (no re-encoding)
-        2. Searches smaller, file-specific FAISS index
+        2. Searches smaller, file-specific vector index
         3. No need to rebuild index on each query
         """
         with self._state_lock:
@@ -5033,10 +5180,7 @@ These positions indicate where to split the text."""
             self.log.warning(f"Per-file index not cached for {file_path}, rebuilding")
             self._load_embedder()
             file_embeddings = self._encode_texts(file_chunks, show_progress=False)
-            dimension = file_embeddings.shape[1]
-            file_index = faiss.IndexFlatL2(dimension)
-            # pylint: disable=no-value-for-parameter
-            file_index.add(file_embeddings.astype("float32"))
+            file_index = self._create_flat_index(file_embeddings)
             # Intentionally keep this rebuilt index query-local. Publishing it
             # back into the shared per-file caches here would mutate shared
             # state from a read path after the snapshot was taken.
@@ -5050,7 +5194,6 @@ These positions indicate where to split the text."""
 
         # Search in cached file-specific index
         k = min(self.config.max_chunks, len(file_chunks))
-        # pylint: disable=no-value-for-parameter
         distances, indices = file_index.search(query_embedding.astype("float32"), k)
 
         # Get matching chunks and scores
@@ -5301,7 +5444,7 @@ These positions indicate where to split the text."""
             ) from error
 
     def _search_chunks(self, query: str) -> Dict[str, Any]:
-        """Retrieve chunks from a snapshot, optionally reranking FAISS candidates."""
+        """Retrieve chunks from a snapshot, optionally reranking vector candidates."""
         snapshot = self._snapshot_query_state()
         chunks_snapshot = snapshot["chunks"]
         index_snapshot = snapshot["index"]
@@ -5331,7 +5474,6 @@ These positions indicate where to split the text."""
         # hiding a different chunk from the model.
         fetch = candidate_limit
         while True:
-            # pylint: disable=no-value-for-parameter
             distances, indices = index_snapshot.search(
                 query_embedding.astype("float32"), fetch
             )
@@ -5342,8 +5484,8 @@ These positions indicate where to split the text."""
             position: Dict[str, int] = {}
             for idx, dist in zip(indices[0], distances[0]):
                 idx = int(idx)
-                # FAISS can surface stale or invalid positions relative to the
-                # captured chunk snapshot; skip anything outside the snapshot.
+                # The index can surface stale or invalid positions relative to
+                # the captured chunk snapshot; skip anything outside it.
                 if idx < 0 or idx >= len(chunks_snapshot):
                     continue
                 chunk = chunks_snapshot[idx]

@@ -396,9 +396,9 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 	if !known["/automations"] {
 		t.Error("paletteCommands does not offer /automations")
 	}
-	// /read-aloud and /voice take arguments too (readaloud.go), and so does
-	// /agent (agentcmd.go).
-	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand} {
+	// /read-aloud and /voice take arguments too (readaloud.go), and so do
+	// /agent (agentcmd.go) and /retention (retention.go).
+	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand, retentionCommand} {
 		seen[cmd] = true
 		if !known[cmd] {
 			t.Errorf("paletteCommands does not offer %s", cmd)

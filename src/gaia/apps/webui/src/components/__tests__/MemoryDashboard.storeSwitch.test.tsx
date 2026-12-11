@@ -15,7 +15,7 @@ const mockedApi = vi.mocked(memoryApi);
 beforeEach(() => {
     vi.resetAllMocks();
     useChatStore.setState({ settingsSection: null });
-    mockedApi.getMemoryStore.mockResolvedValue({ ...PYTHON_MEMORY_STORE, other_available: true });
+    mockedApi.getMemoryStore.mockResolvedValue(PYTHON_MEMORY_STORE);
     mockedApi.getMemorySettings.mockResolvedValue({
         memory_enabled: true, mcp_memory_enabled: false, system_discovery_consent: false,
     });
@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 
 describe('MemoryDashboard agent switch', () => {
-    it('clears Full-featured database stats and goal badge after switching to Fast and light', async () => {
+    it('keeps the shared database stats and the goal badge after switching to Fast and light', async () => {
         const { container } = render(<MemoryDashboard />);
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
 
@@ -58,11 +58,8 @@ describe('MemoryDashboard agent switch', () => {
         mockedApi.getMemoryStore.mockResolvedValue(NATIVE_MEMORY_STORE);
         act(() => { useChatStore.getState().closeSettings(); });
 
-        await screen.findByText(/Showing what Fast and light remembers/);
-        await waitFor(() => {
-            expect(container.querySelector('.mem-db-footer')).toBeNull();
-            expect(container.querySelector('.mem-tab-badge')).toBeNull();
-        });
-        expect(mockedApi.getMemoryStats).toHaveBeenCalledTimes(statsCallsBefore);
+                await waitFor(() => expect(mockedApi.getMemoryStats.mock.calls.length).toBeGreaterThan(statsCallsBefore));
+        expect(container.querySelector('.mem-db-footer')?.textContent).toContain('0.85');
+        expect(container.querySelector('.mem-tab-badge')?.textContent).toBe('2');
     });
 });

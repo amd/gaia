@@ -191,7 +191,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 <DocumentsSection documents={focus.documents} messages={messages} />
                 {focus.showAnswer && (
                     <PanelSection id="answer" title={t('sp.section.answer')}>
-                        <ThisAnswer messages={messages} busy={busy} />
+                        <ThisAnswer messages={messages} busy={busy} sessionId={sessionId} />
                     </PanelSection>
                 )}
                 <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />

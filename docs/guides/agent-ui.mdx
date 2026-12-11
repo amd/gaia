@@ -5,7 +5,7 @@ description: "One chat window for the GAIA agent: local and private by default, 
 icon: "desktop"
 ---
 
-Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and get an instant analysis. Search across thousands of files in seconds. GAIA Agent UI is one chat window for the GAIA agent. It runs on your PC by default, and uses a cloud provider (Fireworks AI or the AMD LLM Gateway) only when you pick one of its models.
+Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and get an instant analysis. Search across thousands of files in seconds. GAIA Agent UI is one chat window for the GAIA agent. It runs on your PC by default, and uses a cloud provider (Fireworks AI, the AMD LLM Gateway, or [one you add](/guides/ai-providers#add-another-provider)) only when you pick one of its models.
 
 <Frame>
   <img src="/images/agent-ui/new-chat.png" alt="A new chat in the GAIA desktop app: the message box, example prompts, and the sidebar with your chats" />
@@ -67,7 +67,8 @@ Each row links to the section that explains it.
 | [Permissions](/guides/agent-ui/control#permissions) | GAIA asks before it changes files or runs commands. |
 | [Notifications](/guides/agent-ui/control#notifications) | Know when a chat needs you or has finished. |
 | [Privacy](/guides/agent-ui/control#privacy) | Local only mode, where your data is kept, and deleting chats. |
-| [Resource strip](/guides/agent-ui/control#watch-your-pcs-resources) | Live CPU, memory, GPU, NPU and network use while the model works, when you turn it on. |
+| [Resource strip](/guides/agent-ui/control#watch-your-pcs-resources) | Live CPU, GPU, NPU, memory, network, power and temperature, and the model's speed, first word, reading speed or cost. Opens once on the first local answer; you choose which stats show. |
+| [Usage](/guides/agent-ui/control#see-your-usage-over-time) | Answers, tokens, speed and cloud spend over 7, 30 or 90 days, on this PC and in the cloud, and what running local saved at a cloud list price. |
 
 ### Connect and extend
 
@@ -87,6 +88,7 @@ Each row links to the section that explains it.
 |---|---|
 | [Tray icon](/guides/agent-ui/desktop#the-tray-icon) | GAIA keeps running in the tray and shows what it is doing. |
 | [Browser pane](/guides/agent-ui/desktop#browser-pane) | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |
+| [Terminal](/guides/agent-ui/desktop#terminal) | A real terminal beside the chat. Run a command GAIA shows you with one click, then send GAIA the result. |
 | [Updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) | Update when it suits you, pin a version, or go back to the last one. |
 | [Settings](/guides/agent-ui/settings) | Every Settings tab, and where each option is explained. |
 | [Ask about the app](/guides/agent-ui/chat#ask-gaia-about-the-app) | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |
@@ -94,7 +96,7 @@ Each row links to the section that explains it.
 
 ## Local first, cloud when you choose
 
-GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See [Security](/sdk/sdks/agent-ui#security). You can connect Fireworks AI or the AMD LLM Gateway and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See [Models, control and privacy](/guides/agent-ui/control).
+GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See [Security](/sdk/sdks/agent-ui#security). You can connect Fireworks AI, the AMD LLM Gateway or [another OpenAI-compatible provider](/guides/ai-providers#add-another-provider) and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See [Models, control and privacy](/guides/agent-ui/control).
 
 ## Other ways to use GAIA
 

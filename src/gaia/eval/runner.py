@@ -46,7 +46,7 @@ from gaia.eval.claude_outage import (
 from gaia.eval.claude_usage import describe, merge_scenario_usage, usage_from_cli
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.eval.eval_lock import exclusive_eval
-from gaia.eval.fixture_env import fixture_fingerprint
+from gaia.eval.fixture_env import SCENARIO_PORT, SCENARIO_ROOT, fixture_fingerprint
 from gaia.eval.fixture_env import from_env as fixture_env_from_env
 from gaia.eval.fixture_env import localize
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
@@ -3150,8 +3150,8 @@ def fixture_provenance() -> dict:
     root, port = fixture_env_from_env()
     return {
         "fingerprint": fixture_fingerprint(REPO_ROOT),
-        "root": str(root) if root is not None else "~/gaia-eval",
-        "port": port if port is not None else 8765,
+        "root": str(root) if root is not None else SCENARIO_ROOT,
+        "port": port if port is not None else SCENARIO_PORT,
     }
 
 

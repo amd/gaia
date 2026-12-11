@@ -156,6 +156,12 @@ type FlagshipModel struct {
 	agentPin string
 	// programSwitch is a switch of agent program waiting on the gate.
 	programSwitch *programSwitch
+	// featuresRelaunch is set while a /features change waits at the gate.
+	featuresRelaunch *featuresRelaunch
+	// featuresNoticeShown keeps the one-time features notice to once per run.
+	featuresNoticeShown bool
+	// chatsPruned keeps the start-up /retention sweep to once per run.
+	chatsPruned bool
 	// programs, savedProgram and saveProgram stand in for the machine in tests.
 	programs     func(program string) (*catalog.Catalog, string, error)
 	savedProgram func() (preflight.FlagshipAgent, error)
@@ -430,10 +436,12 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.preflight.Init()
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			m.model = v.ID
+			// The build the saved features run: the text-only twin while image reading is off.
+			id := featureChatModel(v.ID)
+			m.model = id
 			m.useClaude = false
 			m.claudeModel = ""
-			m = m.pickedAtGate(v.ID)
+			m = m.pickedAtGate(id)
 			// m.pending, not m.agent — the gate being reopened is the one the
 			// 'p' key was pressed on, which during a switch is the incoming
 			// agent, not the still-live outgoing one m.agent names until the
@@ -566,6 +574,9 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chat.AgentProgramMsg:
 		return m.agentProgram(msg.Arg)
+
+	case chat.FeaturesChangedMsg:
+		return m.relaunchForFeatures()
 
 	case programStatusMsg:
 		return m.programStatus(msg)
@@ -728,6 +739,7 @@ func (m FlagshipModel) logf(format string, args ...any) {
 
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
+	m.settleChatModel(agent)
 	plan, err := m.sessionLaunch(agent)
 	// Interactive: this launch opens the chat view, which renders a mid-run
 	// question and answers it.
@@ -766,6 +778,12 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 			m.activeView = viewChat
 			return m, nil
 		}
+		if m.chat != nil && m.featuresRelaunch != nil {
+			m.abandonFeaturesRelaunch()
+			m.chat.AppendStatus(fmt.Sprintf("Could not restart the agent: %v. %s", err, featuresNotApplied))
+			m.activeView = viewChat
+			return m, nil
+		}
 		if m.chat != nil {
 			m.chat.AppendStatus(fmt.Sprintf("Could not switch to %s: %v. Staying on %s.", agent.ID, err, m.agent.ID))
 			m.activeView = viewChat
@@ -787,6 +805,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	}
 	m.chatClient.set(c)
 	m.sessionID = plan.id
+	m.featuresRelaunch = nil
 
 	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, setupVerified).
 		WithHubClient(m.hub()).
@@ -809,6 +828,8 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if plan.notice != "" {
 		chatModel = chatModel.WithNotice(plan.notice)
 	}
+	chatModel = m.pruneOldChats(chatModel, plan.id)
+	chatModel = m.noteAutomaticFeatures(agent, chatModel)
 	if m.updateCheck {
 		// Once per launch; an /agents switch must not check again.
 		chatModel = chatModel.WithUpdateCheck()
@@ -819,6 +840,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		} else if len(resumed) > 0 {
 			chatModel = chatModel.WithMessages(resumed)
 		}
+		chatModel = noteWhatsNew(chatModel)
 	}
 	chatModel = m.withStartupModel(agent, chatModel, m.gateChatModel)
 	m.gateChatModel = ""

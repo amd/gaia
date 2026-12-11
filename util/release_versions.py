@@ -11,6 +11,10 @@ Two sources of truth, each edited by hand and nowhere else:
 Every other field in ``TARGETS`` follows one of them. The flagship agent keeps
 its own version until it joins core's (#5172).
 
+``--stamp`` also adds the release to the What's new list (Agent UI and Terminal UI
+copies) from its notes (``util/release_highlights.py``), and ``--check`` fails
+when it is stale.
+
 Usage::
 
     python util/release_versions.py --check             # fail on any drift (lint)
@@ -35,6 +39,11 @@ _UTIL = str(Path(__file__).resolve().parent)
 if _UTIL not in sys.path:
     sys.path.insert(0, _UTIL)
 
+from release_highlights import (  # noqa: E402  pylint: disable=wrong-import-position
+    HIGHLIGHTS_FILES,
+    HighlightsError,
+    expected_text,
+)
 from release_tag import parse_tag  # noqa: E402  pylint: disable=wrong-import-position
 
 FIX_CMD = "python util/release_versions.py --stamp"
@@ -100,6 +109,8 @@ TARGETS: tuple[Target, ...] = (
     Target(
         "hub/components/terminal-hub/gaia-agent.yaml", "version", _YAML_VERSION, "core"
     ),
+    # gaiacpp is built as GAIACPP_VERSION, which defaults to version.py's release.
+    Target("cpp/agents/gaiacpp/gaia-agent.yaml", "version", _YAML_VERSION, "core"),
     Target("docs/docs.json", "navbar GAIA version", _NAV_GAIA, "core"),
     Target("docs/docs.json", "navbar Lemonade version", _NAV_LEMONADE, "lemonade"),
     # Core floors: the first-party agents require the core they ship with.
@@ -317,12 +328,48 @@ def run(root: Path, stamp: bool, targets: tuple[Target, ...] = TARGETS) -> Repor
         else:
             report.drift.append(line)
 
+    _highlights(root, sources, stamp, texts, changed, report)
+
     if stamp and report.errors:
         report.stamped.clear()
     elif stamp:
         for path in sorted(changed):
             _write(path, texts[path])
     return report
+
+
+def _highlights(
+    root: Path,
+    sources: Sources,
+    stamp: bool,
+    texts: dict[Path, str],
+    changed: set[Path],
+    report: Report,
+) -> None:
+    """The What's new list (Agent UI and Terminal UI copies) follows the notes."""
+    try:
+        want = expected_text(root, sources.core_base)
+    except HighlightsError as e:
+        report.errors.append(str(e))
+        return
+    for rel in HIGHLIGHTS_FILES:
+        label = f"{rel} (What's new list)"
+        path = root / rel
+        try:
+            have = _read(root, rel)
+        except VersionError:
+            have = None
+        # An autocrlf checkout holds the same list with CRLF.
+        if have is not None and have.replace("\r\n", "\n") == want:
+            report.ok.append(label)
+            continue
+        line = f"{label}: out of date (follows docs/releases/v{sources.core_base}.mdx)"
+        if stamp:
+            texts[path] = want
+            changed.add(path)
+            report.stamped.append(line)
+        else:
+            report.drift.append(line)
 
 
 def stamp_rc(root: Path, tag: str, targets: tuple[Target, ...] = TARGETS) -> str:

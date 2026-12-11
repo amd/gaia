@@ -343,9 +343,15 @@ class TestWithoutCatalog:
             proc.wait()
 
 
-def _chat(url: str, messages: list, key: str = "", stream: bool = False):
+def _chat(
+    url: str,
+    messages: list,
+    key: str = "",
+    stream: bool = False,
+    headers: dict | None = None,
+):
     """One chat request; the reply's message, or its HTTP status when refused."""
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **(headers or {})}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": GEMMA, "messages": messages, "stream": stream}
@@ -387,6 +393,87 @@ class TestAsGaiasOwnServer:
         seen = [json.loads(line) for line in log.read_text().splitlines()]
         assert [(r["status"], r["auth"]) for r in seen] == [
             (401, "missing"),
+            (401, "wrong"),
+            (200, "ok"),
+        ]
+        assert "the-key" not in log.read_text()
+
+    def test_only_the_admin_key_may_send_llamacpp_flags(self, tmp_path):
+        """Lemonade's admin key: the API key may load, but not with GAIA's flags (#10220)."""
+        proc, url = _start(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--api-key",
+            "the-key",
+            "--admin-key",
+            "admin",
+        )
+
+        def load(key: str, **extra) -> tuple:
+            request = urllib.request.Request(
+                f"{url}/load",
+                data=json.dumps({"model_name": GEMMA, **extra}).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    return reply.status, json.loads(reply.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        try:
+            flags = {"llamacpp_args": "--no-mmap"}
+            assert load("the-key")[0] == 200
+            status, body = load("the-key", **flags)
+            assert (status, body["code"]) == (403, "admin_required")
+            assert load("admin", **flags)[0] == 200
+            assert load("wrong", **flags)[0] == 401
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_chat_is_logged_with_how_it_opens(self, tmp_path):
+        """The harness suite tells the Agent UI's background titles apart by this."""
+        log = tmp_path / "requests.jsonl"
+        proc, url = _start(tmp_path, "--log", str(log))
+        try:
+            _chat(url, [{"role": "system", "content": "x" * 200}])
+            _chat(url, [{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+        finally:
+            proc.kill()
+            proc.wait()
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [r.get("opening") for r in seen] == ["x" * 80, "hi"]
+
+    def test_a_named_key_header_is_checked_in_place_of_bearer(self, tmp_path):
+        log = tmp_path / "requests.jsonl"
+        proc, url = _start(
+            tmp_path,
+            "--api-key",
+            "the-key",
+            "--api-key-header",
+            "api-key",
+            "--log",
+            str(log),
+        )
+        try:
+            ask = [{"role": "user", "content": "hi"}]
+            assert _chat(url, ask, key="the-key") == 401
+            assert _chat(url, ask, headers={"api-key": "another-key"}) == 401
+            assert _chat(url, ask, key="the-key", headers={"api-key": "the-key"}) == 401
+            assert _chat(url, ask, headers={"api-key": "the-key"})["content"]
+        finally:
+            proc.kill()
+            proc.wait()
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [(r["status"], r["auth"]) for r in seen] == [
+            (401, "missing"),
+            (401, "wrong"),
             (401, "wrong"),
             (200, "ok"),
         ]
@@ -450,12 +537,13 @@ class TestAsGaiasOwnServer:
         script.write_text(json.dumps([{"when": "slow", "then": "Late.", "delay": 0.6}]))
         proc, url = _start(tmp_path, "--script", str(script))
         try:
-            started = time.monotonic()
+            # monotonic() ticks every 15.6 ms on Windows before 3.13.
+            started = time.perf_counter()
             assert (
                 _chat(url, [{"role": "user", "content": "slow one"}])["content"]
                 == "Late."
             )
-            assert time.monotonic() - started >= 0.6
+            assert time.perf_counter() - started >= 0.6
         finally:
             proc.kill()
             proc.wait()

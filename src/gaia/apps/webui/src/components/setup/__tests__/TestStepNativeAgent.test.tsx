@@ -99,8 +99,8 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         vi.mocked(api.getAgentPrograms).mockResolvedValue({ ...withoutGaiacpp(), current: 'gaiacpp' });
         const detail = 'gaiacpp is chosen as the agent but it is not installed on this PC (looked in: C:\\gaia\\bin\\gaiacpp.exe).';
         show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
-        expect(await screen.findByText("gaiacpp, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
-        expect(await screen.findByRole('button', { name: 'Download gaiacpp again' })).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();
         // One way to switch, not two, and the path stays behind Details.
@@ -114,7 +114,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         vi.mocked(api.startAgentDownload).mockResolvedValue({ state: 'done', bytes_done: 10, bytes_total: 10, error: null });
         const detail = 'gaiacpp is chosen as the agent but it is not installed on this PC.';
         const { onRetry } = show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
-        await userEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp again' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Download Fast and light again' }));
         await waitFor(() => expect(api.startAgentDownload).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
         expect(api.updateSettings).not.toHaveBeenCalled();
@@ -128,7 +128,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         const { onRetry } = show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
         expect(screen.getByRole('button', { name: 'Test again' })).toBeEnabled();
         expect(screen.getAllByRole('alert')).toHaveLength(1);
-        await userEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp again' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Download Fast and light again' }));
         await waitFor(() => expect(screen.getByRole('button', { name: 'Test again' })).toBeDisabled());
         expect(onRetry).not.toHaveBeenCalled();
     });

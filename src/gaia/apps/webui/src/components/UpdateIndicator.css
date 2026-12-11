@@ -39,6 +39,11 @@
     bottom: calc(61px + 16px);
 }
 
+/* Settings shows the same update under General, and the chip would sit over its corner. */
+.app:has(.settings-dialog) .update-chip {
+    display: none;
+}
+
 @keyframes update-chip-fade-in {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }
@@ -118,4 +123,10 @@
 .update-chip--ready .i18n-gloss.i18n-gloss,
 .update-chip--error .i18n-gloss.i18n-gloss {
     color: inherit;
+}
+
+/* "Not now" is a choice, not decoration: keep it readable on either chip. */
+.update-chip--available .update-chip__dismiss,
+.update-chip--ready .update-chip__dismiss {
+    opacity: 0.85;
 }

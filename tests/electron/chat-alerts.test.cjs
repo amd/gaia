@@ -131,6 +131,7 @@ describe("tray badge for chats that need you", () => {
     running: [],
     needsYou: [],
     recent: [],
+    setupRunning: false,
   };
 
   test("counts chats beside unread notifications in the tooltip", async () => {

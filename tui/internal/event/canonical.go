@@ -6,7 +6,7 @@ import "encoding/json"
 // docs/spec/agent-ui-query-sse-contract.md §4, streamed by every v2 agent
 // sidecar through the daemon relay: the frozen seven, plus `needs_input` — the
 // additive-MINOR eighth type that resolved spec §9 Q3 (#2469) — and the
-// non-terminal `context_usage` meter (contract 2.28).
+// non-terminal `context_usage` (contract 2.28) and `speed` (contract 2.33) meters.
 //
 // These are NOT the legacy in-process types in types.go (step / thinking /
 // tool_start / chunk / answer / …), which the subprocess transport still uses.
@@ -27,6 +27,7 @@ const (
 	CanonicalTypeError             = "error"
 	CanonicalTypeContextUsage      = "context_usage"
 	CanonicalTypeDraft             = "draft"
+	CanonicalTypeSpeed             = "speed"
 )
 
 // CanonicalStatusEvent — progress narration (spinner label / status line).
@@ -148,6 +149,14 @@ type CanonicalDraftEvent struct {
 	Target string `json:"target,omitempty"`
 }
 
+// CanonicalSpeedEvent is how fast a local model is writing (contract 2.33):
+// Tokens written after its first, over MS milliseconds since it. Not terminal.
+type CanonicalSpeedEvent struct {
+	Type   string `json:"type"`
+	Tokens int    `json:"tokens"`
+	MS     int    `json:"ms"`
+}
+
 // HistoryCut sizes the turns no longer replayed to the model.
 type HistoryCut struct {
 	Turns  int `json:"turns"`
@@ -211,6 +220,17 @@ type CanonicalNeedsConfirmationEvent struct {
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
 	ConfirmURL string `json:"confirm_url,omitempty"`
+	// RerunQuestion is why this call is unusual: it repeats an effect the user
+	// declined earlier in this turn. Shown in place of the card's usual
+	// silence, and only ever answered once — the agent sends no scope for it.
+	RerunQuestion string `json:"rerun_question,omitempty"`
+	// NeedsPerson is set when only a person may approve this call: no standing
+	// grant and no pre-approval answers it for them.
+	NeedsPerson bool `json:"needs_person,omitempty"`
+	// FullSummary is Summary with nothing cut, sent only when Summary cuts
+	// something (long code, a long command). The card shows it and asks for it
+	// to be read to the end before y counts.
+	FullSummary string `json:"full_summary,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this

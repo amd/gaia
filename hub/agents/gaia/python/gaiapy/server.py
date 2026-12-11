@@ -124,7 +124,10 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
+#: 2.34 added ``/query``'s ``turns_complete``: ``turns`` is the whole chat, so
+#: the agent may summarize its older turns (``history_compaction``).
+API_VERSION = "2.34"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -363,6 +366,17 @@ class QueryRequest(_Strict):
         ),
     )
 
+    turns_complete: bool = Field(
+        default=False,
+        description=(
+            "`turns` is the whole chat, its first turn first, not a window of "
+            "it (contract >= 2.34). With chat summaries on (the default), the "
+            "agent then summarizes older turns that no longer fit instead of "
+            "dropping them, and keeps that summary for later turns. "
+            "Needs `turns` and `session_id`, else 422."
+        ),
+    )
+
     @field_validator("turns")
     @classmethod
     def _turn_roles_known(
@@ -391,6 +405,16 @@ class QueryRequest(_Strict):
             "lines. Without it, reasoning folds into `status` lines as before."
         ),
     )
+
+    @model_validator(mode="after")
+    def _complete_turns_need_turns_and_a_session(self) -> "QueryRequest":
+        if self.turns_complete and (self.turns is None or not self.session_id):
+            raise ValueError(
+                "turns_complete needs turns and session_id: the agent keeps a "
+                "chat's summary under its session id, and summarizes only a chat "
+                "it was sent whole"
+            )
+        return self
 
     @model_validator(mode="after")
     def _changes_need_a_session(self) -> "QueryRequest":
@@ -1421,7 +1445,10 @@ def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
         {"status": status, "result": final.get("answer", "")}, handler
     )
     if judged["status"] == status:
-        return {**final, "answer": judged["result"]}
+        updated = {**final, "answer": judged["result"]}
+        if judged.get("skipped_tools"):
+            updated["skipped_tools"] = list(judged["skipped_tools"])
+        return updated
     return {**final, "failed": True, "answer": judged["result"]}
 
 
@@ -1488,11 +1515,16 @@ def _probe_lemonade() -> Dict[str, Any]:
         "present": False,
         "ctx_size": None,
         "model_id": model_id,
+        "list_error": None,
     }
     try:
         r = requests.get(f"{base}/models", timeout=5, headers=headers)
-        r.raise_for_status()
+        # Any answer means the server is up; only a failed connection is "unreachable".
         out["reachable"] = True
+        if not r.ok:
+            out["list_error"] = r.status_code
+            logger.warning("Lemonade %s/models answered HTTP %s", base, r.status_code)
+            return out
         data = r.json().get("data") or []
         for entry in data:
             if _model_ids_match(entry.get("id"), model_id) or model_id in str(
@@ -1565,8 +1597,21 @@ async def init() -> Dict[str, Any]:
         else None
     )
 
+    list_error = probe.get("list_error")
     hint: Optional[str] = None
-    if not probe["reachable"]:
+    if list_error is not None:
+        hint = (
+            f"Lemonade Server at {probe['base_url']} is running but answered "
+            f"HTTP {list_error} for its model list. "
+        )
+        if list_error in (401, 403):
+            hint += (
+                "It needs an API key: set LEMONADE_API_KEY to the key it was "
+                "started with, then re-check."
+            )
+        else:
+            hint += "Make sure it is healthy, then re-check."
+    elif not probe["reachable"]:
         # Off the event loop: start_advice() resolves the host's install, which
         # touches the filesystem.
         advice = await asyncio.to_thread(start_advice)
@@ -1596,7 +1641,12 @@ async def init() -> Dict[str, Any]:
             else pull.instruction
         )
 
-    ready = bool(probe["reachable"] and probe["present"] and compatible is not False)
+    ready = bool(
+        probe["reachable"]
+        and list_error is None
+        and probe["present"]
+        and compatible is not False
+    )
     body = {
         "ready": ready,
         "lemonade": {
@@ -1851,16 +1901,52 @@ def _as_model_turns(
 
 
 def _history_from_turns(
-    agent: Any, turns: List[List[Dict[str, Any]]], query: str, handler: Any
-) -> List[Dict[str, Any]]:
-    """The newest whole *turns* that fit *agent*'s window, as its model reads them."""
-    from gaia.agents.base.history import history_budget, select_history
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    query: str,
+    handler: Any,
+    complete: bool = False,
+) -> List[List[Dict[str, Any]]]:
+    """The newest whole *turns* that fit *agent*'s window, as its model reads them.
 
-    return select_history(
-        _as_model_turns(agent, turns),
-        history_budget(agent, query),
-        lambda cut: handler._emit({"type": "status", "message": cut.notice}),
+    When *complete* (the caller sent the whole chat), older turns are
+    summarized instead of dropped if chat compaction is on.
+    """
+    from gaia.agents.base.history import fit_agent_turns, history_budget
+    from gaia.agents.base.history_compaction import pin_turns
+
+    model_turns = _as_model_turns(agent, turns)
+    budget = history_budget(agent, query)
+
+    def notify(cut: Any) -> None:
+        handler._emit({"type": "status", "message": cut.notice})
+
+    if not complete:
+        return pin_turns(agent, model_turns, budget, notify)
+    # This run's Stop, set on the agent just before: it ends a summary call.
+    return fit_agent_turns(
+        agent, model_turns, budget, notify, cancel=getattr(agent, "_cancel_event", None)
     )
+
+
+def _prepare_next_summary(
+    agent: Any,
+    received_turns: List[List[Dict[str, Any]]],
+    result: Optional[Dict[str, Any]],
+) -> None:
+    """Start folding older turns now if the next turn would come close to the budget.
+
+    Runs in the background, so the user's next message finds the summary ready
+    instead of waiting for it.
+    """
+    from gaia.agents.base.history import history_budget
+    from gaia.agents.base.history_compaction import precompact
+
+    recorded = result.get("model_messages") if isinstance(result, dict) else None
+    if not recorded:
+        return
+    turns = list(received_turns) + _as_model_turns(agent, [recorded])
+    precompact(agent, turns, history_budget(agent, ""))
 
 
 async def _with_turn_record(
@@ -1976,14 +2062,15 @@ _QUERY_SSE_RESPONSES = {
             "level?, phase?, queue?, retracts_answer?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
-            "context_usage {window, used, ...} | "
+            "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
-            "prompt_context?} | needs_input {run_id, request_id, question, "
+            "prompt_context?, rerun_question?, needs_person?} | "
+            "needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
-            "time_limit_reached?, withheld_tools?} | "
+            "time_limit_reached?, withheld_tools?, skipped_tools?} | "
             "error {detail, status}. A needs_confirmation's `args` are exactly "
             "the arguments the model sent for the gated call, each value capped "
             "at 64,000 characters (`args_truncated: true` when one was cut); "
@@ -2288,11 +2375,17 @@ async def query(request: QueryRequest):
     def _process() -> None:
         if request.documents is not None:
             _index_attached_documents(agent, request.documents, handler, run)
+        # Names the chat whose older turns a stored summary may stand in for.
+        agent._history_scope = (
+            f"session:{request.session_id}" if request.session_id else None
+        )
+        view_turns = None
         if request.turns is not None and hasattr(agent, "conversation_history"):
             # Sizing them can ask the model server for its window: never on the loop.
-            agent.conversation_history = _history_from_turns(
-                agent, request.turns, request.query, handler
+            view_turns = _history_from_turns(
+                agent, request.turns, request.query, handler, request.turns_complete
             )
+            agent.conversation_history = [m for turn in view_turns for m in turn]
         elif request.context and hasattr(agent, "conversation_history"):
             # The caller sized this without our prompt and tools; re-fit it.
             agent.conversation_history = fit_pushed_history(
@@ -2302,10 +2395,17 @@ async def query(request: QueryRequest):
                 lambda cut: handler.print_warning(cut.notice),
             )
         pushed = list(getattr(agent, "conversation_history", None) or [])
-        received_turns = (
+        whole_chat = (
             _as_model_turns(agent, request.turns)
             if request.turns is not None and hasattr(agent, "conversation_history")
             else None
+        )
+        # With older turns summarized, the meter measures the view the model gets.
+        received_turns = (
+            view_turns
+            if view_turns is not None
+            and getattr(agent, "_history_summary_state", None) is not None
+            else whole_chat
         )
         # The withheld tools only imply these rules, so the model is told them, as in gaia -p.
         turn_query = (
@@ -2327,6 +2427,8 @@ async def query(request: QueryRequest):
                 )
             else:
                 run.result = agent.process_query(turn_query)
+            if whole_chat is not None and request.turns_complete:
+                _prepare_next_summary(agent, whole_chat, run.result)
             if getattr(handler, "staged_model_messages", None) is None:
                 # No record was sealed at the answer, so this is the only chance.
                 try:
@@ -2882,6 +2984,7 @@ async def delete_session(session_id: str) -> SessionDeletedResponse:
     if not await asyncio.to_thread(session_registry.delete, session_id):
         # delete() is False for both; only a session still present is busy.
         if session_registry.get(session_id) is None:
+            await asyncio.to_thread(_forget_chat_summaries, session_id)
             raise HTTPException(
                 status_code=404,
                 detail=f"No session {session_id!r} exists; it may have ended already.",
@@ -2893,7 +2996,18 @@ async def delete_session(session_id: str) -> SessionDeletedResponse:
                 "delete the session again."
             ),
         )
+    await asyncio.to_thread(_forget_chat_summaries, session_id)
     return SessionDeletedResponse(session_id=session_id, deleted=True)
+
+
+def _forget_chat_summaries(session_id: str) -> None:
+    """Delete the summaries of an ended chat's older turns, which quote it."""
+    from gaia.agents.base.history_compaction import forget_chat
+
+    try:
+        forget_chat(f"session:{session_id}")
+    except OSError as exc:
+        logger.error("Could not delete the chat summary of %s: %s", session_id, exc)
 
 
 @router.delete("/sessions/{session_id}/grants", response_model=GrantsResponse)
@@ -3118,7 +3232,7 @@ def _turn_model(request: "QueryRequest") -> Optional[str]:
 def _warmup_blocking() -> None:
     """Make the first real question cheap.
 
-    Three costs move off the first turn: importing the agent stack (faiss,
+    Three costs move off the first turn: importing the agent stack (numpy,
     RAG, tool mixins), loading the model into its Lemonade slot, and the
     first pass over the ~20K-token prompt prefix. The agent's own
     :meth:`warm_up` sends that prefix exactly as a turn would (composed system
@@ -3207,8 +3321,23 @@ def _add_serve_args(parser) -> None:
         action="store_true",
         help="Serve the HTTP sidecar (implied by --host/--port).",
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host.")
+    parser.add_argument(
+        "--host", default=DEFAULT_HOST, help="Bind host (loopback only)."
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port.")
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether binding *host* keeps the sidecar on this machine."""
+    import ipaddress
+
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def serve_http(argv: List[str]) -> int:
@@ -3223,6 +3352,14 @@ def serve_http(argv: List[str]) -> int:
     )
     _add_serve_args(parser)
     args = parser.parse_args(argv)
+    if not _is_loopback_host(args.host):
+        print(
+            f"gaia-agent: refusing --host {args.host!r}: the sidecar only binds "
+            "loopback (127.0.0.1, ::1 or localhost). Reach it from another "
+            "device through the GAIA daemon or Agent UI instead.",
+            file=sys.stderr,
+        )
+        return 2
 
     # The warm-up swallows agent-build errors, so a stale GAIA_SKILL_SET or a
     # bad GAIA_ALLOWED_PATHS would otherwise leave a healthy-looking sidecar.

@@ -6,7 +6,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { ref } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
-import { ctxLabel } from '../modelMeta';
+import { ctxLabel, formatWindow } from '../modelMeta';
 import { isServerDown } from './ErrorNotice';
 import type { ContextChoice } from '../../types';
 
@@ -75,7 +75,7 @@ export function ModelContextSize({ model }: { model: string }) {
                     disabled={busy || view.options.length === 0}
                 >
                     <option value={AUTOMATIC}>
-                        {view.automatic ? t.bare('settings.ctx.automaticAt', { size: ctxLabel(view.automatic) }) : t.bare('settings.ctx.automatic')}
+                        {view.automatic ? t.bare('settings.ctx.automaticAt', { size: formatWindow(view.automatic) }) : t.bare('settings.ctx.automatic')}
                     </option>
                     {view.options.map((o) => (
                         <option key={o} value={String(o)}>{t.bare('settings.ctx.tokens', { size: ctxLabel(o) })}</option>
@@ -91,7 +91,7 @@ export function ModelContextSize({ model }: { model: string }) {
                     </span>
                 </details>
             )}
-            {loadedDiffers && <span className="settings-hint">{t('settings.ctx.loadedAt', { size: ctxLabel(view.loaded_ctx) })}</span>}
+            {loadedDiffers && <span className="settings-hint">{t('settings.ctx.loadedAt', { size: formatWindow(view.loaded_ctx ?? 0) })}</span>}
             {busy && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}
             {notice && <p className="settings-ok" role="status">{notice}</p>}
             {error && <p className="settings-error" role="alert">{error}</p>}

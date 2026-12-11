@@ -29,10 +29,10 @@ GB = 1_000_000_000
 CATALOG = {
     "data": [
         {
-            "id": "Qwen3.6-35B-A3B-GGUF",
+            "id": "Qwen4-35B-A3B-GGUF",
             "size": 21.7,
             "downloaded": False,
-            "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
+            "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M",
         },
         {
             "id": "Gemma-4-E4B-it-GGUF",
@@ -44,7 +44,7 @@ CATALOG = {
     ]
 }
 MODELS = [
-    "Qwen3.6-35B-A3B-GGUF",
+    "Qwen4-35B-A3B-GGUF",
     "Gemma-4-E4B-it-GGUF",
     "user.embeddinggemma-300m-GGUF",
 ]
@@ -116,7 +116,7 @@ def test_the_flag_reports_plan_progress_and_done(capsys):
     assert plan["bytes_total"] == int((21.7 + 5.56) * GB)
     assert plan["disk_free_bytes"] == 500 * GB
     assert plan["models"][0] == {
-        "id": "Qwen3.6-35B-A3B-GGUF",
+        "id": "Qwen4-35B-A3B-GGUF",
         "bytes_total": int(21.7 * GB),
         "downloaded": False,
         # The store is not on this PC, so what a pull left there is unknown.
@@ -127,7 +127,7 @@ def test_the_flag_reports_plan_progress_and_done(capsys):
     progress = [e for e in events if e["event"] == "progress"]
     assert progress[0] == {
         "event": "progress",
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
         "index": 1,
         "count": 3,
         "bytes_done": 2 * GB,
@@ -148,7 +148,7 @@ def test_a_failed_pull_reports_an_error_event(capsys):
     assert not _download(cmd, client)
     events = _json_lines(capsys.readouterr().out)
     errors = [e for e in events if e["event"] == "error"]
-    assert errors[0]["model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert errors[0]["model"] == "Qwen4-35B-A3B-GGUF"
     assert events[-1] == {"event": "done", "ok": False}
 
 
@@ -321,7 +321,7 @@ MICRO = 1e-6
 def _interrupted_pull(store, done_gb, partial_gb, manifest=True):
     """What Lemonade leaves after a Qwen pull stopped partway: finished files,
     one ``.partial``, and the manifest naming them all."""
-    snapshot = store / "models--unsloth--Qwen3.6-35B-A3B-GGUF" / "snapshots" / "abc"
+    snapshot = store / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc"
     snapshot.mkdir(parents=True)
     if manifest:
         (snapshot / ".download_manifest.json").write_text(
@@ -343,7 +343,7 @@ def _download_qwen(cmd, client):
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
         patch(
             "gaia.installer.init_command.INIT_PROFILES",
-            {"minimal": {"models": ["Qwen3.6-35B-A3B-GGUF"], "agent": "minimal"}},
+            {"minimal": {"models": ["Qwen4-35B-A3B-GGUF"], "agent": "minimal"}},
         ),
         patch("gaia.installer.init_command.with_chat_model", lambda _p, ids, _r: ids),
     ):
@@ -370,8 +370,8 @@ def test_an_interrupted_pull_is_refused_when_the_rest_does_not_fit(capsys, tmp_p
 def test_partial_files_count_without_a_manifest(tmp_path):
     _interrupted_pull(tmp_path, done_gb=1.0, partial_gb=11.0, manifest=False)
     client = _qwen_only(_client(store=tmp_path))
-    found = bytes_already_on_disk(client, ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": round(11 * MICRO * GB)}
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": round(11 * MICRO * GB)}
 
 
 @pytest.mark.parametrize("store", ["/not/on/this/pc", "corrupt-manifest"])
@@ -385,6 +385,46 @@ def test_unreadable_partials_warn_instead_of_refusing(capsys, tmp_path, store):
     text = " ".join(capsys.readouterr().out.split())
     assert "The disk may be too small" in text and "GB free" in text
     client.ensure_model_downloaded.assert_called_once()
+
+
+def test_a_failed_download_says_how_to_resume(capsys):
+    client = _client()
+    client.ensure_model_downloaded.side_effect = LemonadeClientError("disk full")
+    assert not _download(InitCommand(profile="minimal", yes=True), client)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "gaia init --profile minimal --yes` again to resume" in out
+    assert "--keep-trying" in out
+    # The server answered, so every model was still tried.
+    assert client.ensure_model_downloaded.call_count == len(MODELS)
+
+
+def test_a_server_that_stops_answering_ends_the_downloads(capsys):
+    client = _client()
+    client.ensure_model_downloaded.side_effect = LemonadeClientError("reset")
+    client.health_check.side_effect = LemonadeClientError("connection refused")
+    assert not _download(InitCommand(profile="minimal", yes=True), client)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Lemonade stopped answering (connection refused)" in out
+    assert client.ensure_model_downloaded.call_count == 1
+
+
+def test_a_local_store_not_created_yet_holds_nothing(capsys, tmp_path):
+    # A fresh PC: Lemonade makes its store on the first download, so the
+    # disk check must still refuse a download that can't fit.
+    client = _qwen_only(_client(free_gb=5.0 * MICRO, store=tmp_path / "hub"))
+    client.base_url = "http://127.0.0.1:13305/api/v1"
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path / "hub"))
+    assert found == {"Qwen4-35B-A3B-GGUF": 0}
+    assert not _download_qwen(InitCommand(profile="minimal", yes=True), client)
+    assert "Not enough disk space" in capsys.readouterr().out
+    client.ensure_model_downloaded.assert_not_called()
+
+
+def test_a_remote_servers_missing_store_stays_unknown(tmp_path):
+    client = _client(store=tmp_path / "hub")
+    client.base_url = "http://192.168.1.20:13305/api/v1"
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path / "hub"))
+    assert found == {"Qwen4-35B-A3B-GGUF": None}
 
 
 def _deny(monkeypatch, denied, method):
@@ -404,8 +444,8 @@ def _deny(monkeypatch, denied, method):
 
 def test_a_store_this_user_cannot_read_has_unknown_sizes(monkeypatch, tmp_path, caplog):
     _deny(monkeypatch, tmp_path, "is_dir")
-    found = bytes_already_on_disk(_client(), ["Qwen3.6-35B-A3B-GGUF"], str(tmp_path))
-    assert found == {"Qwen3.6-35B-A3B-GGUF": None}
+    found = bytes_already_on_disk(_client(), ["Qwen4-35B-A3B-GGUF"], str(tmp_path))
+    assert found == {"Qwen4-35B-A3B-GGUF": None}
     assert "Cannot read Lemonade's model store" in caplog.text
 
 
@@ -415,9 +455,9 @@ def test_a_model_folder_this_user_cannot_read_has_an_unknown_size(
     snapshots = _interrupted_pull(tmp_path, done_gb=1.0, partial_gb=11.0).parent
     _deny(monkeypatch, snapshots, "iterdir")
     found = bytes_already_on_disk(
-        _client(), ["Qwen3.6-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"], str(tmp_path)
+        _client(), ["Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"], str(tmp_path)
     )
-    assert found == {"Qwen3.6-35B-A3B-GGUF": None, "Gemma-4-E4B-it-GGUF": 0}
+    assert found == {"Qwen4-35B-A3B-GGUF": None, "Gemma-4-E4B-it-GGUF": 0}
     assert str(snapshots) in caplog.text
 
 
@@ -428,15 +468,16 @@ def test_setup_lists_models_when_the_store_is_unreadable(monkeypatch, tmp_path):
     catalog = setup_plan._catalog(
         _client(),
         "minimal",
-        "Qwen3.6-35B-A3B-GGUF",
-        ["Qwen3.6-35B-A3B-GGUF"],
+        "Qwen4-35B-A3B-GGUF",
+        ["Qwen4-35B-A3B-GGUF"],
         None,
         None,
         str(tmp_path),
         [],
         [],
+        experimental=False,
     )
-    qwen = next(e for e in catalog if e["id"] == "Qwen3.6-35B-A3B-GGUF")
+    qwen = next(e for e in catalog if e["id"] == "Qwen4-35B-A3B-GGUF")
     assert qwen["size_gb"] == 21.7 and qwen["partial"] is False
 
 
@@ -454,12 +495,12 @@ def test_free_space_is_unknown_under_a_folder_this_user_cannot_read(
 def test_registry_size_stands_in_when_the_catalog_has_none(capsys, tmp_path):
     client = _client(store=tmp_path)
     client.list_models.return_value = {
-        "data": [{"id": "Qwen3.6-35B-A3B-GGUF", "downloaded": False}]
+        "data": [{"id": "Qwen4-35B-A3B-GGUF", "downloaded": False}]
     }
     cmd = InitCommand(profile="minimal", yes=True, progress_json=True)
     assert _download_qwen(cmd, client)
     plan = _json_lines(capsys.readouterr().out)[0]
-    assert plan["models"][0]["bytes_total"] == int(23.3 * GB)
+    assert plan["models"][0]["bytes_total"] == int(37.1 * GB)
 
 
 def test_a_bytes_total_of_zero_mid_file_does_not_lose_bytes():

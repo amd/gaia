@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -125,7 +126,9 @@ type Model struct {
 	addInput  textinput.Model
 	addReport *gaiamodel.Report
 	addQuant  string
-	removing  *lemonade.Entry
+	// addNeedsGAIA: no `gaia` command to check links with, so enter opens the install page.
+	addNeedsGAIA bool
+	removing     *lemonade.Entry
 	// focusID is the model to focus once the list next loads; afterRefresh
 	// the note to show then.
 	focusID      string
@@ -392,6 +395,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "The model you chose last isn't listed: " + cerr.Error()
 		}
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
+		entries = lemonade.OnlyTestedEngines(entries, chosen, readExperimental())
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
 }
@@ -464,6 +468,9 @@ func (m Model) startPull(e lemonade.Entry) (Model, tea.Cmd) {
 func entryName(e lemonade.Entry, provider string) string {
 	if e.Recommended != nil && e.Recommended.Label != "" {
 		return e.Recommended.Label
+	}
+	if _, twin := catalog.VisionOriginal(e.Model.ID); twin && !e.Model.Cloud() {
+		return lemonade.LocalLabel(e.Model.ID)
 	}
 	return strings.TrimPrefix(e.Model.ID, provider+".")
 }
@@ -585,7 +592,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case v.err != nil:
 			m = m.explain(v.err)
-		case v.restoreErr != nil:
+		case v.restoreErr != nil && (m.note == "" || wasWaiting):
+			// Shown when the picker opens; a re-read keeps the note on what just happened.
 			m = m.withDetail(restoreNote(v.restoreErr))
 		case wasWaiting:
 			m.note = ""
@@ -1082,6 +1090,10 @@ func (m Model) View() string {
 			if e.Featured() && !e.Recommended.Custom {
 				label = "★ " + label
 			}
+			// Plain text: the whole row takes one style below.
+			if e.BackendUntested() {
+				label += " · " + lemonade.UntestedBackendTag
+			}
 			if rank, note, ok := lemonade.Rank(e.Model.ID); ok {
 				label += fmt.Sprintf(" · #%d %s", rank, note)
 			}
@@ -1151,7 +1163,9 @@ func (m Model) View() string {
 			hint = "type to search · enter select · ctrl+a add from link · " + m.removeOrRefreshHint() + " · esc back"
 		}
 	}
-	if m.stage == "add" {
+	if m.stage == "add" && m.addNeedsGAIA {
+		hint = "enter open install page · esc back"
+	} else if m.stage == "add" {
 		hint = "enter check · esc back"
 		if m.addReport != nil && m.addReport.OK {
 			hint = "enter add · esc back"

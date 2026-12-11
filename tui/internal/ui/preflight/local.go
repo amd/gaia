@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/gaiainit"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -50,11 +51,6 @@ import (
 // is serving. A healthy server answers in milliseconds; past this it is not
 // answering rather than answering slowly.
 const lemonadeProbeTimeout = 3 * time.Second
-
-// lemonadePorts are the ports a local Lemonade listens on. Mirrors
-// client.detectLemonadeURL — a probe that looked elsewhere would report a
-// running server as down.
-var lemonadePorts = []string{"13305"}
 
 // lemonadeBaseURLEnv points the agent at a specific server, possibly on another
 // machine. When it is set it is the ONLY thing probed: finding a local server
@@ -178,6 +174,9 @@ func (l localRunner) walk(ctx context.Context, cfg Config, models *[]gaiainit.Mo
 		rep.Chat = chat
 		rep.ChatModel = chatID
 		*models = st.Models
+		if st.AgentOnly() {
+			l.markUntrustedPathAgent(&rep, cfg, &row)
+		}
 		return row
 	})
 	for _, step := range steps {
@@ -319,7 +318,7 @@ func (l localRunner) checkBinary(_ context.Context, cfg Config) Row {
 				"right program to run.", found.Unverified, catalog.SentinelName)
 		row.Remedy = Remedy{
 			Action:  "Install it again so the install can finish and verify itself.",
-			Command: catalog.InstallCommand(cfg.AgentID),
+			Command: catalog.InstallCommand,
 			Where:   catalog.AgentDocsURL,
 		}
 		row.Raw = found.Unverified
@@ -546,7 +545,7 @@ func probeLemonadeHTTP(ctx context.Context) (base string, reachable bool, trace 
 		// answering on a standard port cannot make that connection ready.
 		bases = []string{lemonade.ResolveBaseURL("")}
 	} else {
-		for _, port := range lemonadePorts {
+		for _, port := range lemonade.LocalPorts {
 			bases = append(bases, "http://localhost:"+port+"/api/v1")
 		}
 	}
@@ -616,11 +615,31 @@ var downloadedLocalModels = func(ctx context.Context) ([]lemonade.Model, error) 
 // checkPickedModel confirms the chosen local model is on disk; setup was told
 // to leave the chat model alone, so nothing else would notice it missing.
 func (l localRunner) checkPickedModel(ctx context.Context, row Row) Row {
-	return checkLocalModelDownloaded(ctx, l.pickedLocalModel(), row)
+	return checkLocalModelDownloaded(ctx, "", l.pickedLocalModel(), row)
 }
 
-// checkLocalModelDownloaded confirms a local model the user picked is on disk.
-func checkLocalModelDownloaded(ctx context.Context, picked string, row Row) Row {
+// textTwinRow is the model row for a text-only twin that is not on the server
+// and could not be registered.
+func textTwinRow(row Row, model string, err error) Row {
+	row.State = StateFailed
+	row.Disposition = status.DispositionHalt
+	row.Line = "could not set up " + lemonade.LocalLabel(model)
+	row.Detail = err.Error()
+	row.Raw = err.Error()
+	row.Fix = FixNone
+	row.Remedy = Remedy{Action: "Press r to try again, or press p and choose another model."}
+	return row
+}
+
+// checkLocalModelDownloaded confirms a local model the user picked is on disk
+// on the Lemonade at base ("" is the one GAIA talks to).
+func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row) Row {
+	// A twin registered elsewhere is unknown here. The listing still answers
+	// first: with Lemonade down, its error is the one to show.
+	twinErr := ensureTextTwin(ctx, base, picked)
+	if twinErr != nil {
+		control.Logf("preflight: %v", twinErr)
+	}
 	models, err := downloadedLocalModels(ctx)
 	if err != nil {
 		row.State = StateUnknown
@@ -636,6 +655,9 @@ func checkLocalModelDownloaded(ctx context.Context, picked string, row Row) Row 
 			row.Line = "downloaded — chat uses " + picked
 			return row
 		}
+	}
+	if twinErr != nil {
+		return textTwinRow(row, picked, twinErr)
 	}
 	row.State = StateFailed
 	row.Disposition = status.DispositionHalt
@@ -732,7 +754,7 @@ func checkHybridModels(ctx context.Context, row Row) (Row, bool) {
 		if lemonade.IsCloudID(r.Model) {
 			got, ok = checkCloudModel(ctx, r.Model, row)
 		} else {
-			got = checkLocalModelDownloaded(ctx, r.Model, row)
+			got = checkLocalModelDownloaded(ctx, "", r.Model, row)
 			ok = got.State == StateOK
 		}
 		if ok {
@@ -819,7 +841,7 @@ func (l localRunner) verifyModelsStatus(ctx context.Context, _ Config) (Row, str
 
 // nativeDefaultModel is the model gaiacpp runs when neither the launch nor
 // GAIA's config names one.
-const nativeDefaultModel = "Gemma-4-E4B-it-GGUF"
+const nativeDefaultModel = lemonade.DefaultChatModel
 
 // nativeStartModel is the local model gaiacpp is started on when the launch
 // names none: GAIA's local chat model (setup saves a small PC's pick), else
@@ -854,7 +876,7 @@ func (l localRunner) verifyNativeModel(ctx context.Context) (Row, string, string
 	if model == "" {
 		model, picked = nativeStartModel(), false
 	}
-	row = checkLocalModelDownloaded(ctx, model, row)
+	row = checkLocalModelDownloaded(ctx, "", model, row)
 	switch {
 	case row.State == StateOK:
 		return row, model + " (on this machine)", model
@@ -889,6 +911,18 @@ func noAgentBuildRow(row Row, st gaiainit.Status) Row {
 
 func (l localRunner) verifyModelsRow(ctx context.Context) (Row, string, string, gaiainit.Status) {
 	row := Row{Key: KeyModel}
+
+	if !l.verifySkipsChatModel() {
+		// The check loads the chat model, and Lemonade 404s a twin it has never seen.
+		model := l.localChatModel()
+		if model == "" {
+			model = lemonade.LocalChatModel()
+		}
+		// Never in place of the check's own answer: with Lemonade down, that is the error to show.
+		if err := ensureTextTwin(ctx, "", model); err != nil {
+			control.Logf("preflight: %v", err)
+		}
+	}
 
 	st, err := gaiainit.Verify(ctx, l.verifySkipsChatModel(), l.localChatModel())
 	switch {
@@ -1047,6 +1081,30 @@ func (l localRunner) agentMissingRow(st gaiainit.Status) Row {
 			Where:   installDocs,
 		},
 		Raw: strings.Join(st.Reasons, "\n"),
+	}
+}
+
+// markUntrustedPathAgent keeps the agent row from ticking a copy on PATH that
+// setup is about to replace: `gaia init --check` trusts only a copy GAIA
+// installed or verified, so a pip-installed one there doesn't count.
+func (l localRunner) markUntrustedPathAgent(rep *Report, cfg Config, model *Row) {
+	found := catalog.Find(l.opts.Binary, cfg.AgentID)
+	if !found.Found() || !found.OnPATH {
+		return
+	}
+	for i := range rep.Rows {
+		row := &rep.Rows[i]
+		if row.Key != KeyBinary || row.State != StateOK {
+			continue
+		}
+		row.State = StateUnknown
+		row.Disposition = status.DispositionNotify
+		row.Line = "found on PATH, not installed by GAIA"
+		row.Detail = found.Path + " is on your PATH, but GAIA didn't install it and " +
+			"can't check it, so setup installs GAIA's own copy."
+		model.Detail = "The copy on your PATH (" + found.Path + ") wasn't installed by " +
+			"GAIA, so it doesn't count.\n" + model.Detail
+		return
 	}
 }
 

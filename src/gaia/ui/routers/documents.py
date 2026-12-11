@@ -56,11 +56,13 @@ from ..utils import (
     doc_to_response,
     document_copies_dir,
     ensure_document_path_allowed,
+    forget_document_cache,
     harden_served_file,
     managed_documents_dir,
     safe_open_document,
     unsupported_type_message,
 )
+from .harness import refuse_documents_when_off
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +202,11 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
     )
 
 
-@router.post("/api/documents/upload-path", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/upload-path",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def upload_by_path(
     request: DocumentUploadRequest,
     db: ChatDatabase = Depends(get_db),
@@ -389,7 +395,11 @@ async def upload_by_path(
     # the number of distinct file paths ever uploaded.
 
 
-@router.post("/api/documents/upload", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/upload",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def upload_document_blob(
     file: UploadFile = File(...),
     db: ChatDatabase = Depends(get_db),
@@ -674,7 +684,11 @@ async def cancel_indexing(
     return {"cancelled": True, "id": doc_id}
 
 
-@router.post("/api/documents/{doc_id}/reindex", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/{doc_id}/reindex",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def reindex_document(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
@@ -767,6 +781,17 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     if filepath and _is_server_owned(filepath):
         _cleanup_temp(Path(filepath))
 
+    # Its extracted text, chunks and vectors would otherwise outlive it.
+    try:
+        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+    except (OSError, ValueError) as e:
+        logger.error(
+            "Deleted document %s, but its search cache could not be removed: %s. "
+            "Delete GAIA's cache/rag folder to remove it.",
+            doc_id,
+            e,
+        )
+
     return {"deleted": True}
 
 
@@ -848,7 +873,11 @@ def _record_failed_document(
     )
 
 
-@router.post("/api/documents/index-folder", response_model=IndexFolderResponse)
+@router.post(
+    "/api/documents/index-folder",
+    response_model=IndexFolderResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(get_db)):
     """Index all supported documents in a folder.
 
