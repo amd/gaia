@@ -1871,7 +1871,8 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {
                   Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
