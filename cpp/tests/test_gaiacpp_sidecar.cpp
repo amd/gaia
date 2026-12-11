@@ -551,6 +551,47 @@ TEST_F(GaiacppSidecar, TokenFileIsReadAndTheKeychainSecretFileIsRemoved) {
     EXPECT_FALSE(fs::exists(secretFile)) << "the sidecar must remove the keychain secret file the daemon hands it";
 }
 
+TEST_F(GaiacppSidecar, SkillsEndpointIncludesEnabledClaudeCodePluginSkills) {
+    const fs::path home = root_ / "home";
+    const fs::path pluginDir = home / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    const fs::path disabledDir = home / ".claude" / "plugins" / "cache" / "market" / "muted" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(disabledDir / "skills" / "skip-me");
+    fs::create_directories(home / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nRECALL_BODY\n";
+    std::ofstream(disabledDir / "skills" / "skip-me" / "SKILL.md", std::ios::binary)
+        << "---\nname: skip-me\ndescription: Disabled plugin skill.\n---\n\nDISABLED_BODY\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins",
+         {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})},
+          {"muted@market", json::array({{{"scope", "user"}, {"installPath", disabledDir.u8string()}}})}}}};
+    std::ofstream(home / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(home / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true, "muted@market": false}})";
+
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto res = send("GET", "/v1/gaia/skills", bearer());
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json payload = json::parse(res->body);
+    ASSERT_TRUE(payload["skills"].is_array());
+
+    bool foundRecall = false;
+    bool foundDisabled = false;
+    for (const auto& item : payload["skills"]) {
+        if (item.value("name", "") == "pstack:recall") {
+            foundRecall = true;
+            EXPECT_EQ(item.value("source", ""), "claude-import");
+            EXPECT_EQ(item.value("description", ""), "Rebuild recent working context.");
+        }
+        if (item.value("name", "") == "muted:skip-me") foundDisabled = true;
+    }
+    EXPECT_TRUE(foundRecall) << payload.dump();
+    EXPECT_FALSE(foundDisabled) << payload.dump();
+}
+
 TEST_F(GaiacppSidecar, EmptyTokenFileStopsStartupWithAReason) {
     const fs::path tokenFile = root_ / "empty.token";
     std::ofstream(tokenFile, std::ios::binary) << "\n";

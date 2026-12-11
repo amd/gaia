@@ -11,7 +11,8 @@
 //   2. user           ~/.gaia/skills/<name>/   ($GAIA_HOME/skills when set)
 //   3. claude-project ./.claude/skills/<name>/ (loadable, not listed; only once the user
 //      trusts the project folder, as `gaia trust add` records it)
-//   4. claude-import  ~/.claude/skills/<name>/ (loadable, not listed)
+//   4. claude-import  ~/.claude/skills/<name>/ + enabled Claude Code plugins' skills
+//                     named <plugin>:<skill> (loadable, not listed)
 //
 // Skills that ship their own tools (tools.py) need the Python runtime; here
 // they load as instructions only, and load_skill says so.
@@ -21,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -38,12 +40,44 @@ struct GAIA_API SkillRoot {
     std::string path;
     bool listed = true;     // shown in the catalog
     bool readOnly = false;  // imported from another host
+    std::string plugin;     // Claude Code plugin name: skills are named "<plugin>:<skill>"
 };
+
+/// A `/<name>` or `/<plugin>:<name>` skill invocation found in a user message.
+struct GAIA_API SkillCommand {
+    std::string name;
+    std::string request;
+    std::string lead;
+
+    bool operator==(const SkillCommand& other) const {
+        return name == other.name && request == other.request && lead == other.lead;
+    }
+    bool operator!=(const SkillCommand& other) const { return !(*this == other); }
+};
+
+/// True when `text` contains a whitespace-delimited `/<name>` or `/<plugin>:<name>` token
+/// outside code blocks and inline code, whether or not that skill is installed.
+GAIA_API bool namesASkill(const std::string& text);
+
+/// The first installed skill `text` names as `/<name>` or `/<plugin>:<name>`, or nullopt.
+/// Mirrors Python's `gaia.skills.command.parse_skill_command`.
+GAIA_API std::optional<SkillCommand> parseSkillCommand(const std::string& text,
+                                                       const std::set<std::string>& installed);
+
+/// Format the user message sent to the model after activating (or failing to activate) `command`.
+/// Mirrors Python's `gaia.skills.command.skill_command_message`.
+GAIA_API std::string skillCommandMessage(const SkillCommand& command, bool ok,
+                                         const std::string& directory = "",
+                                         const std::string& detail = "");
 
 class GAIA_API SkillLibrary : public SkillLoader {
 public:
     /// The default roots for this process (see the file comment).
     static std::vector<SkillRoot> defaultRoots();
+
+    /// Skill folders of enabled Claude Code plugins from ~/.claude/plugins/installed_plugins.json
+    /// and enabledPlugins in ~/.claude/settings.json (plus projectDir's .claude/settings*.json when non-empty).
+    static std::vector<SkillRoot> claudePluginSkillRoots(const std::string& projectDir = "");
 
     /// The project folder `cwd` belongs to: the nearest folder below the home folder that holds a
     /// .git/.hg/.svn folder or a project manifest, else `cwd` itself. gaiapy's resolve_project_folder.
@@ -56,6 +90,9 @@ public:
 
     /// Scan every root again. Parse failures are kept in failures(), not thrown.
     void refresh();
+
+    /// Replace discovery roots and rescan.
+    void setRoots(std::vector<SkillRoot> roots);
 
     /// Name -> skill metadata (body not loaded), winners of precedence only.
     const std::map<std::string, Skill>& skills() const { return skills_; }
@@ -124,6 +161,11 @@ public:
     /// this repository, since every byte is sent with every request.
     static constexpr size_t kMaxLoadedSkillBytes = 256 * 1024;
 
+    /// Load a skill explicitly invoked by the user (for example `/<name>` or `/<plugin>:<name>`),
+    /// including read-only Claude imports and plugin skills. Enforces kMaxLoadedSkillBytes.
+    /// Throws SkillError when absent, unreadable, or over the size limit.
+    Skill activateSkill(const std::string& name);
+
     // ---- SkillLoader (manifest skill sets) ----
     /// Loads from the bundled and installed roots only: a skill that exists only under a
     /// `.claude/skills` root is not found (false). Throws SkillError naming a skill larger than
@@ -139,6 +181,7 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     mutable std::mutex loadedMutex_;

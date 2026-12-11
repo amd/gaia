@@ -177,6 +177,15 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     return {withheld.begin(), withheld.end()};
 }
 
+std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!options_.skills || !skills_) return out;
+    for (const auto& [name, skill] : skills_->skills()) {
+        out.emplace_back(name, skill.description);
+    }
+    return out;
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);
@@ -1482,7 +1491,31 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     }
 
     auto split = splitResearchCommand(*textField);
-    if (!split) return;
+    if (!split) {
+        if (!skills_ || !options_.skills || !namesASkill(*textField)) return;
+        skills_->setRoots(gaiacppSkillRoots());
+        std::set<std::string> installed;
+        for (const auto& [name, _] : skills_->skills()) installed.insert(name);
+        auto cmd = parseSkillCommand(*textField, installed);
+        if (!cmd) return;
+        if (!skills_->isLoaded(cmd->name) && toolRegistry().isWithheld("load_skill")) {
+            *textField = skillCommandMessage(*cmd, false, "", "Skills are disabled for this run.");
+            return;
+        }
+        try {
+            const Skill loaded = skills_->activateSkill(cmd->name);
+            std::string note;
+            if (!loaded.isInstructionOnly()) {
+                note = "This skill also ships Python tools (" + json(loaded.toolNames()).dump() +
+                       "), which need the Python GAIA runtime. Follow the instructions with the tools you have.";
+            }
+            *textField = skillCommandMessage(*cmd, true, loaded.directory(), note);
+            rebuildSystemPrompt();
+        } catch (const std::exception& e) {
+            *textField = skillCommandMessage(*cmd, false, "", e.what());
+        }
+        return;
+    }
     const auto& [notes, topic] = *split;
     if (!topic.empty()) {
         std::vector<std::string> missing;
