@@ -183,10 +183,10 @@ export function PrivacySettings() {
                 <p className="settings-note">{t('settings.privacy.reportNote')}</p>
                 <TroubleshootingReport classes={REPORT_CLASSES} />
             </section>
-            <SettingsDisclosure title={t('settings.privacy.undo')}>
+            <SettingsDisclosure title={t('settings.privacy.undo')} targetId="undo-history">
                 <UndoHistorySettings />
             </SettingsDisclosure>
-            <SettingsDisclosure title={t('settings.privacy.retention')}>
+            <SettingsDisclosure title={t('settings.privacy.retention')} targetId="chat-retention">
                 <ChatRetentionSettings />
             </SettingsDisclosure>
             <section className="settings-card" aria-labelledby="privacy-delete-title">

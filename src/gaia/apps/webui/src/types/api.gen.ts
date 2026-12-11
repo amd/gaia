@@ -38,6 +38,7 @@ export interface ApiSchemas {
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
+  ContextCapRequest: ContextCapRequest;
   ContextRequest: ContextRequest;
   CpuUsage: CpuUsage;
   CreateScheduleRequest: CreateScheduleRequest;
@@ -56,6 +57,7 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  ExperimentalBackendsRequest: ExperimentalBackendsRequest;
   FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -108,6 +110,7 @@ export interface ApiSchemas {
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
+  ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
   PageElement: PageElement;
@@ -418,6 +421,7 @@ export interface AuthorizeRequest {
 export interface BackendOption {
   name: string;
   state: string;
+  tested?: boolean;
 }
 export interface BodyUploadDocumentBlobApiDocumentsUploadPost {
   file: string;
@@ -572,6 +576,13 @@ export interface ConnectRequest {
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
   base_url?: string | null;
+}
+/**
+ * ``max_context_tokens`` None or 0 removes the cap.
+ */
+export interface ContextCapRequest {
+  max_context_tokens?: number | null;
+  model?: string | null;
 }
 /**
  * ``ctx_size`` None returns the model to GAIA's automatic size.
@@ -758,6 +769,12 @@ export interface EmbedderBody {
 export interface EvalMailboxRequest {
   attached: boolean;
 }
+/**
+ * Turn the Experimental backends switch on or off.
+ */
+export interface ExperimentalBackendsRequest {
+  enabled: boolean;
+}
 export interface FeaturesUpdate {
   mode: string;
   overrides?: {
@@ -919,6 +936,7 @@ export interface ValidationError {
 export interface ImageModel {
   default_size: string;
   default_steps: number;
+  download_progress?: DownloadProgress | null;
   downloaded: boolean;
   downloads_on_first_use: boolean;
   id: string;
@@ -1266,10 +1284,12 @@ export interface ModelServerInfo {
   embedding_model?: LoadedModelInfo | null;
   embedding_note?: string | null;
   error?: string | null;
+  experimental_backends?: boolean;
   loaded_models?: LoadedModelInfo[];
   owner: string;
   port?: number | null;
   preferred_backend?: string | null;
+  preferred_backend_tested?: boolean;
   reachable?: boolean;
   system_info_error?: string | null;
   version?: string | null;
@@ -1282,6 +1302,12 @@ export interface ModelStatus {
   downloaded?: boolean;
   found?: boolean;
   loaded?: boolean;
+}
+/**
+ * A folder of models another Lemonade downloaded, or null for the default.
+ */
+export interface ModelsFolderRequest {
+  path?: string | null;
 }
 export interface NetworkUsage {
   /**
@@ -1370,7 +1396,8 @@ export interface ScheduleDescription {
   unit?: ("second" | "minute" | "hour" | "day" | "week") | null;
 }
 /**
- * ``ask`` prompts for every gated tool; ``full_access`` runs them unasked.
+ * ``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
+ * need asking; ``full_access`` runs them all unasked.
  */
 export interface PermissionModeRequest {
   mode: string;
@@ -1406,6 +1433,7 @@ export interface PreflightReport {
   detected_platform?: string | null;
   disk_free_gb?: number | null;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   lemonade_error?: string | null;
   lemonade_running?: boolean;
@@ -1673,7 +1701,6 @@ export interface SettingsResponse {
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   history_compaction?: boolean;
-  history_compaction_light?: boolean;
   history_compaction_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
@@ -1717,7 +1744,7 @@ export interface SettingsUpdateRequest {
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
-   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
+   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
    */
   history_compaction?: boolean | null;
   /**
@@ -1810,6 +1837,7 @@ export interface SystemStatus {
   embedding_model_loaded?: boolean;
   expected_model_loaded?: boolean;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   init_state?: string;
   init_tasks?: InitTaskInfo[];
@@ -1875,13 +1903,16 @@ export interface ThinkingRequest {
  * Request body for the tool confirmation endpoint.
  *
  * ``always`` answers "allow" and grants this exact invocation for the rest of
- * the chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the
- * prompt being answered, so a late click cannot approve a newer prompt.
+ * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
+ * grant is kept for every chat, across restarts, instead
+ * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
+ * answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
   confirm_id?: string | null;
+  everywhere?: boolean;
   session_id: string;
 }
 export interface UndoRequest {

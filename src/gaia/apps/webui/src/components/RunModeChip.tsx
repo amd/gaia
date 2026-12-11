@@ -15,6 +15,7 @@ import {
 import { RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
 import { SupportTag } from './SupportTag';
+import { UntestedBackendTag } from './UntestedBackendTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
 import { providerName, providerNotice } from '../utils/providerText';
@@ -702,6 +703,7 @@ export function RunModeChip() {
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
                                                 {!provider.remote && <SupportTag support={m.support} />}
+                                                <UntestedBackendTag show={!provider.remote && !!m.backend_untested} />
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>
                                                 ) : null}

@@ -12,16 +12,24 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <httplib.h>
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+#include <zlib.h>
+#endif
 
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 #include <gaia/web_tools.h>
+
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -73,7 +81,7 @@ struct LocalServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         thread = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~LocalServer() {
         srv.stop();
@@ -249,8 +257,8 @@ TEST(WebFetchTimeLimit, StopDuringADrippingFetchEndsItPromptly) {
     AllowPrivateFetch allow;
     std::atomic<bool> stop{false};
     CommandCancelScope scope([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::thread stopper([&stop, &page] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 1; }, "the page to be requested"));
         stop = true;
     });
     const auto started = std::chrono::steady_clock::now();
@@ -274,7 +282,6 @@ TEST(WebFetchTimeLimit, AFetchStartedAfterStopDoesNotConnect) {
 }
 
 TEST(WebFetchTimeLimit, ASearchEndpointThatDripsIsGivenUpOnAndBothEndpointsShareTheLimit) {
-    WebTools::resetSearchStateForTests();
     DripServer page(40000);
     AllowPrivateFetch allow;
     const std::string endpoint = "http" + page.at("/drip");
@@ -304,12 +311,320 @@ TEST(WebFetchTimeLimit, StressManyFetchesStoppedAtOnceAllEnd) {
             if (has(r.value("error", ""), "Stopped")) ++stopped;
         });
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    EXPECT_TRUE(testsupport::waitUntil([&] { return page.hits.load() >= 8; }, "all 8 fetches to reach the page"));
     const auto started = std::chrono::steady_clock::now();
     stop = true;
     for (auto& t : threads) t.join();
     EXPECT_LT(secondsSince(started), 3.0);
     EXPECT_EQ(stopped.load(), 8);
+}
+
+// ---- web_search rate limits ------------------------------------------------
+// DuckDuckGo answers an automated search it won't serve with HTTP 202 and no results.
+
+namespace {
+
+const char* kOneResult =
+    R"(<html><body><div class="result"><a class="result__a" href="https://example.org/a">A</a>)"
+    R"(<a class="result__snippet">Snippet.</a></div></body></html>)";
+
+/// Answers the first `limited` searches with 202 and `retryAfter` (when not empty), then one result.
+struct RateLimitedSearch : LocalServer {
+    RateLimitedSearch(int limited, std::string retryAfter) {
+        srv.Post("/s", [this, limited, retryAfter](const httplib::Request&, httplib::Response& res) {
+            if (served++ < limited) {
+                res.status = 202;
+                if (!retryAfter.empty()) res.set_header("Retry-After", retryAfter);
+                res.set_content("", "text/html");
+                return;
+            }
+            res.set_content(kOneResult, "text/html");
+        });
+        start();
+    }
+    std::atomic<int> served{0};
+};
+
+json search(const std::string& endpoints) {
+    WebTools::clearSearchCacheForTests();
+    setEnv("GAIA_WEB_SEARCH_URL", endpoints.c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_search", {{"query", "anything"}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+    return r;
+}
+
+}  // namespace
+
+TEST(WebSearchRateLimit, A202IsRetriedOnceAfterTheWaitRetryAfterAsks) {
+    RateLimitedSearch s(1, "1");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("count", 0), 1) << r.dump();
+    EXPECT_EQ(s.served.load(), 2);
+    EXPECT_GE(took, 0.9) << "Retry-After: 1 was not waited for";
+    EXPECT_LT(took, 3.0);
+}
+
+TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
+    RateLimitedSearch s(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const json r = search(endpoint + "," + endpoint);
+    EXPECT_EQ(s.served.load(), 3) << "each endpoint once, then one retry";
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
+    EXPECT_EQ(r.value("http_status", 0), 202) << r.dump();
+    const std::string error = r.value("error", "");
+    EXPECT_TRUE(has(error, "Search is rate-limited")) << error;
+    EXPECT_TRUE(has(error, "again after a short wait")) << error;
+    EXPECT_TRUE(has(error, "Do not call web_search again now")) << error;
+    EXPECT_TRUE(has(error, "web_fetch")) << error;
+}
+
+TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
+    RateLimitedSearch s(100, "120");
+    AllowPrivateFetch allow;
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    EXPECT_LT(secondsSince(started), 1.5) << r.dump();
+    EXPECT_EQ(s.served.load(), 1);
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
+    EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, AfterASearchIsTurnedAwayTheProviderIsLeftAlone) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch s(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const json first = search(endpoint);
+    ASSERT_EQ(first.value("search_unavailable", false), true) << first.dump();
+    EXPECT_EQ(first.value("retry_after_seconds", 0), 60) << first.dump();
+    EXPECT_TRUE(has(first.value("error", ""), "will not search again for about 60 seconds")) << first.dump();
+    const int sent = s.served.load();
+
+    const auto started = std::chrono::steady_clock::now();
+    const json again = search(endpoint);
+    EXPECT_LT(secondsSince(started), 0.5);
+    EXPECT_EQ(s.served.load(), sent) << "a search during the block must not reach the provider";
+    EXPECT_EQ(again.value("search_unavailable", false), true) << again.dump();
+    EXPECT_GT(again.value("retry_after_seconds", 0), 0) << again.dump();
+    EXPECT_TRUE(has(again.value("error", ""), "Do not call web_search again now")) << again.dump();
+
+    WebTools::resetSearchCooldownsForTests();
+    search(endpoint);
+    EXPECT_GT(s.served.load(), sent) << "once the wait is over the provider is asked again";
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchRateLimit, ABlockOnOneProviderLeavesAnotherAlone) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch blocked(100, "0");
+    RateLimitedSearch fine(0, "");
+    AllowPrivateFetch allow;
+    search("http" + blocked.at("/s"));
+    const json r = search("http" + fine.at("/s"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
+    RateLimitedSearch s(100, "5");
+    AllowPrivateFetch allow;
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop, &s] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return s.served.load() >= 1; }, "the first rate-limited answer"));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search("http" + s.at("/s"));
+    const double took = secondsSince(started);
+    stopper.join();
+    EXPECT_LT(took, 2.0) << r.dump();
+    EXPECT_EQ(s.served.load(), 1) << "a stopped search is not retried";
+    EXPECT_TRUE(has(r.value("error", ""), "Stopped")) << r.dump();
+}
+
+// ---- web_search fallback providers and the result cache -------------------
+// Another search service is asked only once DuckDuckGo turns a search away, and only one the
+// user set a key or URL for. With none set, no request leaves for Tavily, Brave or SearXNG.
+
+namespace {
+
+/// Points GAIA_HOME at an empty folder, so no Settings > Connectors entry on this PC is read.
+struct EmptyGaiaHome {
+    std::filesystem::path dir;
+    std::string previous;
+    EmptyGaiaHome() {
+        if (const char* v = std::getenv("GAIA_HOME")) previous = v;
+        dir = std::filesystem::temp_directory_path() /
+              ("gaia-ws-home-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(dir);
+        setEnv("GAIA_HOME", dir.string().c_str());
+    }
+    ~EmptyGaiaHome() {
+        setEnv("GAIA_HOME", previous.c_str());
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+/// Stand-ins for Tavily (POST /search) and Brave Search (GET /res/v1/web/search).
+struct FallbackProviders {
+    std::mutex mu;
+    std::string tavilyAuth, braveToken, braveQuery;
+    LocalServer tavily, brave;  // after what their handlers touch, so they stop first
+    FallbackProviders() {
+        tavily.srv.Post("/search", [this](const httplib::Request& req, httplib::Response& res) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                tavilyAuth = req.get_header_value("Authorization");
+            }
+            res.set_content(R"({"results":[{"title":"From Tavily","url":"https://example.org/t","content":"T."}]})",
+                            "application/json");
+        });
+        brave.srv.Get("/res/v1/web/search", [this](const httplib::Request& req, httplib::Response& res) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                braveToken = req.get_header_value("X-Subscription-Token");
+                braveQuery = req.get_param_value("q");
+            }
+            res.set_content(
+                R"({"web":{"results":[{"title":"From Brave","url":"https://example.org/b","description":"B."}]}})",
+                "application/json");
+        });
+        tavily.start();
+        brave.start();
+        setEnv("GAIA_TAVILY_SEARCH_URL", ("http" + tavily.at("/search")).c_str());
+        setEnv("GAIA_BRAVE_SEARCH_URL", ("http" + brave.at("/res/v1/web/search")).c_str());
+        setEnv("TAVILY_API_KEY", "");
+        setEnv("BRAVE_API_KEY", "");
+        setEnv("SEARXNG_URL", "");
+    }
+    ~FallbackProviders() {
+        for (const char* name :
+             {"GAIA_TAVILY_SEARCH_URL", "GAIA_BRAVE_SEARCH_URL", "TAVILY_API_KEY", "BRAVE_API_KEY", "SEARXNG_URL"}) {
+            setEnv(name, "");
+        }
+    }
+};
+
+}  // namespace
+
+TEST(WebSearchFallback, WithNoKeySetNoOtherProviderIsAskedAndTheRateLimitStands) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + ddg.at("/s");
+
+    const json first = search(endpoint);
+    EXPECT_EQ(first.value("search_unavailable", false), true) << first.dump();
+    EXPECT_TRUE(has(first.value("error", ""), "Search is rate-limited")) << first.dump();
+    const json during = search(endpoint);
+    EXPECT_EQ(during.value("search_unavailable", false), true) << during.dump();
+
+    EXPECT_EQ(providers.tavily.hits.load(), 0) << "Tavily was asked with no key set";
+    EXPECT_EQ(providers.brave.hits.load(), 0) << "Brave Search was asked with no key set";
+    EXPECT_FALSE(has(first.value("error", ""), "other search providers")) << first.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, ATavilyKeyIsUsedOnlyAfterDuckDuckGoTurnsTheSearchAway) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    RateLimitedSearch fine(0, "");
+    AllowPrivateFetch allow;
+
+    const json served = search("http" + fine.at("/s"));
+    EXPECT_EQ(served.value("provider", ""), "duckduckgo") << served.dump();
+    EXPECT_EQ(providers.tavily.hits.load(), 0) << "Tavily is not asked while DuckDuckGo answers";
+
+    RateLimitedSearch blocked(100, "0");
+    const json r = search("http" + blocked.at("/s"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("provider", ""), "tavily") << r.dump();
+    EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo") << r.dump();
+    ASSERT_EQ(r.value("count", 0), 1) << r.dump();
+    EXPECT_EQ(r["results"][0].value("url", ""), "https://example.org/t");
+    EXPECT_EQ(providers.tavily.hits.load(), 1);
+    EXPECT_EQ(providers.brave.hits.load(), 0) << "Brave Search has no key";
+    std::lock_guard<std::mutex> lock(providers.mu);
+    EXPECT_EQ(providers.tavilyAuth, "Bearer tvly-test");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, ABraveKeyAnswersDuringTheWaitWithoutAskingDuckDuckGoAgain) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + ddg.at("/s");
+    search(endpoint);
+    const int sent = ddg.served.load();
+
+    setEnv("BRAVE_API_KEY", "brave-test");
+    setEnv("GAIA_WEB_SEARCH_URL", endpoint.c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_search", {{"query", "amd gaia"}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+
+    EXPECT_EQ(ddg.served.load(), sent) << "DuckDuckGo was asked during its wait";
+    EXPECT_EQ(r.value("provider", ""), "brave") << r.dump();
+    EXPECT_EQ(r["results"][0].value("title", ""), "From Brave") << r.dump();
+    std::lock_guard<std::mutex> lock(providers.mu);
+    EXPECT_EQ(providers.braveToken, "brave-test");
+    EXPECT_EQ(providers.braveQuery, "amd gaia");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, AProviderThatFailsIsNamedInTheRateLimitError) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    setEnv("GAIA_TAVILY_SEARCH_URL", "http://127.0.0.1:1/search");
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const json r = search("http" + ddg.at("/s"));
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Tavily")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Do not call web_search again now")) << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchCache, ARepeatedQueryIsAnsweredWithoutSearchingAgain) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch ddg(0, "");
+    AllowPrivateFetch allow;
+    setEnv("GAIA_WEB_SEARCH_URL", ("http" + ddg.at("/s")).c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json first = reg.executeTool("web_search", {{"query", "Ryzen AI"}});
+    const json again = reg.executeTool("web_search", {{"query", "  ryzen ai "}});
+    const json more = reg.executeTool("web_search", {{"query", "Ryzen AI"}, {"num_results", 3}});
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+
+    EXPECT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_FALSE(first.contains("from_cache")) << first.dump();
+    EXPECT_EQ(again.value("from_cache", false), true) << again.dump();
+    EXPECT_EQ(again.value("query", ""), "ryzen ai") << "the cached answer names the query asked";
+    EXPECT_EQ(ddg.served.load(), 2) << "only a different num_results searches again";
+    EXPECT_FALSE(more.contains("from_cache")) << more.dump();
+    WebTools::resetSearchCooldownsForTests();
 }
 
 // ---- Address screen -------------------------------------------------------
@@ -472,12 +787,16 @@ TEST(WebAddressScreen, FuzzRandomAddressesInEverySpellingAreJudgedAsTheAddress) 
 
 TEST(WebFetchTimeLimit, StopDuringASlowNameLookupEndsTheFetchPromptly) {
     // A lookup that takes 4 s, as one does against an unreachable DNS server.
-    WebTools::setLookupObserverForTests(
-        [](const std::string&) { std::this_thread::sleep_for(std::chrono::milliseconds(4000)); });
+    // Shared, since the abandoned lookup outlives the test.
+    auto lookingUp = std::make_shared<std::atomic<bool>>(false);
+    WebTools::setLookupObserverForTests([lookingUp](const std::string&) {
+        *lookingUp = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+    });
     std::atomic<bool> stop{false};
     CommandCancelScope scope([&stop] { return stop.load(); });
-    std::thread stopper([&stop] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::thread stopper([&stop, lookingUp] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return lookingUp->load(); }, "the name lookup to start"));
         stop = true;
     });
     const auto started = std::chrono::steady_clock::now();
@@ -511,11 +830,7 @@ TEST(WebFetchTimeLimit, ALookupLeftBehindFinishesSafelyAndTheNextOneStillWorks) 
         const WebTools::HostCheck c = WebTools::checkHost("localhost", [] { return true; });
         EXPECT_FALSE(c.resolved);
     }
-    const auto started = std::chrono::steady_clock::now();
-    while (finished.load() < kCalls && secondsSince(started) < 20) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    EXPECT_EQ(finished.load(), kCalls) << "abandoned lookups never finished";
+    EXPECT_TRUE(testsupport::waitUntil([&] { return finished.load() == kCalls; }, "every abandoned lookup to finish"));
     WebTools::setLookupObserverForTests(nullptr);
 
     const WebTools::HostCheck c = WebTools::checkHost("localhost");
@@ -681,4 +996,77 @@ TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
     }
     ASSERT_EQ(opened.size(), 1u);
     EXPECT_EQ(opened[0], "http://127.0.0.1:4200/");
+}
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+namespace {
+std::string gzipCompress(const std::string& input) {
+    z_stream zs{};
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        return {};
+    }
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
+    zs.avail_in = static_cast<uInt>(input.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        zs.next_out = reinterpret_cast<Bytef*>(buf);
+        zs.avail_out = sizeof(buf);
+        ret = deflate(&zs, Z_FINISH);
+        out.append(buf, sizeof(buf) - zs.avail_out);
+    } while (ret == Z_OK);
+    deflateEnd(&zs);
+    return ret == Z_STREAM_END ? out : std::string{};
+}
+}  // namespace
+
+TEST(WebFetchEncoding, AGzipEncodedPageIsDecodedAndAcceptEncodingIsAdvertised) {
+    LocalServer page;
+    std::string seenAcceptEncoding;
+    const std::string html = "<html><body><h1>Gemini 4 Neon</h1><p>Priced at $3 per million tokens.</p></body></html>";
+    const std::string gz = gzipCompress(html);
+    ASSERT_FALSE(gz.empty());
+    page.srv.Get("/gz", [&](const httplib::Request& req, httplib::Response& res) {
+        seenAcceptEncoding = req.get_header_value("Accept-Encoding");
+        res.set_header("Content-Encoding", "gzip");
+        res.set_content(gz, "text/html; charset=utf-8");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch("http" + page.at("/gz"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million tokens")) << r.dump();
+    EXPECT_TRUE(has(seenAcceptEncoding, "gzip")) << "got Accept-Encoding=" << seenAcceptEncoding;
+}
+#endif
+
+TEST(WebFetchFind, AMultiWordFindMissFallsBackToMatchingKeywords) {
+    LocalServer page;
+    const std::string filler(2500, 'x');
+    const std::string body =
+        "Overview section " + filler +
+        " Introducing Gemini 4 Neon: flagship model priced at $3 per million input tokens with a 95% cache discount. " +
+        filler + " Footer notes.";
+    page.srv.Get("/blog", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(body, "text/plain");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")},
+                                                 {"find", "model price million input tokens discount features"}});
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("find_fallback", ""), "keywords") << r.dump();
+    EXPECT_GE(r.value("matches", 0), 1) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million input tokens")) << r.dump();
+
+    // A single missing word still reports 0 matches with empty text.
+    const json miss = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")}, {"find", "teapot"}});
+    EXPECT_EQ(miss.value("status", ""), "success") << miss.dump();
+    EXPECT_EQ(miss.value("matches", -1), 0) << miss.dump();
+    EXPECT_EQ(miss.value("text", "nonempty"), "") << miss.dump();
 }

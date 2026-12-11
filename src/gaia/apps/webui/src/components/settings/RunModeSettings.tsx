@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Cloud, Cpu, Loader2, RotateCcw } from 'lucide-react';
 import * as api from '../../services/api';
 import { requestErrorText } from '../../utils/requestErrors';
+import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { sameListedModel } from '../modelMeta';
@@ -20,6 +21,9 @@ interface Listed {
 
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
 
+/** Capabilities that only Full-featured (gaiapy) supports. */
+const FULL_AGENT_ONLY = new Set(['speech_to_text', 'images']);
+
 /** Local models a mode can run now: downloaded, and runnable on this PC. */
 function usable(m: ProviderModel, remote: boolean): boolean {
     return m.available !== false && (remote || m.downloaded);
@@ -28,6 +32,7 @@ function usable(m: ProviderModel, remote: boolean): boolean {
 /** Where GAIA runs: both modes side by side, what serves each capability, and Reset to defaults. */
 export function RunModeSettings() {
     const t = useT();
+    const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const turnRunning = useChatStore((s) => s.isStreaming);
@@ -109,7 +114,8 @@ export function RunModeSettings() {
         const provider = mode.chat.provider_name ?? cloudProviderName('fireworks');
         const Icon = cloud ? Cloud : Cpu;
         const optionLabel = (m: ProviderModel) => {
-            const name = m.display_name ?? displayModelName(m.id);
+            const base = m.display_name ?? displayModelName(m.id);
+            const name = m.backend_untested ? `${base} · ${t.bare('setup.label.untestedBackend')}` : base;
             if (m.rank) return t.bare('runMode.settings.recommended', { name });
             return m.tight ? t.bare('runMode.settings.tight', { name }) : name;
         };
@@ -223,28 +229,36 @@ export function RunModeSettings() {
                             </button>
                         </dd>
                     </div>
-                    {mode.capabilities.map((c) => (
-                        <div className="run-mode-row" key={c.id}>
-                            <dt>{t(`runMode.cap.${c.id}`)}</dt>
-                            <dd>
-                                {c.unavailable || !c.model ? (
-                                    <span className="run-mode-value is-off">{t(`runMode.unavailable.${c.unavailable ?? 'platform'}`)}</span>
-                                ) : (
-                                    <span className="run-mode-value">
-                                        {t('runMode.settings.onThisPc')} · <bdi dir="ltr">{c.display_name}</bdi>
-                                    </span>
-                                )}
-                                {c.settings && !c.unavailable && (
-                                    <button type="button" className="link-btn run-mode-more" onClick={() => openSettings(c.settings!)}>
-                                        {t('runMode.settings.change')}
-                                    </button>
-                                )}
-                                {c.cloud_note && (
-                                    <span className="run-mode-why">{t(`runMode.cloudWhy.${c.cloud_note}`, { provider })}</span>
-                                )}
-                            </dd>
-                        </div>
-                    ))}
+                    {mode.capabilities.map((c) => {
+                        const fastAgentOff = isFastAgent && FULL_AGENT_ONLY.has(c.id);
+                        const fastAgentKeywordDocs = isFastAgent && c.id === 'documents';
+                        const unavailable = fastAgentOff ? 'fast_agent' : c.unavailable;
+                        const cloudNote = !fastAgentOff && !fastAgentKeywordDocs ? c.cloud_note : null;
+                        return (
+                            <div className="run-mode-row" key={c.id}>
+                                <dt>{t(`runMode.cap.${c.id}`)}</dt>
+                                <dd>
+                                    {fastAgentKeywordDocs ? (
+                                        <span className="run-mode-value">{t('runMode.documents.keywordOnly')}</span>
+                                    ) : unavailable || !c.model ? (
+                                        <span className="run-mode-value is-off">{t(`runMode.unavailable.${unavailable ?? 'platform'}`)}</span>
+                                    ) : (
+                                        <span className="run-mode-value">
+                                            {t('runMode.settings.onThisPc')} · <bdi dir="ltr">{c.display_name}</bdi>
+                                        </span>
+                                    )}
+                                    {c.settings && !unavailable && (
+                                        <button type="button" className="link-btn run-mode-more" onClick={() => openSettings(c.settings!)}>
+                                            {t('runMode.settings.change')}
+                                        </button>
+                                    )}
+                                    {cloudNote && (
+                                        <span className="run-mode-why">{t(`runMode.cloudWhy.${cloudNote}`, { provider })}</span>
+                                    )}
+                                </dd>
+                            </div>
+                        );
+                    })}
                 </dl>
             </section>
         );

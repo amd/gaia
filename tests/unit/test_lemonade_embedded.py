@@ -1244,10 +1244,12 @@ class TestOrphanedBackends:
     class _Proc:
         def __init__(self, pid, ppid, exe, kill_denied=False):
             self.pid = pid
-            self.info = {"pid": pid, "name": Path(exe).name}
             self._ppid, self._exe = ppid, exe
             self._kill_denied = kill_denied
             self.killed = False
+
+        def name(self):
+            return Path(self._exe).name
 
         def exe(self):
             return self._exe
@@ -1274,14 +1276,24 @@ class TestOrphanedBackends:
         (manager.cache_dir / "bin" / "llamacpp").mkdir(parents=True)
         for name in ("llama-server", "llama-bench"):
             (manager.cache_dir / "bin" / "llamacpp" / name).touch()
-        monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter(procs))
+        table = {proc.pid: proc for proc in procs}
+        monkeypatch.setattr(psutil, "pids", lambda: sorted({*table, *alive, *hidden}))
         monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: (procs, []))
 
         class Anchor:
+            def __new__(cls, pid):
+                # A backend in the table is returned as itself; __init__ is skipped.
+                return table.get(pid) or super().__new__(cls)
+
             def __init__(self, pid):
                 if pid not in alive and pid not in hidden:
                     raise psutil.NoSuchProcess(pid)
                 self.pid = pid
+
+            def name(self):
+                if self.pid in hidden:
+                    raise psutil.AccessDenied(self.pid)
+                return "other.exe"
 
             def create_time(self):
                 if self.pid in hidden:
@@ -1371,9 +1383,7 @@ class TestOrphanedBackends:
     def test_nothing_is_scanned_without_backends_installed(self, manager, monkeypatch):
         import psutil
 
-        monkeypatch.setattr(
-            psutil, "process_iter", lambda attrs: pytest.fail("scanned for nothing")
-        )
+        monkeypatch.setattr(psutil, "pids", lambda: pytest.fail("scanned for nothing"))
         assert manager._reap_orphaned_backends() == []
 
     def test_a_healthy_status_never_scans(self, manager, monkeypatch):

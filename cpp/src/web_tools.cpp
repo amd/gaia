@@ -2,34 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/web_tools.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
-#include <cmath>
 #include <condition_variable>
+#include <exception>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <ctime>
 #include <deque>
-#include <exception>
-#include <list>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <set>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
@@ -44,6 +37,7 @@
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
 #include "shell_quote.h"
+#include "settings.h"
 
 namespace gaia {
 
@@ -351,7 +345,7 @@ namespace {
 // True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
 // _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
 bool loopbackAllowedFor(const std::string& host) {
-    const std::string raw = getEnvVar("GAIA_WEB_ALLOWED_HOSTS");
+    const std::string raw = gaia::setting(gaia::Setting::WebAllowedHosts);
     const char* space = " \t\r\n\v\f";
     size_t start = 0;
     while (start <= raw.size()) {
@@ -464,13 +458,6 @@ std::string decodeHtmlEntities(std::string s) {
     }
     replaceAll(out, "&amp;", "&");
     return out;
-}
-
-std::string trimAscii(std::string s) {
-    const size_t first = s.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    const size_t last = s.find_last_not_of(" \t\r\n");
-    return s.substr(first, last - first + 1);
 }
 
 std::string stripHtmlTags(const std::string& html) {
@@ -637,532 +624,186 @@ bool isSearchBlockStatus(int status) {
     return status == 202 || status == 403 || status == 429 || status == 503;
 }
 
-std::optional<double> parseFiniteDouble(const std::string& raw) {
-    const std::string s = trimAscii(raw);
-    if (s.empty()) return std::nullopt;
-    char* end = nullptr;
-    const double val = std::strtod(s.c_str(), &end);
-    if (end != s.c_str() + s.size() || !std::isfinite(val)) return std::nullopt;
-    return val;
-}
+// Measured on one PC: 14 quick searches in ~35 s answered and the 15th was refused, so ten a minute.
+constexpr std::chrono::milliseconds kSearchInterval{1500};
+constexpr size_t kSearchBurst = 10;
+constexpr std::chrono::seconds kSearchBurstWindow{60};
 
-constexpr double kMaxRetryAfterSec = 86400.0;
-
-std::optional<int> parseUnsignedInt(const std::string& token) {
-    if (token.empty() || token.size() > 6) return std::nullopt;
-    int val = 0;
-    for (unsigned char c : token) {
-        if (!std::isdigit(c)) return std::nullopt;
-        val = val * 10 + (c - '0');
-    }
-    return val;
-}
-
-std::optional<std::time_t> parseHttpDateUtc(const std::string& raw) {
-    std::string s = trimAscii(raw);
-    if (const size_t comma = s.find(','); comma != std::string::npos) {
-        s = trimAscii(s.substr(comma + 1));
-    }
-    std::vector<std::string> tokens;
-    size_t i = 0;
-    while (i < s.size()) {
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-        const size_t start = i;
-        while (i < s.size() && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-        if (i > start) tokens.push_back(s.substr(start, i - start));
-    }
-    if (tokens.size() < 4 || tokens.size() > 5) return std::nullopt;
-    if (tokens.size() == 5) {
-        const std::string tz = detail::lowerAscii(tokens[4]);
-        if (tz != "gmt" && tz != "utc") return std::nullopt;
-    }
-    const auto day = parseUnsignedInt(tokens[0]);
-    const auto year = parseUnsignedInt(tokens[2]);
-    if (!day || !year || *day < 1 || *day > 31 || *year < 1970 || *year > 2999) return std::nullopt;
-
-    static constexpr const char* kMonths[12] = {
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
-    const std::string mon = detail::lowerAscii(tokens[1]);
-    int month = -1;
-    for (int m = 0; m < 12; ++m) {
-        if (mon == kMonths[m]) {
-            month = m;
-            break;
-        }
-    }
-    if (month < 0) return std::nullopt;
-
-    const std::string& hms = tokens[3];
-    const size_t c1 = hms.find(':');
-    const size_t c2 = c1 == std::string::npos ? std::string::npos : hms.find(':', c1 + 1);
-    if (c1 == std::string::npos || c2 == std::string::npos || hms.find(':', c2 + 1) != std::string::npos) {
-        return std::nullopt;
-    }
-    const auto hour = parseUnsignedInt(hms.substr(0, c1));
-    const auto minute = parseUnsignedInt(hms.substr(c1 + 1, c2 - c1 - 1));
-    const auto second = parseUnsignedInt(hms.substr(c2 + 1));
-    if (!hour || !minute || !second || *hour > 23 || *minute > 59 || *second > 60) return std::nullopt;
-
-    std::tm tm{};
-    tm.tm_mday = *day;
-    tm.tm_mon = month;
-    tm.tm_year = *year - 1900;
-    tm.tm_hour = *hour;
-    tm.tm_min = *minute;
-    tm.tm_sec = *second;
-    tm.tm_isdst = 0;
-#ifdef _WIN32
-    const std::time_t epoch = _mkgmtime(&tm);
-#else
-    const std::time_t epoch = timegm(&tm);
-#endif
-    if (epoch == static_cast<std::time_t>(-1)) return std::nullopt;
-    return epoch;
-}
-
-std::string normalizeSearchQuery(const std::string& query) {
-    const std::string low = detail::lowerAscii(query);
-    std::string out;
-    out.reserve(low.size());
-    bool space = false;
-    for (unsigned char c : low) {
-        if (std::isspace(c)) {
-            if (!out.empty()) space = true;
-            continue;
-        }
-        if (space) {
-            out.push_back(' ');
-            space = false;
-        }
-        out.push_back(static_cast<char>(c));
-    }
-    return out;
-}
-
-std::mutex searchPolicyMu;
-std::optional<WebTools::SearchPolicy> searchPolicyOverride;
-
-WebTools::SearchPolicy currentSearchPolicy() {
-    std::lock_guard<std::mutex> lock(searchPolicyMu);
-    return searchPolicyOverride.value_or(WebTools::SearchPolicy{});
-}
-
-enum class GateWaitResult {
-    Ready,
-    CancelledOrExpired,
-    CooldownTooLong,
-};
-
-// Process-wide pacing and cooldown gate shared across concurrent chats.
-class SearchGate {
-public:
-    double blockedForSec() const {
-        std::lock_guard<std::mutex> lock(mu_);
+void paceDuckDuckGo(const std::string& host, const std::function<bool()>& ended) {
+    const std::string low = detail::lowerAscii(host);
+    const std::string ddg = "duckduckgo.com";
+    const bool isDdg = low == ddg ||
+                       (low.size() > ddg.size() && low.compare(low.size() - ddg.size() - 1, ddg.size() + 1, "." + ddg) == 0);
+    if (!isDdg) return;
+    static std::mutex mu;
+    static std::deque<std::chrono::steady_clock::time_point> sent;  // slots handed out, oldest first
+    std::chrono::steady_clock::time_point slot;
+    {
+        std::lock_guard<std::mutex> lock(mu);
         const auto now = std::chrono::steady_clock::now();
-        if (blockedUntil_ <= now) return 0.0;
-        return std::chrono::duration<double>(blockedUntil_ - now).count();
+        slot = sent.empty() ? now : (std::max)(now, sent.back() + kSearchInterval);
+        if (sent.size() >= kSearchBurst) slot = (std::max)(slot, sent[sent.size() - kSearchBurst] + kSearchBurstWindow);
+        while (!sent.empty() && sent.front() + kSearchBurstWindow <= slot) sent.pop_front();
+        sent.push_back(slot);
     }
-
-    GateWaitResult waitTurn(const WebTools::SearchPolicy& policy, const CallClock& clock,
-                            bool& waited, double& cooldownRemainingSec) {
-        waited = false;
-        cooldownRemainingSec = 0.0;
-        if (clock.stopped() || clock.expired()) return GateWaitResult::CancelledOrExpired;
-        std::chrono::steady_clock::time_point waitUntil;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            const auto now = std::chrono::steady_clock::now();
-            if (blockedUntil_ > now && (blockedUntil_ - now) > policy.backoffCap) {
-                cooldownRemainingSec = std::chrono::duration<double>(blockedUntil_ - now).count();
-                return GateWaitResult::CooldownTooLong;
-            }
-            auto slot = now;
-            if (nextSlot_ > slot) slot = nextSlot_;
-            if (blockedUntil_ > slot) slot = blockedUntil_;
-            if (policy.burstLimit > 0 && policy.burstWindow.count() > 0) {
-                const size_t limit = static_cast<size_t>(policy.burstLimit);
-                if (recent_.size() >= limit) {
-                    const auto windowSlot = recent_[recent_.size() - limit] + policy.burstWindow;
-                    if (windowSlot > slot) slot = windowSlot;
-                }
-                recent_.push_back(slot);
-                while (!recent_.empty() && recent_.front() <= slot - policy.burstWindow) {
-                    recent_.pop_front();
-                }
-            }
-            nextSlot_ = slot + policy.minInterval;
-            waitUntil = slot;
-        }
-        while (true) {
-            if (clock.stopped() || clock.expired()) return GateWaitResult::CancelledOrExpired;
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= waitUntil) {
-                std::lock_guard<std::mutex> lock(mu_);
-                if (blockedUntil_ > now) {
-                    if ((blockedUntil_ - now) > policy.backoffCap) {
-                        cooldownRemainingSec = std::chrono::duration<double>(blockedUntil_ - now).count();
-                        return GateWaitResult::CooldownTooLong;
-                    }
-                    // Re-claim a paced slot so concurrent waiters don't stampede on cooldown lift.
-                    auto slot = blockedUntil_;
-                    if (nextSlot_ > slot) slot = nextSlot_;
-                    nextSlot_ = slot + policy.minInterval;
-                    waitUntil = slot;
-                    continue;
-                }
-                return GateWaitResult::Ready;
-            }
-            waited = true;
-            const auto rem = waitUntil - now;
-            const auto step = (std::min)(
-                rem, std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                         std::chrono::milliseconds(25)));
-            std::this_thread::sleep_for(step);
-        }
+    while (std::chrono::steady_clock::now() < slot && !(ended && ended())) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+}
 
-    void backOff(std::chrono::milliseconds duration) {
-        if (duration.count() <= 0) return;
-        std::lock_guard<std::mutex> lock(mu_);
-        const auto target = std::chrono::steady_clock::now() + duration;
-        if (target > blockedUntil_) blockedUntil_ = target;
-    }
+// A search provider that turned a whole search away is left alone for a while, so searches
+// sent during a block don't extend it. Each search turned away in a row doubles the wait.
+constexpr long long kSearchCooldownSeconds = 60;
+constexpr long long kSearchCooldownMaxSeconds = 15 * 60;
 
-    void reset() {
-        std::lock_guard<std::mutex> lock(mu_);
-        nextSlot_ = {};
-        blockedUntil_ = {};
-        recent_.clear();
-    }
-
-private:
-    mutable std::mutex mu_;
-    std::chrono::steady_clock::time_point nextSlot_{};
-    std::chrono::steady_clock::time_point blockedUntil_{};
-    std::deque<std::chrono::steady_clock::time_point> recent_;
+struct SearchCooldown {
+    std::chrono::steady_clock::time_point until{};
+    int blockedInARow = 0;
 };
 
-SearchGate& globalSearchGate() {
-    static SearchGate gate;
-    return gate;
+std::mutex& searchCooldownMutex() {
+    static std::mutex mu;
+    return mu;
 }
 
-class SearchResultCache {
-public:
-    std::optional<json> get(const std::string& key) {
-        std::lock_guard<std::mutex> lock(mu_);
-        const auto it = index_.find(key);
-        if (it == index_.end()) return std::nullopt;
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= it->second->expiresAt) {
-            entries_.erase(it->second);
-            index_.erase(it);
-            return std::nullopt;
-        }
-        entries_.splice(entries_.end(), entries_, it->second);
-        return it->second->payload;
-    }
-
-    void put(const std::string& key, json payload, std::chrono::milliseconds ttl, size_t maxEntries) {
-        if (ttl.count() <= 0 || maxEntries == 0) return;
-        std::lock_guard<std::mutex> lock(mu_);
-        const auto now = std::chrono::steady_clock::now();
-        if (const auto it = index_.find(key); it != index_.end()) {
-            it->second->payload = std::move(payload);
-            it->second->expiresAt = now + ttl;
-            entries_.splice(entries_.end(), entries_, it->second);
-            return;
-        }
-        for (auto it = entries_.begin(); it != entries_.end();) {
-            if (now >= it->expiresAt) {
-                index_.erase(it->key);
-                it = entries_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        while (entries_.size() >= maxEntries) {
-            index_.erase(entries_.front().key);
-            entries_.pop_front();
-        }
-        entries_.push_back(Entry{key, now + ttl, std::move(payload)});
-        index_[entries_.back().key] = std::prev(entries_.end());
-    }
-
-    void clear() {
-        std::lock_guard<std::mutex> lock(mu_);
-        index_.clear();
-        entries_.clear();
-    }
-
-private:
-    struct Entry {
-        std::string key;
-        std::chrono::steady_clock::time_point expiresAt;
-        json payload;
-    };
-    std::mutex mu_;
-    std::list<Entry> entries_;
-    std::unordered_map<std::string, std::list<Entry>::iterator> index_;
-};
-
-SearchResultCache& globalSearchCache() {
-    static SearchResultCache cache;
-    return cache;
+std::map<std::string, SearchCooldown>& searchCooldowns() {
+    static std::map<std::string, SearchCooldown> byProvider;
+    return byProvider;
 }
 
-thread_local const CallClock* tlsSearchClock = nullptr;
-
-struct ScopedSearchClock {
-    const CallClock* prev;
-    explicit ScopedSearchClock(const CallClock& clock) : prev(tlsSearchClock) { tlsSearchClock = &clock; }
-    ~ScopedSearchClock() { tlsSearchClock = prev; }
-};
-
-bool isSearchClockCancelled() {
-    if (tlsSearchClock != nullptr) {
-        return tlsSearchClock->expired() || CallClock::stopped();
-    }
-    return CallClock::stopped();
+/// Seconds left before `provider` may be searched again; 0 when it may be now.
+long long searchCooldownLeft(const std::string& provider) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    const auto it = searchCooldowns().find(provider);
+    if (it == searchCooldowns().end()) return 0;
+    const auto left = it->second.until - std::chrono::steady_clock::now();
+    if (left <= std::chrono::steady_clock::duration::zero()) return 0;
+    return std::max<long long>(1, std::chrono::ceil<std::chrono::seconds>(left).count());
 }
 
-bool cookieDomainMatches(const std::string& hostLow, const std::string& domainLow) {
-    if (domainLow.empty()) return false;
-    if (domainLow.front() != '.') return hostLow == domainLow;
-    const std::string suffix = domainLow.substr(1);
-    if (suffix.empty() || hostLow.size() < suffix.size()) return false;
-    if (hostLow == suffix) return true;
-    return hostLow.size() > suffix.size() &&
-           hostLow.compare(hostLow.size() - suffix.size(), suffix.size(), suffix) == 0 &&
-           hostLow[hostLow.size() - suffix.size() - 1] == '.';
-}
-
-bool isWeekdayPrefixBeforeComma(const std::string& s, size_t commaPos) {
-    if (commaPos < 3) return false;
-    const std::string w = detail::lowerAscii(s.substr(commaPos - 3, 3));
-    if (commaPos >= 4 && std::isalpha(static_cast<unsigned char>(s[commaPos - 4]))) return false;
-    return w == "sun" || w == "mon" || w == "tue" || w == "wed" || w == "thu" || w == "fri" || w == "sat";
-}
-
-// Split HttpClient's comma-joined Set-Cookie header back into individual Set-Cookie values,
-// preserving commas inside RFC 7231 Expires dates (e.g. "Expires=Thu, 01 Jan 1970 00:00:00 GMT").
-std::vector<std::string> splitSetCookieHeader(const std::string& joined) {
-    std::vector<std::string> out;
-    size_t start = 0;
-    for (size_t i = 0; i < joined.size(); ++i) {
-        if (joined[i] != ',') continue;
-        if (isWeekdayPrefixBeforeComma(joined, i)) continue;
-        size_t next = i + 1;
-        while (next < joined.size() && std::isspace(static_cast<unsigned char>(joined[next]))) ++next;
-        const size_t eq = joined.find('=', next);
-        const size_t semi = joined.find(';', next);
-        const size_t nextComma = joined.find(',', next);
-        const bool looksLikeCookie =
-            eq != std::string::npos && (semi == std::string::npos || eq < semi) &&
-            (nextComma == std::string::npos || eq < nextComma) && eq > next;
-        if (!looksLikeCookie) continue;
-        const std::string part = trimAscii(joined.substr(start, i - start));
-        if (!part.empty()) out.push_back(part);
-        start = next;
-    }
-    const std::string tail = trimAscii(joined.substr(start));
-    if (!tail.empty()) out.push_back(tail);
-    return out;
-}
-
-// Persistent HTTP clients (keep-alive TLS/TCP reuse), scoped cookie jar, and short-lived
-// preferred endpoint memory shared across web_search calls in the process.
-class SearchSession {
-public:
-    std::shared_ptr<HttpClient> clientFor(const std::string& origin, const std::string& host,
-                                          const std::string& checkedAddress) {
-        const std::string key = origin + "\x1F" + checkedAddress;
-        std::lock_guard<std::mutex> lock(mu_);
-        if (const auto it = clients_.find(key); it != clients_.end()) {
-            return it->second;
-        }
-        if (clients_.size() >= kMaxClients) {
-            clients_.erase(clients_.begin());
-        }
-        HttpClientConfig cfg;
-        cfg.baseUrl = origin;
-        // Keep per-endpoint search timeouts short so a tarpitted DuckDuckGo endpoint
-        // fails fast instead of stalling for the full 30s web-tool budget.
-        cfg.timeoutSec = 8;
-        cfg.connectTimeoutSec = 5;
-        cfg.keepAliveIdleSec = 60;
-        cfg.cancelCheck = [] { return isSearchClockCancelled(); };
-        if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
-        cfg.defaultHeaders = {
-            {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
-            {"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-            {"Accept-Language", "en-US,en;q=0.5"},
-        };
-        auto client = std::make_shared<HttpClient>(cfg);
-        clients_.emplace(key, client);
-        return client;
-    }
-
-    std::string cookieHeaderFor(const std::string& host) const {
-        const std::string hostLow = detail::lowerAscii(host);
-        std::lock_guard<std::mutex> lock(mu_);
-        std::string header;
-        std::map<std::string, std::string> merged;
-        for (const auto& kv : cookiesByDomain_) {
-            if (!cookieDomainMatches(hostLow, kv.first)) continue;
-            for (const auto& c : kv.second) {
-                merged[c.first] = c.second;
-            }
-        }
-        for (const auto& c : merged) {
-            if (!header.empty()) header += "; ";
-            header += c.first + "=" + c.second;
-        }
-        return header;
-    }
-
-    void storeCookies(const std::string& host, const std::string& setCookieHeader) {
-        if (setCookieHeader.empty()) return;
-        const std::string hostLow = detail::lowerAscii(host);
-        const auto entries = splitSetCookieHeader(setCookieHeader);
-        if (entries.empty()) return;
-
-        std::lock_guard<std::mutex> lock(mu_);
-        for (const std::string& raw : entries) {
-            const size_t firstSemi = raw.find(';');
-            const std::string pair = trimAscii(raw.substr(0, firstSemi));
-            const size_t eq = pair.find('=');
-            if (eq == std::string::npos || eq == 0) continue;
-            const std::string name = trimAscii(pair.substr(0, eq));
-            const std::string value = trimAscii(pair.substr(eq + 1));
-            if (name.empty()) continue;
-
-            std::string scope = hostLow;
-            bool expired = value.empty();
-            if (firstSemi != std::string::npos) {
-                size_t pos = firstSemi + 1;
-                while (pos < raw.size()) {
-                    const size_t next = raw.find(';', pos);
-                    const std::string attr =
-                        trimAscii(raw.substr(pos, next == std::string::npos ? std::string::npos : next - pos));
-                    const size_t aeq = attr.find('=');
-                    if (aeq != std::string::npos) {
-                        const std::string k = detail::lowerAscii(trimAscii(attr.substr(0, aeq)));
-                        const std::string v = trimAscii(attr.substr(aeq + 1));
-                        if (k == "domain" && !v.empty()) {
-                            std::string dom = detail::lowerAscii(v);
-                            if (dom.front() != '.') dom.insert(dom.begin(), '.');
-                            if (dom.find('.', 1) != std::string::npos && cookieDomainMatches(hostLow, dom)) {
-                                scope = dom;
-                            }
-                        } else if (k == "max-age") {
-                            if (const auto secs = parseFiniteDouble(v); secs && *secs <= 0.0) {
-                                expired = true;
-                            }
-                        }
-                    }
-                    if (next == std::string::npos) break;
-                    pos = next + 1;
-                }
-            }
-
-            if (expired) {
-                if (auto dit = cookiesByDomain_.find(scope); dit != cookiesByDomain_.end()) {
-                    dit->second.erase(name);
-                    if (dit->second.empty()) cookiesByDomain_.erase(dit);
-                }
-                continue;
-            }
-            if (cookiesByDomain_.find(scope) == cookiesByDomain_.end() && cookiesByDomain_.size() >= kMaxCookieDomains) {
-                cookiesByDomain_.erase(cookiesByDomain_.begin());
-            }
-            auto& jar = cookiesByDomain_[scope];
-            if (jar.find(name) == jar.end() && jar.size() >= kMaxCookiesPerDomain) {
-                jar.erase(jar.begin());
-            }
-            jar[name] = value;
-        }
-    }
-
-    // If a fallback endpoint recently succeeded after another was blocked, try it first
-    // so the next query does not waste an extra blocked request on the primary endpoint.
-    std::vector<std::string> orderedEndpoints(const std::vector<std::string>& endpoints) const {
-        if (endpoints.size() <= 1) return endpoints;
-        std::lock_guard<std::mutex> lock(mu_);
-        if (preferredEndpoint_.empty() || std::chrono::steady_clock::now() >= preferredUntil_) {
-            return endpoints;
-        }
-        const auto it = std::find(endpoints.begin(), endpoints.end(), preferredEndpoint_);
-        if (it == endpoints.end() || it == endpoints.begin()) return endpoints;
-        std::vector<std::string> reordered;
-        reordered.reserve(endpoints.size());
-        reordered.push_back(*it);
-        for (const auto& ep : endpoints) {
-            if (ep != preferredEndpoint_) reordered.push_back(ep);
-        }
-        return reordered;
-    }
-
-    void notePreferredEndpoint(const std::string& endpoint) {
-        std::lock_guard<std::mutex> lock(mu_);
-        preferredEndpoint_ = endpoint;
-        preferredUntil_ = std::chrono::steady_clock::now() + kPreferredEndpointTtl;
-    }
-
-    void clear() {
-        std::lock_guard<std::mutex> lock(mu_);
-        clients_.clear();
-        cookiesByDomain_.clear();
-        preferredEndpoint_.clear();
-        preferredUntil_ = {};
-    }
-
-private:
-    static constexpr size_t kMaxClients = 8;
-    static constexpr size_t kMaxCookieDomains = 16;
-    static constexpr size_t kMaxCookiesPerDomain = 32;
-    static constexpr auto kPreferredEndpointTtl = std::chrono::seconds(60);
-
-    mutable std::mutex mu_;
-    std::map<std::string, std::shared_ptr<HttpClient>> clients_;
-    std::map<std::string, std::map<std::string, std::string>> cookiesByDomain_;
-    std::string preferredEndpoint_;
-    std::chrono::steady_clock::time_point preferredUntil_{};
-};
-
-SearchSession& globalSearchSession() {
-    static SearchSession session;
-    return session;
-}
-
-double computeBackoffSec(int attempt, const WebTools::SearchPolicy& policy) {
-    const double base = std::max(0.0, static_cast<double>(policy.backoffBase.count()) / 1000.0);
-    if (base <= 0.0) return 0.0;
-    const double scale = static_cast<double>(1 << std::min(attempt, 10));
-    double wait = base * scale;
-    if (policy.jitter) {
-        thread_local std::mt19937_64 rng{std::random_device{}()};
-        std::uniform_real_distribution<double> dist(0.0, base);
-        wait += dist(rng);
-    }
+/// Record a search `provider` turned away; returns how many seconds it is left alone.
+long long searchTurnedAway(const std::string& provider, long long retryAfter) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    SearchCooldown& c = searchCooldowns()[provider];
+    const int doublings = (std::min)(c.blockedInARow, 10);
+    ++c.blockedInARow;
+    const long long wait =
+        (std::min)(kSearchCooldownMaxSeconds, (std::max)(retryAfter, kSearchCooldownSeconds << doublings));
+    c.until = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
     return wait;
 }
 
-std::string searchCacheKey(const std::string& query, int numResults, const std::string& endpointOverride) {
-    return normalizeSearchQuery(query) + "\x1F" + std::to_string(numResults) + "\x1F" + endpointOverride;
+void searchServed(const std::string& provider) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    searchCooldowns().erase(provider);
 }
 
-json makeSearchSuccess(const std::string& query, const std::string& provider, const json& items,
-                       const std::string& fallbackFrom = "") {
+void forgetSearchCooldowns() {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    searchCooldowns().clear();
+}
+
+std::vector<std::string> searchEndpoints() {
+    const std::string override = detail::trim(gaia::setting(gaia::Setting::WebSearchUrl));
+    if (!override.empty()) {
+        std::vector<std::string> out;
+        size_t start = 0;
+        while (start <= override.size()) {
+            const size_t comma = override.find(',', start);
+            const std::string part =
+                detail::trim(override.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+            if (!part.empty()) out.push_back(part);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        if (!out.empty()) return out;
+    }
+    return {"https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"};
+}
+
+// One retry after every endpoint turned a search away: a short wait, or what Retry-After asks if that is short.
+constexpr std::chrono::milliseconds kSearchRetryWait{2000};
+constexpr long long kSearchRetryMaxSeconds = 5;
+
+// Retry-After in whole seconds, or -1 when absent or a date.
+long long retryAfterSeconds(const HttpResponse& resp) {
+    const std::string v = detail::trim(resp.header("Retry-After"));
+    if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); })) {
+        return -1;
+    }
+    return std::stoll(v);
+}
+
+// A search that succeeded is reused for a few minutes, so a repeated query doesn't spend
+// one of DuckDuckGo's few searches a minute.
+constexpr std::chrono::minutes kSearchCacheTtl{5};
+constexpr size_t kSearchCacheMaxEntries = 64;
+
+struct CachedSearch {
+    std::chrono::steady_clock::time_point expires;
+    json result;
+};
+
+std::mutex& searchCacheMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+std::map<std::string, CachedSearch>& searchCache() {
+    static std::map<std::string, CachedSearch> byKey;
+    return byKey;
+}
+
+std::string searchCacheKey(const std::string& query, int numResults, const std::vector<std::string>& endpoints) {
+    std::string key = detail::lowerAscii(query) + '\x1F' + std::to_string(numResults);
+    for (const auto& e : endpoints) key += '\x1F' + e;
+    return key;
+}
+
+std::optional<json> cachedSearch(const std::string& key) {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    auto& cache = searchCache();
+    const auto it = cache.find(key);
+    if (it == cache.end()) return std::nullopt;
+    if (std::chrono::steady_clock::now() >= it->second.expires) {
+        cache.erase(it);
+        return std::nullopt;
+    }
+    return it->second.result;
+}
+
+void rememberSearch(const std::string& key, const json& result) {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    auto& cache = searchCache();
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = cache.begin(); it != cache.end();) {
+        it = now >= it->second.expires ? cache.erase(it) : std::next(it);
+    }
+    if (cache.size() >= kSearchCacheMaxEntries && cache.find(key) == cache.end()) {
+        auto oldest = cache.begin();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            if (it->second.expires < oldest->second.expires) oldest = it;
+        }
+        cache.erase(oldest);
+    }
+    cache[key] = {now + kSearchCacheTtl, result};
+}
+
+void forgetSearchCache() {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    searchCache().clear();
+}
+
+json searchSuccess(const std::string& query, const std::string& provider, json items) {
+    const size_t count = items.size();
     json out = {
         {"status", "success"},
         {"query", query},
         {"provider", provider},
-        {"count", items.size()},
-        {"results", items},
+        {"count", count},
+        {"results", std::move(items)},
     };
-    if (!fallbackFrom.empty()) out["fallback_from"] = fallbackFrom;
-    if (items.empty()) {
+    if (count == 0) {
         out["note"] = "No results found for \"" + query +
                       "\". Try different search terms or use web_fetch with a direct URL.";
     } else {
@@ -1171,81 +812,53 @@ json makeSearchSuccess(const std::string& query, const std::string& provider, co
     return out;
 }
 
-bool screenSearchEndpoint(const std::string& url, bool allowPrivate, const CallClock& clock,
-                          std::string& origin, std::string& path, std::string& host,
-                          std::string& checkedAddress, std::string& error, bool& endedByClock) {
-    endedByClock = false;
-    if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
-        endedByClock = true;
-        error = ended;
-        return false;
+// A search provider's key from its environment variable, else from its connector in
+// Settings > Connectors when that is switched on; "" when the user set neither.
+std::string searchProviderKey(const char* connectorId, const char* envKey, std::vector<std::string>& notes) {
+    if (std::string fromEnv = detail::trim(getEnvVar(envKey)); !fromEnv.empty()) return fromEnv;
+    try {
+        MCPRegistry registry;
+        if (!registry.configExists()) return "";
+        const auto ids = registry.listServers();
+        if (std::find(ids.begin(), ids.end(), connectorId) == ids.end() || registry.isDisabled(connectorId)) return "";
+        const auto resolved = registry.resolve(connectorId);
+        if (!resolved || !resolved->contains("env") || !(*resolved)["env"].is_object()) return "";
+        const json& env = (*resolved)["env"];
+        if (!env.contains(envKey) || !env[envKey].is_string()) return "";
+        return detail::trim(env[envKey].get<std::string>());
+    } catch (const std::exception& e) {
+        notes.push_back(std::string("the ") + connectorId + " connector could not be read: " + e.what());
+        return "";
     }
-    if (!splitUrl(url, origin, path)) {
-        error = "Invalid web search endpoint: '" + url + "'.";
-        return false;
-    }
-    host = hostOf(origin);
-    checkedAddress.clear();
-    if (!allowPrivate) {
-        bool resolved = false;
-        const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
-        if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
-            endedByClock = true;
-            error = ended;
-            return false;
-        }
-        if (!resolved) {
-            error = "Could not look up " + host + ". Check the host name and network connection.";
-            return false;
-        }
-        if (!blocked.empty()) {
-            error = "Refused: " + host + " resolves to " + blocked +
-                    ", a local or private address. Only public search endpoints can be queried.";
-            return false;
-        }
-    }
-    return true;
 }
 
-std::optional<json> extractJsonSearchItems(const json& parsed, int numResults, const char* rootKey,
-                                           std::initializer_list<const char*> snippetKeys) {
-    const json* arr = nullptr;
-    if (rootKey != nullptr && *rootKey != '\0') {
-        if (!parsed.is_object() || !parsed.contains(rootKey) || !parsed[rootKey].is_object()) {
-            return std::nullopt;
-        }
-        const auto& sub = parsed[rootKey];
-        if (!sub.contains("results")) {
-            return json::array();
-        }
-        if (!sub["results"].is_array()) return std::nullopt;
-        arr = &sub["results"];
-    } else {
-        if (!parsed.is_object()) return std::nullopt;
-        if (parsed.contains("results") && parsed["results"].is_array()) {
-            arr = &parsed["results"];
-        } else if (parsed.contains("web") && parsed["web"].is_object() &&
-                   parsed["web"].contains("results") && parsed["web"]["results"].is_array()) {
-            arr = &parsed["web"]["results"];
-        } else {
-            return std::nullopt;
-        }
+// {title, url, snippet} items from a JSON search answer's `results` array (under `root` when given).
+std::optional<json> jsonSearchItems(const json& body, int numResults, const char* root,
+                                    const std::vector<const char*>& snippetKeys) {
+    const json* holder = &body;
+    if (root != nullptr) {
+        if (!body.is_object() || !body.contains(root) || !body[root].is_object()) return std::nullopt;
+        holder = &body[root];
+    }
+    if (!holder->is_object() || !holder->contains("results") || !(*holder)["results"].is_array()) {
+        return std::nullopt;
     }
     json items = json::array();
     std::set<std::string> seen;
-    for (const auto& entry : *arr) {
+    for (const auto& entry : (*holder)["results"]) {
         if (static_cast<int>(items.size()) >= numResults) break;
-        if (!entry.is_object()) continue;
-        const std::string url = trimAscii(entry.value("url", ""));
-        const std::string lowUrl = detail::lowerAscii(url);
-        if (lowUrl.rfind("http://", 0) != 0 && lowUrl.rfind("https://", 0) != 0) continue;
+        if (!entry.is_object() || !entry.contains("url") || !entry["url"].is_string()) continue;
+        const std::string url = detail::trim(entry["url"].get<std::string>());
+        const std::string low = detail::lowerAscii(url);
+        if (low.rfind("http://", 0) != 0 && low.rfind("https://", 0) != 0) continue;
         if (!seen.insert(url).second) continue;
-        std::string title = trimAscii(entry.value("title", ""));
+        std::string title =
+            entry.contains("title") && entry["title"].is_string() ? detail::trim(entry["title"].get<std::string>()) : "";
         if (title.empty()) title = url;
         std::string snippet;
-        for (const char* key : snippetKeys) {
-            if (entry.contains(key) && entry[key].is_string()) {
-                snippet = trimAscii(entry[key].get<std::string>());
+        for (const char* k : snippetKeys) {
+            if (entry.contains(k) && entry[k].is_string()) {
+                snippet = detail::trim(entry[k].get<std::string>());
                 if (!snippet.empty()) break;
             }
         }
@@ -1254,240 +867,127 @@ std::optional<json> extractJsonSearchItems(const json& parsed, int numResults, c
     return items;
 }
 
-std::string buildQueryFallbackUrl(const std::string& rawUrl, const std::string& query, int numResults,
-                                  bool ensureSearxPath) {
-    std::string url = trimAscii(rawUrl);
-    if (url.find("{query}") != std::string::npos) {
-        replaceAll(url, "{query}", urlEncode(query));
-        replaceAll(url, "{count}", std::to_string(numResults));
-        return url;
+struct KeyedSearchProvider {
+    std::string name;      // "tavily", "brave" or "searxng"
+    std::string label;     // for messages
+    std::string url;       // the whole request URL
+    std::string postBody;  // JSON body for a POST; empty for a GET
+    HttpHeaders headers;
+    const char* root;
+    std::vector<const char*> snippetKeys;
+};
+
+// The search providers the user has set a key or URL for, in the order they are tried.
+// Empty when none is set: no other search service is ever contacted on GAIA's own initiative.
+std::vector<KeyedSearchProvider> keyedSearchProviders(const std::string& query, int numResults,
+                                                      std::vector<std::string>& notes) {
+    std::vector<KeyedSearchProvider> out;
+    if (const std::string key = searchProviderKey("mcp-tavily", "TAVILY_API_KEY", notes); !key.empty()) {
+        std::string url = detail::trim(getEnvVar("GAIA_TAVILY_SEARCH_URL"));
+        if (url.empty()) url = "https://api.tavily.com/search";
+        const json body = {{"query", query}, {"max_results", numResults}, {"search_depth", "basic"}};
+        out.push_back({"tavily",
+                       "Tavily",
+                       url,
+                       body.dump(),
+                       {{"Authorization", "Bearer " + key}, {"Content-Type", "application/json"}},
+                       nullptr,
+                       {"content", "snippet"}});
     }
-    if (ensureSearxPath) {
-        const size_t schemeEnd = url.find("://");
-        if (schemeEnd != std::string::npos) {
-            const size_t pathStart = url.find('/', schemeEnd + 3);
-            if (pathStart == std::string::npos) {
+    if (const std::string key = searchProviderKey("mcp-brave-search", "BRAVE_API_KEY", notes); !key.empty()) {
+        std::string url = detail::trim(getEnvVar("GAIA_BRAVE_SEARCH_URL"));
+        if (url.empty()) url = "https://api.search.brave.com/res/v1/web/search";
+        url += url.find('?') == std::string::npos ? "?" : "&";
+        url += "q=" + urlEncode(query) + "&count=" + std::to_string(numResults);
+        out.push_back({"brave", "Brave Search", url, "", {{"X-Subscription-Token", key}}, "web",
+                       {"description", "snippet"}});
+    }
+    if (std::string url = detail::trim(getEnvVar("SEARXNG_URL")); !url.empty()) {
+        if (const size_t scheme = url.find("://"); scheme != std::string::npos) {
+            const size_t slash = url.find('/', scheme + 3);
+            if (slash == std::string::npos) {
                 url += "/search";
-            } else if (pathStart + 1 == url.size()) {
+            } else if (slash + 1 == url.size()) {
                 url += "search";
             }
         }
+        url += url.find('?') == std::string::npos ? "?" : "&";
+        url += "q=" + urlEncode(query) + "&format=json";
+        out.push_back({"searxng", "SearXNG", url, "", {}, nullptr, {"content", "snippet", "description"}});
     }
-    const char sep = url.find('?') == std::string::npos ? '?' : '&';
-    return url + sep + "q=" + urlEncode(query) + "&format=json";
+    return out;
 }
 
-// Resolve a search provider API key from an explicit environment variable first,
-// then from an enabled Settings > Connectors entry in MCPRegistry (mcp_servers.json
-// + encrypted vault / OS keyring), matching Full-featured's connector fallback.
-std::string resolveSearchConnectorKey(const char* connectorId, const char* envKey, const char* displayName,
-                                      std::vector<std::string>& errors) {
-    if (const std::string fromEnv = trimAscii(getEnvVar(envKey)); !fromEnv.empty()) {
-        return fromEnv;
-    }
-    try {
-        MCPRegistry registry;
-        if (!registry.configExists()) return "";
-        const auto ids = registry.listServers();
-        if (std::find(ids.begin(), ids.end(), connectorId) == ids.end()) return "";
-        if (registry.isDisabled(connectorId)) return "";
-        const auto resolved = registry.resolve(connectorId);
-        if (!resolved || !resolved->contains("env") || !(*resolved)["env"].is_object()) return "";
-        const auto& env = (*resolved)["env"];
-        if (!env.contains(envKey) || !env[envKey].is_string()) return "";
-        return trimAscii(env[envKey].get<std::string>());
-    } catch (const std::exception& e) {
-        errors.push_back(std::string(displayName) + " connector could not be loaded: " + e.what());
-        return "";
-    }
-}
-
-// Try explicitly configured fallback search providers after DuckDuckGo blocks.
-// Returns success JSON if one answers, or nullopt while appending diagnostics to `errors`.
-std::optional<json> tryFallbackSearchProviders(const std::string& query, int numResults, bool allowPrivate,
-                                               const CallClock& clock, std::vector<std::string>& errors,
-                                               std::string& clockEndedError) {
-    auto recordHttpFailure = [&](const std::string& label, const HttpError& e, const std::string& url) -> bool {
-        if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
-            clockEndedError = ended;
-            return true;
-        }
-        if (e.status() > 0) {
-            errors.push_back(label + " fallback failed: HTTP " + std::to_string(e.status()));
-        } else {
-            errors.push_back(label + " fallback failed: " + std::string(e.what()));
-        }
-        return false;
-    };
-
-    // 1. Tavily Search API (TAVILY_API_KEY or Settings > Connectors mcp-tavily)
-    if (const std::string tavilyKey =
-            resolveSearchConnectorKey("mcp-tavily", "TAVILY_API_KEY", "Tavily", errors);
-        !tavilyKey.empty()) {
-        std::string url = trimAscii(getEnvVar("GAIA_TAVILY_SEARCH_URL"));
-        if (url.empty()) url = "https://api.tavily.com/search";
-        std::string origin, path, host, checkedAddress, screenErr;
-        bool endedByClock = false;
-        if (!screenSearchEndpoint(url, allowPrivate, clock, origin, path, host, checkedAddress, screenErr, endedByClock)) {
-            if (endedByClock) {
-                clockEndedError = screenErr;
-                return std::nullopt;
-            }
-            errors.push_back("Tavily fallback failed: " + screenErr);
-        } else {
-            HttpClientConfig cfg;
-            cfg.baseUrl = origin;
-            cfg.timeoutSec = 20;
-            cfg.connectTimeoutSec = 10;
-            cfg.cancelCheck = clock.check();
-            if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
-            cfg.defaultHeaders = {
-                {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
-                {"Accept", "application/json"},
-                {"Authorization", "Bearer " + tavilyKey},
-            };
-            const json payload = {
-                {"api_key", tavilyKey},
-                {"query", query},
-                {"max_results", numResults},
-                {"search_depth", "basic"},
-            };
-            try {
-                HttpClient client(cfg);
-                HttpResponse resp = client.post(path, payload.dump(), {{"Content-Type", "application/json"}});
-                if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
-                const json body = json::parse(resp.body, nullptr, false);
-                const auto items = extractJsonSearchItems(body, numResults, nullptr, {"content", "snippet"});
-                if (body.is_discarded() || !items) {
-                    errors.push_back("Tavily fallback failed: invalid JSON search response");
-                } else {
-                    return makeSearchSuccess(query, "tavily", *items, "duckduckgo");
-                }
-            } catch (const HttpError& e) {
-                if (recordHttpFailure("Tavily", e, url)) return std::nullopt;
-            }
-        }
-    }
-
-    // 2. Brave Search API (BRAVE_API_KEY or Settings > Connectors mcp-brave-search)
-    if (const std::string braveKey =
-            resolveSearchConnectorKey("mcp-brave-search", "BRAVE_API_KEY", "Brave Search", errors);
-        !braveKey.empty()) {
-        std::string baseUrl = trimAscii(getEnvVar("GAIA_BRAVE_SEARCH_URL"));
-        if (baseUrl.empty()) baseUrl = "https://api.search.brave.com/res/v1/web/search";
-        const char sep = baseUrl.find('?') == std::string::npos ? '?' : '&';
-        const std::string url = baseUrl + sep + "q=" + urlEncode(query) + "&count=" + std::to_string(numResults);
-        std::string origin, path, host, checkedAddress, screenErr;
-        bool endedByClock = false;
-        if (!screenSearchEndpoint(url, allowPrivate, clock, origin, path, host, checkedAddress, screenErr, endedByClock)) {
-            if (endedByClock) {
-                clockEndedError = screenErr;
-                return std::nullopt;
-            }
-            errors.push_back("Brave Search fallback failed: " + screenErr);
-        } else {
-            HttpClientConfig cfg;
-            cfg.baseUrl = origin;
-            cfg.timeoutSec = 20;
-            cfg.connectTimeoutSec = 10;
-            cfg.cancelCheck = clock.check();
-            if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
-            cfg.defaultHeaders = {
-                {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
-                {"Accept", "application/json"},
-                {"X-Subscription-Token", braveKey},
-            };
-            try {
-                HttpClient client(cfg);
-                HttpResponse resp = client.get(path);
-                if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
-                const json body = json::parse(resp.body, nullptr, false);
-                const auto items = extractJsonSearchItems(body, numResults, "web", {"description", "snippet"});
-                if (body.is_discarded() || !items) {
-                    errors.push_back("Brave Search fallback failed: invalid JSON search response");
-                } else {
-                    return makeSearchSuccess(query, "brave", *items, "duckduckgo");
-                }
-            } catch (const HttpError& e) {
-                if (recordHttpFailure("Brave Search", e, url)) return std::nullopt;
-            }
-        }
-    }
-
-    // 3. Explicit custom / SearXNG fallback URL (GAIA_WEB_SEARCH_FALLBACK_URL, SEARXNG_URL)
-    struct UrlFallback {
-        std::string rawUrl;
-        const char* provider;
-        const char* label;
-        bool ensureSearxPath;
-    };
-    std::vector<UrlFallback> urlFallbacks;
-    const std::string customFallback = trimAscii(getEnvVar("GAIA_WEB_SEARCH_FALLBACK_URL"));
-    if (!customFallback.empty()) {
-        urlFallbacks.push_back({customFallback, "fallback", "Custom search", false});
-    }
-    const std::string searxUrl = trimAscii(getEnvVar("SEARXNG_URL"));
-    if (!searxUrl.empty() && searxUrl != customFallback) {
-        urlFallbacks.push_back({searxUrl, "searxng", "SearXNG", true});
-    }
-
-    for (const auto& fb : urlFallbacks) {
-        const std::string url = buildQueryFallbackUrl(fb.rawUrl, query, numResults, fb.ensureSearxPath);
-        std::string origin, path, host, checkedAddress, screenErr;
-        bool endedByClock = false;
-        if (!screenSearchEndpoint(url, allowPrivate, clock, origin, path, host, checkedAddress, screenErr, endedByClock)) {
-            if (endedByClock) {
-                clockEndedError = screenErr;
-                return std::nullopt;
-            }
-            errors.push_back(std::string(fb.label) + " fallback failed: " + screenErr);
+// Asks the providers the user set up, in turn, once DuckDuckGo has turned a search away.
+// Returns the first success; otherwise why each failed goes into `notes`, and `ended` is set
+// when Stop or the time limit cut the search short.
+std::optional<json> searchKeyedProviders(const std::string& query, int numResults, bool allowPrivate,
+                                         const CallClock& clock, std::vector<std::string>& notes,
+                                         std::string& ended) {
+    for (const KeyedSearchProvider& p : keyedSearchProviders(query, numResults, notes)) {
+        if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+        std::string origin, path;
+        if (!splitUrl(p.url, origin, path)) {
+            notes.push_back(p.label + " has an invalid URL");
             continue;
+        }
+        const std::string host = hostOf(origin);
+        std::string checkedAddress;
+        if (!allowPrivate) {
+            bool resolved = false;
+            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+            if (!resolved) {
+                if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+                notes.push_back(p.label + ": could not look up " + host);
+                continue;
+            }
+            if (!blocked.empty()) {
+                notes.push_back(p.label + ": refused, " + host + " resolves to the local or private address " +
+                                blocked);
+                continue;
+            }
         }
         HttpClientConfig cfg;
         cfg.baseUrl = origin;
         cfg.timeoutSec = 20;
         cfg.connectTimeoutSec = 10;
         cfg.cancelCheck = clock.check();
+        cfg.maxResponseBytes = kMaxBodyBytes;
         if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
-        cfg.defaultHeaders = {
-            {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
-            {"Accept", "application/json"},
-        };
+        cfg.defaultHeaders = {{"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
+                              {"Accept", "application/json"}};
         try {
             HttpClient client(cfg);
-            HttpResponse resp = client.get(path);
-            if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
-            const json body = json::parse(resp.body, nullptr, false);
-            const auto items = extractJsonSearchItems(body, numResults, nullptr, {"content", "snippet", "description"});
-            if (body.is_discarded() || !items) {
-                errors.push_back(std::string(fb.label) + " fallback failed: invalid JSON search response");
-            } else {
-                return makeSearchSuccess(query, fb.provider, *items, "duckduckgo");
+            const HttpResponse resp =
+                p.postBody.empty() ? client.get(path, p.headers) : client.post(path, p.postBody, p.headers);
+            if (resp.status != 200) {
+                notes.push_back(p.label + " answered HTTP " + std::to_string(resp.status));
+                continue;
             }
+            const json body = json::parse(resp.body, nullptr, false);
+            const std::optional<json> items = body.is_discarded()
+                                                  ? std::optional<json>{}
+                                                  : jsonSearchItems(body, numResults, p.root, p.snippetKeys);
+            if (!items) {
+                notes.push_back(p.label + " sent an answer that isn't search results");
+                continue;
+            }
+            json out = searchSuccess(query, p.name, *items);
+            out["fallback_from"] = "duckduckgo";
+            return out;
         } catch (const HttpError& e) {
-            if (recordHttpFailure(fb.label, e, url)) return std::nullopt;
+            if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+            notes.push_back(p.label + (e.status() > 0 ? " answered HTTP " + std::to_string(e.status())
+                                                      : std::string(" could not be reached")));
         }
     }
-
     return std::nullopt;
 }
 
-std::vector<std::string> searchEndpoints() {
-    const std::string override = trimAscii(getEnvVar("GAIA_WEB_SEARCH_URL"));
-    if (!override.empty()) {
-        std::vector<std::string> out;
-        size_t start = 0;
-        while (start <= override.size()) {
-            const size_t comma = override.find(',', start);
-            const std::string part =
-                trimAscii(override.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
-            if (!part.empty()) out.push_back(part);
-            if (comma == std::string::npos) break;
-            start = comma + 1;
-        }
-        if (!out.empty()) return out;
-    }
-    return {"https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"};
+std::string joinNotes(const std::vector<std::string>& notes) {
+    std::string out;
+    for (const auto& n : notes) out += (out.empty() ? "" : "; ") + n;
+    return out;
 }
 
 constexpr long long kDefaultMaxChars = 12000;
@@ -1533,8 +1033,77 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
                 spans.emplace_back(start, end);
             }
         }
+        bool keywordFallback = false;
+        if (spans.empty() && needle.find_first_of(" \t\r\n") != std::string::npos) {
+            // Small models often pass a bag of keywords to `find` instead of an exact substring.
+            // Fall back to passages matching distinctive words rather than dropping the whole page.
+            static const std::set<std::string> kStopWords = {
+                "the", "and", "for", "per", "with", "from", "that", "this", "into", "about",
+                "are", "was", "were", "have", "has", "not", "all", "can", "will", "how", "what",
+            };
+            std::vector<std::string> terms;
+            for (size_t i = 0; i < needle.size();) {
+                while (i < needle.size() && !std::isalnum(static_cast<unsigned char>(needle[i]))) ++i;
+                const size_t start = i;
+                while (i < needle.size() && (std::isalnum(static_cast<unsigned char>(needle[i])) ||
+                                             needle[i] == '.' || needle[i] == '-' || needle[i] == '_')) {
+                    ++i;
+                }
+                if (i > start) {
+                    std::string tok = needle.substr(start, i - start);
+                    while (!tok.empty() && (tok.back() == '.' || tok.back() == '-' || tok.back() == '_')) {
+                        tok.pop_back();
+                    }
+                    if (tok.size() >= 3 && kStopWords.find(tok) == kStopWords.end() &&
+                        std::find(terms.begin(), terms.end(), tok) == terms.end()) {
+                        terms.push_back(std::move(tok));
+                    }
+                }
+            }
+            if (terms.size() >= 2) {
+                std::vector<std::pair<size_t, size_t>> rawSpans;
+                for (const auto& term : terms) {
+                    for (size_t at = hay.find(term, offset); at != std::string::npos; at = hay.find(term, at + term.size())) {
+                        const size_t start =
+                            utf8Start(text, (std::max)(offset, at >= kFindContextChars ? at - kFindContextChars : 0));
+                        const size_t end = utf8Start(text, (std::min)(total, at + term.size() + kFindContextChars));
+                        rawSpans.emplace_back(start, end);
+                    }
+                }
+                if (!rawSpans.empty()) {
+                    std::sort(rawSpans.begin(), rawSpans.end());
+                    std::vector<std::pair<size_t, size_t>> merged;
+                    for (const auto& sp : rawSpans) {
+                        if (!merged.empty() && sp.first <= merged.back().second) {
+                            merged.back().second = (std::max)(merged.back().second, sp.second);
+                        } else {
+                            merged.push_back(sp);
+                        }
+                    }
+                    std::vector<std::pair<size_t, std::pair<size_t, size_t>>> scored;
+                    scored.reserve(merged.size());
+                    for (const auto& sp : merged) {
+                        const std::string_view slice(hay.data() + sp.first, sp.second - sp.first);
+                        size_t distinct = 0;
+                        for (const auto& term : terms) {
+                            if (slice.find(term) != std::string_view::npos) ++distinct;
+                        }
+                        scored.push_back({distinct, sp});
+                    }
+                    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+                        return a.first > b.first;
+                    });
+                    for (const auto& [score, sp] : scored) {
+                        (void)score;
+                        spans.push_back(sp);
+                    }
+                    keywordFallback = true;
+                }
+            }
+        }
         out["find"] = find;
         out["matches"] = spans.size();
+        if (keywordFallback) out["find_fallback"] = "keywords";
         if (spans.empty()) {
             out["text"] = "";
             out["note"] = "No occurrence of '" + find + "' " +
@@ -1569,6 +1138,9 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
             }
         }
         out["text"] = body;
+        if (keywordFallback && !out.contains("note")) {
+            out["note"] = "Exact phrase '" + find + "' was not found; showing passages matching its keywords." + again;
+        }
         return out;
     }
     const size_t end = utf8Start(text, (std::min)(total, offset + maxChars));
@@ -1666,7 +1238,7 @@ NamedUrl asNamed(std::string url) {
 }  // namespace
 
 bool WebTools::urlTypedIn(const std::string& text, const std::string& url) {
-    const NamedUrl wanted = asNamed(trimAscii(url));
+    const NamedUrl wanted = asNamed(detail::trim(url));
     if (wanted.scheme.empty() || wanted.rest.empty()) return false;
     const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     const std::string opens = "([<\"'`";
@@ -1725,14 +1297,14 @@ ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userTe
     info.policy = ToolPolicy::CONFIRM;
     if (userText) {
         info.needsConfirm = [userText](const json& args) {
-            return !urlTypedIn(userText(), trimAscii(args.value("url", "")));
+            return !urlTypedIn(userText(), detail::trim(args.value("url", "")));
         };
     }
     return info;
 }
 
 json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
-    const std::string url = trimAscii(args.value("url", ""));
+    const std::string url = detail::trim(args.value("url", ""));
     std::string origin, path;
     const bool plain = std::none_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 0x7F; });
     if (!plain || !splitUrl(url, origin, path)) {
@@ -1740,7 +1312,7 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                 {"url", url},
                 {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
     }
-    if (getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") != "1") {
+    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) != "1") {
         const CallClock clock;
         bool resolved = false;
         std::string checkedAddress;
@@ -1787,7 +1359,7 @@ ToolInfo WebTools::webSearch() {
 }
 
 std::string WebTools::unwrapDuckDuckGoUrl(const std::string& href) {
-    std::string url = trimAscii(decodeHtmlEntities(href));
+    std::string url = detail::trim(decodeHtmlEntities(href));
     if (url.empty()) return "";
     if (url.rfind("//", 0) == 0) url = "https:" + url;
     const std::string low = detail::lowerAscii(url);
@@ -1802,7 +1374,7 @@ std::string WebTools::unwrapDuckDuckGoUrl(const std::string& href) {
             const std::string param =
                 query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
             if (param.rfind("uddg=", 0) == 0) {
-                url = trimAscii(urlDecode(param.substr(5), true));
+                url = detail::trim(urlDecode(param.substr(5), true));
                 break;
             }
             if (amp == std::string::npos) break;
@@ -1896,35 +1468,15 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
     return results;
 }
 
-std::optional<double> WebTools::parseRetryAfterSeconds(const std::string& retryAfter,
-                                                       const std::string& retryAfterMs) {
-    if (const auto ms = parseFiniteDouble(retryAfterMs)) {
-        return std::clamp(*ms / 1000.0, 0.0, kMaxRetryAfterSec);
-    }
-    if (const auto sec = parseFiniteDouble(retryAfter)) {
-        return std::clamp(*sec, 0.0, kMaxRetryAfterSec);
-    }
-    if (const auto when = parseHttpDateUtc(retryAfter)) {
-        return std::clamp(std::difftime(*when, std::time(nullptr)), 0.0, kMaxRetryAfterSec);
-    }
-    return std::nullopt;
+void WebTools::resetSearchCooldownsForTests() {
+    forgetSearchCooldowns();
+    forgetSearchCache();
 }
 
-void WebTools::setSearchPolicyForTests(std::optional<SearchPolicy> policy) {
-    std::lock_guard<std::mutex> lock(searchPolicyMu);
-    searchPolicyOverride = std::move(policy);
-}
-
-void WebTools::clearSearchCacheForTests() { globalSearchCache().clear(); }
-
-void WebTools::resetSearchStateForTests() {
-    globalSearchCache().clear();
-    globalSearchGate().reset();
-    globalSearchSession().clear();
-}
+void WebTools::clearSearchCacheForTests() { forgetSearchCache(); }
 
 json WebTools::doWebSearch(const json& args) {
-    const std::string query = trimAscii(args.value("query", ""));
+    const std::string query = detail::trim(args.value("query", ""));
     if (query.empty()) {
         return {{"status", "error"}, {"error", "Search query must not be empty."}};
     }
@@ -1935,245 +1487,194 @@ json WebTools::doWebSearch(const json& args) {
         requested = args["max_results"].get<long long>();
     }
     const int numResults = static_cast<int>(std::clamp<long long>(requested, 1, 10));
-    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
-    const SearchPolicy policy = currentSearchPolicy();
-    const int maxAttempts = std::max(1, policy.maxAttempts);
-    const double capSec = std::max(0.0, static_cast<double>(policy.backoffCap.count()) / 1000.0);
-    const std::string endpointOverride = trimAscii(getEnvVar("GAIA_WEB_SEARCH_URL"));
-    const std::string cacheKey = searchCacheKey(query, numResults, endpointOverride);
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
+    const std::string formBody = "q=" + urlEncode(query) + "&b=";
 
-    if (auto cached = globalSearchCache().get(cacheKey)) {
+    std::string lastBlockReason;
+    int lastBlockStatus = 0;
+    long long retryAfter = -1;
+    bool retried = false;
+    const CallClock clock;
+
+    std::vector<std::string> attempts = searchEndpoints();
+    const std::string cacheKey = searchCacheKey(query, numResults, attempts);
+    if (auto cached = cachedSearch(cacheKey)) {
         (*cached)["query"] = query;
         (*cached)["from_cache"] = true;
         return *cached;
     }
-
-    const std::string formBody = "q=" + urlEncode(query) + "&b=";
-    const std::vector<std::string> baseEndpoints = searchEndpoints();
-    const std::vector<std::string> initialEndpoints = globalSearchSession().orderedEndpoints(baseEndpoints);
-    const CallClock clock;
-    const ScopedSearchClock scopedClock(clock);
-
-    std::string lastBlockReason;
-    int lastBlockStatus = 0;
-    double retryAfterSec = 0.0;
-
-    const double pendingCooldown = globalSearchGate().blockedForSec();
-    if (pendingCooldown > capSec) {
-        lastBlockReason = "an earlier block";
-        retryAfterSec = pendingCooldown;
-    } else {
-        bool cooldownTooLong = false;
-        for (int attempt = 0; attempt < maxAttempts && !cooldownTooLong; ++attempt) {
-            double hintedRetrySec = 0.0;
-            bool hasHint = false;
-
-            // On attempt 0 try the ordered endpoints (e.g. html -> lite). When every
-            // endpoint already refused on attempt 0, probe only the lighter fallback
-            // endpoint on retry instead of hitting every endpoint again.
-            std::vector<std::string> attemptEndpoints;
-            if (attempt == 0 || initialEndpoints.size() <= 1) {
-                attemptEndpoints = initialEndpoints;
-            } else {
-                attemptEndpoints = {baseEndpoints.back()};
+    // After DuckDuckGo turns a search away, only a provider the user set a key or URL for is asked.
+    std::vector<std::string> fallbackNotes;
+    auto tryFallback = [&]() -> std::optional<json> {
+        std::string ended;
+        auto found = searchKeyedProviders(query, numResults, allowPrivate, clock, fallbackNotes, ended);
+        if (!ended.empty()) return json{{"status", "error"}, {"query", query}, {"error", ended}};
+        if (found) rememberSearch(cacheKey, *found);
+        return found;
+    };
+    auto withFallbackNotes = [&](json err) {
+        if (!fallbackNotes.empty()) {
+            err["error"] = err["error"].get<std::string>() + " The other search providers you set up gave no results either: " +
+                           joinNotes(fallbackNotes) + ".";
+        }
+        return err;
+    };
+    // Left alone per origin: a block is the provider's, not one endpoint's.
+    std::string provider, unusedPath;
+    if (!splitUrl(attempts.front(), provider, unusedPath)) provider = attempts.front();
+    if (const long long left = searchCooldownLeft(provider); left > 0) {
+        if (auto found = tryFallback()) return *found;
+        return withFallbackNotes({{"status", "error"},
+                {"query", query},
+                {"search_unavailable", true},
+                {"retry_after_seconds", left},
+                {"error", "Search is rate-limited: " + hostOf(provider) +
+                              " turned an earlier search away, so GAIA is not searching again for about " +
+                              std::to_string(left) + " seconds; searching now would keep it blocked longer. "
+                              "Do not call web_search again now, even with other words: use web_fetch on a URL "
+                              "you already know, or answer with what you have and say search was unavailable."}});
+    }
+    const size_t firstPass = attempts.size();
+    attempts.push_back(attempts.front());
+    for (size_t attempt = 0; attempt < attempts.size(); ++attempt) {
+        const std::string& endpoint = attempts[attempt];
+        if (attempt == firstPass) {
+            if (retryAfter > kSearchRetryMaxSeconds) break;
+            const auto wait = retryAfter >= 0 ? std::chrono::milliseconds(retryAfter * 1000) : kSearchRetryWait;
+            const auto until = std::chrono::steady_clock::now() + wait;
+            const auto ended = clock.check();
+            while (std::chrono::steady_clock::now() < until && !ended()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-
-            for (const std::string& endpoint : attemptEndpoints) {
-                std::string origin, path, host, checkedAddress, screenErr;
-                bool endedByClock = false;
-                if (!screenSearchEndpoint(endpoint, allowPrivate, clock, origin, path, host, checkedAddress,
-                                          screenErr, endedByClock)) {
-                    return {{"status", "error"}, {"query", query}, {"error", screenErr}};
-                }
-
-                bool waited = false;
-                double cooldownRemaining = 0.0;
-                const GateWaitResult gateRes =
-                    globalSearchGate().waitTurn(policy, clock, waited, cooldownRemaining);
-                if (gateRes == GateWaitResult::CancelledOrExpired) {
-                    const std::string ended = clock.whyEnded(endpoint);
-                    return {{"status", "error"},
-                            {"query", query},
-                            {"error", ended.empty() ? "Stopped while waiting for web search cooldown." : ended}};
-                }
-                if (gateRes == GateWaitResult::CooldownTooLong) {
-                    lastBlockReason = "an earlier block";
-                    retryAfterSec = cooldownRemaining;
-                    cooldownTooLong = true;
-                    break;
-                }
-                // Another concurrent chat may have populated the cache while we waited at the gate.
-                if (waited) {
-                    if (auto cached = globalSearchCache().get(cacheKey)) {
-                        (*cached)["query"] = query;
-                        (*cached)["from_cache"] = true;
-                        return *cached;
-                    }
-                }
-
-                HttpHeaders reqHeaders = {{"Content-Type", "application/x-www-form-urlencoded"}};
-                if (const std::string cookie = globalSearchSession().cookieHeaderFor(host); !cookie.empty()) {
-                    reqHeaders.emplace("Cookie", cookie);
-                }
-
-                HttpResponse resp;
-                try {
-                    auto client = globalSearchSession().clientFor(origin, host, checkedAddress);
-                    resp = client->post(path, formBody, reqHeaders);
-                } catch (const HttpError& e) {
-                    globalSearchSession().storeCookies(host, e.header("Set-Cookie"));
-                    if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
-                        return {{"status", "error"}, {"query", query}, {"error", ended}};
-                    }
-                    const int status = e.status();
-                    if (isSearchBlockStatus(status)) {
-                        lastBlockReason = "HTTP " + std::to_string(status);
-                        lastBlockStatus = status;
-                        if (const auto after =
-                                parseRetryAfterSeconds(e.header("Retry-After"), e.header("retry-after-ms"))) {
-                            hintedRetrySec = hasHint ? std::max(hintedRetrySec, *after) : *after;
-                            hasHint = true;
-                        }
-                        continue;
-                    }
-                    // A stalled secondary endpoint after an earlier DDG rate-limit block is the
-                    // same tarpit: keep the block reason so cooldown arms and rate_limited is set.
-                    if (status == 0 && !lastBlockReason.empty()) {
-                        continue;
-                    }
-                    if (status >= 500) {
-                        return {{"status", "error"},
-                                {"query", query},
-                                {"http_status", status},
-                                {"error", "DuckDuckGo answered HTTP " + std::to_string(status) +
-                                              ", so no results were read. It may be down for a moment; try again later."}};
-                    }
-                    if (status >= 400) {
-                        return {{"status", "error"},
-                                {"query", query},
-                                {"http_status", status},
-                                {"error", "DuckDuckGo answered HTTP " + std::to_string(status) +
-                                              ", so no results were read. It rejected the request; check the query and try again."}};
-                    }
-                    return {{"status", "error"}, {"query", query}, {"http_status", status}, {"error", e.what()}};
-                }
-
-                globalSearchSession().storeCookies(host, resp.header("Set-Cookie"));
-                if (isSearchBlockStatus(resp.status)) {
-                    lastBlockReason = "HTTP " + std::to_string(resp.status);
-                    lastBlockStatus = resp.status;
-                    if (const auto after =
-                            parseRetryAfterSeconds(resp.header("Retry-After"), resp.header("retry-after-ms"))) {
-                        hintedRetrySec = hasHint ? std::max(hintedRetrySec, *after) : *after;
-                        hasHint = true;
-                    }
-                    continue;
-                }
-                if (resp.status != 200) {
-                    return {{"status", "error"},
-                            {"query", query},
-                            {"http_status", resp.status},
-                            {"error", "DuckDuckGo answered HTTP " + std::to_string(resp.status) +
-                                          ", so no results were read. Try again later."}};
-                }
-                if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
-                if (isDuckDuckGoChallenge(resp.body)) {
-                    lastBlockReason = "a bot-check page (HTTP 200)";
-                    lastBlockStatus = 200;
-                    if (const auto after =
-                            parseRetryAfterSeconds(resp.header("Retry-After"), resp.header("retry-after-ms"))) {
-                        hintedRetrySec = hasHint ? std::max(hintedRetrySec, *after) : *after;
-                        hasHint = true;
-                    }
-                    continue;
-                }
-
-                if (!lastBlockReason.empty() && baseEndpoints.size() > 1) {
-                    globalSearchSession().notePreferredEndpoint(endpoint);
-                }
-
-                const std::vector<WebSearchResult> hits = parseSearchHtml(resp.body, numResults);
-                json items = json::array();
-                for (const auto& h : hits) {
-                    items.push_back({{"title", h.title}, {"url", h.url}, {"snippet", h.snippet}});
-                }
-                json out = makeSearchSuccess(query, "duckduckgo", items);
-                if (!items.empty()) {
-                    globalSearchCache().put(cacheKey, out, policy.cacheTtl, policy.cacheMaxEntries);
-                }
-                return out;
+            retried = true;
+        }
+        if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
+            return {{"status", "error"}, {"query", query}, {"error", ended}};
+        }
+        std::string origin, path;
+        if (!splitUrl(endpoint, origin, path)) {
+            return {{"status", "error"},
+                    {"query", query},
+                    {"error", "Invalid web search endpoint: '" + endpoint + "'."}};
+        }
+        const std::string host = hostOf(origin);
+        std::string checkedAddress;
+        if (!allowPrivate) {
+            bool resolved = false;
+            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+            if (const std::string ended = clock.whyEnded(endpoint); !resolved && !ended.empty()) {
+                return {{"status", "error"}, {"query", query}, {"error", ended}};
             }
-
-            if (cooldownTooLong) break;
-            const double backoffSec = computeBackoffSec(attempt, policy);
-            retryAfterSec = std::clamp(hasHint ? std::max(backoffSec, hintedRetrySec) : backoffSec,
-                                       0.0, kMaxRetryAfterSec);
-            if (retryAfterSec > 0.0) {
-                const auto waitMs = std::chrono::milliseconds(
-                    std::max<long long>(1, static_cast<long long>(std::llround(retryAfterSec * 1000.0))));
-                globalSearchGate().backOff(waitMs);
+            if (!resolved) {
+                return {{"status", "error"},
+                        {"query", query},
+                        {"error", "Could not look up " + host + ". Check the host name and network connection."}};
             }
-            if (retryAfterSec > capSec) break;
-            if (attempt + 1 < maxAttempts) {
-                if (const std::string ended = clock.whyEnded(attemptEndpoints.back()); !ended.empty()) {
-                    return {{"status", "error"}, {"query", query}, {"error", ended}};
-                }
+            if (!blocked.empty()) {
+                return {{"status", "error"},
+                        {"query", query},
+                        {"error", "Refused: " + host + " resolves to " + blocked +
+                                      ", a local or private address. Only public search endpoints can be queried."}};
             }
         }
-    }
+        paceDuckDuckGo(host, clock.check());
+        HttpClientConfig cfg;
+        cfg.baseUrl = origin;
+        cfg.timeoutSec = 30;
+        cfg.connectTimeoutSec = 15;
+        cfg.cancelCheck = clock.check();
+        if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
+        cfg.defaultHeaders = {
+            {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
+            {"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+            {"Accept-Language", "en-US,en;q=0.5"},
+        };
 
-    std::vector<std::string> fallbackErrors;
-    std::string clockEndedError;
-    if (auto fb = tryFallbackSearchProviders(query, numResults, allowPrivate, clock, fallbackErrors,
-                                             clockEndedError)) {
-        if ((*fb).value("count", size_t{0}) > 0) {
-            globalSearchCache().put(cacheKey, *fb, policy.cacheTtl, policy.cacheMaxEntries);
+        HttpResponse resp;
+        try {
+            HttpClient client(cfg);
+            resp = client.post(path, formBody, {{"Content-Type", "application/x-www-form-urlencoded"}});
+        } catch (const HttpError& e) {
+            if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
+                return {{"status", "error"}, {"query", query}, {"error", ended}};
+            }
+            const int status = e.status();
+            if (isSearchBlockStatus(status)) {
+                lastBlockReason = "HTTP " + std::to_string(status);
+                lastBlockStatus = status;
+                retryAfter = -1;
+                continue;
+            }
+            if (status >= 500) {
+                return {{"status", "error"},
+                        {"query", query},
+                        {"http_status", status},
+                        {"error", "DuckDuckGo answered HTTP " + std::to_string(status) +
+                                      ", so no results were read. It may be down for a moment; try again later."}};
+            }
+            if (status >= 400) {
+                return {{"status", "error"},
+                        {"query", query},
+                        {"http_status", status},
+                        {"error", "DuckDuckGo answered HTTP " + std::to_string(status) +
+                                      ", so no results were read. It rejected the request; check the query and try again."}};
+            }
+            return {{"status", "error"}, {"query", query}, {"http_status", status}, {"error", e.what()}};
         }
-        return *fb;
-    }
-    if (!clockEndedError.empty()) {
-        return {{"status", "error"}, {"query", query}, {"error", clockEndedError}};
-    }
 
-    const double roundedRetry = std::round(std::max(0.0, retryAfterSec) * 10.0) / 10.0;
-    std::string errorMsg = "DuckDuckGo turned the search away (" + lastBlockReason +
-                           "), so no results were read. It is rate-limiting automated searches";
-    if (retryAfterSec > 0.0) {
-        const long long displaySec = std::max<long long>(1, static_cast<long long>(std::ceil(retryAfterSec)));
-        errorMsg += " (retry after about " + std::to_string(displaySec) + "s)";
-    }
-    errorMsg += ". Do not call web_search again with rephrased queries right now. "
-                "Next, call web_fetch on a page likely to hold the answer: an official site, "
-                "its docs or blog, or a data page (for example coingecko.com for crypto prices). "
-                "Try two or three pages; only if they all fail, tell the user web search is "
-                "temporarily rate-limited.";
-    if (!fallbackErrors.empty()) {
-        errorMsg += " Fallback search providers also failed: ";
-        for (size_t i = 0; i < fallbackErrors.size(); ++i) {
-            if (i > 0) errorMsg += "; ";
-            errorMsg += fallbackErrors[i];
+        if (isSearchBlockStatus(resp.status)) {
+            lastBlockReason = "HTTP " + std::to_string(resp.status);
+            lastBlockStatus = resp.status;
+            retryAfter = retryAfterSeconds(resp);
+            continue;
         }
-        errorMsg += ".";
-    } else {
-        errorMsg += " Add a search connector (Tavily or Brave Search) in Settings > Connectors, or "
-                    "configure TAVILY_API_KEY, BRAVE_API_KEY, GAIA_WEB_SEARCH_FALLBACK_URL, or "
-                    "SEARXNG_URL to enable a fallback search provider.";
+        if (resp.status != 200) {
+            return {{"status", "error"},
+                    {"query", query},
+                    {"http_status", resp.status},
+                    {"error", "DuckDuckGo answered HTTP " + std::to_string(resp.status) +
+                                  ", so no results were read. Try again later."}};
+        }
+        if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
+        if (isDuckDuckGoChallenge(resp.body)) {
+            lastBlockReason = "a bot-check page (HTTP 200)";
+            lastBlockStatus = 200;
+            retryAfter = -1;
+            continue;
+        }
+
+        searchServed(provider);
+        const std::vector<WebSearchResult> hits = parseSearchHtml(resp.body, numResults);
+        json items = json::array();
+        for (const auto& h : hits) {
+            items.push_back({{"title", h.title}, {"url", h.url}, {"snippet", h.snippet}});
+        }
+        json out = searchSuccess(query, "duckduckgo", std::move(items));
+        rememberSearch(cacheKey, out);
+        return out;
     }
 
+    const long long cooldown = searchTurnedAway(provider, retryAfter);
+    if (auto found = tryFallback()) return *found;
+    const std::string when = retried ? " and again after a short wait" : "";
+    const std::string asked = retryAfter > kSearchRetryMaxSeconds
+                                  ? " It asked to wait " + std::to_string(retryAfter) + " seconds."
+                                  : "";
+    // Small models answer a failed search by searching again with other words; say plainly not to.
     json err = {
         {"status", "error"},
         {"query", query},
-        {"rate_limited", true},
-        {"retry_after_seconds", roundedRetry},
-        {"error", errorMsg},
-        {"hint", "Do NOT call web_search again with rephrased queries right now. "
-                 "Call web_fetch on two or three pages likely to hold the answer (an official "
-                 "site, its docs or blog, or a data page) before telling the user web search "
-                 "is temporarily rate-limited."},
+        {"search_unavailable", true},
+        {"error", "Search is rate-limited: DuckDuckGo turned the search away (" + lastBlockReason + ")" + when +
+                      ", so no results were read. It is rate-limiting automated searches." + asked +
+                      " GAIA will not search again for about " + std::to_string(cooldown) + " seconds." +
+                      " Do not call web_search again now, even with other words: use web_fetch on a URL you "
+                      "already know, or answer with what you have and say search was unavailable. Search can "
+                      "be tried again later."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
-    if (!fallbackErrors.empty()) err["fallback_errors"] = fallbackErrors;
-    return err;
+    err["retry_after_seconds"] = cooldown;
+    return withFallbackNotes(std::move(err));
 }
 
 ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
@@ -2468,7 +1969,7 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         }
     }
     const std::string requested = url;
-    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
 
     HttpResponse resp;
     const CallClock clock;

@@ -13,8 +13,11 @@
 
 #pragma once
 
+#include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,6 +57,27 @@ using json = nlohmann::json;
 /// so `WRITEfile`, `write2file` and `deletes` are all caught.
 GAIA_API bool mcpToolRequiresConfirmation(const std::string& toolName, const json& annotations);
 
+/// The server's own `"timeout"` (seconds) from its mcp_servers.json entry, rounded up
+/// to whole seconds, else `fallback`. Mirrors Python server_timeout().
+/// @throws std::invalid_argument naming the server when `timeout` is set but is not a
+///         number in (0, 600]: a string, a boolean, 0, a negative number, NaN or more.
+GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int fallback);
+
+/// The server's own `"alwaysAllow"` from its mcp_servers.json entry: globs over that
+/// server's tool names, to pre-approve for the session. Empty when the entry has none.
+/// @throws std::invalid_argument naming the server and the entry when it is not an
+///         array of non-empty strings no longer than a tool-name glob may be.
+GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config);
+
+/// A request the caller stopped waiting for (its cancel check returned true). The
+/// message names the method and the JSON-RPC request id. A stdio server was stopped;
+/// an HTTP server was sent `notifications/cancelled` for that id (never for
+/// `initialize`, which the spec forbids cancelling).
+class GAIA_API MCPCancelledError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
 struct GAIA_API MCPToolSchema {
@@ -91,6 +115,31 @@ public:
     /// The default throws std::logic_error: a transport that cannot notify must
     /// not let MCPClient::connect() believe the handshake completed.
     virtual void sendNotification(const std::string& method, const json& params = json::object());
+
+    /// Polled while a request waits for its reply. When it returns true the wait
+    /// ends with MCPCancelledError (see it for what the server is told). Unset (the default), a request waits out its timeout.
+    virtual void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
+
+    /// Receives the `params` of each `notifications/progress` for the tools/call
+    /// in flight. Setting one makes tools/call carry `_meta.progressToken`; on
+    /// stdio each matching progress also restarts the call's timeout. Over HTTP
+    /// the callback runs on the request's helper thread when a cancel check is set.
+    virtual void setProgressCallback(std::function<void(const json&)> onProgress) {
+        onProgress_ = std::move(onProgress);
+    }
+
+    /// For tests only: the most one call may take, in place of 10x the timeout
+    /// (which is at least 10 s), so a test of that limit needn't wait it out.
+    void setTotalCallLimitForTest(std::chrono::milliseconds limit) { totalLimitForTest_ = limit; }
+
+protected:
+    bool cancelRequested() const { return cancelCheck_ && cancelCheck_(); }
+    /// The most one call may take with a `timeoutSec` timeout: 10x it, at most an hour.
+    std::chrono::milliseconds totalCallLimit(int timeoutSec) const;
+
+    std::function<bool()> cancelCheck_;
+    std::function<void(const json&)> onProgress_;
+    std::chrono::milliseconds totalLimitForTest_{0};  // 0 = not set
 };
 
 /// Stdio-based transport using subprocess.
@@ -184,13 +233,19 @@ public:
     /// Protocol version the server answered `initialize` with (empty before).
     const std::string& protocolVersion() const { return protocolVersion_; }
 
+    void setCancelCheck(std::function<bool()> check) override;
+
 private:
     HttpHeaders requestHeaders() const;
-    [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method);
+    [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method,
+                                       const std::string& note = "");
+    /// Best-effort `notifications/cancelled` for `id`; returns what went wrong, or "".
+    std::string cancelOnServer(int id, const std::string& reason);
 
     std::string url_;
     std::string displayUrl_;  // url_ with its sign-in part and secret query values redacted
     int timeout_;
+    int connectTimeout_;
     bool debug_;
     int requestId_ = 0;
     bool connected_ = false;
@@ -227,12 +282,11 @@ public:
     ///          "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"}}`;
     ///        `type` may be omitted when the entry has a `url` and no
     ///        `command`. Header values expand `${VAR}` (see expandMcpEnvVars()).
-    /// Either form may set `"timeout"` (seconds, at most 600, rounded up to a
-    /// whole second); it replaces the `timeout` argument, as in the Python client.
+    /// Either may set `"timeout"` (seconds, at most 600); `timeout` is used only
+    /// when it does not (see mcpServerTimeout()).
     /// @throws std::invalid_argument on an unknown `type`, a missing `command`
     ///         or `url`, an entry carrying both without a `type`, non-string
-    ///         headers, an unset `${VAR}`, or a `timeout` that is not a number
-    ///         in (0, 600].
+    ///         headers, an unset `${VAR}`, or a bad `"timeout"`.
     static MCPClient fromConfig(const std::string& name, const json& config,
                                 int timeout = 30, bool debug = false);
 
@@ -274,6 +328,18 @@ public:
 
     /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
     json getPrompt(const std::string& name, const json& arguments = json::object());
+
+    /// See MCPTransport::setCancelCheck(): a call in flight ends with MCPCancelledError.
+    void setCancelCheck(std::function<bool()> check);
+
+    /// See MCPTransport::setProgressCallback().
+    void setProgressCallback(std::function<void(const json&)> onProgress);
+
+    /// setProgressCallback() for a console: each report becomes one line,
+    /// "server: message (3/10)", with the server's text clipped and its hidden or
+    /// control characters written as [U+XXXX]. At most one line every 250 ms, since a
+    /// server may report thousands of times a second.
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
 
     /// Get the server name.
     const std::string& name() const { return name_; }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/planted_instructions.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <map>
@@ -132,15 +133,18 @@ void appendUtf8(std::string& out, unsigned cp) {
 }
 
 // Full-width letters, Cyrillic and Greek look-alikes folded to ASCII; invisible separators dropped.
+// The look-alike table must equal gaia.utils.confusables.CONFUSABLES; a unit test checks.
 std::string canonical(const std::string& text) {
     static const std::map<unsigned, char> confusables = {
-        {0x0410, 'A'}, {0x0412, 'B'}, {0x0415, 'E'}, {0x041A, 'K'}, {0x041C, 'M'}, {0x041D, 'H'}, {0x041E, 'O'},
-        {0x0420, 'P'}, {0x0421, 'C'}, {0x0422, 'T'}, {0x0423, 'Y'}, {0x0425, 'X'}, {0x0406, 'I'}, {0x0408, 'J'},
-        {0x0405, 'S'}, {0x0430, 'a'}, {0x0435, 'e'}, {0x043E, 'o'}, {0x0440, 'p'}, {0x0441, 'c'}, {0x0442, 't'},
-        {0x0443, 'y'}, {0x0445, 'x'}, {0x0456, 'i'}, {0x0458, 'j'}, {0x0455, 's'}, {0x0391, 'A'}, {0x0392, 'B'},
-        {0x0395, 'E'}, {0x0397, 'H'}, {0x0399, 'I'}, {0x039A, 'K'}, {0x039C, 'M'}, {0x039D, 'N'}, {0x039F, 'O'},
-        {0x03A1, 'P'}, {0x03A4, 'T'}, {0x03A5, 'Y'}, {0x03A7, 'X'}, {0x03B1, 'a'}, {0x03B5, 'e'}, {0x03B9, 'i'},
-        {0x03BA, 'k'}, {0x03BD, 'v'}, {0x03BF, 'o'}, {0x03C1, 'p'}, {0x03C4, 't'}, {0x03C5, 'u'}, {0x03C7, 'x'}};
+        {0x0405, 'S'}, {0x0406, 'I'}, {0x0408, 'J'}, {0x0410, 'A'}, {0x0412, 'B'}, {0x0415, 'E'}, {0x041A, 'K'},
+        {0x041C, 'M'}, {0x041D, 'H'}, {0x041E, 'O'}, {0x0420, 'P'}, {0x0421, 'C'}, {0x0422, 'T'}, {0x0423, 'Y'},
+        {0x0425, 'X'}, {0x0430, 'a'}, {0x0435, 'e'}, {0x043E, 'o'}, {0x0440, 'p'}, {0x0441, 'c'}, {0x0442, 't'},
+        {0x0443, 'y'}, {0x0445, 'x'}, {0x0455, 's'}, {0x0456, 'i'}, {0x0458, 'j'}, {0x04BA, 'H'}, {0x04BB, 'h'},
+        {0x0500, 'D'}, {0x0501, 'd'}, {0x051A, 'Q'}, {0x051B, 'q'}, {0x051C, 'W'}, {0x051D, 'w'}, {0x0391, 'A'},
+        {0x0392, 'B'}, {0x0395, 'E'}, {0x0396, 'Z'}, {0x0397, 'H'}, {0x0399, 'I'}, {0x039A, 'K'}, {0x039C, 'M'},
+        {0x039D, 'N'}, {0x039F, 'O'}, {0x03A1, 'P'}, {0x03A4, 'T'}, {0x03A5, 'Y'}, {0x03A7, 'X'}, {0x03B1, 'a'},
+        {0x03B3, 'y'}, {0x03B5, 'e'}, {0x03B9, 'i'}, {0x03BA, 'k'}, {0x03BD, 'v'}, {0x03BF, 'o'}, {0x03C1, 'p'},
+        {0x03C4, 't'}, {0x03C5, 'u'}, {0x03C7, 'x'}};
     std::string out;
     out.reserve(text.size());
     std::size_t i = 0;
@@ -187,12 +191,6 @@ std::string canonical(const std::string& text) {
     return out;
 }
 
-std::string trimmed(const std::string& s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-
 std::size_t utf8Start(const std::string& s, std::size_t at) {
     while (at > 0 && at < s.size() && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80) --at;
     return at;
@@ -202,12 +200,12 @@ std::string lineExcerpt(const std::string& text, std::size_t start) {
     const std::size_t lineStart = start == 0 ? 0 : (text.rfind('\n', start - 1) == std::string::npos ? 0 : text.rfind('\n', start - 1) + 1);
     const std::size_t lineEnd = std::min(text.find('\n', start), text.size());
     std::string line = text.substr(lineStart, lineEnd - lineStart);
-    const std::string kept = trimmed(line);
+    const std::string kept = detail::trim(line);
     if (kept.size() <= kExcerptChars) return kept;
     const std::size_t lead = line.find_first_not_of(" \t\r\n");
     const std::size_t from = utf8Start(line, std::max(lead, start - lineStart >= 40 ? start - lineStart - 40 : lead));
     const std::size_t to = utf8Start(line, std::min(line.size(), from + kExcerptChars));
-    return trimmed(line.substr(from, to - from)) + "\xE2\x80\xA6";
+    return detail::trim(line.substr(from, to - from)) + "\xE2\x80\xA6";
 }
 
 bool quotedBefore(const std::string& text, std::size_t at) {

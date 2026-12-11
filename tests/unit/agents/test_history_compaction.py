@@ -323,7 +323,29 @@ def test_requests_keep_the_newest_when_they_do_not_all_fit():
     text = hc.compose_summary(requests, "- notes", cap=512)
     assert "request number 199" in text
     assert "request number 0 " not in text
-    assert "earlier request(s) not shown" in text
+    assert "request(s) not shown" in text
+
+
+def test_a_short_stated_fact_outlives_long_pastes():
+    requests = ["My locker code is 4719."] + [
+        f"Here are notes, part {i}: " + "x" * 280 for i in range(200)
+    ]
+    text = hc.compose_summary(requests, "- notes", cap=512)
+    assert "My locker code is 4719." in text
+    assert "request(s) not shown" in text
+
+
+def test_long_requests_are_shortened_before_any_is_left_out():
+    requests = [f"part {i} " + "y" * 280 for i in range(6)]
+    text = hc.compose_summary(requests, "- notes", cap=2048)
+    assert all(f'"part {i} ' in text for i in range(6))
+    assert "not shown" not in text
+
+
+def test_the_notes_prompt_keeps_facts_the_user_stated():
+    prompt = hc._summary_prompt("", "User: My locker code is 4719.", 200)
+    assert "Keep every fact the user told GAIA" in prompt
+    assert "don't restate them" not in prompt
 
 
 def test_list_content_carries_the_summary():
@@ -740,28 +762,24 @@ def test_toggle_off_is_byte_identical_to_dropping_old_turns(
     assert not hc.summaries_dir().exists(), "nothing written while off"
 
 
-def test_light_mode_never_summarizes_even_with_the_toggle_on(
-    monkeypatch, settings, twelve
-):
+def test_light_mode_summarizes_like_every_other_mode(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
-    settings.save_keys({hc.CONFIG_KEY: True, "harness_mode": "light"})
+    settings.save_key("harness_mode", "light")
+    assert hc.compaction_enabled() is True
     agent = make_agent()
-    assert hc.compact_turns(agent, twelve, BUDGET) == fit_turns(twelve, BUDGET)
-    assert hc.precompact(agent, twelve, BUDGET) is None
-    assert agent.chat.calls == []
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view)
+    assert len(agent.chat.calls) == 1
 
 
-def test_switching_modes_mid_chat_drops_then_reuses_the_summary(
-    monkeypatch, settings, twelve
-):
+def test_switching_modes_mid_chat_keeps_the_summary(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
     agent = make_agent()
     first = hc.compact_turns(agent, twelve, BUDGET)
     assert opens_with_summary(first)
     settings.save_key("harness_mode", "light")
     light = hc.compact_turns(agent, twelve, BUDGET)
-    assert light == fit_turns(twelve, BUDGET)
-    assert agent._history_summary_state is None
+    assert json.dumps(light) == json.dumps(first)
     settings.save_key("harness_mode", "full")
     back = hc.compact_turns(agent, twelve, BUDGET)
     assert json.dumps(back) == json.dumps(first), "the stored summary, byte for byte"
@@ -784,7 +802,7 @@ def test_hundreds_of_turns_fold_rarely_and_always_fit():
     # Folds are batched: one summary call per many turns, not per turn.
     assert 2 < len(agent.chat.calls) < 300 // 5
     first = view[0][0]["content"]
-    assert "earlier request(s) not shown" in first or '"Question 0:' in first
+    assert "request(s) not shown" in first or '"Question 0:' in first
 
 
 def test_a_turn_larger_than_the_whole_window_is_replayed_shortened():

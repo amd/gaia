@@ -12,8 +12,11 @@ State lives in ``<GAIA home>/whats_new.json``:
 ``seen`` moves on only once the list is shown (or when no list is due), so an
 update whose list never got a quiet moment still shows it next start.
 
-The list itself is ``release_highlights.json`` beside this module, written from
-the release's notes by ``util/release_versions.py --stamp``.
+The lists are ``release_highlights.json`` beside this module: the last few final
+releases, newest first, each added from its notes by
+``util/release_versions.py --stamp``. An update that skipped releases lists each
+final after the last version run, newest first. The Terminal UI embeds the same
+file and keeps the same state file, so a list shows once across both apps.
 """
 
 from __future__ import annotations
@@ -24,10 +27,15 @@ import re
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 STATE_FILE = "whats_new.json"
 HIGHLIGHTS_FILE = Path(__file__).with_name("release_highlights.json")
+RELEASES_URL = "https://amd-gaia.ai/docs/releases"
+
+# Past these, an update that skipped releases points at the full notes instead.
+MAX_RELEASES = 3
+MAX_ITEMS_EACH = 5
 
 # Every app window asks the same backend, so one lock makes "shown" a compare-and-set.
 _LOCK = threading.Lock()
@@ -107,8 +115,15 @@ def _save(path: Path, data: Dict[str, Any]) -> None:
         raise WhatsNewError(f"Couldn't write {path}: {e}") from e
 
 
-def load_highlights(version: str, path: Path = HIGHLIGHTS_FILE) -> Dict[str, Any]:
-    """The bundled list for *version*. A list for another version is a build bug."""
+def load_highlights(
+    version: str, seen: str, path: Path = HIGHLIGHTS_FILE
+) -> Tuple[List[Dict[str, Any]], int]:
+    """The lists of every final after *seen* up to *version*, newest first.
+
+    Returns at most ``MAX_RELEASES`` lists (each cut to ``MAX_ITEMS_EACH`` items
+    when there are several) and how many more releases were left out. A file
+    without *version*'s list is a build bug.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
@@ -116,13 +131,48 @@ def load_highlights(version: str, path: Path = HIGHLIGHTS_FILE) -> Dict[str, Any
             f"Couldn't read the What's new list at {path}: {e}. The build is "
             "missing it; run `python util/release_versions.py --stamp`."
         ) from e
-    if data.get("version") != version:
+    if isinstance(data, dict) and isinstance(data.get("releases"), list):
+        entries = data["releases"]
+    elif isinstance(data, dict) and "version" in data:
+        entries = [data]  # The one-release shape before the history was kept.
+    else:
+        entries = []
+    entries = [e for e in entries if isinstance(e, dict)]
+    if not any(e.get("version") == version for e in entries):
         raise WhatsNewError(
-            f"The What's new list at {path} is for {data.get('version')!r}, but this "
-            f"is GAIA {version}. Run `python util/release_versions.py --stamp` "
-            "before building."
+            f"The What's new list at {path} has no entry for GAIA {version}. Run "
+            "`python util/release_versions.py --stamp` before building."
         )
-    return data
+    listed = sorted(
+        (
+            e
+            for e in entries
+            if is_final(str(e.get("version")))
+            and _newer(e["version"], seen)
+            and not _newer(e["version"], version)
+        ),
+        key=lambda e: _parse(e["version"])[0],
+        reverse=True,
+    )
+    shown = listed[:MAX_RELEASES]
+    if len(shown) > 1:
+        shown = [_cut(e) for e in shown]
+    return shown, len(listed) - len(shown)
+
+
+def _cut(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """*entry* with at most ``MAX_ITEMS_EACH`` items, new ones first."""
+    new = list(entry.get("new") or [])
+    fixed = list(entry.get("fixed") or [])
+    keep_new = new[:MAX_ITEMS_EACH]
+    keep_fixed = fixed[: MAX_ITEMS_EACH - len(keep_new)]
+    dropped = len(new) - len(keep_new) + len(fixed) - len(keep_fixed)
+    return {
+        **entry,
+        "new": keep_new,
+        "fixed": keep_fixed,
+        "more": int(entry.get("more") or 0) + dropped,
+    }
 
 
 def _due(state: Optional[Dict[str, Any]], version: str) -> bool:
@@ -138,7 +188,7 @@ def status(
     version: Optional[str] = None,
     highlights_path: Path = HIGHLIGHTS_FILE,
 ) -> Dict[str, Any]:
-    """Whether to show the list now, and the list when it is due."""
+    """Whether to show the lists now, and the lists when they are due."""
     path = path or state_path()
     version = version or _current_version()
     with _LOCK:
@@ -147,10 +197,15 @@ def status(
         if not due and (state is None or state.get("seen") != version):
             # Fresh install, an RC, or no newer version: remember this one.
             _save(path, {"seen": version, "shown": (state or {}).get("shown")})
+    releases, earlier = (
+        load_highlights(version, state["seen"], highlights_path) if due else (None, 0)
+    )
     return {
         "due": due,
         "version": version,
-        "highlights": load_highlights(version, highlights_path) if due else None,
+        "releases": releases,
+        "earlier": earlier,
+        "releases_url": RELEASES_URL,
     }
 
 

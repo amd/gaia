@@ -92,14 +92,12 @@ public:
     static std::string forwardedUrl(const std::string& url);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) over a persistent HTTP session with
-    /// cookies, jittered exponential backoff, Retry-After support, a
-    /// process-wide cooldown gate, a short-TTL result cache, and fallback
-    /// providers (Settings > Connectors Tavily / Brave Search, TAVILY_API_KEY,
-    /// BRAVE_API_KEY, GAIA_WEB_SEARCH_FALLBACK_URL, SEARXNG_URL). Returns
-    /// structured results ({title, url, snippet}). All attempts share one
-    /// kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web; still
-    /// refused when internet-off or --no-web is active).
+    /// rate-limit/bot-check responses) and return structured results
+    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
+    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
+    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
+    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// Full-featured search_web; still refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
 
     /// Starts the default browser on a URL; false when none could be started.
@@ -134,34 +132,14 @@ public:
     /// Longest one web_fetch or web_search may take, redirects and fallbacks included.
     static constexpr int kTimeLimitSec = 30;
 
-    /// Resilience, pacing, and caching settings for web_search.
-    struct SearchPolicy {
-        int maxAttempts = 2;
-        std::chrono::milliseconds minInterval{1500};
-        int burstLimit = 10;
-        std::chrono::milliseconds burstWindow{60000};
-        std::chrono::milliseconds backoffBase{2000};
-        std::chrono::milliseconds backoffCap{20000};
-        bool jitter = true;
-        std::chrono::milliseconds cacheTtl{300000};
-        size_t cacheMaxEntries = 64;
-    };
-
-    /// Parse a Retry-After (delta seconds or RFC 7231 HTTP-date) or retry-after-ms header.
-    static std::optional<double> parseRetryAfterSeconds(const std::string& retryAfter,
-                                                        const std::string& retryAfterMs = "");
-
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
-    /// Tests: override web_search pacing/backoff/cache policy (nullopt restores defaults).
-    static void setSearchPolicyForTests(std::optional<SearchPolicy> policy);
+    /// Tests: forget every search provider that turned a search away, and every search remembered.
+    static void resetSearchCooldownsForTests();
 
-    /// Tests: clear the process-wide web_search result cache.
+    /// Tests: forget every search remembered, leaving the providers' waits as they are.
     static void clearSearchCacheForTests();
-
-    /// Tests: clear the web_search result cache and reset the process-wide cooldown gate.
-    static void resetSearchStateForTests();
 
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {

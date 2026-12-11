@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include "gaia/types.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -22,16 +24,15 @@ inline bool autoApproveToolsValue(const std::string& raw) {
     const size_t first = raw.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return false;
     std::string v = raw.substr(first, raw.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    v = detail::lowerAscii(std::move(v));
     return v == "1" || v == "true" || v == "yes" || v == "on";
 }
 
 /// Read once, at startup, before any tool can change the process environment. A value
 /// that is neither on nor off leaves approvals on, and says so on stderr.
 inline bool autoApproveToolsFromEnvironment() {
-    const char* raw = std::getenv(kAutoApproveToolsVar);
-    if (!raw) return false;
-    const std::string value = raw;
+    std::string value;
+    if (!readEnvVar(kAutoApproveToolsVar, value)) return false;
     if (autoApproveToolsValue(value)) {
         std::cerr << "[gaiacpp] " << kAutoApproveToolsVar
                   << " is set: gated tools run without asking, except installs, learned-skill changes, "
@@ -40,7 +41,7 @@ inline bool autoApproveToolsFromEnvironment() {
     }
     std::string v = value;
     v.erase(std::remove_if(v.begin(), v.end(), [](unsigned char c) { return std::isspace(c); }), v.end());
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    v = detail::lowerAscii(std::move(v));
     if (!v.empty() && v != "0" && v != "false" && v != "no" && v != "off") {
         std::cerr << "[gaiacpp] Ignored " << kAutoApproveToolsVar << "=" << value
                   << ": it takes 1, true, yes or on to pre-approve gated tools. Approvals are still asked for.\n";

@@ -201,6 +201,14 @@ class TestMCPAgents:
         assert hasattr(TimeAgent, "_get_system_prompt")
         assert hasattr(TimeAgent, "_register_tools")
 
+    def test_governed_weather_agent_structure(self):
+        """Test GovernedWeatherAgent has correct structure."""
+        from governed_weather_agent import GovernedWeatherAgent, build_default_adapter
+
+        assert hasattr(GovernedWeatherAgent, "_get_system_prompt")
+        assert hasattr(GovernedWeatherAgent, "_register_tools")
+        assert callable(build_default_adapter)
+
 
 class TestRAGDocAgent:
     """Test rag_doc_agent.py structure (requires documents)."""
@@ -222,6 +230,16 @@ class TestSDAgentExample:
         import sd_agent_example
 
         assert sd_agent_example is not None
+
+
+class TestSkillReferencesExample:
+    """Test skill_references_example.py structure."""
+
+    def test_import(self):
+        """Test that the skill references example can be imported."""
+        import skill_references_example
+
+        assert callable(skill_references_example.main)
 
 
 class TestWindowsSystemHealthAgent:

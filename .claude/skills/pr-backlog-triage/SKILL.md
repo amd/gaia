@@ -25,10 +25,12 @@ The maintainer's attention is the scarcest resource, so agents resolve everythin
 ## A round, in order
 
 1. **Sync** your worktree to `origin/main` (below).
-2. **Find work** with the search API: every open item with no milestone, plus PRs updated in
-   the last 2 hours. Approve held workflow runs after checking the head diff for workflow
-   changes.
-3. **Set metadata** on everything you touch: milestone, labels, assignees.
+2. **Find work** with the search API: every open PR and issue with no milestone **or** no
+   assignee (`no:milestone`, `no:assignee`), plus PRs updated in the last 2 hours. Approve held
+   workflow runs after checking the head diff for workflow changes.
+3. **Set metadata** on every new PR and issue, not only the ones you work: an assignee and a
+   milestone picked by complexity and importance (see "Milestones, labels and assignees"),
+   plus labels. A new item never leaves a round unassigned or without a milestone.
 4. **Verify** each PR in its lane (merge bar, fast lane, express lane).
 5. **Merge** what passes, by the recipe in "Fixers and verifiers".
 6. **Cut an RC** when meaningful fixes landed and the last publish finished.
@@ -49,7 +51,9 @@ git merge --ff-only origin/main               # fails loudly instead of rewritin
 
 Every agent is exactly one of two roles:
 
-- **Fixer:** may push commits, resolve conflicts and file follow-ups. Never merges.
+- **Fixer:** may push commits, resolve conflicts and file follow-ups. Never merges. When a PR
+  has merge conflicts and the fixer can push to its branch, it merges `main` in and pushes the
+  resolution itself; a comment asking the author is only for a branch it can't push to.
 - **Verifier:** changes nothing on the PR. May merge.
 
 A fixer that pushed anything, including a non-mechanical conflict resolution, hands the PR to
@@ -79,6 +83,9 @@ security review first; report a vulnerability privately to the maintainer, never
   known flake, an infra/installer/hardware lane, or a network or rate-limit error on a non-test
   job. Read the log to decide. Never merge past a failure in the PR's own area, or past a test
   job that never ran.
+- **"Known flake" means recorded, not remembered:** the test is `flaky` in a recent nightly
+  `flaky-report` (`flaky_rerun.yml`) or carries a `quarantine(issue=N)` marker. A new flake
+  gets an issue before it is waved through; see "Flaky tests" in `docs/reference/dev.mdx`.
 - Model-behaviour changes still need eval evidence (dispatch item 6).
 
 ## Finding the work
@@ -260,8 +267,11 @@ assignee. Impact/size/risk definitions live in the maintainer's release rubric.
 - **Assign the maintainer** to issues being actively worked: in the release being cut, with an
   open fix PR or a running agent or eval, release blockers, and issues the maintainer filed.
   Bot-filed issues get the maintainer only at p0 or p1.
-- **Assign PRs to their author** when the author is a collaborator. Outside contributors can't
-  be assigned; never assign them issues they didn't open.
+- **Assign PRs to their author** when the author is a collaborator; otherwise assign the
+  maintainer, so no PR is left unassigned. Outside contributors can't be assigned; never
+  assign them issues they didn't open.
+- **A PR takes its issue's milestone.** One that says `Closes #N` gets that issue's milestone;
+  one with no issue gets a milestone by the rules below.
 - **Label** with a type (`bug`, `enhancement`, `documentation`, `tests`, `ci`), an area and a
   priority. `p0` means actively worked right now, not "important".
 - **Milestone:** the release being cut takes only release blockers and near-ready important

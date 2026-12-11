@@ -14,9 +14,10 @@ schemas in a message read 1,058 (10.0 s). An undeclared tool also cannot be call
 llama.cpp's grammar rewrites the call: a request for `search_web` came out as
 `search_past_conversations`.
 
-The flagship now starts on a usage-based core list in thin form, keeps the full list
-primed on a slot of its own, and moves to it at most once; `search_tools` replaces
-`load_tools`. There is no cap and no eviction. See
+The flagship now starts on a usage-based core list in thin form and adds the few tools
+each turn needs (retrieval, request-word triggers, named tools); `search_tools` replaces
+`load_tools`. `GAIA_TOOL_LIST=jump` keeps the earlier variant, which primes the full list
+on a slot of its own and moves to it at most once. There is no cap and no eviction. See
 [Dynamic Tool Loading](/guides/chat#dynamic-tool-loading). This page records the earlier
 design.
 </Warning>

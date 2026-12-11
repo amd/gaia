@@ -8,12 +8,11 @@ import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import { SaveError } from './SaveError';
 
-type Summary = Pick<Settings, 'history_compaction' | 'history_compaction_locked' | 'history_compaction_light'>;
+type Summary = Pick<Settings, 'history_compaction' | 'history_compaction_locked'>;
 
 const pick = (s: Settings): Summary => ({
     history_compaction: s.history_compaction,
     history_compaction_locked: s.history_compaction_locked,
-    history_compaction_light: s.history_compaction_light,
 });
 
 /** Summarize a long chat's older messages instead of dropping them from the model's view. */
@@ -68,9 +67,6 @@ export function ChatSummarySetting() {
                 </span>
             </label>
             <p className="settings-hint" id="chat-summary-hint">{t('settings.memory.summarizeHint')}</p>
-            {summary?.history_compaction_light && (
-                <p className="model-status-hint" role="status">{t('settings.memory.summarizeLight')}</p>
-            )}
             {summary?.history_compaction_locked && (
                 <p className="model-status-hint">{t('settings.memory.summarizeLocked')}</p>
             )}

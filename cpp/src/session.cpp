@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/session.h"
+#include "gaia/history_summary.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/security.h"
 #include "replace_file.h"
@@ -187,6 +189,11 @@ Message SessionStore::messageFromJson(const json& j) {
 // ---------------------------------------------------------------------------
 
 void SessionStore::save(const std::string& id, const std::vector<Message>& history) {
+    save(id, history, "");
+}
+
+void SessionStore::save(const std::string& id, const std::vector<Message>& history,
+                        const std::string& workingDirectory) {
     validateId(id);
 
     // Owner-only: saved chats are the user's own words.
@@ -198,6 +205,7 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     j["version"] = 1;
     j["id"] = id;
     j["timestamp"] = nowIso8601();
+    if (!workingDirectory.empty()) j["working_directory"] = workingDirectory;
 
     json messages = json::array();
     for (const auto& msg : history) {
@@ -246,7 +254,7 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
 
     json j;
     try {
-        f >> j;
+        j = parseBoundedJson(f);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Failed to parse session file '" + path + "': " + e.what());
@@ -303,11 +311,15 @@ std::vector<SessionInfo> SessionStore::list() const {
             std::ifstream f(entry.path());
             if (!f.is_open()) throw std::runtime_error("the file could not be opened");
 
-            json j = json::parse(f);
+            json j = parseBoundedJson(f);
 
             SessionInfo info;
             info.id = j.value("id", entry.path().stem().u8string());
             info.timestamp = j.value("timestamp", "");
+            info.file = entry.path().u8string();
+            if (j.contains("working_directory") && j["working_directory"].is_string()) {
+                info.workingDirectory = j["working_directory"].get<std::string>();
+            }
 
             // Message count
             if (j.contains("messages") && j["messages"].is_array()) {
@@ -318,7 +330,8 @@ std::vector<SessionInfo> SessionStore::list() const {
                     if (msg.value("role", "") == "user") {
                         std::string content;
                         if (msg.contains("content") && msg["content"].is_string()) {
-                            content = msg["content"].get<std::string>();
+                            // The user's words, not a summary banner a fold put in front of them.
+                            content = history_summary::userWords(msg["content"].get<std::string>());
                         }
                         if (content.size() > 100) {
                             content = content.substr(0, 97) + "...";
@@ -335,6 +348,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo broken;
             broken.id = entry.path().stem().u8string();
             broken.problem = e.what();
+            broken.file = entry.path().u8string();
             broken.preview = "[unreadable session file " + entry.path().filename().u8string() + "]";
             sessions.push_back(std::move(broken));
         }
