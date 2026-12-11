@@ -339,6 +339,25 @@ describe("agent-seeder", () => {
     expect(result.skipped).toEqual([]);
     expect(result.errors).toEqual([]);
   });
+
+  test("with GAIA_HOME set, agents and markers go there; the log stays in ~/.gaia", async () => {
+    const { base, fakeHome, fakeResources } = makeSandbox();
+    const gaiaHome = path.join(base, "gaia-home");
+    createBundledAgent(fakeResources, "homed");
+    process.env.GAIA_HOME = gaiaHome;
+    try {
+      const seeder = loadSeederWith({ fakeHome, resourcesPath: fakeResources });
+      const result = await seeder.seedBundledAgents();
+
+      expect(result.seeded).toEqual(["homed"]);
+      expect(fs.existsSync(path.join(gaiaHome, "agents", "homed", ".seeded"))).toBe(true);
+      expect(fs.existsSync(path.join(gaiaHome, "seeder", "homed.seeded"))).toBe(true);
+      expect(fs.existsSync(path.join(fakeHome, ".gaia", "agents"))).toBe(false);
+      expect(fs.existsSync(path.join(fakeHome, ".gaia", "logs", "seeder.log"))).toBe(true);
+    } finally {
+      delete process.env.GAIA_HOME;
+    }
+  });
 });
 
 // ── Marker-based deletion honoring + legacy demo-agent cleanup ───────────
