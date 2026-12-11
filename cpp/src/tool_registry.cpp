@@ -597,10 +597,26 @@ std::vector<std::string> wordsOf(const std::string& s) {
     return words;
 }
 
+// The word that ends a here-document opened at line[at] ("<<"), quotes removed.
+std::string heredocDelimiter(const std::string& line, size_t at) {
+    size_t i = at + 2;
+    if (i < line.size() && line[i] == '-') ++i;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    std::string word;
+    for (; i < line.size() && !std::isspace(static_cast<unsigned char>(line[i])) && !std::strchr(";|&<>()", line[i]); ++i) {
+        if (line[i] != '\'' && line[i] != '"' && line[i] != '\\') word.push_back(line[i]);
+    }
+    // A delimiter is a name, as in the Python agent's _HEREDOC_RE: `$((1<<2))` opens none.
+    if (word.empty() || !(std::isalpha(static_cast<unsigned char>(word[0])) || word[0] == '_')) return "";
+    return word;
+}
+
 // A shell line's commands, split on the unquoted && || ; | and newlines between them.
+// A here-document's body stays with the command that reads it.
 std::vector<std::string> shellSegments(const std::string& line) {
     std::vector<std::string> out;
     std::string cur;
+    std::vector<std::string> heredocs;
     char quote = 0;
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
@@ -610,6 +626,27 @@ std::vector<std::string> shellSegments(const std::string& line) {
         } else if (c == '\'' || c == '"') {
             quote = c;
             cur.push_back(c);
+        } else if (c == '<' && line.compare(i, 2, "<<") == 0 && line.compare(i, 3, "<<<") != 0) {
+            std::string delimiter = heredocDelimiter(line, i);
+            if (!delimiter.empty()) heredocs.push_back(std::move(delimiter));
+            cur += "<<";
+            ++i;
+        } else if (c == '\n' && !heredocs.empty()) {
+            // Take each body, up to its closing line, into this command.
+            size_t at = i;
+            for (const auto& delimiter : heredocs) {
+                while (at < line.size()) {
+                    const size_t end = std::min(line.find('\n', at + 1), line.size());
+                    const std::string body = line.substr(at + 1, end - at - 1);
+                    cur += "\n" + body;
+                    at = end;
+                    if (detail::trim(body) == delimiter) break;
+                }
+            }
+            heredocs.clear();
+            i = at;
+            out.push_back(std::move(cur));
+            cur.clear();
         } else if (c == ';' || c == '\n' || c == '|' || (c == '&' && i + 1 < line.size() && line[i + 1] == '&')) {
             if ((c == '|' || c == '&') && i + 1 < line.size() && line[i + 1] == c) ++i;
             out.push_back(std::move(cur));
@@ -658,6 +695,27 @@ bool isRedirection(const std::string& w) {
     return other == std::string::npos || other >= gt;
 }
 
+// Never a declined action on their own: they move the shell or shape another
+// command's output, and blocking them would block everything (the Python agent's
+// _NEUTRAL_PROGRAMS). What tee writes is still a target.
+bool isNeutralProgram(const std::string& program) {
+    static const std::set<std::string> neutral = {
+        "cd",   "chdir", "pushd", "popd", "set-location", "echo", "true", "false", "exit", "cat", "type",
+        "head", "tail",  "grep",  "egrep", "findstr", "sort", "uniq", "wc", "tee", "more", "less",
+        "select-string", "select-object", "where-object", "out-string", "out-null", "format-table", "format-list"};
+    return neutral.count(detail::lowerAscii(program)) > 0;
+}
+
+// Change the files their operands name.
+bool changesItsOperands(const std::string& program) {
+    static const std::set<std::string> changing = {
+        "rm",   "del",  "erase", "rmdir", "rd",  "unlink", "mv",    "move", "ren",  "rename", "cp", "copy",
+        "xcopy", "robocopy", "touch", "mkdir", "md", "ln", "chmod", "chown", "chgrp", "tee", "truncate", "shred",
+        "remove-item", "move-item", "copy-item", "rename-item", "new-item", "set-content", "add-content",
+        "out-file", "clear-content"};
+    return changing.count(detail::lowerAscii(program)) > 0;
+}
+
 // What one command runs: its program by name and its arguments, without the
 // folder it runs in (a leading cd, git -C) or where its output goes.
 std::string commandShape(const std::string& segment) {
@@ -666,7 +724,7 @@ std::string commandShape(const std::string& segment) {
     while (i < words.size() && words[i].find('=') != std::string::npos && words[i][0] != '-') ++i;
     if (i >= words.size()) return "";
     const std::string program = baseName(words[i]);
-    if (program == "cd" || program == "pushd") return "";
+    if (isNeutralProgram(program)) return "";
     std::string shape = program;
     for (++i; i < words.size(); ++i) {
         const std::string& w = words[i];
@@ -696,92 +754,127 @@ std::vector<std::string> commandShapes(const json& args) {
     return shapes;
 }
 
-// A word that names a file: a dotted name, not a folder, flag, wildcard or attribute like pptx.__version__.
-bool looksLikeFile(const std::string& word) {
-    if (word.empty() || word[0] == '-' || word.back() == '/' || word.back() == '\\') return false;
+// The file a word names, if it looks like one: a bare word with no dot may be a
+// subcommand or a module, so it is not.
+std::optional<std::string> fileNamed(const std::string& word, bool anyName = false) {
+    if (word.empty() || word[0] == '-') return std::nullopt;
     const std::string name = baseName(word);
-    if (name.size() < 3 || name.find_first_of("*?") != std::string::npos) return false;
-    const size_t dot = name.rfind('.');
-    if (dot == std::string::npos || dot + 1 >= name.size()) return false;
-    for (size_t i = dot + 1; i < name.size(); ++i) {
-        if (!std::isalnum(static_cast<unsigned char>(name[i]))) return false;
-    }
-    return true;
+    if (name.size() < 3 || name.find_first_of("*?$ ") != std::string::npos) return std::nullopt;
+    if (!anyName && name.find('.') == std::string::npos && name == word) return std::nullopt;
+    return name;
 }
 
-// The file names quoted in a piece of code: `os.remove('a.txt')` names a.txt, `pptx.__version__` names nothing.
-void fileLiteralsOf(const std::string& code, std::vector<std::string>& out) {
-    char quote = 0;
-    std::string literal;
-    for (char c : code) {
-        if (quote) {
-            if (c == quote) {
-                for (const auto& w : wordsOf(literal)) {
-                    if (looksLikeFile(w)) out.push_back(baseName(w));
-                }
-                literal.clear();
-                quote = 0;
-            } else {
-                literal.push_back(c);
-            }
-        } else if (c == '\'' || c == '"') {
-            quote = c;
+// The files `sed -i` rewrites, read as the Python agent's _sed_in_place_files does; none without -i.
+std::vector<std::string> sedInPlaceFiles(const std::vector<std::string>& rest) {
+    bool inPlace = false;
+    for (const auto& a : rest) {
+        if (a.rfind("-i", 0) == 0 || a.rfind("--in-place", 0) == 0 ||
+            (a.size() > 1 && a[0] == '-' && a[1] != '-' && a.find('i', 1) != std::string::npos)) {
+            inPlace = true;
+        }
+    }
+    if (!inPlace) return {};
+    std::vector<std::string> files;
+    bool scriptGiven = false;
+    bool skip = false;
+    for (const auto& a : rest) {
+        if (skip) {
+            skip = false;
+        } else if (a == "-e" || a == "-f" || a == "--expression" || a == "--file") {
+            scriptGiven = true;
+            skip = true;
+        } else if (a.rfind("--expression=", 0) == 0 || a.rfind("--file=", 0) == 0) {
+            scriptGiven = true;
+        } else if (!a.empty() && a[0] == '-') {
+            continue;
+        } else if (!scriptGiven) {
+            scriptGiven = true;
+        } else {
+            files.push_back(a);
+        }
+    }
+    return files;
+}
+
+// Whether code deletes or moves a file, as os.remove, shutil.rmtree, fs.unlinkSync or Remove-Item do.
+bool codeDeletesOrMoves(const std::string& code) {
+    const std::string text = detail::lowerAscii(code);
+    for (const char* call : {"remove(", "unlink(", "rmtree(", "rmdir(", "rename(", "replace(", "move(",
+                             "unlinksync(", "rmsync(", "renamesync(", "remove-item", "move-item"}) {
+        if (text.find(call) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// The quoted file names in code that deletes or moves files: what it would act on.
+void filesCodeDeletes(const std::string& code, std::vector<std::string>& targets) {
+    if (!codeDeletesOrMoves(code)) return;
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i] != '\'' && code[i] != '"') continue;
+        const size_t end = code.find(code[i], i + 1);
+        if (end == std::string::npos) break;
+        const std::string inner = code.substr(i + 1, end - i - 1);
+        if (inner.find_first_of("'\"\n") == std::string::npos) {
+            if (auto name = fileNamed(inner)) targets.push_back(*name);
+            i = end;
         }
     }
 }
 
-bool isCodeFlag(const std::string& w) {
-    return w == "-c" || w == "-e" || w == "--eval" || w == "-Command" || w == "-command";
-}
-
-// What a declined command named: the files it acts on, not its program, a subcommand, the folder
-// it runs in, or a folder it lists. A no to one command in a folder leaves the folder open.
-std::vector<std::string> commandTargetsOf(const json& args) {
-    std::vector<std::string> targets;
-    if (!args.is_object()) return targets;
-    if (args.contains("code") && args["code"].is_string()) fileLiteralsOf(args["code"].get<std::string>(), targets);
-    if (!args.contains("command") || !args["command"].is_string()) return targets;
-    for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
-        const auto words = shellWords(segment);
-        size_t i = 0;
-        while (i < words.size() && words[i].find('=') != std::string::npos && words[i][0] != '-') ++i;
-        if (i >= words.size()) continue;
-        const std::string program = baseName(words[i]);
-        if (program == "cd" || program == "pushd") continue;
-        for (++i; i < words.size(); ++i) {
-            const std::string& w = words[i];
-            if (isRedirection(w)) {
-                if (w.back() == '>') ++i;
-                continue;
-            }
-            if (isCodeFlag(w) && i + 1 < words.size()) {
-                fileLiteralsOf(words[++i], targets);
-                continue;
-            }
-            for (const auto& piece : wordsOf(w)) {
-                if (looksLikeFile(piece)) targets.push_back(baseName(piece));
-            }
-        }
-    }
-    return targets;
-}
-
-// The file a declined file-tool call was aimed at: its path, whatever it is called.
-std::vector<std::string> fileTargetsOf(const json& args) {
+// The files a declined call would have changed: the file a file tool was given,
+// what a command writes, deletes or moves, and what its inline code deletes or
+// moves. A file a command only lists or reads is not one, as in the Python
+// agent's denied_effects.
+std::vector<std::string> targetsOf(const json& args) {
     std::vector<std::string> targets;
     if (!args.is_object()) return targets;
     for (const char* key : kTargetKeys) {
         const std::string k = key;
-        if (k == "command" || k == "code" || !args.contains(key) || !args[key].is_string()) continue;
-        const std::string name = baseName(args[key].get<std::string>());
-        if (name.size() >= 3 && name.find_first_of("*?") == std::string::npos) targets.push_back(name);
+        if (!args.contains(key) || !args[key].is_string()) continue;
+        const std::string value = args[key].get<std::string>();
+        if (k == "code") {
+            filesCodeDeletes(value, targets);
+        } else if (k != "command") {
+            if (auto name = fileNamed(value, true)) targets.push_back(*name);
+        }
+    }
+    if (!args.contains("command") || !args["command"].is_string()) return targets;
+    for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
+        // The command line itself; a here-document's body is code, read below.
+        const auto words = shellWords(segment.substr(0, segment.find('\n')));
+        size_t i = 0;
+        while (i < words.size() && words[i].find('=') != std::string::npos && words[i][0] != '-') ++i;
+        const std::string program = i < words.size() ? detail::lowerAscii(baseName(words[i])) : "";
+        const bool changes = !program.empty() && changesItsOperands(program);
+        std::vector<std::string> rest;
+        for (size_t w = i + 1; w < words.size(); ++w) {
+            const std::string& word = words[w];
+            if (isRedirection(word)) {
+                const size_t gt = word.rfind('>');
+                const std::string out = gt + 1 < word.size() ? word.substr(gt + 1)
+                                        : w + 1 < words.size() ? words[++w] : "";
+                const std::string lower = detail::lowerAscii(out);
+                if (out.empty() || out[0] == '&' || lower == "/dev/null" || lower == "nul" || lower == "$null") continue;
+                if (auto name = fileNamed(out)) targets.push_back(*name);
+            } else {
+                rest.push_back(word);
+                if (!changes) continue;
+                if (auto name = fileNamed(word)) targets.push_back(*name);
+            }
+        }
+        if (program == "sed") {
+            for (const auto& file : sedInPlaceFiles(rest)) {
+                if (auto name = fileNamed(file, true)) targets.push_back(*name);
+            }
+        } else if (program == "dd") {
+            for (const auto& arg : rest) {
+                if (arg.rfind("of=", 0) != 0) continue;
+                if (auto name = fileNamed(arg.substr(3), true)) targets.push_back(*name);
+            }
+        }
+        filesCodeDeletes(segment, targets);
     }
     return targets;
-}
-
-bool isCommandCall(const json& args) {
-    return args.is_object() && ((args.contains("command") && args["command"].is_string()) ||
-                                (args.contains("code") && args["code"].is_string()));
 }
 
 // Keys under which an approval is remembered: the exact call, and for a
@@ -797,11 +890,27 @@ std::vector<std::string> approvalKeys(const std::string& tool, const json& args)
     return keys;
 }
 
+// Whether text names the file *name* as a whole name: `deck.md` is not in
+// `deck.md.bak` or `mydeck.md`, and `slidedeck` is not in `slidedeck.build`.
+bool namesFile(const std::string& text, const std::string& name) {
+    const std::string hay = detail::lowerAscii(text);
+    const std::string needle = detail::lowerAscii(name);
+    const auto wordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
+    for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) {
+        const size_t end = at + needle.size();
+        if (at > 0 && (wordChar(hay[at - 1]) || hay[at - 1] == '.' || hay[at - 1] == '-')) continue;
+        if (end < hay.size() && (wordChar(hay[end]) || hay[end] == '-')) continue;
+        if (end + 1 < hay.size() && hay[end] == '.' && wordChar(hay[end + 1])) continue;
+        return true;
+    }
+    return false;
+}
+
 bool namesTarget(const json& args, const std::vector<std::string>& targets) {
     if (targets.empty()) return false;
     for (const auto& s : targetStrings(args)) {
         for (const auto& target : targets) {
-            if (s.find(target) != std::string::npos) return true;
+            if (namesFile(s, target)) return true;
         }
         for (const auto& word : wordsOf(s)) {
             const std::string name = baseName(word);
@@ -851,7 +960,6 @@ const char* ToolRegistry::declinedHint() {
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {
     declinedTargets_.clear();
-    declinedRunTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
     if (declinedCalls_.empty()) return;
@@ -877,7 +985,6 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
 void ToolRegistry::forgetDeclinedCalls() {
     declinedCalls_.clear();
     declinedTargets_.clear();
-    declinedRunTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
     approvedCalls_.clear();
@@ -886,9 +993,7 @@ void ToolRegistry::forgetDeclinedCalls() {
 void ToolRegistry::noteDeclined(const std::string& tool, const json& args) {
     lastDeclined_ = shownCall(tool, args);
     declinedCalls_[callKey(tool, args)] = lastDeclined_;
-    // A no to running a file leaves editing it open; a no to writing a file closes every route to it.
-    auto& into = isCommandCall(args) ? declinedRunTargets_ : declinedTargets_;
-    for (auto& t : isCommandCall(args) ? commandTargetsOf(args) : fileTargetsOf(args)) into.push_back(std::move(t));
+    for (auto& t : targetsOf(args)) declinedTargets_.push_back(std::move(t));
     for (auto& c : commandShapes(args)) declinedCommands_.push_back(std::move(c));
     for (const auto& key : approvalKeys(tool, args)) approvedCalls_.erase(key);
 }
@@ -905,7 +1010,7 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
                           "`) earlier in this chat. Do not repeat it or reword it. Tell the user you did not "
                           "run it because they declined it, and that they can ask you to run it again.");
     }
-    if (declinedTargets_.empty() && declinedRunTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
+    if (declinedTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
     // A yes given earlier in this chat is not taken back by a no to something else.
     for (const auto& key : approvalKeys(tool, args)) {
         if (approvedCalls_.count(key)) return std::nullopt;
@@ -916,10 +1021,9 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
             sameCommand = true;
         }
     }
-    const bool runsTarget = isCommandCall(args) && namesTarget(args, declinedRunTargets_);
-    if (!sameCommand && !runsTarget && !namesTarget(args, declinedTargets_)) return std::nullopt;
+    if (!sameCommand && !namesTarget(args, declinedTargets_)) return std::nullopt;
     std::string offLimits;
-    for (const auto* list : {&declinedCommands_, &declinedRunTargets_, &declinedTargets_}) {
+    for (const auto* list : {&declinedCommands_, &declinedTargets_}) {
         for (const auto& item : *list) offLimits += (offLimits.empty() ? "`" : ", `") + item + "`";
     }
     return notRun(lastDeclined_,

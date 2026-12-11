@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -22,6 +21,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winreg.h>
 #else
 #include <sys/utsname.h>
 #endif
@@ -243,67 +243,14 @@ std::string BashTools::answerExit(const std::string& command, int exitCode) {
 // env_inspect
 // ---------------------------------------------------------------------------
 
-namespace {
-// Which document libraries Python can import, checked here so a model needn't run a probe the user is asked about.
-json pythonLibraries() {
-    static const std::vector<std::pair<std::string, std::string>> kLibraries = {
-        {"pypdf", "pypdf"}, {"docx", "python-docx"}, {"openpyxl", "openpyxl"},
-        {"pandas", "pandas"}, {"pptx", "python-pptx"}};
-    // find_spec looks a module up without running it; the working folder leaves sys.path first.
-    std::string script = "import sys;del sys.path[0];import importlib.util as u;print(*[m for m in (";
-    for (const auto& library : kLibraries) script += "'" + library.first + "',";
-    script += ") if u.find_spec(m)])";
-#ifdef _WIN32
-    std::vector<std::string> programs;
-    for (const char* name : {"python", "py"}) {
-        for (const std::string& program : findProgramsOnPath(name)) {
-            // The Store's app alias runs nothing.
-            if (program.find("WindowsApps") == std::string::npos) programs.push_back(program);
-        }
-    }
-#else
-    const std::vector<std::string> programs = {"python3"};
-#endif
-    std::string lastError = "no Python 3 found on PATH";
-    for (const std::string& program : programs) {
-#ifdef _WIN32
-        const bool launcher = programName(program) == "py";
-        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-        const std::string command =
-            "\"\"" + program + "\"" + (launcher ? " -3" : "") + " -c \"" + script + "\"\"";
-#else
-        const std::string command = program + " -c \"" + script + "\"";
-#endif
-        ProcessResult r;
-        try {
-            r = ProcessRunner::run(command, 15000);
-        } catch (const std::exception& e) {
-            lastError = program + " did not start: " + e.what();
-            continue;
-        }
-        if (r.exitCode != 0) {
-            lastError = program + " exited " + std::to_string(r.exitCode) + ": " + r.stderr_output.substr(0, 200);
-            continue;
-        }
-        std::istringstream found(r.stdout_output);
-        std::set<std::string> present;
-        for (std::string name; found >> name;) present.insert(name);
-        json libraries = json::object();
-        for (const auto& library : kLibraries) libraries[library.second] = present.count(library.first) > 0;
-        return {{"command", program}, {"libraries", libraries}};
-    }
-    return {{"command", nullptr}, {"error", lastError}};
-}
-}  // namespace
-
 ToolInfo BashTools::envInspect() {
     ToolInfo info;
     info.name = "env_inspect";
     info.description =
         "Inspect the shell environment: detect shell version, OS info, "
         "PATH entries, common developer tools (shellcheck, bats, jq, yq, curl, git, docker), "
-        "and which Python document libraries are installed (pypdf, python-docx, openpyxl, pandas, "
-        "python-pptx). Use it instead of a shell command to check for a library.";
+        "and which Python libraries for documents and data are installed (pandas, openpyxl, "
+        "python-docx as docx, python-pptx as pptx, pypdf, pdfplumber, numpy, matplotlib).";
     info.parameters = {};  // no args
     info.callback = doEnvInspect;
     info.policy = ToolPolicy::ALLOW;
@@ -353,6 +300,68 @@ ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
     info.policy = ToolPolicy::ALLOW;
     return info;
 }
+
+namespace {
+
+// Python and which of the libraries for documents and data it has, found by
+// find_spec, which imports nothing.
+// Asked each call: the model may have just installed one.
+json pythonLibraries(bool (*available)(const std::string&)) {
+    const std::vector<std::string> libraries = {"pandas", "openpyxl", "docx", "pptx",
+                                                "pypdf", "pdfplumber", "numpy", "matplotlib"};
+    std::string list;
+    for (const auto& name : libraries) list += (list.empty() ? "'" : ",'") + name + "'";
+    // Drops the working folder from the module path, keeping user site-packages that -I would hide.
+    const std::string code = "import sys;sys.path[:1]==['']and sys.path.pop(0);import importlib.util as u;"
+                             "print(' '.join(n for n in [" + list + "] if u.find_spec(n)))";
+    std::string probe;
+    std::string shown;
+#ifdef _WIN32
+    (void)available;
+    // By full path, skipping the Store's app alias, which runs nothing.
+    for (const auto& program : findProgramsOnPath("python")) {
+        if (program.find("WindowsApps") != std::string::npos) continue;
+        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+        probe = "\"\"" + program + "\" -c \"" + code + "\"\"";
+        shown = "python";
+        break;
+    }
+    if (probe.empty()) {
+        const std::string launcher = findProgramOnPath("py");
+        if (!launcher.empty()) {
+            probe = "\"\"" + launcher + "\" -3 -c \"" + code + "\"\"";
+            shown = "py -3";
+        }
+    }
+#else
+    for (const char* program : {"python3", "python"}) {
+        if (!available(program)) continue;
+        probe = std::string(program) + " -c \"" + code + "\"";
+        shown = program;
+        break;
+    }
+#endif
+    if (probe.empty()) return json{{"found", false}};
+    try {
+        const ProcessResult r = ProcessRunner::run(probe, 15000);
+        if (r.exitCode != 0) {
+            return json{{"found", true}, {"command", shown}, {"error", r.stderr_output.substr(0, 300)}};
+        }
+        std::istringstream words(r.stdout_output);
+        std::vector<std::string> have;
+        for (std::string w; words >> w;) have.push_back(w);
+        json installed = json::array();
+        json missing = json::array();
+        for (const auto& name : libraries) {
+            (std::find(have.begin(), have.end(), name) != have.end() ? installed : missing).push_back(name);
+        }
+        return json{{"found", true}, {"command", shown}, {"installed", installed}, {"missing", missing}};
+    } catch (const std::exception& e) {
+        return json{{"found", true}, {"command", shown}, {"error", e.what()}};
+    }
+}
+
+}  // namespace
 
 json BashTools::doEnvInspect(const json& /*args*/) {
     json result;
@@ -440,7 +449,7 @@ json BashTools::doEnvInspect(const json& /*args*/) {
         tools[name] = isToolAvailable(name);
     }
     result["tools"] = tools;
-    result["python"] = pythonLibraries();
+    result["python"] = pythonLibraries(&isToolAvailable);
 
     return result;
 }
@@ -549,25 +558,92 @@ std::string osName() {
 #endif
 }
 
+std::string cpuModel() {
+#ifdef _WIN32
+    char name[512]{};
+    DWORD size = sizeof name;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS) {
+        return name;
+    }
+#elif defined(__APPLE__)
+    char name[512]{};
+    size_t size = sizeof name;
+    if (sysctlbyname("machdep.cpu.brand_string", name, &size, nullptr, 0) == 0) return name;
+#else
+    std::ifstream info("/proc/cpuinfo");
+    for (std::string line; std::getline(info, line);) {
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos || line.substr(0, line.find_last_not_of(" \t", colon - 1) + 1) != "model name") {
+            continue;
+        }
+        const size_t first = line.find_first_not_of(" \t", colon + 1);
+        if (first != std::string::npos) return line.substr(first);
+    }
+#endif
+    return {};
+}
+
+void addNamedDevices(json& result, const json& devices) {
+    if (!devices.is_object()) return;
+    for (const char* key : {"amd_igpu", "amd_dgpu", "amd_gpu", "nvidia_gpu", "metal", "amd_npu"}) {
+        if (!devices.contains(key)) continue;
+        const auto add = [&](const json& device) {
+            if (!device.is_object() || !device.value("available", false)) return;
+            const auto name = device.value("name", std::string{});
+            if (name.empty()) return;
+            const std::string type = std::string(key) == "amd_npu" ? "npu" : "gpu";
+            json& names = result[type + "_devices"];
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        };
+        const json& entries = devices[key];
+        if (entries.is_array()) {
+            for (const auto& entry : entries) add(entry);
+        } else {
+            add(entries);
+        }
+    }
+}
+
 }  // namespace
 
-ToolInfo BashTools::systemInfo() {
+ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo) {
     ToolInfo info;
     info.name = "get_system_info";
     info.description =
-        "Get information about the current system (OS, CPU, memory, disk). Answers \"how much free disk "
+        "Get information about the current system (OS, CPU model, GPU/NPU, memory, disk). Answers \"how much free disk "
         "space / memory do I have?\" directly; no shell command is needed.";
     info.parameters = {};
-    info.callback = doSystemInfo;
+    info.callback = [hardwareInfo = std::move(hardwareInfo)](const json& args) { return doSystemInfo(args, hardwareInfo); };
     info.policy = ToolPolicy::ALLOW;
     return info;
 }
 
-json BashTools::doSystemInfo(const json& /*args*/) {
+json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& hardwareInfo) {
     json result = {{"status", "success"}, {"os", osName()}};
     std::vector<std::string> missing;
 
     result["cpu_count"] = std::thread::hardware_concurrency();
+    const std::string processor = cpuModel();
+    if (!processor.empty()) result["cpu_model"] = processor;
+    else missing.push_back("CPU model");
+    // A missing model server must not be interpreted as evidence that this PC has no GPU or NPU.
+    result["gpu_devices"] = json::array();
+    result["npu_devices"] = json::array();
+    if (hardwareInfo) {
+        try {
+            const json hardware = hardwareInfo();
+            if (hardware.contains("devices") && hardware["devices"].is_object()) {
+                addNamedDevices(result, hardware["devices"]);
+            } else {
+                missing.push_back("GPU/NPU devices (model server provided no device list)");
+            }
+        } catch (const std::exception&) {
+            missing.push_back("GPU/NPU devices (model server unavailable)");
+        }
+    } else {
+        missing.push_back("GPU/NPU devices (model server not configured)");
+    }
     const std::optional<CpuTicks> before = cpuTicks();
     std::optional<CpuTicks> after;
     for (int attempt = 0; attempt < 10; ++attempt) {

@@ -237,8 +237,7 @@ private:
     void noteApproved(const std::string& tool, const json& args);
 
     std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
-    std::vector<std::string> declinedTargets_;          // files this turn's declined file-tool calls named
-    std::vector<std::string> declinedRunTargets_;       // files this turn's declined commands named
+    std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
     std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
     std::string lastDeclined_;                          // this turn's latest declined call, as shown
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat

@@ -12,6 +12,9 @@
 #include <exception>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -636,23 +639,83 @@ bool isSearchBlockStatus(int status) {
     return status == 202 || status == 403 || status == 429 || status == 503;
 }
 
-void paceDuckDuckGo(const std::string& host) {
+// Measured on one PC: 14 quick searches in ~35 s answered and the 15th was refused, so ten a minute.
+constexpr std::chrono::milliseconds kSearchInterval{1500};
+constexpr size_t kSearchBurst = 10;
+constexpr std::chrono::seconds kSearchBurstWindow{60};
+
+void paceDuckDuckGo(const std::string& host, const std::function<bool()>& ended) {
     const std::string low = detail::lowerAscii(host);
     const std::string ddg = "duckduckgo.com";
     const bool isDdg = low == ddg ||
                        (low.size() > ddg.size() && low.compare(low.size() - ddg.size() - 1, ddg.size() + 1, "." + ddg) == 0);
     if (!isDdg) return;
     static std::mutex mu;
-    static std::chrono::steady_clock::time_point nextSlot{};
-    std::chrono::steady_clock::time_point waitUntil;
+    static std::deque<std::chrono::steady_clock::time_point> sent;  // slots handed out, oldest first
+    std::chrono::steady_clock::time_point slot;
     {
         std::lock_guard<std::mutex> lock(mu);
         const auto now = std::chrono::steady_clock::now();
-        waitUntil = now > nextSlot ? now : nextSlot;
-        nextSlot = waitUntil + std::chrono::milliseconds(1200);
+        slot = sent.empty() ? now : (std::max)(now, sent.back() + kSearchInterval);
+        if (sent.size() >= kSearchBurst) slot = (std::max)(slot, sent[sent.size() - kSearchBurst] + kSearchBurstWindow);
+        while (!sent.empty() && sent.front() + kSearchBurstWindow <= slot) sent.pop_front();
+        sent.push_back(slot);
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (waitUntil > now) std::this_thread::sleep_until(waitUntil);
+    while (std::chrono::steady_clock::now() < slot && !(ended && ended())) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+// A search provider that turned a whole search away is left alone for a while, so searches
+// sent during a block don't extend it. Each search turned away in a row doubles the wait.
+constexpr long long kSearchCooldownSeconds = 60;
+constexpr long long kSearchCooldownMaxSeconds = 15 * 60;
+
+struct SearchCooldown {
+    std::chrono::steady_clock::time_point until{};
+    int blockedInARow = 0;
+};
+
+std::mutex& searchCooldownMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+std::map<std::string, SearchCooldown>& searchCooldowns() {
+    static std::map<std::string, SearchCooldown> byProvider;
+    return byProvider;
+}
+
+/// Seconds left before `provider` may be searched again; 0 when it may be now.
+long long searchCooldownLeft(const std::string& provider) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    const auto it = searchCooldowns().find(provider);
+    if (it == searchCooldowns().end()) return 0;
+    const auto left = it->second.until - std::chrono::steady_clock::now();
+    if (left <= std::chrono::steady_clock::duration::zero()) return 0;
+    return std::max<long long>(1, std::chrono::ceil<std::chrono::seconds>(left).count());
+}
+
+/// Record a search `provider` turned away; returns how many seconds it is left alone.
+long long searchTurnedAway(const std::string& provider, long long retryAfter) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    SearchCooldown& c = searchCooldowns()[provider];
+    const int doublings = (std::min)(c.blockedInARow, 10);
+    ++c.blockedInARow;
+    const long long wait =
+        (std::min)(kSearchCooldownMaxSeconds, (std::max)(retryAfter, kSearchCooldownSeconds << doublings));
+    c.until = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+    return wait;
+}
+
+void searchServed(const std::string& provider) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    searchCooldowns().erase(provider);
+}
+
+void forgetSearchCooldowns() {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    searchCooldowns().clear();
 }
 
 std::vector<std::string> searchEndpoints() {
@@ -1164,6 +1227,8 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
     return results;
 }
 
+void WebTools::resetSearchCooldownsForTests() { forgetSearchCooldowns(); }
+
 json WebTools::doWebSearch(const json& args) {
     const std::string query = detail::trim(args.value("query", ""));
     if (query.empty()) {
@@ -1186,6 +1251,20 @@ json WebTools::doWebSearch(const json& args) {
     const CallClock clock;
 
     std::vector<std::string> attempts = searchEndpoints();
+    // Left alone per origin: a block is the provider's, not one endpoint's.
+    std::string provider, unusedPath;
+    if (!splitUrl(attempts.front(), provider, unusedPath)) provider = attempts.front();
+    if (const long long left = searchCooldownLeft(provider); left > 0) {
+        return {{"status", "error"},
+                {"query", query},
+                {"search_unavailable", true},
+                {"retry_after_seconds", left},
+                {"error", "Search is rate-limited: " + hostOf(provider) +
+                              " turned an earlier search away, so GAIA is not searching again for about " +
+                              std::to_string(left) + " seconds; searching now would keep it blocked longer. "
+                              "Do not call web_search again now, even with other words: use web_fetch on a URL "
+                              "you already know, or answer with what you have and say search was unavailable."}};
+    }
     const size_t firstPass = attempts.size();
     attempts.push_back(attempts.front());
     for (size_t attempt = 0; attempt < attempts.size(); ++attempt) {
@@ -1229,7 +1308,7 @@ json WebTools::doWebSearch(const json& args) {
                                       ", a local or private address. Only public search endpoints can be queried."}};
             }
         }
-        paceDuckDuckGo(host);
+        paceDuckDuckGo(host, clock.check());
         HttpClientConfig cfg;
         cfg.baseUrl = origin;
         cfg.timeoutSec = 30;
@@ -1295,6 +1374,7 @@ json WebTools::doWebSearch(const json& args) {
             continue;
         }
 
+        searchServed(provider);
         const std::vector<WebSearchResult> hits = parseSearchHtml(resp.body, numResults);
         json items = json::array();
         for (const auto& h : hits) {
@@ -1316,6 +1396,7 @@ json WebTools::doWebSearch(const json& args) {
         return out;
     }
 
+    const long long cooldown = searchTurnedAway(provider, retryAfter);
     const std::string when = retried ? " and again after a short wait" : "";
     const std::string asked = retryAfter > kSearchRetryMaxSeconds
                                   ? " It asked to wait " + std::to_string(retryAfter) + " seconds."
@@ -1327,12 +1408,13 @@ json WebTools::doWebSearch(const json& args) {
         {"search_unavailable", true},
         {"error", "Search is rate-limited: DuckDuckGo turned the search away (" + lastBlockReason + ")" + when +
                       ", so no results were read. It is rate-limiting automated searches." + asked +
+                      " GAIA will not search again for about " + std::to_string(cooldown) + " seconds." +
                       " Do not call web_search again now, even with other words: use web_fetch on a URL you "
                       "already know, or answer with what you have and say search was unavailable. Search can "
                       "be tried again later."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
-    if (retryAfter >= 0) err["retry_after_seconds"] = retryAfter;
+    err["retry_after_seconds"] = cooldown;
     return err;
 }
 

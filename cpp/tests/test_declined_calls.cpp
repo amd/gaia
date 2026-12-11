@@ -204,7 +204,7 @@ TEST(DeclinedCalls, ADeniedWriteIsNotRetriedThroughTheShell) {
     EXPECT_EQ(agent.asked[1], "shell curl example.com");
 }
 
-// dev-tr-7998: a no to running a script is not a no to fixing it; running it is still off-limits.
+// dev-tr-7998: a no to running a script is not a no to fixing it, and a new way to run it is asked again.
 TEST(DeclinedCalls, ADeclinedRunLeavesEditingTheScriptOpen) {
     bench::MockLlmServer mock;
     DeclineAgent agent(cfgFor(mock));
@@ -214,12 +214,13 @@ TEST(DeclinedCalls, ADeclinedRunLeavesEditingTheScriptOpen) {
     mock.pushResponse(shell("c1", "cd /work/repo && python test_tools/determine_deps.py --check"));
     mock.pushResponse(call("c2", "write", {{"path", "/work/repo/test_tools/determine_deps.py"}, {"content", "x"}}));
     mock.pushResponse(shell("c3", "python3 test_tools/determine_deps.py"));
-    mock.pushResponse(answer("Fixed; not run."));
+    mock.pushResponse(answer("Fixed and ran it."));
 
     agent.processQuery("fix the dependency script");
 
-    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /work/repo/test_tools/determine_deps.py"}));
-    EXPECT_EQ(agent.asked.size(), 2u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /work/repo/test_tools/determine_deps.py",
+                                                   "python3 test_tools/determine_deps.py"}));
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
 }
 
 // pc-06: a no to listing a folder leaves the files in it open.
@@ -347,4 +348,132 @@ TEST(DeclinedCalls, AnUnansweredRequestIsNotADecline) {
                         "--dangerously-skip-permissions to allow it."),
               std::string::npos);
     EXPECT_EQ(sent.find("The user declined"), std::string::npos);
+}
+
+namespace {
+
+std::string buildScript(const std::string& text) {
+    return "python - <<'PY'\nimport sys\nsys.path.insert(0, r\"C:/skills/slide-decks\")\n"
+           "from slidedeck.build import build_deck\nbuild_deck(\"" + text + "\")\nPY";
+}
+
+}  // namespace
+
+// ai-pc-evals pc-10: a declined listing of a skill's folder and a declined write
+// blocked the deck build the user had already approved, through words like
+// `head`, `echo ---`, `slidedeck` and the `python - <<PY` launcher itself.
+TEST(DeclinedCalls, ADeclinedListingDoesNotBlockUnrelatedCommands) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::ALLOW_ONCE, ToolConfirmResult::DENY, ToolConfirmResult::DENY,
+                     ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    const std::string listing = "SK=\"C:/skills/slide-decks\"; ls -R \"$SK\" | head -60";
+    mock.pushResponse(shell("c1", buildScript("first")));
+    mock.pushResponse(shell("c2", listing));
+    mock.pushResponse(call("c3", "write", {{"path", "C:/work/ai_framework_deck.md"}, {"content", "# one"}}));
+    mock.pushResponse(shell("c4", "SK=\"C:/skills/slide-decks\"; ls \"$SK\"; echo ---; ls \"$SK/slidedeck\" | head"));
+    mock.pushResponse(shell("c5", "python - <<'PY'\nfrom pptx import Presentation\nprint(\"ready\")\nPY"));
+    mock.pushResponse(shell("c6", buildScript("second")));    // another build: asked and run
+    mock.pushResponse(shell("c7", "cat notes.txt | head -5"));  // shares only `head`: asked and run
+    mock.pushResponse(shell("c8", "echo --- && python -c \"import slidedeck\""));  // asked and run
+    mock.pushResponse(shell("c9", listing));                    // the exact declined call: not asked
+    mock.pushResponse(shell("c10", "ls -R \"$SK\""));           // the declined listing, reworded: not asked
+    mock.pushResponse(call("c11", "write", {{"path", "C:/work/ai_framework_deck.md"}, {"content", "# two"}}));
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("build the slide");
+
+    EXPECT_EQ(agent.asked.size(), 8u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{buildScript("first"), buildScript("second"),
+                                                   "cat notes.txt | head -5",
+                                                   "echo --- && python -c \"import slidedeck\""}));
+    const std::string sent = lastRequest(mock);
+    const std::string offLimits = "Off-limits until the user's next message: ";
+    const size_t at = sent.rfind(offLimits);
+    ASSERT_NE(at, std::string::npos) << sent;
+    const std::string listed = sent.substr(at, sent.find(". Every other step", at) - at);
+    EXPECT_NE(listed.find("`ai_framework_deck.md`"), std::string::npos) << listed;
+    for (const char* generic : {"`head", "`echo", "`slidedeck`", "`python - <<PY`", "`PY`", "`print"}) {
+        EXPECT_EQ(listed.find(generic), std::string::npos) << generic << " in " << listed;
+    }
+}
+
+// A declined Python deletion still covers the file; Python that only reads one does not.
+TEST(DeclinedCalls, ADeclinedScriptCoversOnlyWhatItWouldDelete) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "python3 -c \"import os; os.remove('old.log')\""));
+    mock.pushResponse(shell("c2", "python3 -c \"print(open('data.csv').read())\""));
+    mock.pushResponse(shell("c3", "rm old.log"));          // the same deletion another way: not asked
+    mock.pushResponse(shell("c4", "wc -l data.csv"));     // only read before: asked and run
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("tidy up");
+
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"wc -l data.csv"}));
+}
+
+// A declined in-place edit covers the file it would have rewritten, however its flags are spelled.
+TEST(DeclinedCalls, ADeclinedSedInPlaceCoversItsFile) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "sed -i 's/a/b/' config.yaml"));
+    mock.pushResponse(shell("c2", "sed -i.bak -e 's/x/y/' settings.ini 2>/dev/null"));
+    mock.pushResponse(shell("c3", "sed --in-place=.orig 's/a/b/' app.cfg"));
+    mock.pushResponse(call("c4", "write", {{"path", "config.yaml"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(call("c5", "write", {{"path", "conf/settings.ini"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(shell("c6", "printf x > app.cfg"));                                // not asked
+    mock.pushResponse(call("c7", "write", {{"path", "notes.md"}, {"content", "x"}}));     // asked and run
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("update the config");
+
+    EXPECT_EQ(agent.asked.size(), 4u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write notes.md"}));
+}
+
+// A declined dd covers the file it writes (of=), not the one it only reads (if=).
+TEST(DeclinedCalls, ADeclinedDdCoversWhatItWrites) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "dd if=boot.img of=disk.img bs=1M"));
+    mock.pushResponse(shell("c2", "cd /tmp && dd if=/dev/zero of=/tmp/swap.bin bs=1 count=1"));
+    mock.pushResponse(call("c3", "write", {{"path", "disk.img"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(shell("c4", "cp a.txt swap.bin"));                              // not asked
+    mock.pushResponse(call("c5", "write", {{"path", "boot.img"}, {"content", "x"}}));  // only read: asked and run
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("prepare the disk");
+
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write boot.img"}));
+}
+
+// `<<` in shell arithmetic opens no here-document, so the next line is still its own command.
+TEST(DeclinedCalls, ShellArithmeticIsNotAHereDocument) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "echo $((1<<2))\nrm old.log"));
+    mock.pushResponse(call("c2", "write", {{"path", "old.log"}, {"content", "x"}}));  // not asked
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("tidy up");
+
+    EXPECT_EQ(agent.asked.size(), 1u) << json(agent.asked).dump();
+    EXPECT_TRUE(agent.ran.empty());
 }

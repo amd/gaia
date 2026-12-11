@@ -1206,16 +1206,14 @@ TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     tfs::remove_all(dir, ec);
     EXPECT_EQ(result.dump().find("PLANTED_PROGRAM_RAN"), std::string::npos) << result.dump();
     EXPECT_NE(result.value("os", "").find("OS Name"), std::string::npos) << result.dump();
-    // The Python document libraries are reported, or why there is no Python to ask.
-    ASSERT_TRUE(result.contains("python") && result["python"].is_object()) << result.dump();
-    const nlohmann::json& python = result["python"];
-    if (python["command"].is_null()) {
-        EXPECT_FALSE(python.value("error", "").empty()) << python.dump();
-    } else {
-        ASSERT_TRUE(python.contains("libraries")) << python.dump();
-        for (const char* name : {"pypdf", "python-docx", "openpyxl", "pandas", "python-pptx"}) {
-            EXPECT_TRUE(python["libraries"].contains(name)) << name;
-        }
-    }
 }
 #endif
+
+// The Python libraries for documents are listed, so the model needn't try imports in the shell.
+TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
+    const nlohmann::json python = BashTools::envInspect().callback(nlohmann::json::object())["python"];
+    ASSERT_TRUE(python.is_object()) << python.dump();
+    if (!python.value("found", false)) GTEST_SKIP() << "no Python on PATH";
+    ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
+    EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
+}
