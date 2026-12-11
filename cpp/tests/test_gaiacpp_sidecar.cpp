@@ -2657,7 +2657,7 @@ TEST_F(GaiacppSidecar, AChatWithNoFolderWorksInTheFolderTheUserAllows) {
     EXPECT_EQ(readFile(work_ / "third.txt"), "three");
     EXPECT_FALSE(fs::exists(project / "third.txt"));
     {
-        // So does a folder it was given with no working folder named.
+        // The folder the chat named last turn still wins when this turn names none.
         const json given = {{"session_id", "chat-adopt"}, {"allowed_paths", json::array({work_.string()})}};
         Turn t(port_, queryBody("run-adopt-4", "save in the given folder", given));
         ASSERT_TRUE(t.waitDone()) << t.describe();
