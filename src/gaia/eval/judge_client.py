@@ -39,6 +39,7 @@ from gaia.eval.claude_credential import (  # noqa: F401  # pylint: disable=unuse
     announce,
     resolve_claude_credential,
 )
+from gaia.eval.claude_usage import TOKEN_FIELDS, usage_from_cli
 from gaia.eval.config import DEFAULT_EVAL_MODEL, claude_pricing
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
@@ -131,9 +132,39 @@ class ClaudeCliClient:
 
     def get_completion(self, prompt: str) -> list[TextBlock]:
         """Run one judge prompt and return its reply as content blocks."""
-        return [TextBlock(text=self._complete(prompt))]
+        text, _payload = self._complete(prompt)
+        return [TextBlock(text=text)]
 
-    def _complete(self, prompt: str) -> str:
+    def get_completion_with_usage(self, prompt: str) -> dict:
+        """``get_completion`` plus token usage and cost, shaped like ``ClaudeClient``'s.
+
+        ``total_cost`` is what the CLI reported (on a subscription, the list
+        price of the tokens, not money spent); it is split into input and
+        output by the model's per-token prices.
+        """
+        text, payload = self._complete(prompt)
+        record = usage_from_cli(payload)
+        if record is None:
+            raise RuntimeError(
+                f"{self._failure_preamble()} Its JSON carried no `usage` block, so "
+                "the tokens this call used are unknown. Update the CLI "
+                "(`npm install -g @anthropic-ai/claude-code`)."
+            )
+        output_tokens = record["output_tokens"]
+        input_tokens = sum(record[f] for f in TOKEN_FIELDS) - output_tokens
+        return {
+            "content": [TextBlock(text=text)],
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens,
+            },
+            "cost": _split_cost(
+                self.model, input_tokens, output_tokens, record["cost_usd"]
+            ),
+        }
+
+    def _complete(self, prompt: str) -> tuple[str, dict]:
         assert_provider_permitted("the Claude Code CLI")
         # The prompt goes over stdin, not argv: a judge prompt carries a whole
         # case inbox and would blow the Windows command-line length limit.
@@ -189,7 +220,7 @@ class ClaudeCliClient:
                 "result, so this case cannot be scored. Re-run; if it persists, "
                 "check the CLI with `claude -p 'reply with: ok'`."
             )
-        return text
+        return text, payload
 
     def _failure_preamble(self) -> str:
         return (
@@ -199,6 +230,20 @@ class ClaudeCliClient:
             "`claude setup-token`), and that the model id is one your account can "
             "reach."
         )
+
+
+def _split_cost(model: str, input_tokens: int, output_tokens: int, total: float):
+    """``total`` split into input and output in proportion to their list price."""
+    pricing = claude_pricing(model)
+    weight_in = input_tokens * pricing["input_per_mtok"]
+    weight_out = output_tokens * pricing["output_per_mtok"]
+    weight = weight_in + weight_out
+    input_cost = total * weight_in / weight if weight else 0.0
+    return {
+        "input_cost": round(input_cost, 6),
+        "output_cost": round(total - input_cost, 6),
+        "total_cost": round(total, 6),
+    }
 
 
 def make_judge_client(model: str | None = None, max_tokens: int | None = None):

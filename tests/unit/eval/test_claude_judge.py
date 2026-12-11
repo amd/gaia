@@ -3,8 +3,8 @@
 """Unit tests for ``gaia.eval.claude`` (the Claude judge client).
 
 All Anthropic API calls are mocked — no real API key or network needed.
-Tests cover: init validation, model pricing, get_completion, and
-count_tokens.
+Tests cover: init validation, cost calculation, get_completion,
+get_completion_with_usage, and count_tokens.
 """
 
 from types import SimpleNamespace
@@ -107,11 +107,31 @@ class TestClaudeClientInit:
 
 
 # ---------------------------------------------------------------------------
-# Model pricing
+# Cost calculation
 # ---------------------------------------------------------------------------
 
 
-class TestModelPricing:
+class TestCalculateCost:
+    @pytest.fixture()
+    def client(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
+        from gaia.eval.claude import ClaudeClient
+
+        return ClaudeClient(model="claude-sonnet-4-6")
+
+    def test_known_model_pricing(self, client):
+        cost = client.calculate_cost(1_000_000, 1_000_000)
+        # claude-sonnet-4-6: $3/MTok input, $15/MTok output
+        assert cost["input_cost"] == pytest.approx(3.0, abs=1e-4)
+        assert cost["output_cost"] == pytest.approx(15.0, abs=1e-4)
+        assert cost["total_cost"] == pytest.approx(18.0, abs=1e-4)
+
+    def test_small_token_count(self, client):
+        cost = client.calculate_cost(100, 50)
+        assert cost["input_cost"] == pytest.approx(100 / 1_000_000 * 3.0, abs=1e-6)
+        assert cost["output_cost"] == pytest.approx(50 / 1_000_000 * 15.0, abs=1e-6)
+
     def test_unknown_model_is_refused_before_any_call(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
         monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
@@ -150,6 +170,36 @@ class TestGetCompletion:
         client.client.messages.create.side_effect = RuntimeError("API down")
         with pytest.raises(RuntimeError, match="API down"):
             client.get_completion("test")
+
+
+# ---------------------------------------------------------------------------
+# get_completion_with_usage
+# ---------------------------------------------------------------------------
+
+
+class TestGetCompletionWithUsage:
+    @pytest.fixture()
+    def client(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        monkeypatch.setattr("gaia.eval.claude.anthropic", _make_mock_anthropic())
+        from gaia.eval.claude import ClaudeClient
+
+        return ClaudeClient(model="claude-sonnet-4-6")
+
+    def test_returns_usage_and_cost(self, client):
+        mock_msg = SimpleNamespace(
+            content=[SimpleNamespace(text="response")],
+            usage=SimpleNamespace(input_tokens=500, output_tokens=200),
+        )
+        client.client.messages.create.return_value = mock_msg
+
+        result = client.get_completion_with_usage("prompt")
+        assert result["content"] == mock_msg.content
+        assert result["usage"]["input_tokens"] == 500
+        assert result["usage"]["output_tokens"] == 200
+        assert result["usage"]["total_tokens"] == 700
+        assert "cost" in result
+        assert result["cost"]["total_cost"] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -228,3 +278,77 @@ class TestGetCompletionTemperature:
         client.get_completion("prompt")
         kwargs = client.client.messages.create.call_args.kwargs
         assert kwargs["temperature"] == 0.7
+
+
+class TestGetCompletionWithUsageTemperature:
+    def test_temperature_pinned_when_set(self, monkeypatch):
+        client = _build_client(monkeypatch, temperature=0.0)
+        client.client.messages.create.return_value = SimpleNamespace(
+            content=[SimpleNamespace(text="ok")],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+        client.get_completion_with_usage("prompt")
+        kwargs = client.client.messages.create.call_args.kwargs
+        assert kwargs["temperature"] == 0.0
+
+    def test_temperature_omitted_by_default(self, monkeypatch):
+        client = _build_client(monkeypatch)
+        client.client.messages.create.return_value = SimpleNamespace(
+            content=[SimpleNamespace(text="ok")],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+        client.get_completion_with_usage("prompt")
+        kwargs = client.client.messages.create.call_args.kwargs
+        assert "temperature" not in kwargs
+
+
+# ---------------------------------------------------------------------------
+# Thinking blocks (#3884)
+#
+# The default judge is thinking-enabled and answers with [thinking, text], so
+# first_text_block must pick the first TEXT block instead of block zero.
+# A response with no text block must raise, not degrade to empty text — an
+# empty judge reply parses as a failed case and silently lowers the score.
+# ---------------------------------------------------------------------------
+
+
+def _thinking_block():
+    return SimpleNamespace(
+        type="thinking", thinking="considering the rubric", signature="sig"
+    )
+
+
+def _text_block(text="the verdict"):
+    return SimpleNamespace(type="text", text=text)
+
+
+class TestFirstTextBlock:
+    def test_skips_leading_thinking_block(self):
+        from gaia.eval.claude import first_text_block
+
+        blocks = [_thinking_block(), _text_block("hello")]
+        assert first_text_block(blocks, "claude-opus-5") == "hello"
+
+    def test_returns_first_of_several_text_blocks(self):
+        from gaia.eval.claude import first_text_block
+
+        blocks = [_thinking_block(), _text_block("first"), _text_block("second")]
+        assert first_text_block(blocks, "claude-opus-5") == "first"
+
+    def test_raises_naming_model_and_block_types(self):
+        from gaia.eval.claude import first_text_block
+
+        blocks = [_thinking_block(), SimpleNamespace(type="tool_use", input={})]
+        with pytest.raises(ValueError) as excinfo:
+            first_text_block(blocks, "claude-opus-5")
+
+        message = str(excinfo.value)
+        assert "claude-opus-5" in message
+        assert "thinking" in message
+        assert "tool_use" in message
+
+    def test_raises_on_empty_content(self):
+        from gaia.eval.claude import first_text_block
+
+        with pytest.raises(ValueError, match="claude-opus-5"):
+            first_text_block([], "claude-opus-5")

@@ -589,10 +589,73 @@ def test_probe_cli_exits_zero_when_accepted(monkeypatch, fake_claude_bin, capsys
     assert "accepted by a live probe" in capsys.readouterr().out
 
 
+# ---------------------------------------------------------------------------
+# ClaudeCliClient.get_completion_with_usage (corpus generation)
+# ---------------------------------------------------------------------------
+
+
+def _run_with_usage(monkeypatch, usage, cost=0.03, result="generated text"):
+    payload = {
+        "type": "result",
+        "is_error": False,
+        "result": result,
+        "num_turns": 1,
+        "duration_api_ms": 1200,
+        "total_cost_usd": cost,
+    }
+    if usage is not None:
+        payload["usage"] = usage
+    return _run_returning(monkeypatch, stdout=json.dumps(payload))
+
+
+def test_usage_counts_cached_input_and_keeps_the_reported_cost(
+    monkeypatch, fake_claude_bin
+):
+    _run_with_usage(
+        monkeypatch,
+        {
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 2000,
+            "cache_read_input_tokens": 500,
+            "output_tokens": 300,
+        },
+        cost=0.0425,
+    )
+    out = ClaudeCliClient(model="claude-sonnet-5").get_completion_with_usage("go")
+    assert [b.text for b in out["content"]] == ["generated text"]
+    assert out["usage"] == {
+        "input_tokens": 2510,
+        "output_tokens": 300,
+        "total_tokens": 2810,
+    }
+    cost = out["cost"]
+    assert cost["total_cost"] == 0.0425
+    assert cost["input_cost"] + cost["output_cost"] == pytest.approx(0.0425)
+    assert cost["input_cost"] > 0 and cost["output_cost"] > 0
+
+
+def test_usage_with_zero_tokens_does_not_divide_by_zero(monkeypatch, fake_claude_bin):
+    _run_with_usage(monkeypatch, {"input_tokens": 0, "output_tokens": 0}, cost=0)
+    out = ClaudeCliClient().get_completion_with_usage("go")
+    assert out["cost"] == {"input_cost": 0.0, "output_cost": 0.0, "total_cost": 0.0}
+
+
 def test_unpriced_model_is_refused_before_any_call(monkeypatch, fake_claude_bin):
-    _run_replying(monkeypatch, "ok")
+    _run_with_usage(monkeypatch, {"input_tokens": 100, "output_tokens": 100}, cost=1)
     with pytest.raises(ValueError, match="not-a-real-model"):
         ClaudeCliClient(model="not-a-real-model")
+
+
+def test_missing_usage_block_is_an_error_not_zero(monkeypatch, fake_claude_bin):
+    _run_with_usage(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="no `usage` block"):
+        ClaudeCliClient().get_completion_with_usage("go")
+
+
+def test_usage_call_still_rejects_an_api_error(monkeypatch, fake_claude_bin):
+    _run_replying(monkeypatch, "API Error: 401", is_error=True, api_error_status=401)
+    with pytest.raises(RuntimeError, match="is_error=true"):
+        ClaudeCliClient().get_completion_with_usage("go")
 
 
 def test_failure_preamble_names_the_login(monkeypatch, fake_claude_bin):
