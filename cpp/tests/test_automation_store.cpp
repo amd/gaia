@@ -414,6 +414,21 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
 
+    // A ref that names no automation (kw-16 sent "none" to fix a CSV) fails before anyone is asked.
+    for (const char* mut : {"edit_automation", "pause_automation", "resume_automation", "remove_automation"}) {
+        json unknown = agent.toolRegistry().executeTool(mut, json{{"ref", "none"}});
+        EXPECT_EQ(unknown.value("status", ""), "error") << mut;
+        EXPECT_NE(unknown.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+            << unknown.dump();
+        EXPECT_NE(unknown.value("error", "").find("'Call Sam'"), std::string::npos) << unknown.dump();
+    }
+    EXPECT_EQ(confirmCalls, 2) << "no card for an automation that does not exist";
+    json paused = agent.toolRegistry().executeTool("pause_automation", json{{"ref", "Call Sam"}});
+    EXPECT_EQ(paused.value("status", ""), "success") << paused.dump();
+    EXPECT_EQ(confirmCalls, 3);
+    json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
+    EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
+
     // Before approval: nothing delivers an automation until Discord is paired.
     EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");

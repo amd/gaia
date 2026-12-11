@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -242,13 +243,67 @@ std::string BashTools::answerExit(const std::string& command, int exitCode) {
 // env_inspect
 // ---------------------------------------------------------------------------
 
+namespace {
+// Which document libraries Python can import, checked here so a model needn't run a probe the user is asked about.
+json pythonLibraries() {
+    static const std::vector<std::pair<std::string, std::string>> kLibraries = {
+        {"pypdf", "pypdf"}, {"docx", "python-docx"}, {"openpyxl", "openpyxl"},
+        {"pandas", "pandas"}, {"pptx", "python-pptx"}};
+    // find_spec looks a module up without running it; the working folder leaves sys.path first.
+    std::string script = "import sys;del sys.path[0];import importlib.util as u;print(*[m for m in (";
+    for (const auto& library : kLibraries) script += "'" + library.first + "',";
+    script += ") if u.find_spec(m)])";
+#ifdef _WIN32
+    std::vector<std::string> programs;
+    for (const char* name : {"python", "py"}) {
+        for (const std::string& program : findProgramsOnPath(name)) {
+            // The Store's app alias runs nothing.
+            if (program.find("WindowsApps") == std::string::npos) programs.push_back(program);
+        }
+    }
+#else
+    const std::vector<std::string> programs = {"python3"};
+#endif
+    std::string lastError = "no Python 3 found on PATH";
+    for (const std::string& program : programs) {
+#ifdef _WIN32
+        const bool launcher = programName(program) == "py";
+        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+        const std::string command =
+            "\"\"" + program + "\"" + (launcher ? " -3" : "") + " -c \"" + script + "\"\"";
+#else
+        const std::string command = program + " -c \"" + script + "\"";
+#endif
+        ProcessResult r;
+        try {
+            r = ProcessRunner::run(command, 15000);
+        } catch (const std::exception& e) {
+            lastError = program + " did not start: " + e.what();
+            continue;
+        }
+        if (r.exitCode != 0) {
+            lastError = program + " exited " + std::to_string(r.exitCode) + ": " + r.stderr_output.substr(0, 200);
+            continue;
+        }
+        std::istringstream found(r.stdout_output);
+        std::set<std::string> present;
+        for (std::string name; found >> name;) present.insert(name);
+        json libraries = json::object();
+        for (const auto& library : kLibraries) libraries[library.second] = present.count(library.first) > 0;
+        return {{"command", program}, {"libraries", libraries}};
+    }
+    return {{"command", nullptr}, {"error", lastError}};
+}
+}  // namespace
+
 ToolInfo BashTools::envInspect() {
     ToolInfo info;
     info.name = "env_inspect";
     info.description =
         "Inspect the shell environment: detect shell version, OS info, "
-        "PATH entries, and check for common developer tools "
-        "(shellcheck, bats, jq, yq, curl, git, docker).";
+        "PATH entries, common developer tools (shellcheck, bats, jq, yq, curl, git, docker), "
+        "and which Python document libraries are installed (pypdf, python-docx, openpyxl, pandas, "
+        "python-pptx). Use it instead of a shell command to check for a library.";
     info.parameters = {};  // no args
     info.callback = doEnvInspect;
     info.policy = ToolPolicy::ALLOW;
@@ -385,6 +440,7 @@ json BashTools::doEnvInspect(const json& /*args*/) {
         tools[name] = isToolAvailable(name);
     }
     result["tools"] = tools;
+    result["python"] = pythonLibraries();
 
     return result;
 }

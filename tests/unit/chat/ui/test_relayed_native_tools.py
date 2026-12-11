@@ -369,6 +369,31 @@ class TestActivityLines:
         assert result["summary"] == "Not run (declined earlier)"
         assert "file_write" not in result["summary"]
 
+    def test_a_call_gaiacpp_redirected_itself_is_not_reported_as_the_users_no(self):
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "bash_execute",
+                "args": {
+                    "command": "python -c \"import pandas; pandas.read_csv('a.csv')\""
+                },
+            },
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "status": "denied",
+                    "declined_by": "agent",
+                    "error": "a.csv has not been read yet: read it with file_read first.",
+                    "executed": False,
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Not run: GAIA took another route"
+        assert "user" not in result["summary"].lower()
+
 
 @pytest.mark.parametrize(
     "tool,data,summary",

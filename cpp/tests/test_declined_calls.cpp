@@ -204,6 +204,60 @@ TEST(DeclinedCalls, ADeniedWriteIsNotRetriedThroughTheShell) {
     EXPECT_EQ(agent.asked[1], "shell curl example.com");
 }
 
+// dev-tr-7998: a no to running a script is not a no to fixing it; running it is still off-limits.
+TEST(DeclinedCalls, ADeclinedRunLeavesEditingTheScriptOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "cd /work/repo && python test_tools/determine_deps.py --check"));
+    mock.pushResponse(call("c2", "write", {{"path", "/work/repo/test_tools/determine_deps.py"}, {"content", "x"}}));
+    mock.pushResponse(shell("c3", "python3 test_tools/determine_deps.py"));
+    mock.pushResponse(answer("Fixed; not run."));
+
+    agent.processQuery("fix the dependency script");
+
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /work/repo/test_tools/determine_deps.py"}));
+    EXPECT_EQ(agent.asked.size(), 2u) << json(agent.asked).dump();
+}
+
+// pc-06: a no to listing a folder leaves the files in it open.
+TEST(DeclinedCalls, ADeclinedListingLeavesTheFolderOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "ls -la \"/c/runs/pc-06-cfo-daily-setup\" 2>&1"));
+    mock.pushResponse(call("c2", "write", {{"path", "/c/runs/pc-06-cfo-daily-setup/outputs/history.tsv"}, {"content", "x"}}));
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("set up the brief");
+
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /c/runs/pc-06-cfo-daily-setup/outputs/history.tsv"}));
+}
+
+// kw-07: names in a declined probe's code are not files, so later code that mentions them still asks.
+TEST(DeclinedCalls, ADeclinedProbeLeavesOtherCodeOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "python -c \"import pptx; print(pptx.__version__)\""));
+    mock.pushResponse(shell("c2", "python -c \"import pptx; print(pptx.__version__, 'deck ok')\""));
+    mock.pushResponse(shell("c3", "python -c \"import os; os.remove('old.csv')\""));
+    mock.pushResponse(shell("c4", "rm old.csv"));
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("build the deck");
+
+    // The quoted file name in declined code is still off-limits to other commands.
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"python -c \"import pptx; print(pptx.__version__, 'deck ok')\""}));
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+}
+
 TEST(DeclinedCalls, OtherWorkStillAsksAfterOneNo) {
     bench::MockLlmServer mock;
     DeclineAgent agent(cfgFor(mock));

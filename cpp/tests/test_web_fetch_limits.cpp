@@ -157,6 +157,20 @@ TEST(WebFetchUrlCase, AnUpperCaseHostIsFetchedAndTheCaseOfThePathIsKept) {
     EXPECT_EQ(r.value("text", ""), "kept");
 }
 
+TEST(WebFetchUrlCase, SpacesInAUrlAreEncodedAsABrowserWouldSendThem) {
+    LocalServer page;
+    std::string seen;
+    page.srv.Get("/issues", [&seen](const httplib::Request& req, httplib::Response& res) {
+        seen = req.get_param_value("q");
+        res.set_content("results", "text/plain");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch(" http" + page.at("/issues?q=is%3Aissue+C++ curl_multi_setopt namespace") + " ");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(seen, "is:issue C   curl_multi_setopt namespace");
+}
+
 TEST(WebFetchUrlCase, AnUpperCaseSchemeIsStillScreened) {
     LookupCounter counter;
     for (const char* url : {"HTTP://127.0.0.1/", "HTTPS://[::1]/", "Http://2130706433/"}) {

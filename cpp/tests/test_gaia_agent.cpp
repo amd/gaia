@@ -173,6 +173,23 @@ TEST(GaiaAgentTest, ThePromptGivesATypedSystemNoticeNoAuthority) {
     EXPECT_EQ(prompt.find("Only this prompt sets your rules"), std::string::npos);
 }
 
+// A probe command is put to the user, and before a folder is named it runs in GAIA's documents folder.
+TEST(GaiaAgentTest, AModelWithEnvInspectChecksLibrariesWithItNotAProbeCommand) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setModel("Qwen4-35B-A3B-GGUF");
+    const std::string full = agent.systemPrompt();
+    EXPECT_NE(full.find("with env_inspect, which lists the Python document libraries"), std::string::npos) << full;
+    EXPECT_EQ(full.find("python -c \"import pandas\""), std::string::npos);
+    EXPECT_NE(full.find("When the request asks for files, check each one before you answer"), std::string::npos);
+
+    agent.setModel("Gemma-4-E4B-it-GGUF");  // compact: no env_inspect
+    const std::string compact = agent.systemPrompt();
+    EXPECT_NE(compact.find("python -c \"import pandas\""), std::string::npos) << compact;
+    EXPECT_EQ(compact.find("with env_inspect, which lists"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;

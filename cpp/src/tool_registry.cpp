@@ -696,28 +696,92 @@ std::vector<std::string> commandShapes(const json& args) {
     return shapes;
 }
 
-// The file names a declined call was aimed at. A command's first word is its
-// program and a bare word may be a subcommand, so neither is a target; nor is
-// the folder a command runs in.
-std::vector<std::string> targetsOf(const json& args) {
-    std::vector<std::string> sources = commandShapes(args);
-    for (const char* key : kTargetKeys) {
-        if (std::string(key) == "command") continue;
-        if (args.is_object() && args.contains(key) && args[key].is_string()) sources.push_back(args[key].get<std::string>());
+// A word that names a file: a dotted name, not a folder, flag, wildcard or attribute like pptx.__version__.
+bool looksLikeFile(const std::string& word) {
+    if (word.empty() || word[0] == '-' || word.back() == '/' || word.back() == '\\') return false;
+    const std::string name = baseName(word);
+    if (name.size() < 3 || name.find_first_of("*?") != std::string::npos) return false;
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot + 1 >= name.size()) return false;
+    for (size_t i = dot + 1; i < name.size(); ++i) {
+        if (!std::isalnum(static_cast<unsigned char>(name[i]))) return false;
     }
+    return true;
+}
+
+// The file names quoted in a piece of code: `os.remove('a.txt')` names a.txt, `pptx.__version__` names nothing.
+void fileLiteralsOf(const std::string& code, std::vector<std::string>& out) {
+    char quote = 0;
+    std::string literal;
+    for (char c : code) {
+        if (quote) {
+            if (c == quote) {
+                for (const auto& w : wordsOf(literal)) {
+                    if (looksLikeFile(w)) out.push_back(baseName(w));
+                }
+                literal.clear();
+                quote = 0;
+            } else {
+                literal.push_back(c);
+            }
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+        }
+    }
+}
+
+bool isCodeFlag(const std::string& w) {
+    return w == "-c" || w == "-e" || w == "--eval" || w == "-Command" || w == "-command";
+}
+
+// What a declined command named: the files it acts on, not its program, a subcommand, the folder
+// it runs in, or a folder it lists. A no to one command in a folder leaves the folder open.
+std::vector<std::string> commandTargetsOf(const json& args) {
     std::vector<std::string> targets;
-    for (const auto& s : sources) {
-        const auto words = wordsOf(s);
-        for (size_t i = 0; i < words.size(); ++i) {
-            const std::string name = baseName(words[i]);
-            if (words.size() > 1 && i == 0) continue;
-            if (words[i][0] == '-' || name.size() < 3) continue;
-            if (name.find_first_of("*?") != std::string::npos) continue;
-            if (name.find('.') == std::string::npos && name == words[i]) continue;
-            targets.push_back(name);
+    if (!args.is_object()) return targets;
+    if (args.contains("code") && args["code"].is_string()) fileLiteralsOf(args["code"].get<std::string>(), targets);
+    if (!args.contains("command") || !args["command"].is_string()) return targets;
+    for (const auto& segment : shellSegments(args["command"].get<std::string>())) {
+        const auto words = shellWords(segment);
+        size_t i = 0;
+        while (i < words.size() && words[i].find('=') != std::string::npos && words[i][0] != '-') ++i;
+        if (i >= words.size()) continue;
+        const std::string program = baseName(words[i]);
+        if (program == "cd" || program == "pushd") continue;
+        for (++i; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            if (isRedirection(w)) {
+                if (w.back() == '>') ++i;
+                continue;
+            }
+            if (isCodeFlag(w) && i + 1 < words.size()) {
+                fileLiteralsOf(words[++i], targets);
+                continue;
+            }
+            for (const auto& piece : wordsOf(w)) {
+                if (looksLikeFile(piece)) targets.push_back(baseName(piece));
+            }
         }
     }
     return targets;
+}
+
+// The file a declined file-tool call was aimed at: its path, whatever it is called.
+std::vector<std::string> fileTargetsOf(const json& args) {
+    std::vector<std::string> targets;
+    if (!args.is_object()) return targets;
+    for (const char* key : kTargetKeys) {
+        const std::string k = key;
+        if (k == "command" || k == "code" || !args.contains(key) || !args[key].is_string()) continue;
+        const std::string name = baseName(args[key].get<std::string>());
+        if (name.size() >= 3 && name.find_first_of("*?") == std::string::npos) targets.push_back(name);
+    }
+    return targets;
+}
+
+bool isCommandCall(const json& args) {
+    return args.is_object() && ((args.contains("command") && args["command"].is_string()) ||
+                                (args.contains("code") && args["code"].is_string()));
 }
 
 // Keys under which an approval is remembered: the exact call, and for a
@@ -787,6 +851,7 @@ const char* ToolRegistry::declinedHint() {
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {
     declinedTargets_.clear();
+    declinedRunTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
     if (declinedCalls_.empty()) return;
@@ -812,6 +877,7 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
 void ToolRegistry::forgetDeclinedCalls() {
     declinedCalls_.clear();
     declinedTargets_.clear();
+    declinedRunTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
     approvedCalls_.clear();
@@ -820,7 +886,9 @@ void ToolRegistry::forgetDeclinedCalls() {
 void ToolRegistry::noteDeclined(const std::string& tool, const json& args) {
     lastDeclined_ = shownCall(tool, args);
     declinedCalls_[callKey(tool, args)] = lastDeclined_;
-    for (auto& t : targetsOf(args)) declinedTargets_.push_back(std::move(t));
+    // A no to running a file leaves editing it open; a no to writing a file closes every route to it.
+    auto& into = isCommandCall(args) ? declinedRunTargets_ : declinedTargets_;
+    for (auto& t : isCommandCall(args) ? commandTargetsOf(args) : fileTargetsOf(args)) into.push_back(std::move(t));
     for (auto& c : commandShapes(args)) declinedCommands_.push_back(std::move(c));
     for (const auto& key : approvalKeys(tool, args)) approvedCalls_.erase(key);
 }
@@ -837,7 +905,7 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
                           "`) earlier in this chat. Do not repeat it or reword it. Tell the user you did not "
                           "run it because they declined it, and that they can ask you to run it again.");
     }
-    if (declinedTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
+    if (declinedTargets_.empty() && declinedRunTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
     // A yes given earlier in this chat is not taken back by a no to something else.
     for (const auto& key : approvalKeys(tool, args)) {
         if (approvedCalls_.count(key)) return std::nullopt;
@@ -848,9 +916,10 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
             sameCommand = true;
         }
     }
-    if (!sameCommand && !namesTarget(args, declinedTargets_)) return std::nullopt;
+    const bool runsTarget = isCommandCall(args) && namesTarget(args, declinedRunTargets_);
+    if (!sameCommand && !runsTarget && !namesTarget(args, declinedTargets_)) return std::nullopt;
     std::string offLimits;
-    for (const auto* list : {&declinedCommands_, &declinedTargets_}) {
+    for (const auto* list : {&declinedCommands_, &declinedRunTargets_, &declinedTargets_}) {
         for (const auto& item : *list) offLimits += (offLimits.empty() ? "`" : ", `") + item + "`";
     }
     return notRun(lastDeclined_,

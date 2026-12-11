@@ -489,6 +489,22 @@ std::string stripHtmlTags(const std::string& html) {
     return clean;
 }
 
+// A URL as a browser sends it: spaces, control and non-ASCII bytes percent-encoded, the rest as written.
+std::string encodeUnsafeUrlBytes(const std::string& url) {
+    std::string out;
+    out.reserve(url.size());
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F) {
+            char buf[4];
+            std::snprintf(buf, sizeof buf, "%%%02X", c);
+            out.append(buf, 3);
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 std::string urlEncode(const std::string& s) {
     std::string out;
     out.reserve(s.size() * 3 / 2);
@@ -1592,7 +1608,7 @@ std::string WebTools::forwardedUrl(const std::string& url) {
 }
 
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {
-    std::string url = args.value("url", "");
+    std::string url = encodeUnsafeUrlBytes(detail::trim(args.value("url", "")));
     const size_t maxChars =
         static_cast<size_t>(std::max<long long>(1000, args.value("max_chars", kDefaultMaxChars)));
     const long long offsetArg = args.value("offset", 0LL);
@@ -1676,7 +1692,7 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
             return {{"status", "error"}, {"url", url},
                     {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
         }
-        url = resolveLocation(origin, path, location);
+        url = encodeUnsafeUrlBytes(resolveLocation(origin, path, location));
     }
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
