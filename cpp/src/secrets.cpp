@@ -345,6 +345,135 @@ std::string maskCredentials(const std::string& text) {
 
 namespace {
 
+// The curly quotes Python's value pattern stops at, in UTF-8.
+const char* const kCurlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9C", "\xE2\x80\x9D"};
+
+// Python's _PASSWORD_VALUE_RE: a password word, "is" or ":" and the value after it (group 1).
+const std::regex& statedPasswordRe() {
+    static const std::regex re = [] {
+        std::string quote = "[\"'`]", notQuote;
+        for (const char* q : kCurlyQuotes) {
+            quote += std::string("|") + q;
+            notQuote += std::string(notQuote.empty() ? "" : "|") + q;
+        }
+        const std::string n = "(?:\xC3\xB1|\xC3\x91|n)", l = "(?:\xC5\x82|\xC5\x81|l)";
+        const std::string e = "(?:\xC3\xA9|\xC3\x89)(?![A-Za-z0-9_])";
+        // The value is bounded: std::regex recurses once per character it repeats over.
+        return std::regex(
+            R"(\b(?:password|passphrase|passcode|contrase)" + n +
+                R"(a|passwort|kennwort|mot de passe|senha|wachtwoord|has)" + l +
+                R"(o|api[_ -]?key|secret|access[_ -]?token|auth[_ -]?token|credential)s?\b(?:\s*,[^,\n]{1,40},)?\s*)"
+                R"((?:(?:is|es|era|ist|war|est|e|jest|was)\b|)" + e +
+                R"(|[:=])\s*[:=]?\s*(?:(?:the|a|an)\s+)?(?:(?:word|phrase)\s+)?(?:)" + quote + R"()?((?:(?!)" +
+                notQuote + R"()[^\s"'`,;!?()]){1,256}))",
+            std::regex::ECMAScript | std::regex::icase | std::regex::optimize);
+    }();
+    return re;
+}
+
+// `value` without the punctuation and quotes Python strips from its ends.
+std::string bareValue(std::string value) {
+    static const std::string kAscii = ".,;!?\"'`()[]";
+    for (bool cut = true; cut && !value.empty();) {
+        cut = false;
+        if (kAscii.find(value.front()) != std::string::npos) {
+            value.erase(0, 1);
+            cut = true;
+        } else if (kAscii.find(value.back()) != std::string::npos) {
+            value.pop_back();
+            cut = true;
+        }
+        for (const char* q : kCurlyQuotes) {
+            if (value.size() >= 3 && value.compare(0, 3, q) == 0) {
+                value.erase(0, 3);
+                cut = true;
+            } else if (value.size() >= 3 && value.compare(value.size() - 3, 3, q) == 0) {
+                value.erase(value.size() - 3);
+                cut = true;
+            }
+        }
+    }
+    return value;
+}
+
+// Python's \w at byte `i`: other scripts count as words, general punctuation (curly quotes, dashes) does not.
+bool wordByteAt(const std::string& text, std::size_t i) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) return std::isalnum(c) || c == '_';
+    std::size_t lead = i;
+    while (lead > 0 && (static_cast<unsigned char>(text[lead]) & 0xC0) == 0x80) --lead;
+    return !(static_cast<unsigned char>(text[lead]) == 0xE2 && lead + 1 < text.size() &&
+             static_cast<unsigned char>(text[lead + 1]) == 0x80);
+}
+
+// Whether `value` stands in `text` as a whole word, letter case aside.
+bool holdsWord(const std::string& text, const std::string& value) {
+    const std::string hay = detail::lowerAscii(text), needle = detail::lowerAscii(value);
+    for (std::size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) {
+        const std::size_t end = at + needle.size();
+        if ((at == 0 || !wordByteAt(text, at - 1)) && (end == text.size() || !wordByteAt(text, end))) return true;
+    }
+    return false;
+}
+
+// A fact that is only a value: three words or fewer, or "label: value".
+bool onlyAValue(const std::string& text) {
+    std::size_t words = 0;
+    bool inWord = false;
+    for (const unsigned char c : text) {
+        const bool space = std::isspace(c) != 0;
+        if (!space && !inWord) ++words;
+        inWord = !space;
+    }
+    if (words <= 3) return true;
+    const std::string t = detail::trimAllSpace(text);
+    const std::size_t colon = t.find(':');
+    if (colon == std::string::npos || colon < 1 || colon > 30 || t.find('\n') < colon) return false;
+    const std::string value = detail::trimAllSpace(std::string_view(t).substr(colon + 1));
+    return !value.empty() &&
+           std::none_of(value.begin(), value.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+}
+
+}  // namespace
+
+bool holdsRequestSecret(const std::string& text, const std::string& request) {
+    static const std::set<std::string> kStatusWords = {
+        "expired", "required", "wrong", "optional", "long", "short", "weak", "strong", "new", "old", "same",
+        "reset", "changed", "empty", "blank", "correct", "incorrect", "invalid", "valid", "missing", "locked",
+        "falsch", "richtig", "abgelaufen", "erforderlich", "obligatoria", "obligatorio", "incorrecta",
+        "incorrecto", "caducada", "caducado", "obligatoire", "expir\xC3\xA9", "expir\xC3\xA9" "e",
+        "the", "and", "his", "her", "its", "our", "your", "their"};
+    std::vector<std::string> values;
+    // In overlapping windows, as credentialSpans() reads a long message.
+    constexpr std::size_t kWindow = 4096, kOverlap = 512;
+    for (std::size_t w = 0; w < request.size(); w += kWindow - kOverlap) {
+        const auto first = request.begin() + static_cast<std::string::difference_type>(w);
+        const auto last =
+            request.begin() + static_cast<std::string::difference_type>(std::min(request.size(), w + kWindow));
+        const auto flags = w > 0 ? std::regex_constants::match_prev_avail : std::regex_constants::match_default;
+        for (std::sregex_iterator it(first, last, statedPasswordRe(), flags), end; it != end; ++it) {
+            values.push_back((*it)[1].str());
+        }
+        if (w + kWindow >= request.size()) break;
+    }
+    for (const auto& [begin, stop] : credentialSpans(request)) {
+        const std::string span = detail::trimAllSpace(std::string_view(request).substr(begin, stop - begin));
+        const std::size_t cut = span.find_last_of(" \t\r\n\f\v:=");
+        const std::string last = cut == std::string::npos ? span : span.substr(cut + 1);
+        if (last.find_first_of("0123456789!@#$%^&*") != std::string::npos) values.push_back(last);
+    }
+    const bool bare = onlyAValue(text);
+    for (const std::string& raw : values) {
+        const std::string value = bareValue(raw);
+        if (value.size() < 3) continue;
+        if (!bare && kStatusWords.count(detail::lowerAscii(value))) continue;
+        if (holdsWord(text, value)) return true;
+    }
+    return false;
+}
+
+namespace {
+
 constexpr const char* kRedacted = "[redacted]";
 constexpr const char* kHiddenLine = "[credential file content hidden]";
 
