@@ -5825,9 +5825,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 result_holder["agent"] = agent
                 # An update is installed but the daemon waits for other work
                 # to finish; say so on this chat too, as the relay path does.
-                from gaia.daemon.client import deferred_restart_notice
+                # Re-check first: another process may have restarted the
+                # daemon since this backend last remembered the deferral.
+                from gaia.daemon.client import (
+                    deferred_notice_still_current,
+                    deferred_restart_notice,
+                )
 
                 _notice = deferred_restart_notice()
+                if _notice and not deferred_notice_still_current():
+                    _notice = None
                 if _notice:
                     sse_handler._emit(
                         {"type": "status", "status": "info", "message": _notice}
@@ -5869,6 +5876,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 else:
                     result_holder["error"] = _agent_ui_wording(str(e))
             finally:
+                _turn_tls.handler = None
                 if "inbox" in inbox_holder:
                     untaken = followups.close_inbox(
                         session_id, inbox_holder["agent"], inbox_holder["inbox"]

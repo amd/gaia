@@ -952,6 +952,12 @@ class _NoticingAgent(_InProcessAgent):
 
 
 def test_an_in_process_turn_shows_the_deferred_restart_notice_once(monkeypatch):
+    from gaia.daemon import client as daemon_client
+
+    monkeypatch.setattr(daemon_client, "attach", lambda: object())
+    monkeypatch.setattr(
+        daemon_client, "runs_replaced_install", lambda _inst: "still stale"
+    )
     notice = (
         "GAIA's background service is out of date (v0). It keeps running "
         "because 1 Agent UI chat(s) are still answering."
@@ -990,3 +996,38 @@ def test_a_turn_in_its_pre_query_phase_does_not_count_itself(monkeypatch):
     from gaia.ui import _chat_helpers as helpers
 
     assert helpers.active_turns_in_flight() is None
+
+
+def test_a_deferred_notice_goes_stale_once_the_daemon_is_replaced(monkeypatch):
+    from gaia.daemon import client as daemon_client
+
+    inst = object()
+    client._set_deferred_notice("out of date, busy")
+    try:
+        monkeypatch.setattr(daemon_client, "attach", lambda: inst)
+        monkeypatch.setattr(
+            daemon_client, "runs_replaced_install", lambda _inst: "still stale"
+        )
+        assert daemon_client.deferred_notice_still_current() is True
+        assert daemon_client.deferred_restart_notice() == "out of date, busy"
+
+        monkeypatch.setattr(daemon_client, "runs_replaced_install", lambda _inst: None)
+        assert daemon_client.deferred_notice_still_current() is False
+        assert daemon_client.deferred_restart_notice() is None
+    finally:
+        client._set_deferred_notice(None)
+
+
+def test_an_in_process_turn_does_not_show_a_stale_deferral_notice(monkeypatch):
+    from gaia.daemon import client as daemon_client
+
+    monkeypatch.setattr(daemon_client, "attach", lambda: object())
+    monkeypatch.setattr(daemon_client, "runs_replaced_install", lambda _inst: None)
+    client._set_deferred_notice("GAIA's background service is out of date (v0).")
+    try:
+        agent = _NoticingAgent()
+        _run_in_process_turn(monkeypatch, agent)
+        assert agent.notices == []
+        assert daemon_client.deferred_restart_notice() is None
+    finally:
+        client._set_deferred_notice(None)
