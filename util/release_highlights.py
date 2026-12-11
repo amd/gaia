@@ -4,10 +4,13 @@
 """Turn a release's notes into the short "What's new" list the Agent UI shows.
 
 Reads the bold clause that opens each ``## What's New`` and ``## Bug Fixes``
-bullet of ``docs/releases/v<version>.mdx`` and writes them, with a link to the
-full notes, to ``src/gaia/ui/release_highlights.json``. The app reads that file
-offline after an update. ``util/release_versions.py --stamp`` writes it and
-``--check`` (lint) fails when it no longer matches the notes.
+bullet of ``docs/releases/v<version>.mdx`` and adds them, with a link to the
+full notes, to ``src/gaia/ui/release_highlights.json``. The file keeps the last
+``HISTORY`` final releases, newest first, so an update that skips releases can
+list each one it skipped. The Terminal UI embeds an identical copy
+(``TUI_HIGHLIGHTS_JSON``). Both apps read it offline after an update.
+``util/release_versions.py --stamp`` writes both and ``--check`` (lint) fails
+when either no longer matches the notes.
 """
 
 from __future__ import annotations
@@ -17,16 +20,21 @@ import re
 from pathlib import Path
 
 HIGHLIGHTS_JSON = "src/gaia/ui/release_highlights.json"
+TUI_HIGHLIGHTS_JSON = "tui/internal/whatsnew/release_highlights.json"
+HIGHLIGHTS_FILES = (HIGHLIGHTS_JSON, TUI_HIGHLIGHTS_JSON)
 NOTES_DIR = "docs/releases"
 NOTES_URL = "https://amd-gaia.ai/docs/releases/v{version}"
 
 MAX_NEW = 5
 MAX_FIXED = 3
+# Final releases kept, so an update that skipped several can still list them.
+HISTORY = 10
 
 _SECTIONS = {"What's New": "new", "Bug Fixes": "fixed"}
 _HEADING = re.compile(r"^##\s+(.+?)\s*$")
 _BOLD_LEAD = re.compile(r"^\*\*(.+?)\*\*")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_FINAL = re.compile(r"^\d+(?:\.\d+)*$")
 
 
 class HighlightsError(Exception):
@@ -99,8 +107,48 @@ def render(data: dict) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def releases(data: object, source: str) -> list[dict]:
+    """Every release a highlights file lists, in either shape it has had.
+
+    Before the history was kept, the file held one release's object.
+    """
+    if isinstance(data, dict) and isinstance(data.get("releases"), list):
+        items = data["releases"]
+    elif isinstance(data, dict) and "version" in data:
+        items = [data]
+    else:
+        raise HighlightsError(
+            f"{source} holds neither a 'releases' list nor a single release. "
+            "Restore it from git, or delete it and run `python util/release_versions.py --stamp`."
+        )
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("version"), str):
+            raise HighlightsError(
+                f"{source} lists an entry without a version: {item!r}. Delete it "
+                "and run `python util/release_versions.py --stamp`."
+            )
+    return items
+
+
+def _key(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in version.split("."))
+
+
+def merge(existing: list[dict], entry: dict) -> dict:
+    """*entry* added to *existing*: finals only, newest first, ``HISTORY`` kept."""
+    kept = [
+        r
+        for r in existing
+        if r["version"] != entry["version"] and _FINAL.match(r["version"])
+    ]
+    kept.append(entry)
+    kept.sort(key=lambda r: _key(r["version"]), reverse=True)
+    return {"releases": kept[:HISTORY]}
+
+
 def expected_text(root: Path, version: str) -> str:
-    """What ``HIGHLIGHTS_JSON`` must hold for *version*. Raises HighlightsError."""
+    """What every ``HIGHLIGHTS_FILES`` must hold for *version*: the committed
+    history with *version*'s list from its notes added. Raises HighlightsError."""
     rel = notes_path(version)
     try:
         mdx = (root / rel).read_text(encoding="utf-8")
@@ -109,4 +157,16 @@ def expected_text(root: Path, version: str) -> str:
             f"{rel}: file not found. The release notes land with the version bump "
             "(gaia-release skill, Phase 1)."
         ) from e
-    return render(highlights(mdx, version, rel))
+    entry = highlights(mdx, version, rel)
+    try:
+        raw = (root / HIGHLIGHTS_JSON).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return render(merge([], entry))
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise HighlightsError(
+            f"{HIGHLIGHTS_JSON} is not valid JSON ({e}). Restore it from git; "
+            "deleting it drops the earlier releases' lists."
+        ) from e
+    return render(merge(releases(data, HIGHLIGHTS_JSON), entry))

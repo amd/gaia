@@ -926,6 +926,11 @@
       "state": {
         "title": "State",
         "type": "string"
+      },
+      "tested": {
+        "default": true,
+        "title": "Tested",
+        "type": "boolean"
       }
     },
     "required": [
@@ -2076,6 +2081,20 @@
       "attached"
     ],
     "title": "EvalMailboxRequest",
+    "type": "object"
+  },
+  "ExperimentalBackendsRequest": {
+    "description": "Turn the Experimental backends switch on or off.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "ExperimentalBackendsRequest",
     "type": "object"
   },
   "FeaturesUpdate": {
@@ -4107,6 +4126,11 @@
         ],
         "title": "Error"
       },
+      "experimental_backends": {
+        "default": false,
+        "title": "Experimental Backends",
+        "type": "boolean"
+      },
       "loaded_models": {
         "items": {
           "$ref": "#/components/schemas/LoadedModelInfo"
@@ -4139,6 +4163,11 @@
           }
         ],
         "title": "Preferred Backend"
+      },
+      "preferred_backend_tested": {
+        "default": true,
+        "title": "Preferred Backend Tested",
+        "type": "boolean"
       },
       "reachable": {
         "default": false,
@@ -7076,7 +7105,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -7097,6 +7126,11 @@
           }
         ],
         "title": "Confirm Id"
+      },
+      "everywhere": {
+        "default": false,
+        "title": "Everywhere",
+        "type": "boolean"
       },
       "session_id": {
         "title": "Session Id",
