@@ -271,7 +271,7 @@ def test_the_clients_lock_lease_and_probe_waits_land_on_the_open_call(
     monkeypatch.setattr(
         client,
         "_ensure_model_loaded_locked",
-        lambda model, force=False: time.sleep(0.05),
+        lambda model, force=False, **_: time.sleep(0.05),
     )
     model = "perf-trace-wiring-model"
 

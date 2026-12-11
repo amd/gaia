@@ -37,6 +37,10 @@ The menu:
   needs the model, it says so instead of asking.
 - **Settings…** and **Quit GAIA**.
 
+While setup is on screen, **New chat** and **Settings** are greyed out with
+*finish setup first*, since Settings would change what setup is choosing, and
+the chats listed are greyed out too. **Show GAIA** brings setup to the front.
+
 The first time you close the window, GAIA says once that it is still running
 in the tray. A GAIA that sits in the tray or minimised, unused, for 15 minutes
 unloads its models to give their memory back; your next message loads the
@@ -74,7 +78,7 @@ Chats, documents and schedules are saved on disk as you go. What happens to work
 
 | What happened | A reply being written | A document being indexed |
 |---------------|-----------------------|--------------------------|
-| You switch chats, open Memory or Scheduled tasks, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
+| You switch chats, open Memory or Scheduled, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
 | You close the desktop window | Keeps going: the window hides to the tray (or, on a desktop with no tray, minimizes to the dock) and GAIA keeps running. With that turned off, closing quits (next row) | Keeps going |
 | The desktop window stops working (its page crashed, or the PC ran out of memory) | Keeps going: GAIA says its window stopped working and offers **Reload window**, which brings the window back on the running GAIA, or **Quit GAIA** | Keeps going |
 | You quit GAIA, it crashes, or the PC shuts down | Stops. On the next start the reply shows what it had written so far, which tools it had started, then "This answer was interrupted when GAIA closed. Send again to retry." A scheduled run cut short shows the same in its chat. | Stops. On the next start it shows as **Failed** with **Retry**, and "Indexing was interrupted when GAIA closed" under the document |
@@ -343,6 +347,14 @@ line and offers **Send what's on screen to GAIA** instead.
 ## Keeping the PC awake
 
 GAIA keeps the PC from idle-sleeping while a chat is working; see [Notifications](/guides/agent-ui/control#notifications) for the battery level it stops at. If the PC does sleep mid-reply, see [Long responses](/guides/agent-ui/chat#long-responses).
+
+## Spell-check
+
+The message box underlines misspelled words, and right-clicking one offers
+suggestions. On Windows and macOS this uses the spell-checker built into the
+OS. The desktop app never downloads dictionaries, so on Linux, which has no
+OS spell-checker for it to use, spell-check is off, and on Windows a language
+the OS can't check isn't checked.
 
 ## Updates and installing a specific version
 

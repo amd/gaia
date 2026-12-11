@@ -9,7 +9,9 @@
 
 #include <filesystem>
 #include <iosfwd>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "gaia/lemonade_client.h"
 #include "gaia/types.h"
@@ -79,11 +81,26 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
+/// True when `url` is on the user's own server: lemonade_mode "external" picks the server
+/// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
+/// host, port and path, as
+/// Python's is_users_server compares them. GAIA never reloads a model there.
+/// Throws when GAIA's config.json can't be read.
+bool isUsersServer(const std::string& url);
+
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it
     SavedDefaultFirst,  // a child an app starts (--stdio, the daemon's sidecar): default_model
 };
+
+/// True when `modelId` selects the hybrid model ("hybrid", ignoring case and outer whitespace).
+bool isHybridModel(const std::string& modelId);
+
+/// Resolves "hybrid" to GAIA's configured `hybrid_cheap_model` (or its default when unset);
+/// returns any other model id unchanged. Throws if config.json is unreadable or sets
+/// `hybrid_cheap_model` to "hybrid".
+std::string resolveHybridModel(const std::string& modelId);
 
 /// The chat model a run uses when nothing chose one: config.json's last_model
 /// (the model last picked in the TUI or Agent UI) and default_model, in `order`,
@@ -119,7 +136,8 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 
 /// The key a request to `url` carries when no flag or settings file names one,
 /// in resolveApiKey's order: GAIA_API_KEY; else `lemonadeKey` (the user's
-/// LEMONADE_API_KEY) to a loopback address only; else, when the user set
+/// LEMONADE_API_KEY) to a loopback address or the server LEMONADE_BASE_URL
+/// names, never another host (lemonadeKeyGoesTo); else, when the user set
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);
@@ -152,5 +170,41 @@ DownloadPrompt terminalPrompt();
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
+
+/// Minimum Lemonade Server version required by GAIA (pinned from src/gaia/version.py).
+const char* minLemonadeVersion();
+
+/// Parse a dotted release or CalVer string (e.g. "2026.50.3", "2026.44.1~12.abc",
+/// "v11.9.0") into up to 3 integer components, matching gaia.version.parse_version().
+std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version);
+
+/// True when `found` >= `minimum`, false when older, std::nullopt when either
+/// version is missing or unparseable (indeterminate, never a fake pass).
+std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum);
+
+/// Compare two Lemonade model IDs tolerating case and a leading "user." prefix
+/// (mirrors Python's _model_ids_match).
+bool modelIdsMatch(const std::string& a, const std::string& b);
+
+/// Read-only readiness probe result backing GET /v1/gaia/init.
+struct InitProbeResult {
+    bool ready = false;
+    bool reachable = false;
+    std::string baseUrl;
+    std::optional<std::string> version;
+    std::string minVersion;
+    std::optional<bool> compatible;
+    std::string modelId;
+    bool modelPresent = false;
+    std::optional<bool> modelLoadable;
+    std::optional<int> ctxSize;
+    std::optional<std::string> hint;
+};
+
+/// Read-only readiness check: verifies the server answers, its Lemonade version
+/// clears `minVersion`, and `modelId` is present in its /models catalog.
+InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,
+                                   const std::string& modelId,
+                                   const std::string& minVersion = minLemonadeVersion());
 
 }  // namespace gaia

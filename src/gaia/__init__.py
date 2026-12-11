@@ -65,6 +65,11 @@ if (
     )
 
 # pylint: disable=wrong-import-position
+from gaia.env import report_guard_weakening_switches  # noqa: E402
+
+report_guard_weakening_switches()
+
+# pylint: disable=wrong-import-position
 from gaia.agents.base import Agent, MCPAgent, tool  # noqa: F401, E402
 from gaia.database import DatabaseAgent, DatabaseMixin  # noqa: F401, E402
 from gaia.utils import FileChangeHandler, FileWatcher, FileWatcherMixin  # noqa: F401

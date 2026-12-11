@@ -2115,6 +2115,7 @@ def npu_blocked(lemonade, monkeypatch):
     """Fedora with a Ryzen AI NPU whose locked-memory limit is still 8 MB."""
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     lemonade.models = [
         *_CATALOG,
         {"id": _NPU, "downloaded": True, "recipe": "flm", "labels": ["tool-calling"]},

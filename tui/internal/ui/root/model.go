@@ -160,6 +160,8 @@ type FlagshipModel struct {
 	featuresRelaunch *featuresRelaunch
 	// featuresNoticeShown keeps the one-time features notice to once per run.
 	featuresNoticeShown bool
+	// chatsPruned keeps the start-up /retention sweep to once per run.
+	chatsPruned bool
 	// programs, savedProgram and saveProgram stand in for the machine in tests.
 	programs     func(program string) (*catalog.Catalog, string, error)
 	savedProgram func() (preflight.FlagshipAgent, error)
@@ -826,6 +828,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if plan.notice != "" {
 		chatModel = chatModel.WithNotice(plan.notice)
 	}
+	chatModel = m.pruneOldChats(chatModel, plan.id)
 	chatModel = m.noteAutomaticFeatures(agent, chatModel)
 	if m.updateCheck {
 		// Once per launch; an /agents switch must not check again.

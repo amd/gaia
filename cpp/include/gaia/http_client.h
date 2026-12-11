@@ -77,7 +77,7 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", bool certificateRejected = false);
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -89,10 +89,16 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// True when the server's TLS certificate failed verification (untrusted,
+    /// expired, self-signed, or for another host name). Sending the request
+    /// again can't change that.
+    bool certificateRejected() const noexcept { return certificateRejected_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    bool        certificateRejected_;
 };
 
 // ---- Config ----
@@ -112,6 +118,11 @@ struct GAIA_API HttpClientConfig {
     /// Sent on every request; per-request headers of the same name win
     /// (matched case-insensitively).
     HttpHeaders defaultHeaders;
+
+    /// Send a base URL's user:password@ as `Authorization: Basic`, unless an
+    /// Authorization header is set. Off when the endpoint key travels in a named
+    /// header, so a request never carries two credentials.
+    bool urlSignIn = true;
 
     /// https only: verify the server certificate.
     bool verifyTls = true;
@@ -233,6 +244,8 @@ public:
     /// Add or replace a header sent on every request.
     void setDefaultHeader(const std::string& name, const std::string& value);
     void removeDefaultHeader(const std::string& name);
+    /// See HttpClientConfig::urlSignIn.
+    void setUrlSignIn(bool enabled);
 
     bool debug() const;
     void setDebug(bool enabled);

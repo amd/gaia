@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -42,7 +43,7 @@ struct MediaServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         t = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~MediaServer() {
         srv.stop();

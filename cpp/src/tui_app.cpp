@@ -17,19 +17,14 @@
 #include <ftxui/screen/screen.hpp>
 
 #include "gaia/agent.h"
+#include "gaia/console.h"
+#include "text_util.h"
 
 namespace gaia {
 
 using namespace ftxui;
 
 namespace {
-
-std::string trimCopy(const std::string& s) {
-    auto start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    auto end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end - start + 1);
-}
 
 constexpr int kScrollStep = 5;
 constexpr auto kTokenRedrawInterval = std::chrono::milliseconds(33);
@@ -192,7 +187,7 @@ TuiApp::TuiApp(Agent& agent, TuiAppOptions options)
     agent_.setToolConfirmCallback(
         [broker, tools](const std::string& toolName, const json& args) -> ToolConfirmResult {
             const ToolInfo* info = tools->findTool(toolName);
-            return broker->request(toolName, args, !info || info->allowAlways);
+            return broker->request(toolName, args, info && offersAlways(*info, args));
         });
     broker_->setNotifier([this] { postRedraw(TuiChange::STRUCTURAL); });
     broker_->setUiThread(std::this_thread::get_id());
@@ -422,7 +417,7 @@ void TuiApp::recallHistory(int delta) {
 }
 
 void TuiApp::submit() {
-    std::string line = trimCopy(inputText_);
+    std::string line = detail::trim(inputText_);
     if (line.empty()) {
         inputText_.clear();
         cursorPos_ = 0;
@@ -579,7 +574,7 @@ Element TuiApp::buildModal() const {
         separatorCharacter("="),
         text("[!] tool confirmation required") | bold,
         separatorCharacter("-"),
-        paragraph("tool: " + request.toolName),
+        paragraph("tool: " + sanitizeTerminalText(request.toolName)),
     };
     for (std::size_t i = 0; i < lines.size(); ++i) {
         rows.push_back(text((i == 0 ? "args: " : "      ") + lines[i]));

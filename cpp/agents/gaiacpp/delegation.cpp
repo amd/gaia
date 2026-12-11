@@ -13,8 +13,10 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/utf8.h>
 
 #include "gaia_agent.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -24,26 +26,6 @@ namespace {
 constexpr size_t kConclusionChars = 2000;
 constexpr size_t kTaskEchoChars = 200;
 constexpr std::uintmax_t kWorthSpreadingBytes = 40000;  // about 10,000 tokens of reading
-
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-// text cut to at most `max` bytes on a UTF-8 character boundary.
-std::string clipped(const std::string& text, size_t max) {
-    if (text.size() <= max) return text;
-    size_t cut = max;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return text.substr(0, cut);
-}
-
-std::string trimmed(const std::string& text) {
-    const size_t first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
 
 json refusal(const std::string& why) {
     return json{{"status", "error"}, {"error", why}, {"executed", false}};
@@ -56,12 +38,12 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }
-    return lowered(baseUrl).find("api.fireworks.ai") != std::string::npos;
+    return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
 }
 
 HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
                         const ModelCapacity& capacity, int fixed) {
-    const std::string id = lowered(modelId);
+    const std::string id = detail::lowerAscii(modelId);
     const bool npu = capacity.recipe == "flm" || (id.size() >= 4 && id.substr(id.size() - 4) == "-flm");
     // The NPU runs one agent's turn at a time, so more helpers would only wait on each other's clock.
     if (npu) return {1, "npu", ""};
@@ -73,8 +55,12 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 
 // ---- HelperAgent ----
 
-HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace)
+HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                         const std::vector<std::string>& withheld,
+                         const std::vector<std::vector<std::string>>& allowed)
     : Agent(config), workspace_(std::move(workspace)) {
+    toolRegistry().withholdTools(withheld, false);
+    for (const auto& list : allowed) toolRegistry().allowOnlyTools(list, false);
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));
@@ -239,7 +225,7 @@ json GaiaAgent::delegateTasks(const json& args) {
         } else {
             return refusal(where + " must be {\"task\": \"...\"} with the brief as text.");
         }
-        if (trimmed(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
+        if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
         tasks.push_back(std::move(t));
     }
 
@@ -249,6 +235,9 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
+    // The run budget is this turn's: helpers stop when its clock or tokens (theirs included) run out.
+    cfg.maxTurnTokens = 0;
+    cfg.maxTurnSeconds = 0;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
 
@@ -338,7 +327,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     const size_t wanted = (std::min)(tasks.size(), static_cast<size_t>(width.width));
 
     // What one conclusion can be so that all of them reach the parent unclipped; helpers are told it.
-    const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.contextSize));
+    const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.budgetWindow()));
     size_t answerChars = 300;
     for (size_t each : {size_t{2000}, size_t{1500}, size_t{1100}, size_t{800}, size_t{600}, size_t{450}}) {
         if (500 + tasks.size() * (each + kTaskEchoChars + 300) <= resultLimit) {
@@ -350,6 +339,8 @@ json GaiaAgent::delegateTasks(const json& args) {
     // A helper on the NPU needs the lock this turn holds; it comes back with the next model call.
     releaseNpu();
 
+    const std::vector<std::string> withheld = tools().withheldPatterns();
+    const std::vector<std::vector<std::string>> allowed = tools().allowedPatternSets();
     const auto began = std::chrono::steady_clock::now();
     std::vector<json> records(tasks.size());
     std::vector<UsageStats> usages(tasks.size());
@@ -359,21 +350,23 @@ json GaiaAgent::delegateTasks(const json& args) {
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
-        json rec = {{"id", i + 1}, {"task", clipped(trimmed(tasks[i].label()), kTaskEchoChars)}};
+        json rec = {{"id", i + 1}, {"task", utf8Clip(detail::trim(tasks[i].label()), kTaskEchoChars)}};
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
             rec["status"] = "failed";
             rec["reason"] = reason;
-            if (!detail.empty()) rec["error"] = clipped(detail, 600);
+            if (!detail.empty()) rec["error"] = utf8Clip(detail, 600);
         };
         try {
-            if (isCancelled()) {
-                fail("cancelled", "");
+            if (const std::string why = stopReason(); !why.empty()) {
+                fail(why, "");
             } else {
-                HelperAgent helper(cfg, workspace_);
+                HelperAgent helper(cfg, workspace_, withheld, allowed);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
+                // The run budget is this turn's: each helper's tokens count toward it as they are spent.
+                helper.countTokensToward(*this);
                 helper.setCancelCheck([this, deadline, &timedOut] {
-                    if (isCancelled()) return true;
+                    if (isCancelled() || turnTokenBudgetSpent()) return true;
                     if (std::chrono::steady_clock::now() < deadline) return false;
                     timedOut.store(true);
                     return true;
@@ -402,7 +395,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 const std::string status = r.value("status", "error");
                 // Why the helper's turn stopped short: step_limit, loop, empty or error.
                 const std::string stopped = r.value("stop_reason", "error");
-                const std::string answer = trimmed(stripReasoning(r.value("result", "")));
+                const std::string answer = detail::trim(stripReasoning(r.value("result", "")));
                 rec["steps"] = r.value("steps_taken", 0);
                 rec["tool_calls"] = r.value("tool_calls", 0);
                 if (r.contains("usage") && r["usage"].is_object()) {
@@ -416,7 +409,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 if (timedOut.load() || std::chrono::steady_clock::now() >= deadline) {
                     fail("timeout", "No answer within " + std::to_string(options_.helperTimeoutSeconds) + " s.");
                 } else if (status == "cancelled") {
-                    fail("cancelled", "");
+                    // The helper stopped because this turn did: by the user, or at its run budget.
+                    const std::string why = stopReason();
+                    fail(why.empty() ? "cancelled" : why, "");
                 } else if (status == "error") {
                     fail(stopped, answer);
                 } else if (answer.empty()) {
@@ -450,8 +445,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                      {"input_tokens", usages[i].promptTokens},
                      {"cached_tokens", usages[i].cachedTokens},
                      {"output_tokens", usages[i].completionTokens},
-                     {"task", clipped(trimmed(tasks[i].label()), 120)},
-                     {"conclusion", clipped(answers[i], 300)}});
+                     {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
+                     {"conclusion", utf8Clip(answers[i], 300)}});
             ++finished;
             if (status == "failed") ++failedSoFar;
             std::string progress = std::to_string(finished) + " of " + std::to_string(tasks.size()) +
@@ -557,9 +552,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                                    {120, 40},                          {80, 40}};
     for (const Sizes& size : kSteps) {
         for (size_t i = 0; i < records.size(); ++i) {
-            records[i]["task"] = clipped(trimmed(tasks[i].label()), size.task);
+            records[i]["task"] = utf8Clip(detail::trim(tasks[i].label()), size.task);
             if (answers[i].empty()) continue;
-            records[i]["conclusion"] = clipped(answers[i], size.conclusion);
+            records[i]["conclusion"] = utf8Clip(answers[i], size.conclusion);
             if (answers[i].size() > size.conclusion) {
                 if (stored[i] == 0) stored[i] = storeToolOutput(answers[i]);
                 records[i]["detail"] = "clipped; read_tool_output output_id=" + std::to_string(stored[i]) +

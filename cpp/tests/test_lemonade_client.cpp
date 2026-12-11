@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -327,7 +328,7 @@ TEST(LemonadeClientPull, BuiltInPullSendsNameOnly) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
     c.pullModel("Gemma-4-E4B-it-GGUF");
     const json built = json::parse(seen);
@@ -355,6 +356,55 @@ TEST(LemonadeClientRequests, InvalidUtf8InAMessageIsSentNotThrown) {
     EXPECT_EQ(mock.receivedBodies().size(), 2u);
 }
 
+TEST(LemonadeClientRequests, TheKeyGoesInTheNamedHeaderOnly) {
+    bench::MockLlmServer mock;
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    const json request = {{"model", "mock-model"},
+                          {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})}};
+    c.setApiKey("k-bearer");
+    c.chatCompletions(request);
+    c.setApiKey("k-named", "api-key");
+    EXPECT_TRUE(c.hasApiKey());
+    c.chatCompletions(request);
+    c.setApiKey("k-other", "Ocp-Apim-Subscription-Key");
+    c.chatCompletions(request);
+    c.setApiKey("");
+    EXPECT_FALSE(c.hasApiKey());
+    c.chatCompletions(request);
+
+    const auto auth = mock.receivedAuthorization();
+    const auto named = mock.receivedHeader("api-key");
+    const auto other = mock.receivedHeader("Ocp-Apim-Subscription-Key");
+    ASSERT_EQ(auth.size(), 4u);
+    EXPECT_EQ(auth[0], "Bearer k-bearer");
+    EXPECT_EQ(named[0], "");
+    // A named header replaces Authorization rather than adding to it.
+    EXPECT_EQ(auth[1], "");
+    EXPECT_EQ(named[1], "k-named");
+    // Switching headers drops the previous one.
+    EXPECT_EQ(named[2], "");
+    EXPECT_EQ(other[2], "k-other");
+    EXPECT_EQ(auth[2], "");
+    // An empty key sends none.
+    EXPECT_EQ(auth[3], "");
+    EXPECT_EQ(named[3], "");
+    EXPECT_EQ(other[3], "");
+    // A key in a named header replaces the URL's sign-in part; without a key the sign-in part is sent.
+    LemonadeClient signedIn(LemonadeClientConfig{"http://u:p@127.0.0.1:" + std::to_string(mock.port()) + "/api/v1"});
+    signedIn.setApiKey("k-named", "api-key");
+    signedIn.chatCompletions(request);
+    signedIn.setApiKey("");
+    signedIn.chatCompletions(request);
+    ASSERT_EQ(mock.receivedAuthorization().size(), 6u);
+    EXPECT_EQ(mock.receivedAuthorization()[4], "");
+    EXPECT_EQ(mock.receivedHeader("api-key")[4], "k-named");
+    EXPECT_EQ(mock.receivedAuthorization()[5], "Basic dTpw");
+
+    // An SDK caller can't put the key in a header that isn't one.
+    EXPECT_THROW(c.setApiKey("k", "x\r\nInjected"), std::invalid_argument);
+    EXPECT_THROW(c.setApiKey("k", "Content-Type"), std::invalid_argument);
+}
+
 TEST(LemonadeClientLoad, ALargerLoadedWindowIsNotReloaded) {
     bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
     LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});
@@ -364,6 +414,113 @@ TEST(LemonadeClientLoad, ALargerLoadedWindowIsNotReloaded) {
     EXPECT_EQ(mock.loadRequestCount(), 0);
     c.ensureModelLoaded("mock-model", 32768);
     EXPECT_EQ(mock.loadRequestCount(), 1) << "a window too small for the request is still reloaded";
+}
+
+namespace {
+// A Lemonade whose /health reports `health` and counts /load requests.
+struct HealthServer {
+    httplib::Server srv;
+    std::thread thread;
+    std::atomic<int> loads{0};
+    int port = 0;
+    explicit HealthServer(std::string health) {
+        srv.Get("/api/v1/health", [health](const httplib::Request&, httplib::Response& res) {
+            res.set_content(health, "application/json");
+        });
+        srv.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+            ++loads;
+            res.set_content("{}", "application/json");
+        });
+        port = srv.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { srv.listen_after_bind(); });
+        EXPECT_TRUE(testsupport::waitListening(srv));
+    }
+    ~HealthServer() {
+        srv.stop();
+        thread.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port) + "/api/v1"; }
+};
+
+std::string loadedAt(int ctx) {
+    json entry = {{"model_name", "users-model"}, {"type", "llm"}, {"recipe", "llamacpp"},
+                  {"recipe_options", json::object()}};
+    if (ctx > 0) entry["recipe_options"]["ctx_size"] = ctx;
+    return json{{"status", "ok"}, {"model_loaded", "users-model"}, {"all_models_loaded", json::array({entry})}}.dump();
+}
+}  // namespace
+
+TEST(LemonadeClientLoad, TheUsersModelIsNeverReloadedWhateverItsWindow) {
+    for (const int loaded : {8192, 262144, 0}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 65536});
+        c.setUsersServer(true);
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), 0) << "loaded at " << loaded << " on the user's own server";
+    }
+}
+
+TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
+    for (const int loaded : {8192, 0}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 65536});
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), 1) << "loaded at " << loaded << " on GAIA's server";
+    }
+    HealthServer large(loadedAt(262144));
+    LemonadeClient c(LemonadeClientConfig{large.url(), "users-model", 65536});
+    c.ensureModelLoaded();
+    EXPECT_EQ(large.loads.load(), 0);
+}
+
+TEST(LemonadeClientLoad, AModelMissingFromTheUsersServerIsStillLoaded) {
+    HealthServer server(loadedAt(8192));
+    LemonadeClient c(LemonadeClientConfig{server.url(), "another-model", 65536});
+    c.setUsersServer(true);
+    c.ensureModelLoaded();
+    EXPECT_EQ(server.loads.load(), 1);
+}
+
+// As Lemonade 2026.50.10 reports a loaded Loom model: no ctx_size, its window in max_context_window.
+static const char* kLoomHealth =
+    R"({"status":"ok","model_loaded":"Qwen4-35B-A3B-Loom","all_models_loaded":[{"model_name":"Qwen4-35B-A3B-Loom",)"
+    R"("type":"llm","recipe":"loom","device":"gpu","max_context_window":1048576,"recipe_options":{"loom_args":""}}]})";
+
+TEST(LemonadeLoadedWindow, LoomReadsItsBundleWindowAndLlamacppNeverItsCeiling) {
+    const json loom = json::parse(kLoomHealth)["all_models_loaded"][0];
+    EXPECT_EQ(loadedContextSize(loom), 1048576);
+    json noWindow = loom;
+    noWindow.erase("max_context_window");
+    EXPECT_EQ(loadedContextSize(noWindow), 0);
+
+    const json llama = {{"model_name", "Qwen4-35B-A3B-GGUF"}, {"recipe", "llamacpp"},
+                        {"max_context_window", 262144}, {"recipe_options", {{"llamacpp_backend", "vulkan"}}}};
+    EXPECT_EQ(loadedContextSize(llama), 0) << "a llama.cpp ceiling is not its loaded window";
+    json loaded = llama;
+    loaded["recipe_options"]["ctx_size"] = 65536;
+    EXPECT_EQ(loadedContextSize(loaded), 65536);
+}
+
+TEST(LemonadeClientLoad, ALoadedLoomModelIsNotReloaded) {
+    httplib::Server srv;
+    int loads = 0;
+    srv.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(kLoomHealth, "application/json");
+    });
+    srv.Post("/api/v1/load", [&loads](const httplib::Request&, httplib::Response& res) {
+        ++loads;
+        res.set_content("{}", "application/json");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    std::thread t([&srv] { srv.listen_after_bind(); });
+    EXPECT_TRUE(testsupport::waitListening(srv));
+    LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1",
+                                          "Qwen4-35B-A3B-Loom"});
+    c.ensureModelLoaded("Qwen4-35B-A3B-Loom", 65536);
+    EXPECT_EQ(loads, 0) << "a Loom model at its bundle window must not be sent /load again";
+    EXPECT_EQ(c.healthCheck().contextSize, 1048576);
+    srv.stop();
+    t.join();
 }
 
 TEST(LemonadeClientLoad, AServerThatFailsItsHealthCheckIsNotAskedToLoad) {
@@ -376,7 +533,7 @@ TEST(LemonadeClientLoad, AServerThatFailsItsHealthCheckIsNotAskedToLoad) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "m"});
     try {
         c.ensureModelLoaded("m", 8192);
@@ -397,7 +554,7 @@ TEST(LemonadeClientEmbeddings, ItemsWithoutAnIndexKeepTheirOrderAndClashesFail) 
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&srv] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
 
     reply = R"({"data":[{"embedding":[1.0]},{"embedding":[2.0]}]})";

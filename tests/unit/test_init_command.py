@@ -876,6 +876,41 @@ class TestDownloadModels(unittest.TestCase):
             self.assertGreaterEqual(mock_client.delete_model.call_count, 1)
             self.assertGreaterEqual(mock_client.ensure_model_downloaded.call_count, 1)
 
+    def test_a_failed_force_redownload_keeps_the_other_models(self):
+        """--force-models with the network down loses one model, not all."""
+        from gaia.installer.init_command import InitCommand
+        from gaia.llm.lemonade_client import LemonadeClientError
+
+        cmd = InitCommand(profile="minimal", yes=True, force_models=True)
+        order = []
+        with patch("gaia.llm.lemonade_client.LemonadeClient") as mock_client_class:
+            mock_client = MagicMock()
+            mock_client.get_system_info.return_value = SMALL_MACHINE
+            mock_client.get_required_models.return_value = []
+            mock_client.check_model_available.return_value = True
+            mock_client.delete_model.side_effect = lambda m: order.append(("del", m))
+
+            def fail(model_id, **_kw):
+                order.append(("pull", model_id))
+                raise LemonadeClientError("Couldn't connect to server")
+
+            mock_client.ensure_model_downloaded.side_effect = fail
+            mock_client_class.return_value = mock_client
+            two = ["Gemma-4-E4B-it-GGUF", "user.embeddinggemma-300m-GGUF"]
+            with (
+                patch(
+                    "gaia.installer.init_command.INIT_PROFILES",
+                    {"minimal": {"models": two, "agent": "minimal"}},
+                ),
+                patch(
+                    "gaia.installer.init_command.with_chat_model",
+                    lambda _p, ids, _r: ids,
+                ),
+            ):
+                self.assertFalse(cmd._download_models())
+        # Deleted only the model it then tried to download, then stopped deleting.
+        self.assertEqual(order, [("del", two[0]), ("pull", two[0])])
+
     def test_npu_profile_pulls_builtin_model_without_recipe(self):
         """NPU/FLM models are built-in; pulling with a recipe 400s (#1655).
 
@@ -3822,6 +3857,83 @@ class TestHardwareChatModel(unittest.TestCase):
         with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
             with self.assertRaises(GaiaConfigError):
                 check_setup_status(profile="gaia")
+
+    def test_init_sets_a_corrupt_config_aside_instead_of_stopping(self):
+        # init is the recovery path: a corrupt file must not stop it starting.
+        import os
+
+        from gaia import config as config_mod
+        from gaia.config import GaiaConfig
+        from gaia.installer.init_command import InitCommand
+
+        path = config_mod.GAIA_CONFIG_FILE
+        kept = path.with_name(path.name + ".unreadable")
+        env = {k: v for k, v in os.environ.items() if k != "LEMONADE_BASE_URL"}
+        for broken in ("{not json", "", "[1, 2]"):
+            with self.subTest(broken=broken):
+                path.write_text(broken, encoding="utf-8")
+                with patch.dict(os.environ, env, clear=True):
+                    cmd = InitCommand(profile="gaia", yes=True)
+                    with patch.object(cmd, "_print_warning") as warned:
+                        cmd._set_aside_unreadable_config()
+                self.assertEqual(kept.read_text(encoding="utf-8"), broken)
+                self.assertFalse(path.exists())
+                self.assertIn(str(kept), warned.call_args[0][0])
+                self.assertIsNone(GaiaConfig.load().default_model)
+
+    def test_a_rejected_key_is_not_called_an_unreachable_server(self):
+        from gaia.installer.init_command import InitCommand
+        from gaia.llm.lemonade_client import LemonadeAuthError, LemonadeClientError
+
+        stopped = LemonadeClientError("connection refused")
+        for error, said, advice in (
+            (
+                LemonadeAuthError("Lemonade returned 401"),
+                "refused GAIA's key",
+                "LEMONADE_API_KEY",
+            ),
+            (stopped, "is not reachable", "Start that server"),
+        ):
+            client = MagicMock()
+            client.health_check.side_effect = error
+            cmd = InitCommand(profile="gaia", yes=True)
+            cmd._lemonade_base_url = "http://127.0.0.1:13305/api/v1"
+            printed = []
+            with (
+                patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+                patch.object(cmd, "_print_error", printed.append),
+                patch.object(cmd, "_print", printed.append),
+            ):
+                self.assertFalse(cmd._check_configured_server())
+            text = " ".join(printed)
+            self.assertIn(said, text)
+            self.assertIn(advice, text)
+            if said != "is not reachable":
+                self.assertNotIn("Start that server", text)
+
+    def test_a_corrupt_config_still_honours_lemonade_base_url(self):
+        import os
+
+        from gaia import config as config_mod
+        from gaia.installer.init_command import InitCommand
+
+        config_mod.GAIA_CONFIG_FILE.write_text("{not json", encoding="utf-8")
+        with patch.dict(os.environ, {"LEMONADE_BASE_URL": "http://10.0.0.5:13305"}):
+            cmd = InitCommand(profile="gaia", yes=True, remote=True)
+        self.assertEqual(cmd._lemonade_base_url, "http://10.0.0.5:13305")
+
+    def test_init_leaves_a_readable_config_in_place(self):
+        from gaia import config as config_mod
+        from gaia.config import GaiaConfig
+        from gaia.installer.init_command import InitCommand
+
+        cfg = GaiaConfig()
+        cfg.default_model = "Qwen3.5-4B-GGUF"
+        cfg.save()
+        InitCommand(profile="gaia", yes=True)._set_aside_unreadable_config()
+        self.assertEqual(GaiaConfig.load().default_model, "Qwen3.5-4B-GGUF")
+        path = config_mod.GAIA_CONFIG_FILE
+        self.assertFalse(path.with_name(path.name + ".unreadable").exists())
 
     def test_a_user_default_that_does_not_fit_is_refused(self):
         from gaia.config import GaiaConfig

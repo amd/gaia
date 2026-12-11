@@ -149,9 +149,9 @@ class TestWindow:
         machine(CPU_16, _ram(16, 10.5))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 49152
 
-    def test_64gb_box_keeps_the_64k_eval_window(self, machine):
+    def test_64gb_box_grows_gemma_to_its_native_window(self, machine):
         machine(CPU_64, _ram(64, 40))
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_total_memory_alone_does_not_decide(self, machine):
         """Same 64 GB box; another app holds all but 9 GB of it."""
@@ -220,6 +220,140 @@ class TestWindow:
         first = lc.resolve_ctx_size(GEMMA, base_url=URL)
         machine(CPU_16, _ram(16, 15))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == first
+
+    def test_a_new_process_keeps_the_window_setup_loaded(self, machine):
+        """Setup loaded Qwen with less free; the first chat must not reload it (#9990)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 524288
+
+    def test_a_resident_window_at_the_floor_is_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: lc.GPU_CTX_SIZE})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.GPU_CTX_SIZE
+
+    @pytest.mark.parametrize("window", [4096, 32768, lc.GPU_CTX_SIZE - 1])
+    def test_a_resident_window_below_the_floor_still_reloads(self, machine, window):
+        """Another client's small load is not the window GAIA guarantees."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: window})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_with_no_ctx_reported_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 0})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_another_models_window_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={GEMMA: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
+        """Gemma never grows past its native 128K; a bigger load already serves it."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
+
+    def test_a_kept_window_does_not_reload_on_the_next_turn(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 524288},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+
+    def test_a_reload_asked_for_in_settings_grows_a_kept_window(self, machine):
+        """Automatic chosen in Settings reloads at the automatic size (#10271)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        assert lc.resolve_ctx_size(QWEN, base_url=URL, keep_resident=False) == 1048576
+        # The cached answer is replaced, so the next turn doesn't shrink it back.
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_window_grown_by_another_process_replaces_the_kept_one(
+        self, machine, client
+    ):
+        """A sidecar sees the Agent UI's Settings reload and sizes history from it."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 65536
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 1048576})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 1048576},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_larger_load_does_not_drop_a_window_that_was_measured(
+        self, machine, client, monkeypatch
+    ):
+        """Only a kept window is re-measured, so a measured one costs no probe a turn."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": GEMMA,
+                    "model_name": GEMMA,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 262144},
+                }
+            ],
+        )
+        probes = []
+        monkeypatch.setattr(
+            lc, "_free_memory_for", lambda *a: probes.append(a) or (None, {})
+        )
+        client._ensure_model_loaded_locked(GEMMA)
+        assert client.sent == []
+        assert probes == []
+
+    def test_a_reload_asked_for_in_settings_still_fits_free_memory(self, machine):
+        machine(CPU_16, _ram(16, 10.5))
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL, keep_resident=False) == 49152
+
+    def test_a_settings_reload_sends_the_automatic_window(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 65536},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN, force=True, resize=True)
+        assert [d["ctx_size"] for d in client.sent] == [1048576]
+
+    def test_a_size_chosen_in_settings_is_not_kept_back(self, machine):
+        """A chosen size skips the free-memory fit, so the keep rule never applies."""
+        from gaia import config as config_mod
+
+        config_mod.GAIA_CONFIG_FILE.write_text(
+            '{"context_sizes": {"%s": 131072}}' % QWEN, encoding="utf-8"
+        )
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 131072
 
     def test_gaia_ctx_size_still_pins_the_window(self, machine, monkeypatch):
         machine(CPU_16, _ram(16, 6))
@@ -344,7 +478,7 @@ class TestStrixHaloUnchanged:
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_linux_strix_halo_128_with_qwen_resident(self, machine):
         card = GpuMemoryUse(
@@ -355,7 +489,8 @@ class TestStrixHaloUnchanged:
             _ram(32, 25, gpus=[card]),
             loaded={QWEN: 262144, EMBEDDER: 2048},
         )
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        # Loaded above its floor, so it keeps its window instead of reloading.
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
 
     def test_default_model_is_still_qwen(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
@@ -555,10 +690,10 @@ class TestLoadGuard:
         client._ensure_model_loaded(GEMMA)
         assert [d["ctx_size"] for d in client.sent] == [49152]
 
-    def test_64gb_box_loads_at_64k(self, machine, client):
+    def test_64gb_box_loads_at_its_native_window(self, machine, client):
         machine(CPU_64, _ram(64, 40))
         client._ensure_model_loaded(GEMMA)
-        assert [d["ctx_size"] for d in client.sent] == [lc.GPU_CTX_SIZE]
+        assert [d["ctx_size"] for d in client.sent] == [131072]
 
     def test_free_swap_avoids_a_refusal_but_not_a_smaller_window(self, machine, client):
         # 6 GB of RAM is too little for a window above the floor, but with 4 GB
@@ -753,8 +888,9 @@ def test_gemma_size_and_kv_cache_match_its_architecture():
     assert gemma.size_gb == pytest.approx(4.98 + 0.99, abs=0.01)
     # 4 full-attention layers own KV: 2 KV heads x 512 dims x K+V x f16.
     assert gemma.kv_bytes_per_token == 4 * 2 * 512 * 2 * 2
-    # It never grows past the 64K the eval baseline was captured at.
-    assert not gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    # From a 64K floor up to its native 128K, as memory allows.
+    assert gemma.scales_with_memory and gemma.min_ctx_size == lc.GPU_CTX_SIZE
+    assert gemma.max_ctx_size == 131072
 
 
 # ── First launch ──────────────────────────────────────────────────────────

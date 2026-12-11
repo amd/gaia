@@ -3,11 +3,15 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/json_utils.h"
 #include "gaia/keyring.h"
 #include "gaia/model_registry.h"
 #include "path_utils.h"
+#include "text_util.h"
+#include "settings.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -15,6 +19,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -41,17 +46,6 @@ std::string startGaia(Surface surface) {
     return surface == Surface::App
                ? "Press Start the model server below, then send your message again."
                : "Open GAIA, or run `gaia daemon start`, then try again.";
-}
-
-std::string trim(const std::string& s) {
-    const size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 fs::path userHome() {
@@ -82,7 +76,7 @@ json readJsonObject(const fs::path& path) {
     if (!in) throw std::runtime_error("Cannot read GAIA's settings at " + path.u8string() + ".");
     json j;
     try {
-        in >> j;
+        j = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() + " are not valid JSON (" + e.what() +
                                  "). Fix or remove the file, or pass --model and --base-url.");
@@ -100,12 +94,12 @@ std::string stringSetting(const json& cfg, const char* key, const fs::path& path
         throw std::runtime_error("GAIA's settings at " + path.u8string() + ": \"" + key + "\" must be a string, got " +
                                  cfg[key].dump() + ". Fix it with `gaia config set " + key + " <value>`.");
     }
-    return trim(cfg[key].get<std::string>());
+    return gaia::detail::trim(cfg[key].get<std::string>());
 }
 
 // A bare origin gains /api/v1; an explicit path is kept (normalize_external_url).
 std::string withApiPath(std::string url) {
-    url = trim(url);
+    url = gaia::detail::trim(url);
     while (!url.empty() && url.back() == '/') url.pop_back();
     const size_t scheme = url.find("://");
     const size_t path = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
@@ -188,7 +182,7 @@ std::string addressFrom(const ServerOrigin& origin) {
 // One line of a reply body, short enough for an error.
 std::string bodyText(const std::string& body) {
     std::string out;
-    for (const char c : trim(body)) {
+    for (const char c : gaia::detail::trim(body)) {
         if (out.size() >= 200) return out + "...";
         out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
     }
@@ -283,8 +277,8 @@ fs::path gaiaConfigFile() {
 std::string savedThinkingLevel(const std::string& modelId) {
     // Lemonade lists a user-added model with and without its "user." prefix.
     const auto key = [](std::string id) {
-        id = trim(id);
-        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
+        id = gaia::detail::trim(id);
+        id = gaia::detail::lowerAscii(std::move(id));
         return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
     };
     const fs::path path = gaiaConfigFile();
@@ -299,12 +293,12 @@ std::string savedThinkingLevel(const std::string& modelId) {
     }
     for (const auto& [name, level] : levels->items()) {
         if (key(name) != key(modelId)) continue;
-        if (!level.is_string() || trim(level.get<std::string>()).empty() ||
-            !validReasoningEffort(trim(level.get<std::string>()))) {
+        if (!level.is_string() || gaia::detail::trim(level.get<std::string>()).empty() ||
+            !validReasoningEffort(gaia::detail::trim(level.get<std::string>()))) {
             throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
                                      " must be one word such as low or high, got " + level.dump() + "." + fix);
         }
-        const std::string chosen = trim(level.get<std::string>());
+        const std::string chosen = gaia::detail::trim(level.get<std::string>());
         const auto& taken = knownThinkingLevels(modelId);
         if (std::find(taken.begin(), taken.end(), chosen) == taken.end()) {
             std::string list;
@@ -324,7 +318,7 @@ GaiaServer runningGaiaServer() {
     std::error_code ec;
     if (!s.lemonadeDir.empty() && fs::is_regular_file(s.lemonadeDir / "state.json", ec)) {
         std::ifstream in(s.lemonadeDir / "state.json", std::ios::binary);
-        const json state = json::parse(in, nullptr, false);
+        const json state = parseBoundedJsonOrDiscarded(in);
         const int port = portSetting(state);
         // A server killed without `stop` leaves its record behind; that record is no server.
         const bool alive = !state.contains("pid") || !state["pid"].is_number_integer() ||
@@ -332,12 +326,12 @@ GaiaServer runningGaiaServer() {
         if (port && alive) {
             s.runningPort = port;
             if (state.contains("api_key") && state["api_key"].is_string()) {
-                s.runningKey = trim(state["api_key"].get<std::string>());
+                s.runningKey = gaia::detail::trim(state["api_key"].get<std::string>());
             }
         }
     }
     // GAIA's own export (env.sh) describes a server whose port and key move: follow the state.
-    s.envKeyForeign = trim(getEnvVar("GAIA_LEMONADE_EMBEDDED")) == "1";
+    s.envKeyForeign = gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeEmbedded)) == "1";
     return s;
 }
 
@@ -346,7 +340,7 @@ GaiaServer resolveGaiaServer() {
     s.configFile = gaiaConfigFile();
     const json cfg = readJsonObject(s.configFile);
 
-    const std::string envUrl = s.envKeyForeign ? "" : trim(getEnvVar("LEMONADE_BASE_URL"));
+    const std::string envUrl = s.envKeyForeign ? "" : gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeBaseUrl));
     const std::string ignored = stringSetting(cfg, "lemonade_env_url_ignored", s.configFile);
     if (!envUrl.empty()) {
         if (ignored.empty() || withApiPath(ignored) != withApiPath(envUrl)) {
@@ -380,7 +374,7 @@ GaiaServer resolveGaiaServer() {
     // Stopped, GAIA's server comes back on its last port; another Lemonade may own the standard one.
     if (!s.lemonadeDir.empty() && gaiaServerInstalled(s.lemonadeDir)) {
         std::ifstream in(s.lemonadeDir / "last_port.json", std::ios::binary);
-        const int port = in ? portSetting(json::parse(in, nullptr, false)) : 0;
+        const int port = in ? portSetting(parseBoundedJsonOrDiscarded(in)) : 0;
         if (port) {
             s.baseUrl = portUrl(port);
             s.origin = {ServerSource::GaiaStopped, s.lemonadeDir.u8string()};
@@ -393,16 +387,97 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
+namespace {
+
+// scheme, host (every loopback name as localhost), port and path of `url`, as
+// _server_identity in gaia.llm.lemonade_choice reads them; nullopt for no server.
+std::optional<std::array<std::string, 4>> serverIdentity(const std::string& raw) {
+    const std::string url = gaia::detail::trim(raw);
+    const size_t sep = url.find("://");
+    if (sep == std::string::npos) return std::nullopt;
+    const std::string scheme = gaia::detail::lowerAscii(url.substr(0, sep));
+    const size_t end = url.find_first_of("/?#", sep + 3);
+    std::string authority = url.substr(sep + 3, end == std::string::npos ? std::string::npos : end - sep - 3);
+    const size_t at = authority.rfind('@');
+    if (at != std::string::npos) authority = authority.substr(at + 1);
+    std::string host, port;
+    if (!authority.empty() && authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos) return std::nullopt;
+        host = authority.substr(1, close - 1);
+        const std::string rest = authority.substr(close + 1);
+        if (!rest.empty() && rest[0] != ':') return std::nullopt;
+        if (!rest.empty()) port = rest.substr(1);
+    } else {
+        const size_t colon = authority.find(':');
+        host = authority.substr(0, colon);
+        if (colon != std::string::npos) port = authority.substr(colon + 1);
+    }
+    host = gaia::detail::lowerAscii(host);
+    if (host.empty()) return std::nullopt;
+    if (host == "localhost" || host == "127.0.0.1" || host == "::1") host = "localhost";
+    if (port.empty()) port = scheme == "https" ? "443" : "80";
+    if (port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    port = std::to_string(std::stoi(port));
+    std::string path = end == std::string::npos ? std::string() : url.substr(end);
+    path = path.substr(0, path.find_first_of("?#"));
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    return std::array<std::string, 4>{scheme, host, port, path};
+}
+
+}  // namespace
+
+bool isUsersServer(const std::string& url) {
+    const fs::path file = gaiaConfigFile();
+    const json cfg = readJsonObject(file);
+    if (stringSetting(cfg, "lemonade_mode", file) != "external") return false;
+    // LEMONADE_BASE_URL picks the server over the saved choice, as resolveGaiaServer() reads it.
+    const bool gaiasExport = gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeEmbedded)) == "1";
+    const std::string envUrl = gaiasExport ? "" : gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeBaseUrl));
+    const std::string ignored = stringSetting(cfg, "lemonade_env_url_ignored", file);
+    if (!envUrl.empty() && (ignored.empty() || withApiPath(ignored) != withApiPath(envUrl))) return false;
+    // Without a saved address no URL is that server; resolveGaiaServer() reports the gap where it picks one.
+    const std::string saved = stringSetting(cfg, "lemonade_base_url", file);
+    if (saved.empty()) return false;
+    const auto mine = serverIdentity(withApiPath(saved));
+    const auto theirs = serverIdentity(withApiPath(url));
+    if (!mine || !theirs) return false;
+    for (size_t i = 0; i < 3; ++i) {
+        if ((*mine)[i] != (*theirs)[i]) return false;
+    }
+    const std::string& path = (*theirs)[3];
+    return path == (*mine)[3] || path.rfind((*mine)[3] + "/", 0) == 0;
+}
+
+namespace {
+
+std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
+    const std::string cheap = gaia::detail::trim(stringSetting(cfg, "hybrid_cheap_model", path));
+    if (isHybridModel(cheap)) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
+                                 "Set it to another model id.");
+    }
+    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+}
+
+}  // namespace
+
+bool isHybridModel(const std::string& modelId) { return gaia::detail::lowerAscii(gaia::detail::trim(modelId)) == "hybrid"; }
+
+std::string resolveHybridModel(const std::string& modelId) {
+    if (!isHybridModel(modelId)) return modelId;
+    const fs::path path = gaiaConfigFile();
+    return resolveHybridInConfig(readJsonObject(path), path);
+}
+
 std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
-        if (lower(model) == "hybrid") {
-            model = stringSetting(cfg, "hybrid_cheap_model", path);
-            if (model.empty()) model = kHybridCheapModel;
-        }
+        if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
         return model;
@@ -433,7 +508,7 @@ std::string savedFireworksKey() {
         throw std::runtime_error(std::string("Couldn't read the Fireworks key saved in GAIA: ") + e.what() +
                                  " Or set FIREWORKS_API_KEY to your key.");
     }
-    return key ? trim(*key) : "";
+    return key ? gaia::detail::trim(*key) : "";
 }
 
 std::string embeddedKeyFor(const GaiaServer& server, const std::string& url) {
@@ -454,7 +529,7 @@ std::string embeddedKeyFor(const GaiaServer& server, const std::string& url) {
         host = authority.substr(0, colon);
         if (colon != std::string::npos) port = authority.substr(colon + 1);
     }
-    host = lower(host);
+    host = gaia::detail::lowerAscii(host);
     if (host != "localhost" && host != "127.0.0.1" && host != "[::1]") return "";
     if (port != std::to_string(server.runningPort)) return "";
     return server.runningKey;
@@ -473,14 +548,13 @@ std::string keyForNamedServer(const GaiaServer& own, const std::string& url, con
                               ServerOrigin& origin) {
     origin.keyVar.clear();
     origin.gaiaKey = false;
-    const std::string usersKey = getEnvVar("GAIA_API_KEY");
+    const std::string usersKey = gaia::setting(gaia::Setting::ApiKey);
     if (!usersKey.empty()) {
         origin.keyVar = "GAIA_API_KEY";
         return usersKey;
     }
     if (!lemonadeKey.empty() && !own.envKeyForeign) {
-        // The local Lemonade's key never goes to another host.
-        if (!isLoopbackUrl(url)) return "";
+        if (!lemonadeKeyGoesTo(url)) return "";
         origin.keyVar = "LEMONADE_API_KEY";
         return lemonadeKey;
     }
@@ -508,8 +582,8 @@ void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey) {
     origin.keyVar.clear();
     if (gaiaKey || !cfg.apiKey.empty()) return;
     if (!cfg.apiKeyEnv.empty()) origin.keyVar = cfg.apiKeyEnv;
-    else if (!getEnvVar("GAIA_API_KEY").empty()) origin.keyVar = "GAIA_API_KEY";
-    // resolveApiKey sends LEMONADE_API_KEY to a loopback address only.
+    else if (!gaia::setting(gaia::Setting::ApiKey).empty()) origin.keyVar = "GAIA_API_KEY";
+    // resolveApiKey sends LEMONADE_API_KEY only where lemonadeKeyGoesTo allows.
     else if (!resolveApiKey(cfg).empty()) origin.keyVar = "LEMONADE_API_KEY";
 }
 
@@ -559,7 +633,7 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
         *prompt.err << "gaiacpp: " << missing << ". Download it now? [y/N] " << std::flush;
         std::string answer;
         if (!std::getline(*prompt.in, answer)) *prompt.err << "\n";
-        answer = lower(trim(answer));
+        answer = gaia::detail::lowerAscii(gaia::detail::trim(answer));
         if (answer != "y" && answer != "yes") {
             throw std::runtime_error("Nothing was downloaded. Run the command again and answer y to download " +
                                      model + ", pass --yes to download without being asked, or pass --model "
@@ -570,6 +644,190 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
     err << "gaiacpp: downloading " << model << sizeText(*entry) << ". Ctrl+C stops the download.\n" << std::flush;
     client.pullModel(model);
     err << "gaiacpp: downloaded " << model << "\n" << std::flush;
+}
+
+const char* minLemonadeVersion() {
+#ifdef GAIA_MIN_LEMONADE_VERSION
+    return GAIA_MIN_LEMONADE_VERSION;
+#else
+    return "2026.44.1";
+#endif
+}
+
+std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version) {
+    std::string s = gaia::detail::trim(version);
+    while (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
+    const size_t suffix = s.find_first_of("~+");
+    if (suffix != std::string::npos) s.resize(suffix);
+    s = gaia::detail::trim(s);
+    if (s.empty()) return std::nullopt;
+
+    std::vector<int> parts;
+    size_t start = 0;
+    while (start <= s.size() && parts.size() < 3) {
+        const size_t dot = s.find('.', start);
+        std::string seg = dot == std::string::npos ? s.substr(start) : s.substr(start, dot - start);
+        const size_t first = seg.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::nullopt;
+        size_t pos = first;
+        long long value = 0;
+        bool hasDigit = false;
+        while (pos < seg.size() && std::isdigit(static_cast<unsigned char>(seg[pos]))) {
+            hasDigit = true;
+            value = value * 10 + (seg[pos] - '0');
+            if (value > (std::numeric_limits<int>::max)()) return std::nullopt;
+            ++pos;
+        }
+        if (!hasDigit) return std::nullopt;
+        parts.push_back(static_cast<int>(value));
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    return parts.empty() ? std::nullopt : std::optional<std::vector<int>>(std::move(parts));
+}
+
+std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum) {
+    const auto foundTuple = parseLemonadeVersion(found);
+    const auto minTuple = parseLemonadeVersion(minimum);
+    if (!foundTuple || !minTuple) return std::nullopt;
+    return *foundTuple >= *minTuple;
+}
+
+bool modelIdsMatch(const std::string& a, const std::string& b) {
+    auto norm = [](const std::string& raw) {
+        std::string s = gaia::detail::lowerAscii(gaia::detail::trim(raw));
+        if (s.rfind("user.", 0) == 0) s.erase(0, 5);
+        return s;
+    };
+    const std::string na = norm(a);
+    const std::string nb = norm(b);
+    return !na.empty() && na == nb;
+}
+
+InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,
+                                   const std::string& modelId, const std::string& minVersion) {
+    InitProbeResult out;
+    out.baseUrl = client.displayUrl();
+    out.modelId = modelId;
+    out.minVersion = minVersion;
+
+    if (!isLemonadeUrl(client.baseUrl())) {
+        out.ready = true;
+        out.reachable = true;
+        out.compatible = true;
+        out.modelPresent = true;
+        out.modelLoadable = true;
+        return out;
+    }
+
+    LemonadeHealth h = client.healthCheck();
+    for (int attempt = 1; attempt < 3 && !h.error.empty() && !h.errorStatus; ++attempt) h = client.healthCheck();
+    if (!h.running) {
+        if (h.errorStatus) out.hint = answeredWrong(out.baseUrl, origin, h.errorStatus, h.errorBody, Surface::Terminal);
+        else if (h.error.empty()) out.hint = answeredWrong(out.baseUrl, origin, 0, "not JSON", Surface::Terminal);
+        else out.hint = unreachable(out.baseUrl, origin, h.error, Surface::Terminal);
+        return out;
+    }
+
+    out.reachable = true;
+    if (h.raw.is_object()) {
+        for (const char* key : {"version", "server_version"}) {
+            if (h.raw.contains(key) && h.raw[key].is_string()) {
+                const std::string v = gaia::detail::trim(h.raw[key].get<std::string>());
+                if (!v.empty()) {
+                    out.version = v;
+                    break;
+                }
+            }
+        }
+    }
+    if (out.version) out.compatible = lemonadeVersionMeetsMin(*out.version, minVersion);
+
+    json catalog;
+    try {
+        catalog = client.listModels(false);
+    } catch (const std::exception& e) {
+        if (out.compatible && !*out.compatible) {
+            out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                       ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+            return out;
+        }
+        out.reachable = false;
+        out.compatible = std::nullopt;
+        out.hint = serverFailure(out.baseUrl, origin, e);
+        return out;
+    }
+    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
+        if (out.compatible && !*out.compatible) {
+            out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                       ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+            return out;
+        }
+        out.reachable = false;
+        out.compatible = std::nullopt;
+        out.hint = answeredWrong(out.baseUrl, origin, 0, "not a model list", Surface::Terminal);
+        return out;
+    }
+
+    for (const auto& entry : catalog["data"]) {
+        if (!entry.is_object()) continue;
+        const std::string entryId =
+            entry.contains("id") && entry["id"].is_string() ? entry["id"].get<std::string>() : "";
+        const std::string checkpoint =
+            entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
+        const bool matched = modelIdsMatch(entryId, modelId) ||
+                             (!modelId.empty() && !checkpoint.empty() && checkpoint.find(modelId) != std::string::npos);
+        if (!matched) continue;
+        const bool isCloud = entry.contains("recipe") && entry["recipe"].is_string() &&
+                             entry["recipe"].get<std::string>() == "cloud";
+        const bool downloaded = isCloud || !entry.contains("downloaded") ||
+                                (entry["downloaded"].is_boolean() && entry["downloaded"].get<bool>());
+        if (!downloaded) continue;
+        out.modelPresent = true;
+        out.modelLoadable = true;
+        for (const char* ctxKey : {"ctx_size", "context_length"}) {
+            if (entry.contains(ctxKey) && entry[ctxKey].is_number_integer()) {
+                const int ctx = entry[ctxKey].get<int>();
+                if (ctx > 0) {
+                    out.ctxSize = ctx;
+                    break;
+                }
+            }
+        }
+        break;
+    }
+
+    if (!out.ctxSize && h.raw.is_object() && h.raw.contains("all_models_loaded") && h.raw["all_models_loaded"].is_array()) {
+        for (const auto& entry : h.raw["all_models_loaded"]) {
+            if (!entry.is_object()) continue;
+            const std::string name =
+                entry.contains("model_name") && entry["model_name"].is_string() ? entry["model_name"].get<std::string>() : "";
+            const std::string cp =
+                entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
+            if (!modelIdsMatch(name, modelId) && !modelIdsMatch(cp, modelId)) continue;
+            if (const int ctx = loadedContextSize(entry); ctx > 0) {
+                out.ctxSize = ctx;
+                break;
+            }
+        }
+    }
+
+    if (out.compatible && !*out.compatible) {
+        out.ready = false;
+        out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                   ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+        return out;
+    }
+    if (!out.modelPresent) {
+        out.ready = false;
+        out.modelLoadable = std::nullopt;
+        out.hint = "The model " + modelId + " is not downloaded. Run `gaiacpp models pull " + modelId +
+                   "` or `gaia init`, then re-check.";
+        return out;
+    }
+
+    out.ready = true;
+    return out;
 }
 
 }  // namespace gaia

@@ -13,8 +13,10 @@ endif()
 # Must be included before project() so the toolchain is set in time.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/vcpkg-auto-setup.cmake)
 
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/gaia_version.cmake)
+
 # C is required for the vendored SQLite amalgamation (third_party/sqlite).
-project(gaia-cpp VERSION 0.1.0 LANGUAGES C CXX)
+project(gaia-cpp VERSION ${GAIA_RELEASE_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -115,17 +117,19 @@ endif()
 # A request or response may carry at most 100 header lines of 8 KiB each.
 # EXPECT_100_THRESHOLD=0: the client sends a request body at once, with no
 # "Expect: 100-continue" round trip (and up to a second's wait) before each model call.
-# The two DISABLE switches keep HTTPS trust where it was, in OpenSSL's own store,
-# instead of this release's new defaults (Schannel on Windows; the Keychain on
-# macOS, which also needs the Security and CoreFoundation frameworks linked).
+# HTTPS trust uses cpp-httplib's platform defaults (macOS Keychain via Security +
+# CoreFoundation; Windows Schannel via crypt32; OpenSSL default verify paths on Linux)
+# so static OpenSSL builds trust the same roots as the host OS.
 add_compile_definitions(
     CPPHTTPLIB_LISTEN_BACKLOG=128
     CPPHTTPLIB_HEADER_MAX_LENGTH=8192
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
-    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
-    CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES
 )
+# cpp-httplib needs the Windows 10 API; MSVC's SDK headers default to it, MinGW's do not.
+if(WIN32 AND NOT CMAKE_CXX_FLAGS MATCHES "_WIN32_WINNT" AND NOT CMAKE_C_FLAGS MATCHES "_WIN32_WINNT")
+    add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+endif()
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
 # Kept out of the public headers: skill.h exposes nlohmann::json blobs, never
@@ -266,17 +270,25 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(gaia_core
     src/types.cpp
+    src/env_var.cpp
+    src/settings.cpp
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
     src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
+    src/json_bounds.cpp
     src/visible_text.cpp
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/local_only.cpp
+    src/planted_instructions.cpp
     src/agent.cpp
+    src/agent_events.cpp
+    src/run_budget.cpp
+    src/secure_random.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -290,6 +302,7 @@ add_library(gaia_core
     src/vector_index.cpp
     src/repl.cpp
     src/json_event_handler.cpp
+    src/approval_text.cpp
     src/chunking.cpp
     src/skill.cpp
     src/skill_yaml.cpp
@@ -299,12 +312,14 @@ add_library(gaia_core
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
+    src/egress.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
     src/document_index.cpp
     src/memory_store.cpp
     src/automation_store.cpp
+    src/replace_file.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -417,13 +432,74 @@ if(OpenSSL_FOUND AND OPENSSL_VERSION VERSION_LESS 3.0)
         "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON.")
 endif()
 if(OpenSSL_FOUND)
+    # Platform trust-store libraries used by cpp-httplib's OpenSSL client
+    # (Keychain on macOS, CryptoAPI/Schannel on Windows).
+    set(GAIA_SSL_PLATFORM_LIBS)
+    if(APPLE)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS "-framework CoreFoundation" "-framework Security")
+    elseif(WIN32)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS crypt32)
+    endif()
     target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
     set(GAIA_REQUIRE_FIND_OPENSSL TRUE)
     message(STATUS "GAIA SSL: enabled")
 else()
     set(GAIA_REQUIRE_FIND_OPENSSL FALSE)
     message(STATUS "GAIA SSL: not available (HTTP only)")
+endif()
+
+# gzip Content-Encoding support — auto-detected so web_fetch can decode compressed pages.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+    target_link_libraries(gaia_core PRIVATE ZLIB::ZLIB)
+    set(GAIA_REQUIRE_FIND_ZLIB TRUE)
+    message(STATUS "GAIA ZLIB: enabled")
+else()
+    set(GAIA_REQUIRE_FIND_ZLIB FALSE)
+    message(STATUS "GAIA ZLIB: not available (gzip responses unsupported)")
+endif()
+
+# ---------------------------------------------------------------------------
+# gaia_testing: the mock LLM server tests use, packaged for embedders. Its
+# header hides httplib, so a consumer never includes it.
+# ---------------------------------------------------------------------------
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
+else()
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" OFF)
+endif()
+if(GAIA_BUILD_TESTING_LIB)
+    add_library(gaia_testing STATIC tests/support/mock_llm_server.cpp)
+    add_library(gaia::gaia_testing ALIAS gaia_testing)
+    target_include_directories(gaia_testing PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include>
+        $<INSTALL_INTERFACE:include>
+    )
+    set_target_properties(gaia_testing PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(GAIA_JSON_FETCHED)
+        target_include_directories(gaia_testing PRIVATE $<BUILD_INTERFACE:${GAIA_JSON_INCLUDE_DIR}>)
+    else()
+        target_link_libraries(gaia_testing PRIVATE nlohmann_json::nlohmann_json)
+    endif()
+    if(httplib_FOUND)
+        target_link_libraries(gaia_testing PRIVATE httplib::httplib)
+    else()
+        target_include_directories(gaia_testing SYSTEM PRIVATE
+            $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
+    # httplib's classes must match gaia_core's build of them (ODR).
+    if(OpenSSL_FOUND)
+        target_compile_definitions(gaia_testing PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+        target_link_libraries(gaia_testing PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(UNIX)
+        target_link_libraries(gaia_testing PUBLIC pthread)
+    endif()
+    if(WIN32)
+        target_link_libraries(gaia_testing PRIVATE ws2_32)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -443,13 +519,60 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/result_schema.cpp
+        agents/gaiacpp/embedded_skills.cpp
     )
+    # The starter skills ride inside the binary, so every install has them.
+    option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
+    if(GAIACPP_EMBED_SKILLS)
+        set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
+            "The starter skills gaiacpp carries")
+        set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
+        file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        add_custom_command(
+            OUTPUT "${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            COMMENT "Embedding the starter skills"
+            VERBATIM)
+        target_sources(gaiacpp PRIVATE "${_embedded_skills}")
+        target_include_directories(gaiacpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agents/gaiacpp")
+        target_compile_definitions(gaiacpp PRIVATE GAIACPP_EMBED_SKILLS)
+    endif()
     # The environment-path helper is shared with gaia_core but stays internal.
     target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
-    set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
+    # Left alone it follows PROJECT_VERSION on every configure, so a build directory
+    # made before a version bump doesn't go on reporting the old one; a value set with
+    # -DGAIACPP_VERSION=... (or in ccmake) stays. The last clause adopts a directory an
+    # older CMakeLists configured, which cached its default under that help text.
+    get_property(_gaiacpp_version_help CACHE GAIACPP_VERSION PROPERTY HELPSTRING)
+    if(NOT DEFINED CACHE{GAIACPP_VERSION}
+       OR "$CACHE{GAIACPP_VERSION}" STREQUAL "$CACHE{GAIACPP_VERSION_DEFAULTED_TO}"
+       OR (NOT DEFINED CACHE{GAIACPP_VERSION_DEFAULTED_TO}
+           AND _gaiacpp_version_help STREQUAL "Version gaiacpp reports"))
+        set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING
+            "Version gaiacpp reports; follows the project's version unless set" FORCE)
+        set(GAIACPP_VERSION_DEFAULTED_TO "${PROJECT_VERSION}" CACHE INTERNAL
+            "The default GAIACPP_VERSION was last given; a different value was set by hand")
+    endif()
     target_compile_definitions(gaiacpp PRIVATE GAIACPP_VERSION="${GAIACPP_VERSION}")
+    # The minimum Lemonade Server version lives in src/gaia/version.py so gaiacpp
+    # and Python enforce the same floor on /v1/gaia/init.
+    set(_gaia_version_py "${CMAKE_CURRENT_SOURCE_DIR}/../src/gaia/version.py")
+    if(EXISTS "${_gaia_version_py}")
+        file(STRINGS "${_gaia_version_py}" _gaia_min_lemonade_line REGEX "^LEMONADE_MIN_VERSION = \"[^\"]+\"")
+        if(NOT _gaia_min_lemonade_line MATCHES "\"([^\"]+)\"")
+            message(FATAL_ERROR "LEMONADE_MIN_VERSION not found in ${_gaia_version_py}; "
+                                "gaiacpp pins its minimum Lemonade version from that line.")
+        endif()
+        set(GAIA_MIN_LEMONADE_VERSION "${CMAKE_MATCH_1}")
+    else()
+        set(GAIA_MIN_LEMONADE_VERSION "2026.44.1" CACHE STRING "Minimum Lemonade Server version gaiacpp requires")
+    endif()
+    target_compile_definitions(gaiacpp PRIVATE GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")
     target_link_libraries(gaiacpp PRIVATE gaia::gaia_core)
     if(httplib_FOUND)
         target_link_libraries(gaiacpp PRIVATE httplib::httplib)
@@ -460,10 +583,14 @@ if(GAIA_BUILD_GAIA_AGENT)
     # httplib's classes must match gaia_core's build of them (ODR).
     if(OpenSSL_FOUND)
         target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -501,6 +628,9 @@ if(GAIA_BUILD_EXAMPLES)
 
     add_executable(vlm_agent examples/vlm_agent.cpp)
     target_link_libraries(vlm_agent PRIVATE gaia::gaia_core)
+
+    add_executable(plan_review_agents examples/plan_review_agents.cpp)
+    target_link_libraries(plan_review_agents PRIVATE gaia::gaia_core)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -513,17 +643,25 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_approval.cpp
         tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
+        tests/test_agent_events.cpp
+        tests/test_utf8.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
+        tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
+        tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
+        tests/test_run_budget.cpp
+        tests/test_secure_random.cpp
         tests/test_web_text.cpp
+        tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
@@ -534,14 +672,20 @@ if(GAIA_BUILD_TESTS)
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
+        tests/test_launch_role.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_text_util.cpp
+        tests/test_settings.cpp
+        tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
+        agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
@@ -549,6 +693,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/result_schema.cpp
+        tests/test_result_schema.cpp
         tests/test_console.cpp
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
@@ -573,14 +719,33 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_plan_review_example.cpp
+        tests/test_testing_lib.cpp
+        tests/test_redteam_library.cpp
+        tests/test_redteam_binary.cpp
+        tests/test_redteam2.cpp
+        tests/test_redteam3.cpp
+        tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_parity_guards.cpp
     )
 
+    if(NOT TARGET gaia_testing)
+        message(FATAL_ERROR "GAIA_BUILD_TESTS needs GAIA_BUILD_TESTING_LIB=ON: the tests use gaia::gaia_testing.")
+    endif()
     target_link_libraries(tests_mock PRIVATE
         gaia::gaia_core
+        gaia::gaia_testing
         GTest::gtest_main
         GTest::gmock
     )
+    if(WIN32)
+        target_link_libraries(tests_mock PRIVATE advapi32)
+    endif()
+    # The larger test files exceed COFF's default section limit in a Debug build.
+    if(MSVC)
+        target_compile_options(tests_mock PRIVATE /bigobj)
+    endif()
 
     # VLM tests need httplib (mock LLM server) and the fixtures directory.
     if(httplib_FOUND)
@@ -591,7 +756,11 @@ if(GAIA_BUILD_TESTS)
     endif()
     if(OpenSSL_FOUND)
         target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(tests_mock PRIVATE ZLIB::ZLIB)
     endif()
 
     target_compile_definitions(tests_mock PRIVATE
@@ -608,6 +777,13 @@ if(GAIA_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+    # A scriptable, misbehaving MCP stdio server the transport tests drive.
+    add_executable(mcp_hostile_server tests/support/mcp_hostile_server.cpp)
+    target_link_libraries(mcp_hostile_server PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_hostile_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
+
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
     add_dependencies(tests_mock check_sleeper)
@@ -621,7 +797,12 @@ if(GAIA_BUILD_TESTS)
                        tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
-        target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
+        target_compile_definitions(tests_mock PRIVATE
+            GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"
+            GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")
+        if(GAIACPP_EMBED_SKILLS)
+            target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN_HAS_EMBEDDED_SKILLS=1)
+        endif()
         add_dependencies(tests_mock gaiacpp)
     endif()
 
@@ -706,10 +887,14 @@ if(GAIA_BUILD_BENCHMARKS)
             $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
     endif()
 
-    # OpenSSL defines must match gaia_core for httplib header consistency
+    # OpenSSL / ZLIB defines must match gaia_core for httplib header consistency
     if(OpenSSL_FOUND)
         target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaia_benchmarks PRIVATE ZLIB::ZLIB)
     endif()
 
     # Windows: psapi for GetProcessMemoryInfo
@@ -754,20 +939,47 @@ else()
     set(GAIA_REQUIRE_FIND_JSON TRUE)
 endif()
 
+# A system cpp-httplib is linked as a target, which a static gaia_core and
+# gaia_testing carry into their exported link interface; a fetched one is not.
+if(httplib_FOUND)
+    set(GAIA_REQUIRE_FIND_HTTPLIB TRUE)
+else()
+    set(GAIA_REQUIRE_FIND_HTTPLIB FALSE)
+endif()
+
 configure_package_config_file(
     cmake/gaia_coreConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
 
+# GAIA is 0.x: a minor release may break the API, a patch release must not (a
+# breaking change forces a minor). So find_package(gaia_core 0.27) accepts any 0.27.x.
 write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     VERSION     ${PROJECT_VERSION}
-    COMPATIBILITY AnyNewerVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
+
+# The mock LLM server, for embedders' own tests: find_package(gaia_core COMPONENTS testing).
+if(GAIA_BUILD_TESTING_LIB)
+    install(TARGETS gaia_testing
+        EXPORT  gaia_testingTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    install(DIRECTORY tests/support/include/gaia/testing
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gaia
+    )
+    install(EXPORT gaia_testingTargets
+        FILE      gaia_testingTargets.cmake
+        NAMESPACE gaia::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
+    )
+endif()

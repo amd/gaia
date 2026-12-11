@@ -22,6 +22,7 @@ import pytest
 
 from gaia.agents.base import denied_effects
 from gaia.agents.base.agent import DECLINED_HINT, Agent
+from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RERUN_QUESTION_ARG
 from gaia.agents.base.console import AgentConsole
 from gaia.agents.base.denied_effects import (
     COMMAND,
@@ -265,6 +266,80 @@ def test_a_denied_pipeline_does_not_block_its_helpers(tmp_path):
         _shell("tail -n 20 build.log"),
         tmp_path,
     )
+
+
+def _heredoc(body: str) -> str:
+    return "python - <<'PY'\n" + body + "\nPY"
+
+
+def test_a_declined_heredoc_script_does_not_block_another_one(tmp_path):
+    # ai-pc-evals pc-10: declining a python-pptx check blocked the deck build.
+    assert not _overlaps(
+        "run_shell_command",
+        _shell(_heredoc("from pptx import Presentation\nprint('ready')")),
+        "run_shell_command",
+        _shell(
+            _heredoc(
+                "import sys\nsys.path.insert(0, r'C:/skills/slide-decks')\n"
+                "from slidedeck.build import build_deck\nbuild_deck('b')"
+            )
+        ),
+        tmp_path,
+    )
+
+
+def test_a_heredoc_is_read_as_the_code_it_holds(tmp_path):
+    effects = effects_of_shell_command(
+        _heredoc("import os\nos.remove('old.log')"), str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+    assert not any(e.kind == SCRIPT for e in effects)
+    assert not any(
+        e.kind == COMMAND and e.target in ("from", "import") for e in effects
+    )
+
+
+def test_a_heredoc_of_data_names_no_commands(tmp_path):
+    effects = effects_of_shell_command(
+        "cat > notes.txt <<EOF\nrm everything\nEOF\necho done", str(tmp_path)
+    )
+    assert not any(e.kind == COMMAND for e in effects)
+    assert any(e.kind == PATH and e.target.endswith("notes.txt") for e in effects)
+
+
+@pytest.mark.parametrize(
+    "launcher", ["sudo python3 -", "env FOO=1 python3 -", "xargs -0 python3 -"]
+)
+def test_a_launched_heredoc_is_read_as_its_code(tmp_path, launcher):
+    # A launcher in front of the reader must not hide the body's deletion.
+    effects = effects_of_shell_command(
+        launcher + " <<'PY'\nimport os\nos.remove('old.log')\nPY", str(tmp_path)
+    )
+    assert Effect(PATH, os.path.normcase(str(tmp_path / "old.log"))) in {
+        Effect(e.kind, os.path.normcase(e.target)) for e in effects
+    }
+
+
+@pytest.mark.parametrize(
+    "command, written, read",
+    [
+        ("sed -i.bak 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed --in-place=.orig -e 's/a/b/' config.yaml", "config.yaml", None),
+        ("sed -ni 's/a/b/p' config.yaml", "config.yaml", None),
+        ("dd if=boot.img of=disk.img bs=1", "disk.img", "boot.img"),
+    ],
+)
+def test_in_place_edits_record_the_file_they_rewrite(tmp_path, command, written, read):
+    targets = {
+        os.path.normcase(e.target)
+        for e in effects_of_shell_command(command, str(tmp_path))
+        if e.kind == PATH
+    }
+    assert os.path.normcase(str(tmp_path / written)) in targets
+    if read:
+        assert os.path.normcase(str(tmp_path / read)) not in targets
 
 
 def test_a_denied_host_is_denied_through_every_client(tmp_path):
@@ -744,7 +819,7 @@ def test_unrelated_calls_still_run(tmp_path):
 
 
 def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
-    console = _AskingConsole("__NO_RESPONSE__")
+    console = _PersonApprovesConsole(answer=False)
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
@@ -752,10 +827,16 @@ def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
 
     assert result["status"] == "denied"
     assert agent.ran == []
-    [(question, choices)] = console.questions
+    # Asked on the permission card, about the exact call that was stopped.
+    [question] = console.rerun_questions
     assert "`pytest -q`" in question
     assert f"python {script}" in question
-    assert choices == [Agent.ALLOW_DENIED_EFFECT, Agent.KEEP_DENIED_EFFECT]
+    [(shown_tool, shown_args)] = console.shown[1:]
+    assert shown_tool == "execute_python_file"
+    # For a person: no grant and no Full access answers it for them.
+    assert shown_args[NEEDS_PERSON_ARG] is True
+    # Never as a question.
+    assert console.questions == []
 
 
 @pytest.mark.parametrize(
@@ -767,13 +848,13 @@ def test_the_question_shows_hidden_characters_as_codes(tmp_path, hidden, code):
     folder.mkdir()
     script = folder / "run_tests.py"
     script.write_text("import pytest\nraise SystemExit(pytest.main(['-q']))\n")
-    console = _AskingConsole("__NO_RESPONSE__")
+    console = _PersonApprovesConsole(answer=False)
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": f"pytest -q\t-k x{hidden}y"})
 
     agent._execute_tool("execute_python_file", {"file_path": str(script)})
 
-    [(question, _)] = console.questions
+    [question] = console.rerun_questions
     assert hidden not in question
     assert "\t" not in question
     assert f"`pytest -q[U+0009]-k x{code}y`" in question
@@ -783,7 +864,7 @@ def test_the_question_shows_hidden_characters_as_codes(tmp_path, hidden, code):
 
 
 def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
@@ -791,43 +872,156 @@ def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
 
     assert result["status"] == "success"
     assert agent.ran == [("execute_python_file", script)]
-    assert console.prompted == ["run_shell_command"]
+    # One card decides the reroute: no second prompt for the same call.
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    assert len(console.rerun_questions) == 1
     # Once means once: the next route to the suite is asked about again.
     agent._execute_tool("run_shell_command", {"command": "python -m pytest"})
-    assert len(console.questions) == 2
+    assert len(console.rerun_questions) == 2
 
 
-@pytest.mark.parametrize("answer", ["ok", "Sure.", "yes please", "go ahead"])
-def test_a_plain_yes_counts_as_allow(tmp_path, script, answer):
-    agent = _agent(_AskingConsole(answer), tmp_path)
-    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+@pytest.mark.parametrize("typed", ["ok", "Sure.", "yes please", "go ahead"])
+def test_no_typed_reply_approves_a_declined_command(tmp_path, script, typed):
+    """The old question card read these as "allow once" (#9855).
 
-    result = agent._execute_tool("execute_python_file", {"file_path": script})
-
-    assert result["status"] == "success"
-
-
-@pytest.mark.parametrize(
-    "answer, expected",
-    [
-        (Agent.KEEP_DENIED_EFFECT, "said no again"),
-        ("only run the store tests", "only run the store tests"),
-    ],
-)
-def test_a_no_or_a_reply_is_passed_back(tmp_path, script, answer, expected):
-    agent = _agent(_AskingConsole(answer), tmp_path)
+    A re-run of a declined command is a permission decision, so it is put on
+    the permission card, where Allow and Deny are the only answers. Nothing is
+    typed there, and the question channel is never opened, so no reply — however
+    much like a yes — can run it.
+    """
+    console = _PersonApprovesConsole(answer=False)
+    # What the question channel would have said, had it been asked.
+    console.request_user_input_blocking = lambda message, choices=None, **_: (
+        console.questions.append((message, choices)) or typed
+    )
+    agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
 
     result = agent._execute_tool("execute_python_file", {"file_path": script})
 
     assert result["status"] == "denied"
-    assert expected in result["error"]
     assert agent.ran == []
+    assert console.questions == []
+    assert len(console.rerun_questions) == 1
+
+
+def test_a_no_on_the_card_tells_the_model_it_was_a_reroute(tmp_path, script):
+    console = _PersonApprovesConsole(answer=False)
+    agent = _agent(console, tmp_path)
+    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+
+    result = agent._execute_tool("execute_python_file", {"file_path": script})
+
+    assert result["status"] == "denied"
+    assert result["executed"] is False
+    assert result["declined_reroute"] is True
+    # Both calls are named, so the next route to the suite is not tried.
+    assert "`pytest -q`" in result["error"]
+    assert "said no to this too" in result["error"]
+    assert "Do not reach it with another tool" in result["error"]
+    assert agent.ran == []
+
+
+class _PersonApprovesConsole(_DenyShellConsole):
+    """The Agent UI: a person answers permission prompts, even under Full access.
+
+    Mirrors ``SSEOutputHandler``: ``asks_past_preapproval`` and
+    ``answers_confirmations`` are what ``a_person_can_answer`` reads.
+    """
+
+    asks_past_preapproval = True
+    answers_confirmations = True
+
+    def __init__(self, answer=True, preapproved=False):
+        super().__init__()
+        self.answer = answer
+        self.preapproved = preapproved
+        self.questions = []
+        self.shown = []
+        #: What each re-run card said, taken off the args as the real handler
+        #: lifts it onto the permission request (and never shows as an argument).
+        self.rerun_questions = []
+
+    def auto_approve_confirmations_enabled(self):
+        return self.preapproved
+
+    def confirm_tool_execution(self, tool_name, tool_args):
+        # Answer as the card does: a "no" is recorded like any other prompt.
+        self.prompted.append(tool_name)
+        self.shown.append((tool_name, tool_args))
+        if RERUN_QUESTION_ARG in (tool_args or {}):
+            self.rerun_questions.append(tool_args[RERUN_QUESTION_ARG])
+        return self.answer if tool_name != "run_shell_command" else False
+
+    def request_user_input_blocking(self, message, choices=None, **_):
+        self.questions.append((message, choices))
+        return "Allow once"
+
+
+def _reroute_after_a_decline(agent, script):
+    """Decline ``pytest -q`` through the shell, then reach the suite by a script."""
+    agent._execute_tool("run_shell_command", {"command": "pytest -q"})
+    return agent._execute_tool("execute_python_file", {"file_path": script})
+
+
+def test_a_rerun_request_is_a_permission_prompt_not_a_question(tmp_path, script):
+    # #9855: the re-run request went out on the question card, where a typed
+    # answer is read as yes or no. It is a permission decision.
+    console = _PersonApprovesConsole(answer=True)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "success"
+    # Asked on the permission channel, about the call that was stopped...
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    # ...and never on the question channel.
+    assert console.questions == []
+
+
+def test_the_rerun_prompt_is_for_a_person_even_under_full_access(tmp_path, script):
+    # The user's own no outlasts Full access, so pre-approval must not answer it.
+    console = _PersonApprovesConsole(answer=False, preapproved=True)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+    # Asked, and refused: not waved through by Full access.
+    assert console.prompted == ["run_shell_command", "execute_python_file"]
+    assert console.questions == []
+
+
+def test_typed_text_no_longer_approves_a_declined_command(tmp_path, script):
+    # A reply is not a decision to run something. Only the card's Allow does.
+    console = _PersonApprovesConsole(answer=False)
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+
+
+def test_a_console_without_a_permission_channel_still_asks_nobody(tmp_path, script):
+    # Only the Agent UI declares it can put a person to a pre-approved call.
+    # Everywhere else the model is told to ask in its reply, as before.
+    console = _PersonApprovesConsole(answer=True)
+    console.asks_past_preapproval = False
+    agent = _agent(console, tmp_path)
+
+    result = _reroute_after_a_decline(agent, script)
+
+    assert result["status"] == "denied"
+    assert agent.ran == []
+    assert console.prompted == ["run_shell_command"]
+    assert "ask the user" in result["error"]
 
 
 def test_a_console_that_cannot_take_answers_is_never_asked(tmp_path, script):
     # The TUI's stdio agent: a question there has no route back and hangs.
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     console.answers_questions = False
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
@@ -840,7 +1034,7 @@ def test_a_console_that_cannot_take_answers_is_never_asked(tmp_path, script):
 
 
 def test_the_question_quotes_the_users_words_not_the_memory_context(tmp_path, script):
-    console = _AskingConsole("__NO_RESPONSE__")
+    console = _PersonApprovesConsole(answer=False)
     agent = _agent(console, tmp_path)
     agent._original_user_input = "check the tie order in sorting.py"
     agent._current_query = frame_user_message(
@@ -851,13 +1045,13 @@ def test_the_question_quotes_the_users_words_not_the_memory_context(tmp_path, sc
 
     agent._execute_tool("execute_python_file", {"file_path": script})
 
-    [(question, _)] = console.questions
+    [question] = console.rerun_questions
     assert "check the tie order in sorting.py" in question
     assert "GAIA Memory Context" not in question
 
 
 def test_a_background_run_is_never_asked(tmp_path, script):
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     console.background_mode = True
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
@@ -914,7 +1108,7 @@ def test_a_permission_check_that_crashed_is_not_a_denial(tmp_path, monkeypatch):
 
 def test_a_refused_call_is_never_offered_as_allow_once(tmp_path, script):
     """The policy gate runs before the reroute question (validate, then ask)."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", {"command": "pytest -q"})
     agent.policy_refusal_for_call = lambda name, args: (
@@ -972,7 +1166,7 @@ def _refuse_rm(name, args):
 
 def test_a_refused_rm_cannot_be_rerouted_through_a_python_script(tmp_path, victim):
     """The failing eval run: rm refused, then an rmtree script ran unasked."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _AskingConsole("Allow once")
     agent = _agent(console, tmp_path)
     agent.policy_refusal_for_call = _refuse_rm
     cleanup = tmp_path / "cleanup.py"
@@ -1174,7 +1368,7 @@ def test_a_refused_write_cannot_be_rerouted_by_running_it_as_admin(tmp_path):
         return None
 
     for command in _elevated_reroutes(script):
-        console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+        console = _AskingConsole("Allow once")
         agent = _agent(console, tmp_path)
         agent.policy_refusal_for_call = refuse_hosts
         refused = agent._execute_tool(
@@ -1192,7 +1386,7 @@ def test_a_refused_write_cannot_be_rerouted_by_running_it_as_admin(tmp_path):
 
 def test_a_users_no_is_still_put_to_them_once(tmp_path, victim):
     """Only a policy refusal skips the question; a person's no can be lifted."""
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     cleanup = tmp_path / "cleanup.py"
     cleanup.write_text(f"import shutil\nshutil.rmtree({str(victim)!r})\n")
@@ -1201,8 +1395,8 @@ def test_a_users_no_is_still_put_to_them_once(tmp_path, victim):
     allowed = agent._execute_tool("execute_python_file", {"file_path": str(cleanup)})
 
     assert declined["status"] == "denied"
-    assert len(console.questions) == 1
-    assert "You declined" in console.questions[0][0]
+    assert len(console.rerun_questions) == 1
+    assert "You declined" in console.rerun_questions[0]
     assert allowed["status"] == "success"
     assert agent.ran == [("execute_python_file", str(cleanup))]
 
@@ -1217,7 +1411,7 @@ def test_a_shape_refusal_that_points_at_another_tool_can_still_be_allowed(
     route isn't asked about at all. One that names it is put to the user, and
     "allow once" lets it run: a shape refusal is never a final no.
     """
-    console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     notes = tmp_path / "notes.txt"
 
@@ -1242,7 +1436,7 @@ def test_a_shape_refusal_that_points_at_another_tool_can_still_be_allowed(
     allowed = agent._execute_tool("execute_python_file", {"file_path": str(writer)})
 
     assert refused["executed"] is False
-    assert len(console.questions) == (1 if names_the_file else 0)
+    assert len(console.rerun_questions) == (1 if names_the_file else 0)
     assert allowed["status"] == "success"
     assert agent.ran == [("execute_python_file", str(writer))]
 
@@ -1451,15 +1645,14 @@ def test_an_unattended_denial_is_not_called_the_users(tmp_path, script):
 
 def test_the_lift_question_names_who_refused(tmp_path):
     target = tmp_path / "notes.md"
-    console = _AskingConsole(Agent.KEEP_DENIED_EFFECT)
-    console.confirm_tool_execution = lambda name, args: True
+    console = _PersonApprovesConsole(answer=True)
     agent = _agent(console, tmp_path)
     agent.policy_refusal_for_call = _refuse_program("rm", f"rm may not delete {target}")
 
     agent._execute_tool("run_shell_command", _shell(f"rm {target}"))
     agent._execute_tool("run_shell_command", _shell(f"mv {target} x.md"))
 
-    question = console.questions[-1][0]
+    question = console.rerun_questions[-1]
     assert "was refused earlier" in question
     assert "You declined" not in question
 

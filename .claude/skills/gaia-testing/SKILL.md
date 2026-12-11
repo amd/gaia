@@ -101,7 +101,11 @@ Present the **realistic** plan (already excluding impossible tiers): tiers + why
 Run the affected unit tests (`python -m pytest tests/unit`, or the narrower path) and lint (`python util/lint.py --all`, or the relevant subset). **Distinguish new failures from pre-existing ones concretely — do not eyeball it:**
 
 ```bash
-git stash && python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_base.txt; git stash pop
+# Baseline in a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest <failing-subset> 2>&1) | tee <run-dir>/unit_base.txt
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_patch.txt
 ```
 

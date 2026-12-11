@@ -109,6 +109,8 @@ TARGETS: tuple[Target, ...] = (
     Target(
         "hub/components/terminal-hub/gaia-agent.yaml", "version", _YAML_VERSION, "core"
     ),
+    # gaiacpp is built as GAIACPP_VERSION, which defaults to version.py's release.
+    Target("cpp/agents/gaiacpp/gaia-agent.yaml", "version", _YAML_VERSION, "core"),
     Target("docs/docs.json", "navbar GAIA version", _NAV_GAIA, "core"),
     Target("docs/docs.json", "navbar Lemonade version", _NAV_LEMONADE, "lemonade"),
     # Core floors: the first-party agents require the core they ship with.
