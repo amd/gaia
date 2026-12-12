@@ -2831,7 +2831,10 @@ class InitCommand:
         """
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import LemonadeClient
-        from gaia.llm.model_server_info import available_llamacpp_backends
+        from gaia.llm.model_server_info import (
+            available_llamacpp_backends,
+            llamacpp_recipe,
+        )
 
         if self.skip_models or self._on_users_server():
             return True
@@ -2841,11 +2844,13 @@ class InitCommand:
         # Keep a backend the user already chose (e.g. ROCm or CPU) instead of
         # overwriting it back to Vulkan.
         if saved:
+            # A server that reports no backend list can't say the saved one won't run.
+            reported = llamacpp_recipe(system_info).get("backends")
             runnable = {
                 b["name"].lower()
                 for b in available_llamacpp_backends(system_info, experimental=True)
             }
-            if saved not in runnable:
+            if reported and saved not in runnable:
                 self._print_error(
                     f"llama.cpp's '{saved}' backend, saved as llamacpp_backend in "
                     "~/.gaia/config.json, isn't one Lemonade can run on this PC. Run "

@@ -369,12 +369,12 @@ def test_untested_tool_call_hint_names_backend(config_file):
 # ── gaia init keeps the backend the user chose ─────────────────────────────
 
 
-def _init_backend_step(monkeypatch):
+def _init_backend_step(monkeypatch, system_info=SYSINFO):
     from gaia.installer.init_command import InitCommand
 
     cmd = InitCommand(profile="gaia", yes=True)
     monkeypatch.setattr(cmd, "_on_users_server", lambda: False)
-    monkeypatch.setattr(LemonadeClient, "get_system_info", lambda self: SYSINFO)
+    monkeypatch.setattr(LemonadeClient, "get_system_info", lambda self: system_info)
     installed, errors = [], []
     monkeypatch.setattr(
         cmd, "_install_backend", lambda spec, recipe: installed.append(spec) or True
@@ -401,6 +401,19 @@ def test_init_refuses_a_saved_backend_this_pc_cannot_run(monkeypatch, config_fil
     assert "'metal'" in errors[0]
     assert "gaia config set llamacpp_backend auto" in errors[0]
     assert config_mod.GaiaConfig.load().llamacpp_backend == "metal"
+
+
+@pytest.mark.parametrize(
+    "system_info", [{}, {"recipes": {}}, {"recipes": {"llamacpp": {}}}]
+)
+def test_init_keeps_a_saved_backend_when_lemonade_reports_no_backends(
+    monkeypatch, config_file, system_info
+):
+    _save(config_file, llamacpp_backend="rocm")
+    cmd, installed, errors = _init_backend_step(monkeypatch, system_info)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:rocm"]
+    assert errors == []
 
 
 def test_init_with_nothing_saved_chooses_vulkan(monkeypatch, config_file):
