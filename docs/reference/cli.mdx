@@ -2233,13 +2233,14 @@ tools open nothing in GAIA's chat data (`~/.gaia/chat`) except what is attached
 to the chat, so one chat can't read another's documents or attachments that
 way.
 
-Full access is one of three permission modes. `Shift+Tab` in the TUI cycles
+Full access is one of four permission modes. `Shift+Tab` in the TUI cycles
 them, and the status bar shows the one that is on:
 
 | Mode | What still asks |
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
+| `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:

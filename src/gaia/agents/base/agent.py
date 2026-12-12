@@ -9865,9 +9865,10 @@ Do NOT wrap conversational replies in JSON.
     def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
         """*prompt_args*, noting when a loaded skill's command grant would run the file.
 
-        Accept edits never covers such an edit (the note keeps it off), or
-        writing a ``.py`` file and running it under the grant would take no
-        prompt at all. Not added when the user's own message names the file.
+        Accept edits and workspace access never cover such an edit (the note
+        keeps them off), or writing a ``.py`` file and running it under the
+        grant would take no prompt at all. Not added when the user's own message
+        names the file.
         """
         if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
             return prompt_args
@@ -9885,9 +9886,14 @@ Do NOT wrap conversational replies in JSON.
         )
         if user_named_file(target, str(request or "")):
             return prompt_args
+        mode = (
+            "Accept edits"
+            if getattr(console, "accept_edits", False) is True
+            else "Workspace access"
+        )
         note = (
             f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
-            "which would run this file, so Accept edits doesn't cover it."
+            f"which would run this file, so {mode} doesn't cover it."
         )
         existing = prompt_args.get(RISK_NOTE_ARG)
         logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
