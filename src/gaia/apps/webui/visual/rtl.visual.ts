@@ -7669,6 +7669,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, async (p) => {
             await withWindowsControls(p);
             await withoutFlagship(p);
+            await p.addInitScript((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
         });
         await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
         // Every notice the overlay margin covers, not only the first: a
@@ -7680,6 +7681,11 @@ for (const locale of ['ar', 'en']) {
         // is on the root, so the overlay margin above is in effect.
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.titlebar)).toBe('overlay');
         await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--titlebar-controls-w').trim())).toBe('138px');
+        // In English the margin itself must land; in Arabic the rule is
+        // not applied and the notice's own layout keeps it clear.
+        if (locale === 'en') {
+            await expect.poll(() => notice.first().evaluate((el) => getComputedStyle(el).marginRight)).toBe('146px');
+        }
         const controls = { left: 1400 - WINDOW_CONTROLS_W, bottom: 48 };
         const boxes = await notice.evaluateAll((els) =>
             els.flatMap((el) =>
