@@ -196,3 +196,27 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
         )
 
     assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("gaia_home")
+def test_a_gaiacpp_session_is_named_not_called_corrupt():
+    manager = SessionManager(auto_cleanup=False)
+    sid = "session-20261211-101010"
+    path = manager.session_dir / f"{sid}.json"
+    saved = {
+        "version": 1,
+        "id": sid,
+        "timestamp": "2026-12-11T10:10:10Z",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+
+    with pytest.raises(SessionCorruptError) as raised:
+        manager.load_session(sid)
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "native agent (gaiacpp)" in message
+    assert "corrupt" not in message and "delete" not in message
+    assert path.read_text(encoding="utf-8") == before

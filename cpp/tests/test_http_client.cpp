@@ -198,6 +198,20 @@ TEST(HttpClientTest, ReconnectsAfterAStreamIsStoppedEarly) {
     EXPECT_FALSE(http.get("/test/peer").body.empty());
 }
 
+TEST(HttpClientTest, ReconnectsAfterARequestThatFailed) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"error":"upstream exploded"})", 500);
+    HttpClient http(server.baseUrl());
+
+    const std::string first = http.get("/test/peer").body;
+    ASSERT_FALSE(first.empty());
+    EXPECT_THROW(http.post("/api/v1/chat/completions", "{}"), HttpError);
+
+    const std::string next = http.get("/test/peer").body;
+    EXPECT_FALSE(next.empty());
+    EXPECT_NE(next, first);
+}
+
 TEST(HttpClientTest, SeparateServersGetSeparateConnections) {
     bench::MockLlmServer a;
     bench::MockLlmServer b;

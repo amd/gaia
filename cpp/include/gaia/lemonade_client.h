@@ -90,6 +90,11 @@ struct GAIA_API LemonadeStatus {
 /// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
 GAIA_API int loadedContextSize(const json& entry);
 
+/// True when two Lemonade model ids name the same model: case, surrounding
+/// spaces and a leading "user." are ignored, and an empty id matches nothing.
+/// Mirrors Python _model_ids_match.
+GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:

@@ -129,17 +129,17 @@ describe('ImageSettings', () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
         expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
-        expect(screen.getByRole('status').textContent).toMatch(/image creation settings/);
+        expect(screen.getByRole('status').textContent).toMatch(/can't create images/);
     });
 
-    it('tells Fast and light users image creation only applies to Full-featured and links to Agent & model', () => {
+    it('tells Fast and light users to switch to Full-featured for the image settings it hides, and links to Agent & model', () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
         const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light/i);
-        expect(notice.textContent).toMatch(/Full-featured/i);
+        expect(notice.textContent).toMatch(/Fast and light can't create images/);
+        expect(notice.textContent).toMatch(/Switch to Full-featured to choose the image model, size and steps/);
         expect(mockedApi.getImageSettings).not.toHaveBeenCalled();
-        expect(screen.queryByLabelText('Model')).toBeNull();
+        for (const hidden of ['Model', 'Size', 'Steps']) expect(screen.queryByLabelText(hidden)).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
         expect(useChatStore.getState().settingsSection).toBe('model');
     });

@@ -54,6 +54,10 @@ BLOCKED_PORTS = {22, 23, 25, 445, 3306, 5432, 6379, 27017}
 #: Tailscale addresses every machine on the user's mesh from it.
 CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
+#: Deprecated IPv6 site-local (RFC 3879). ``ipaddress`` calls it global, but
+#: older networks still route it to the LAN.
+SITE_LOCAL_V6_NETWORK = ipaddress.ip_network("fec0::/10")
+
 
 def _shutdown_socket(sock) -> None:
     try:
@@ -340,6 +344,10 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 reaches the IPv4 it carries; older Pythons call all of 2002::/16 global.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return True
     return (
         ip.is_private
         or ip.is_loopback
@@ -347,6 +355,7 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
     )
 
 
@@ -355,7 +364,7 @@ _THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
 
 
 def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
-    """Whether ``ip`` is loopback or a private LAN range (10/8, 172.16/12, 192.168/16, fc00::/7, CGNAT).
+    """Whether ``ip`` is loopback or a private LAN range (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10, CGNAT).
 
     Never link-local (cloud metadata lives at 169.254.169.254), multicast,
     reserved, unspecified or 0.0.0.0/8, all of which ``is_private`` also covers.
@@ -363,6 +372,10 @@ def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 of 169.254.169.254 is no LAN address, though 2002::/16 counts as private.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return is_private_range_ip(sixtofour)
     # ::1 sits inside IPv6's reserved ::/8, so loopback is decided first.
     if ip.is_loopback:
         return True
@@ -370,7 +383,11 @@ def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
         return False
     if ip.version == 4 and ip in _THIS_NETWORK:
         return False
-    return ip.is_private or (ip.version == 4 and ip in CGNAT_NETWORK)
+    return (
+        ip.is_private
+        or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
+    )
 
 
 def _loopback_allowed_hosts() -> frozenset:

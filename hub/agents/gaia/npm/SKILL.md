@@ -630,8 +630,9 @@ where the file tools open only the files you sent in `documents` or
 it.** Reads refuse secrets — `.env`, `id_rsa`, `credentials.json`, `.netrc`,
 `.pem`/`.key`, and everything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube` —
 even in an allowed directory. Writes additionally refuse anything that executes
-on its own: shell startup files, PowerShell profiles, `~/.config/autostart/*`,
-systemd user units, `LaunchAgents`, and a repo's `.git/` (hooks and config). Both
+on its own: shell startup files, PowerShell profiles and modules, `~/.config/autostart/*`,
+systemd user units, `LaunchAgents`, the Windows Startup folder, gaiacpp's settings
+folder, and a repo's `.git/` (hooks and config). Both
 come back as a structured error naming the file and the reason, so do not plan an
 integration around reading a credential file or editing a shell rc — perform
 those from your own code.
