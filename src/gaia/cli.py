@@ -49,6 +49,7 @@ from gaia.mcp.ports import (
 from gaia.perf_analysis import run_perf_visualization
 from gaia.ports import (
     AGENT_UI_PORT,
+    API_SERVER_PORT,
     is_killable_process,
     is_lemonade_process,
     listeners_on_port,
@@ -1876,8 +1877,8 @@ def build_parser():
     api_parser.add_argument(
         "--port",
         type=int,
-        default=8080,
-        help="Port for API server (default: 8080)",
+        default=API_SERVER_PORT,
+        help=f"Port for API server (default: {API_SERVER_PORT})",
     )
     api_parser.add_argument(
         "--debug",

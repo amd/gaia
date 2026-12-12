@@ -14,7 +14,7 @@ A program can drive `gaiacpp`, GAIA's native agent, five ways besides a person a
 | [OpenAI-compatible](#serve-openai-compatible-http) | `gaiacpp serve` | HTTP | Any OpenAI client |
 | [MCP server](#mcp-server-mcp) | `gaiacpp --mcp` | JSON-RPC 2.0 on stdin and stdout | Another agent calling gaiacpp's tools with its own model |
 
-In every mode stdout carries only the protocol; logs and progress go to stderr.
+In every mode stdout carries only the protocol; logs and progress go to stderr. That stderr text is coloured only when stderr is a terminal and `NO_COLOR` is unset or empty, so a reader that captures it gets no escape codes.
 
 ## How a turn ends
 

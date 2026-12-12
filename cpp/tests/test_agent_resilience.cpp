@@ -525,8 +525,21 @@ TEST(AgentResilience, ReasoningIsStrippedFromTheAnswer) {
 TEST(AgentResilience, StripReasoningHandlesStrayAndUnclosedTags) {
     EXPECT_EQ(stripReasoning("plan</think>answer"), "answer");
     EXPECT_EQ(stripReasoning("a<think>b</think>c<think>d</think>e"), "ace");
-    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer");
     EXPECT_EQ(stripReasoning("no tags"), "no tags");
+    // A lone close ends reasoning the prompt opened, whatever the answer goes on to quote.
+    EXPECT_EQ(stripReasoning("plan</think>use </think> to close"), "use </think> to close");
+    EXPECT_EQ(stripReasoning("plan</think>a<think>b</think>c"), "ac");
+}
+
+// Python's split_reasoning: only a reply that opens with an unclosed <think> was cut off mid-thought.
+TEST(AgentResilience, AnUnclosedThinkTagIsReasoningOnlyWhenTheReplyOpensWithIt) {
+    EXPECT_EQ(stripReasoning("Wrap it in a <think> tag and the model reasons first."),
+              "Wrap it in a <think> tag and the model reasons first.");
+    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer<think>never closed");
+    EXPECT_EQ(stripReasoning("<think>cut off mid-thought"), "");
+    EXPECT_EQ(stripReasoning(" \n\t<think>cut off after leading space"), "");
+    EXPECT_EQ(stripReasoning("<think>plan</think>Use <think> to open one."), "Use <think> to open one.");
+    EXPECT_EQ(stripReasoning("a<think>b</think>c<think>never closed"), "ac<think>never closed");
 }
 
 namespace {

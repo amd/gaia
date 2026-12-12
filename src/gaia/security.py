@@ -200,6 +200,11 @@ _STARTUP_EXECUTION_DIR_MARKERS: Tuple[Tuple[str, ...], ...] = (
     ("launchagents",),
     ("launchdaemons",),
     ("windowspowershell",),
+    ("documents", "powershell"),
+    ("start menu", "programs", "startup"),
+    # gaiacpp's settings file picks the model server and the key sent there.
+    (".config", "gaiacpp"),
+    ("appdata", "roaming", "gaiacpp"),
 )
 
 
@@ -290,9 +295,9 @@ def _startup_execution_reason(real_path: Path) -> Optional[str]:
         for start in range(0, max(0, len(segments) - span)):
             if tuple(segments[start : start + span]) == marker:
                 return (
-                    f"'{real_path}' is inside '{'/'.join(marker)}', whose contents "
-                    f"are executed automatically at login, on a git operation, or "
-                    f"by the session manager"
+                    f"'{real_path}' is inside '{'/'.join(marker)}', whose files "
+                    f"run or are read on their own (at login, on a git command, "
+                    f"or when GAIA starts)"
                 )
     return None
 
