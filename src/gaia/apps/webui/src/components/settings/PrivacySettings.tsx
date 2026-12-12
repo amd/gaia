@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
@@ -41,6 +41,16 @@ export function PrivacySettings() {
             .catch((err) => { if (active) setPolicyResult({ ok: false, text: err instanceof Error ? err.message : String(err) }); });
         return () => { active = false; };
     }, []);
+
+    // A result line (the delete outcome, or an open-folder failure) is an alert the eye is already
+    // looking for. The dialog hands focus back to its button, which a delete just disabled, so
+    // focus (and the pane's scroll with it) jumped to the top. Land on the result instead.
+    const resultRef = useRef<HTMLParagraphElement>(null);
+    useEffect(() => {
+        if (!result) return;
+        resultRef.current?.focus({ preventScroll: true });
+        resultRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [result]);
 
     const toggleLocalOnly = useCallback(async () => {
         if (localOnly === null || savingPolicy) return;
@@ -212,7 +222,7 @@ export function PrivacySettings() {
                     <p>{t('settings.privacy.deleteFinal')}</p>
                 </ConfirmSheet>
             )}
-            {result && <p className={result.ok ? 'settings-ok' : 'settings-error'} role={result.ok ? 'status' : 'alert'}>{result.text}</p>}
+            {result && <p ref={resultRef} tabIndex={-1} className={result.ok ? 'settings-ok' : 'settings-error'} role={result.ok ? 'status' : 'alert'}>{result.text}</p>}
         </div>
     );
 }

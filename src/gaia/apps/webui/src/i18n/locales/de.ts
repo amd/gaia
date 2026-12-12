@@ -4210,6 +4210,7 @@ const messages: Messages = {
     'schedules.nextRun': 'Nächster Lauf: {when}',
     'schedules.name': 'Name',
     'schedules.namePlaceholder': 'z. B. Morgenbriefing',
+    'schedules.nameLocked': 'Der Name bleibt, wie er ist, damit diese Aufgabe ihren Chat und ihre bisherigen Läufe behält. Lösche sie und erstelle eine neue, um einen anderen Namen zu verwenden.',
     'schedules.prompt': 'Was GAIA tut',
     'schedules.promptPlaceholder': 'Was soll GAIA jedes Mal tun?',
     'schedules.promptHint': 'Geplante Aufgaben laufen selbstständig, daher können sie keine Dateien schreiben oder Befehle ausführen. Bitte GAIA dafür in einem Chat.',

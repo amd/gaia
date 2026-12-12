@@ -1325,6 +1325,57 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const LONG_ATTACHMENT_NAME = 'a-very-long-meeting-recording-from-the-planning-session-with-dana-and-the-whole-team.wav';
+
+async function withSentLongAttachment(page: Page): Promise<void> {
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    {
+                        id: 1, session_id: ANSWER_SESSION, role: 'user', created_at: NOW.toISOString(), rag_sources: null,
+                        content: `Please transcribe this recording.\n\n[${LONG_ATTACHMENT_NAME}](/api/files/uploads/recording.wav)`,
+                    },
+                    { id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null, content: 'Done, I transcribed it.' },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a sent message shows a long attachment name shortened, on one line (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSentLongAttachment);
+        const link = page.locator('.msg-user .attachment-link');
+        await expect(link).toBeVisible();
+        // Shortened as the composer chip shortens it, never the whole name.
+        expect((await link.textContent())!.length).toBeLessThanOrEqual(33);
+        await link.scrollIntoViewIfNeeded();
+        const oneLine = async () => {
+            const boxes = await page.evaluate(() => {
+                const el = document.querySelector('.msg-user .attachment-link')!;
+                const bubble = document.querySelector('.msg-user .msg-body')!;
+                const a = el.getBoundingClientRect();
+                const b = bubble.getBoundingClientRect();
+                return { inside: a.left >= b.left - 1 && a.right <= b.right + 1, oneLine: el.scrollHeight <= el.clientHeight + 1 };
+            });
+            expect(boxes.oneLine, 'the name stays on one line instead of wrapping mid-word').toBe(true);
+            expect(boxes.inside, 'the name stays inside its bubble').toBe(true);
+        };
+        await oneLine();
+        await shot(page, `sent-long-attachment-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await link.scrollIntoViewIfNeeded();
+        await expect(link).toBeVisible();
+        await oneLine();
+        // No audit after resizing from desktop: the audit flags the sidebar drawer, which the
+        // resize leaves off screen, and phone-width layout has its own scenes.
+        await shot(page, `sent-long-attachment-${locale}-narrow`);
+    });
+}
+
 const REMOTE_PICTURE_HOST = 'https://images.example.com';
 
 async function withReplyImages(page: Page): Promise<string[]> {
@@ -4827,6 +4878,29 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`Delete all chats leaves its result in view (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withSettingsPanes(p);
+            await p.route(
+                (url) => url.pathname.startsWith('/api/sessions/') && url.pathname.split('/').length === 4,
+                (route) => (route.request().method() === 'DELETE' ? route.fulfill({ json: {} }) : route.fallback()),
+            );
+        });
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await scrollPane(page, 'bottom');
+        await page.locator('.settings-pane .btn-danger').click();
+        const ask = page.getByRole('alertdialog');
+        await expect(ask).toBeVisible();
+        await ask.locator('.btn-danger').click();
+        const done = page.locator('.settings-pane [role="status"]');
+        await expect(done).toBeVisible();
+        // Focus lands on the result where the eye is, not back on the disabled button (#7713).
+        await expect(done).toBeFocused();
+        await shot(page, `privacy-deleted-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`a skills search that matches nothing says so (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -6512,6 +6586,15 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
             await expect(page.locator('.schedule-form-title')).toBeVisible();
             await expect(page.locator('.schedule-nl-input')).toHaveValue('Weekdays at 8:00 AM');
+            // The name cannot change (it keys the task, its chat and its runs), and the form says so (#7713).
+            const nameField = page.locator('.schedule-create-form input[readonly]');
+            await expect(nameField).toHaveCount(1);
+            await nameField.scrollIntoViewIfNeeded();
+            const hintId = await nameField.getAttribute('aria-describedby');
+            expect(hintId, 'the name field points at its hint').toBeTruthy();
+            const hint = page.locator(`#${hintId}`);
+            await expect(hint).toBeVisible();
+            await expect(hint).toHaveText(locale === 'ar' ? /يبقى الاسم كما هو/ : /name stays as it is/);
             await check(page, 'form-edit');
         });
 

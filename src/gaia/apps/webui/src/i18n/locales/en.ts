@@ -4390,6 +4390,7 @@ export const enMessages = {
     'schedules.nextRun': 'Next run: {when}',
     'schedules.name': 'Name',
     'schedules.namePlaceholder': 'e.g. Morning brief',
+    'schedules.nameLocked': 'The name stays as it is, so this task keeps its chat and past runs. Delete it and create a new one to use a different name.',
     'schedules.prompt': 'What GAIA does',
     'schedules.promptPlaceholder': 'What should GAIA do each time?',
     'schedules.promptHint': "Scheduled tasks run on their own, so they can't write files or run commands. Ask GAIA in a chat for those.",
