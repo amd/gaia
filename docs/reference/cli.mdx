@@ -4085,6 +4085,19 @@ Lemonade is single-tenant per model slot: a second process loading a different
 model **evicts** the first. The daemon therefore runs a **model-slot broker**
 that hands out one lease at a time, so model loads queue instead of racing.
 
+The exception is a model Lemonade serves several requests at once (its
+`parallel_requests` load option; `parallel` in Lemonade's `/health`), when each
+request keeps its own context or a full pool makes requests wait instead of
+fail. Requests that one process sends to that loaded model then run side by
+side, up to that number, such as an agent's helpers working at the same time.
+Loads, and requests from other processes, still wait their turn. A request that
+has to load the model again, for example to recover from a failed reply, first
+waits until the others have finished theirs, or fails once the wait limit is
+reached, so no reply is cut off; after the load, requests share the model only
+as far as it then serves several at once. GAIA's own
+loads ask for one request at a time, so this applies to a model loaded that way
+on a server you run yourself (`gaia lemonade connect`).
+
 When a daemon is running, `gaia` commands and the Agent UI backend attach to it
 automatically and take a lease around each model load and request. Interactive
 chat turns take priority over background work (memory extraction, embedder

@@ -361,3 +361,101 @@ def _wait_until(pred, timeout=2.0, interval=0.01):
             return
         time.sleep(interval)
     raise AssertionError("condition not met within timeout")
+
+
+# ---------------------------------------------------------------------------
+# Shared leases — one process's requests to a model with several slots
+# ---------------------------------------------------------------------------
+
+
+def _share(broker, model="model-a", *, shares=2, key="proc-1", holder="host", **kw):
+    return broker.acquire(model, holder=holder, shares=shares, share_key=key, **kw)
+
+
+def test_one_process_shares_the_slot_up_to_its_shares():
+    broker = ModelSlotBroker()
+    first = _share(broker)
+    second = _share(broker, timeout=0.5)
+    assert broker.snapshot()["active_count"] == 2
+    with pytest.raises(LeaseTimeoutError):
+        _share(broker, timeout=0.2)
+    broker.release(first.lease_id)
+    third = _share(broker, timeout=0.5)
+    assert {second.lease_id, third.lease_id} == set(broker._leases)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"key": "proc-2"},
+        {"key": None},
+        {"holder": "agent-b"},
+        {"model": "model-b"},
+        {"shares": 1},
+    ],
+    ids=["other-process", "no-key", "other-holder", "other-model", "alone"],
+)
+def test_only_the_same_holder_process_and_model_share(other):
+    broker = ModelSlotBroker()
+    _share(broker)
+    with pytest.raises(LeaseTimeoutError):
+        _share(broker, timeout=0.2, **other)
+
+
+def test_the_fewest_declared_shares_bound_the_slot():
+    broker = ModelSlotBroker()
+    _share(broker, shares=3)
+    _share(broker, shares=2, timeout=0.5)
+    with pytest.raises(LeaseTimeoutError):
+        _share(broker, shares=3, timeout=0.2)
+
+
+def test_a_request_queued_ahead_stops_new_sharers():
+    """A lone request waiting for the model gets it once the sharers leave;
+    sharers arriving after it queue behind it instead of keeping the slot busy."""
+    broker = ModelSlotBroker()
+    first = _share(broker)
+    order = []
+    queued = threading.Event()
+
+    def _alone():
+        queued.set()
+        lease = broker.acquire("model-a", holder="host")
+        order.append("alone")
+        broker.release(lease.lease_id)
+
+    t = threading.Thread(target=_alone)
+    t.start()
+    queued.wait(1.0)
+    _wait = time.monotonic() + 2.0
+    while not broker.snapshot()["waiting"] and time.monotonic() < _wait:
+        time.sleep(0.01)
+    with pytest.raises(LeaseTimeoutError):
+        _share(broker, timeout=0.2)
+    broker.release(first.lease_id)
+    t.join(2.0)
+    assert order == ["alone"]
+    assert _share(broker, timeout=0.5).model == "model-a"
+
+
+def test_shared_leases_renew_release_and_lapse_on_their_own():
+    clock = {"t": 1000.0}
+    broker = ModelSlotBroker(heartbeat_ttl_s=60.0, time_fn=lambda: clock["t"])
+    kept = _share(broker, renewable=True, max_hold_s=600.0)
+    lost = _share(broker, renewable=True, max_hold_s=600.0)
+    clock["t"] += 50.0
+    broker.renew(kept.lease_id)
+    clock["t"] += 20.0
+    # Only the lease that stopped renewing is reclaimed.
+    assert broker.renew(kept.lease_id) is not None
+    with pytest.raises(LeaseNotHeldError):
+        broker.renew(lost.lease_id)
+    assert broker.snapshot()["active_count"] == 1
+    broker.release(kept.lease_id)
+    assert broker.snapshot()["active"] is None
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "2"])
+def test_shares_must_be_a_positive_integer(bad):
+    with pytest.raises(ValueError):
+        ModelSlotBroker().acquire("model-a", shares=bad)

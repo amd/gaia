@@ -199,6 +199,40 @@ def test_bad_priority_is_422():
     assert r.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"shares": 0},
+        {"shares": True},
+        {"shares": "2"},
+        {"share_key": ""},
+        {"share_key": "k" * 129},
+        {"share_key": 5},
+    ],
+)
+def test_bad_shares_or_share_key_is_422(extra):
+    client = _client()
+    r = client.post(
+        "/host/v1/models/lease",
+        json={"model": "m", **extra},
+        headers=_auth(_DAEMON_TOKEN),
+    )
+    assert r.status_code == 422
+
+
+def test_one_caller_shares_a_model_over_http():
+    broker = ModelSlotBroker()
+    client = _client(broker=broker)
+    body = {"model": "m", "shares": 2, "share_key": "proc-1"}
+    for _ in range(2):
+        r = client.post(
+            "/host/v1/models/lease", json=body, headers=_auth(_DAEMON_TOKEN)
+        )
+        assert r.status_code == 200
+        assert r.json()["waited"] is False
+    assert broker.snapshot()["active_count"] == 2
+
+
 def test_lease_then_release_roundtrip():
     broker = ModelSlotBroker()
     client = _client(broker=broker)
@@ -298,6 +332,31 @@ def test_broker_client_fails_loud_when_url_set_but_unreachable(monkeypatch):
     with pytest.raises(broker_client.BrokerUnavailableError):
         with broker_client.model_lease("m"):
             pass
+
+
+@pytest.mark.parametrize("shares", [1, 4])
+def test_broker_client_asks_to_share_only_for_several_slots(monkeypatch, shares):
+    import requests
+
+    from gaia.daemon import broker_client
+    from gaia.daemon.constants import BROKER_TOKEN_ENV_VAR, BROKER_URL_ENV_VAR
+
+    monkeypatch.setenv(BROKER_URL_ENV_VAR, "http://127.0.0.1:9")
+    monkeypatch.setenv(BROKER_TOKEN_ENV_VAR, "tok")
+    sent = {}
+
+    def _post(url, json=None, **kwargs):
+        sent.update(json)
+        raise requests.exceptions.ConnectionError("stop here")
+
+    monkeypatch.setattr(requests, "post", _post)
+    with pytest.raises(broker_client.BrokerUnavailableError):
+        broker_client.acquire_lease("m", shares=shares)
+    if shares == 1:
+        assert "shares" not in sent and "share_key" not in sent
+    else:
+        assert sent["shares"] == 4
+        assert sent["share_key"].startswith(f"{__import__('os').getpid()}-")
 
 
 def test_broker_client_fails_loud_when_token_missing(monkeypatch):
