@@ -9,9 +9,11 @@ in front of each model, the capacity it reads, and that loads still run alone.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -186,6 +188,72 @@ def test_health_check_records_and_forgets_capacities():
     ):
         client.health_check()
     assert client.parallel_capacity(MODEL) == 1
+
+
+#: Real /health responses from lemond (Lemonade main at 0ae3353, 2026.52.0 dev)
+#: serving a llama.cpp model on llama-server, loaded once with
+#: ``parallel_requests: 2`` and once with Lemonade's default: recorded from the
+#: server, not written by hand.
+_RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "lemonade"
+
+
+def _recorded_health(name: str) -> dict:
+    return json.loads((_RECORDED / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "recording,capacity",
+    [
+        ("health_parallel_requests_2.json", 2),
+        ("health_parallel_requests_default.json", 1),
+    ],
+    ids=["parallel_requests-2", "default-load"],
+)
+def test_a_recorded_lemonade_health_gives_the_capacity_the_model_was_loaded_with(
+    recording, capacity
+):
+    health = _recorded_health(recording)
+    (entry,) = health["all_models_loaded"]
+    assert entry["parallel"]["verified"] is True  # read back from llama-server
+    client = _client()
+    with patch.object(client, "_send_request", return_value=health):
+        client.health_check()
+    assert client.parallel_capacity(entry["model_name"]) == capacity
+
+
+def test_two_requests_share_a_model_its_recorded_health_serves_two_at_once():
+    """Through the client's own lease, from the recorded parallel block."""
+    health = _recorded_health("health_parallel_requests_2.json")
+    model = health["all_models_loaded"][0]["model_name"]
+    client = _client()
+    with patch.object(client, "_send_request", return_value=health):
+        client.health_check()
+    shares, errors = [], []
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def _lease(_model, **kwargs):
+        shares.append(kwargs["shares"])
+        return nullcontext()
+
+    def request():
+        try:
+            with client._model_slot_lease(model, shared=True):
+                barrier.wait()  # both inside at once
+        except threading.BrokenBarrierError as e:
+            errors.append(e)
+
+    with (
+        patch.object(client, "cloud_model_provider", return_value=None),
+        patch.object(client, "_is_cloud_model", return_value=False),
+        patch("gaia.daemon.broker_client.model_lease", _lease),
+    ):
+        threads = [threading.Thread(target=request) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5.0)
+    assert errors == []
+    assert shares == [2, 2]
 
 
 def test_a_model_never_seen_loaded_counts_as_one_without_a_request():
