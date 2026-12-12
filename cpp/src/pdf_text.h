@@ -29,4 +29,8 @@ GAIA_API std::string pdfText(const std::string& bytes, size_t maxBytes);
 /// when the output would pass @p maxBytes.
 GAIA_API std::string inflate(const std::string& data, size_t maxBytes);
 
+/// Decompresses a raw deflate stream, with no zlib header (how a zip stores a part). Throws
+/// std::runtime_error on corrupt data, or when the output would pass @p maxBytes.
+GAIA_API std::string inflateRaw(const std::string& data, size_t maxBytes);
+
 }  // namespace gaia::detail
