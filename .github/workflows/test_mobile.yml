@@ -13,7 +13,9 @@ on:
       - 'src/gaia/apps/mobile/**'
       # The app imports the Agent UI's source through the @webui alias.
       - 'src/gaia/apps/webui/src/**'
+      - 'src/gaia/apps/webui/package.json'
       - 'src/gaia/apps/webui/package-lock.json'
+      - 'src/gaia/apps/webui/tsconfig*.json'
       # Backend files its tests read to stay on the routes a paired phone may call.
       - 'src/gaia/ui/security.py'
       - 'src/gaia/ui/routers/**'
