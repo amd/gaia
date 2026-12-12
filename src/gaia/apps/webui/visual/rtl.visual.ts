@@ -3461,6 +3461,17 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`image creation settings on Fast and light (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, '', locale, (p) => withAgentPrograms(p, { current: 'gaiacpp' }), theme);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="images"]').click();
+        await expect(page.locator('#vision-model')).toBeVisible();
+        await expect(page.locator('#image-model')).toHaveCount(0);
+        await expect(page.locator('.settings-notice')).toBeVisible();
+        await shot(page, `image-settings-fast-agent-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`read-aloud settings (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, undefined, theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstddef>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -85,6 +86,24 @@ inline bool startsWith(std::string_view s, std::string_view prefix) {
 
 inline bool endsWith(std::string_view s, std::string_view suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+/// The program a command word runs: folders and Windows suffixes (.exe, .cmd,
+/// .bat, .com, stacked ones too) dropped, lowercased. "C:\Git\grep.EXE" is "grep".
+inline std::string programName(std::string_view word) {
+    const size_t slash = word.find_last_of("/\\");
+    if (slash != std::string_view::npos) word.remove_prefix(slash + 1);
+    std::string name = lowerAscii(std::string(word));
+    for (bool stripped = true; stripped;) {
+        stripped = false;
+        for (const std::string_view ext : {".exe", ".cmd", ".bat", ".com"}) {
+            if (name.size() > ext.size() && endsWith(name, ext)) {
+                name.resize(name.size() - ext.size());
+                stripped = true;
+            }
+        }
+    }
+    return name;
 }
 
 }  // namespace gaia::detail

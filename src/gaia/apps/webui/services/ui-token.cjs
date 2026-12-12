@@ -19,38 +19,11 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { expand, gaiaHome } = require("./gaia-home.cjs");
 
 const TOKEN_FILE_NAME = "agent-ui-token";
 const ENV_TOKEN_FILE = "GAIA_UI_TOKEN_FILE";
 const REJECTION_CODE = "ui_token_required";
-
-/** Python's os.path.expanduser: a leading `~` alone or before a separator. */
-function expandUser(p, homedir) {
-  if (p === "~") return homedir;
-  if (/^~[\\/]/.test(p)) return path.join(homedir, p.slice(2));
-  return p;
-}
-
-/** Python's os.path.expandvars: unknown variables stay as written. */
-function expandVars(p, env, platform) {
-  const lookup = (name, whole) => (env[name] !== undefined ? env[name] : whole);
-  let out = p.replace(/\$\{([^}]+)\}|\$(\w+)/g, (whole, braced, bare) => lookup(braced || bare, whole));
-  if (platform === "win32") out = out.replace(/%([^%]+)%/g, (whole, name) => lookup(name, whole));
-  return out;
-}
-
-function expand(raw, { env, homedir, platform }) {
-  return expandVars(expandUser(raw, homedir), env, platform);
-}
-
-/** GAIA's home folder, as gaia.home.gaia_home() resolves it. */
-function gaiaHome({ env = process.env, homedir = os.homedir(), platform = process.platform } = {}) {
-  for (const name of ["GAIA_HOME", "GAIA_CONFIG_DIR"]) {
-    const raw = (env[name] || "").trim();
-    if (raw) return expand(raw, { env, homedir, platform });
-  }
-  return path.join(homedir, ".gaia");
-}
 
 /** Where the backend keeps the token. */
 function uiTokenPath({ env = process.env, homedir = os.homedir(), platform = process.platform } = {}) {

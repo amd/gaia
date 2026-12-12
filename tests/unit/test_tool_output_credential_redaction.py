@@ -294,3 +294,43 @@ def test_real_git_remote_v_runs_with_the_token_masked(tmp_path, monkeypatch):
     assert result["status"] == "success", result
     assert GHP not in str(result)
     assert "github.com/amd/gaia.git (fetch)" in str(result)
+
+
+# The key body and BEGIN line are assembled so scanners skip the fixture.
+KEY_BODY = _fake("MIIEowIBAAKCAQEA", "q7x9FAKEKEYBODY")
+RSA_BEGIN = _fake("-----BEGIN RSA PRIVATE", " KEY-----")
+RSA_END = _fake("-----END RSA PRIVATE", " KEY-----")
+
+
+def test_a_private_key_block_is_masked_and_its_surroundings_kept():
+    text = f"deploy key:\n{RSA_BEGIN}\n{KEY_BODY}\n{RSA_END}\nafter"
+
+    assert redact_credentials(text) == "deploy key:\n[redacted private key]\nafter"
+
+
+def test_a_private_key_cut_short_is_masked_to_the_end():
+    begin = _fake("-----BEGIN OPENSSH PRIVATE", " KEY-----")
+    text = f"$ cat id_ed25519\n{begin}\n{KEY_BODY}"
+
+    assert redact_credentials(text) == "$ cat id_ed25519\n[redacted private key]"
+
+
+def test_two_private_keys_are_each_masked():
+    block = f"{RSA_BEGIN}\n{KEY_BODY}\n{RSA_END}"
+
+    out = redact_credentials(f"{block}\nmiddle\n{block}")
+
+    assert out == "[redacted private key]\nmiddle\n[redacted private key]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+        "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----",
+        "-----BEGIN " + "X" * 80 + " PRIVATE KEY-----\nMIIB",
+        "-----BEGIN PRIVATE KEY",
+    ],
+)
+def test_public_pem_blocks_and_near_misses_are_left_alone(text):
+    assert redact_credentials(text) == text

@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -35,9 +36,9 @@ function seedVenv(platform, { python = true } = {}) {
   if (python) fs.writeFileSync(path.join(dir, platform === "win32" ? "python.exe" : "python"), "python");
 }
 
-/** Write ~/.gaia/host/instance.json as a running daemon does. */
-function seedInstance(content) {
-  const dir = path.join(home, ".gaia", "host");
+/** Write <gaia home>/host/instance.json as a running daemon does. */
+function seedInstance(content, gaiaHome = path.join(home, ".gaia")) {
+  const dir = path.join(gaiaHome, "host");
   fs.mkdirSync(dir, { recursive: true });
   const body = typeof content === "number" ? JSON.stringify({ pid: content, port: 1, token: "t" }) : content;
   fs.writeFileSync(path.join(dir, "instance.json"), body);
@@ -54,7 +55,7 @@ const processError = (code) => Object.assign(new Error(code), { code });
  */
 const TASKKILL = "C:\\Windows\\System32\\taskkill.exe";
 
-function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids = [] } = {}) {
+function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids = [], env = { GAIA_TEST: "1" } } = {}) {
   const children = [];
   const spawn = jest.fn((cmd, argv) => {
     const child = new EventEmitter();
@@ -83,9 +84,10 @@ function loadInstaller(platform, { stop = { code: 0 }, livePids = [], epermPids 
     module: { exports: {} },
     __dirname: path.dirname(installerPath),
     console: { log: jest.fn(), error: jest.fn(), warn: jest.fn() },
-    process: { platform, arch: "x64", env: { GAIA_TEST: "1" }, pid: 1, kill },
+    process: { platform, arch: "x64", env, pid: 1, kill },
     Buffer,
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), name), context);
       if (name === "os") return { ...os, homedir: () => home };
       if (name === "child_process") return { spawn, execSync: jest.fn(), spawnSync };
       if (name === "./process-tree.cjs") {
@@ -147,6 +149,40 @@ describe.each(["win32", "linux"])("an upgrade on %s", (platform) => {
     seedVenv(platform);
     seedInstance(4242);
     const { installer } = loadInstaller(platform, { stop: { code: 1 }, epermPids: [4242] });
+
+    const err = await install(installer).catch((e) => e);
+
+    expect(err.reason).toBe(installer.FAILURE_REASONS.DAEMON);
+  });
+
+  test("with GAIA_HOME set, a failed stop finds the daemon GAIA_HOME's instance.json records", async () => {
+    seedVenv(platform);
+    const gaiaHome = path.join(home, "elsewhere");
+    seedInstance(4242, gaiaHome);
+    const { installer, spawn, logged } = loadInstaller(platform, {
+      stop: { code: 1 },
+      livePids: [4242],
+      env: { GAIA_HOME: gaiaHome },
+    });
+
+    const err = await install(installer).catch((e) => e);
+
+    expect(err.reason).toBe(installer.FAILURE_REASONS.DAEMON);
+    expect(err.message).toContain("pid 4242");
+    expect(spawn.mock.calls.filter(([cmd]) => cmd === "uv")).toEqual([]);
+    expect(logged()).not.toContain("no GAIA daemon is running");
+  });
+
+  test("GAIA_DAEMON_HOME names the daemon's folder outright, as Python reads it", async () => {
+    seedVenv(platform);
+    const hostDir = path.join(home, "daemon-only");
+    fs.mkdirSync(hostDir, { recursive: true });
+    fs.writeFileSync(path.join(hostDir, "instance.json"), JSON.stringify({ pid: 4242 }));
+    const { installer } = loadInstaller(platform, {
+      stop: { code: 1 },
+      livePids: [4242],
+      env: { GAIA_HOME: path.join(home, "ignored"), GAIA_DAEMON_HOME: hostDir },
+    });
 
     const err = await install(installer).catch((e) => e);
 
