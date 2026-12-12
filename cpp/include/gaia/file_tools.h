@@ -22,9 +22,6 @@ namespace gaia {
 enum class TextKind { Utf8, Utf16, LegacyEncoding, Binary };
 GAIA_API TextKind textKind(const std::string& head);
 
-/// textKind(head) == TextKind::Binary.
-GAIA_API bool looksBinary(const std::string& head);
-
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
 
@@ -94,10 +91,6 @@ public:
     /// Record contents an agent has just written for `path`. Identical to
     /// recordRead() but named for the call site so intent stays readable.
     void recordWrite(const std::string& path, const std::string& contents);
-
-    /// Hash the file on disk (streamed, so a huge file costs bounded memory)
-    /// and record it. Returns the hash, or "" when the file is unreadable.
-    std::string recordFromDisk(const std::string& path);
 
     /// Record an already-computed hash. Use this when the caller hashed the
     /// same bytes it acted on — re-reading the file to hash it would open a
