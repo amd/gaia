@@ -4351,7 +4351,8 @@ CREATE TABLE unfinished_turns (
     started_at TEXT NOT NULL,
     partial_content TEXT NOT NULL DEFAULT '',  -- cleaned reply so far, saved every 0.5 s
     tools_run TEXT NOT NULL DEFAULT '[]',      -- tools the turn had started
-    updated_at TEXT
+    updated_at TEXT,
+    steps TEXT                                 -- steps the turn had shown, saved as each starts or ends
 );
 ```
 

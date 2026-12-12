@@ -141,6 +141,8 @@ class Run:
         self.task: Optional[asyncio.Task] = None
         # The turn's place on the model (``turn_queue.TurnSlot``), once in line.
         self.slot = None
+        # The steps the turn has shown (``agent_steps`` shape), kept if it is cut off.
+        self.steps: Optional[list] = None
 
     # ── Producer side (called from the lifecycle task) ────────────────
     def emit(self, data: str) -> None:

@@ -518,11 +518,16 @@ const CUT_OFF_NOTICES: ReadonlyArray<readonly [string, MessageKey]> = [
 /** restart_recovery.tools_ran_notice, the line the server puts just above a cut-off notice. */
 const TOOLS_RAN_RE = /(?:^|\n\n)Before it stopped, it had started these tools: (.+)\.$/;
 
+/** restart_recovery.commands_ran_notice: the commands it ran, kept for the model. Its steps show them. */
+const COMMANDS_RAN_RE = /(?:^|\n\n)Before it stopped, it ran these commands, and what they started may still be running:\n\n(`{3,})text\n[\s\S]*?\n\1$/;
+
 export interface CutOff {
     /** What the turn streamed before it was cut off. */
     body: string;
     notice: MessageKey;
     tools: string | null;
+    /** It ran commands, and what they started may still be running. */
+    ranCommands: boolean;
 }
 
 /** A reply the server closed with a cut-off notice, split so the notice shows in the UI's language. */
@@ -533,7 +538,9 @@ export function splitCutOff(content: string): CutOff | null {
     text = text.slice(0, -hit[0].length).trimEnd();
     const tools = TOOLS_RAN_RE.exec(text);
     if (tools) text = text.slice(0, tools.index).trimEnd();
-    return { body: text, notice: hit[1], tools: tools ? tools[1] : null };
+    const commands = COMMANDS_RAN_RE.exec(text);
+    if (commands) text = text.slice(0, commands.index).trimEnd();
+    return { body: text, notice: hit[1], tools: tools ? tools[1] : null, ranCommands: !!commands };
 }
 
 /** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
@@ -958,15 +965,20 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
-                            {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
-                                : say(cutOff.notice)))}
+                            {t.compose((say) => [
+                                cutOff.tools ? say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) }) : '',
+                                say(cutOff.notice),
+                                cutOff.ranCommands ? say('msg.cutOff.ranCommands') : '',
+                            ].filter(Boolean).join(' '))}
                         </p>
                     )}
                     {endedBy && (
                         <p className="msg-cut-off" role="note" dir="auto">{endedBy}</p>
                     )}
-                    {onContinue && stopState && !isStreaming && cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT && (
+                    {onContinue && !isStreaming && (stopState
+                        ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
+                        // Cut off after it ran tools: picking up beats running them all again.
+                        : !!cutOff?.tools) && (
                         <button type="button" className="msg-try-again" onClick={onContinue}>
                             <Play size={12} aria-hidden="true" />
                             {t('msg.continue')}

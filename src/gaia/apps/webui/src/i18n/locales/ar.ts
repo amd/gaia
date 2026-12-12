@@ -544,6 +544,7 @@ const messages: Messages = {
     'msg.cutOff.scheduleDeleted': 'توقّف هذا التشغيل لأن جدوله حُذف.',
     'msg.cutOff.schedulePaused': 'توقّف هذا التشغيل لأن جدوله أُوقف مؤقتًا.',
     'msg.cutOff.toolsRan': 'قبل أن تتوقف، كانت قد بدأت تشغيل هذه الأدوات: {tools}.',
+    'msg.cutOff.ranCommands': 'ربما لا يزال ما بدأته أوامرها يعمل. «متابعة» تكمل مما أنجزته بالفعل، و«حاول مجددًا» تبدأ من جديد.',
     'request.gaiaUnreachable': 'تعذّر الوصول إلى GAIA حاليًا.',
     'turnChanges.loadError': 'تعذّر التحقق من تغييرات الملفات في هذا الدور: {error}',
     'turnChanges.nativeNoUndo': 'التراجع غير متاح مع «سريع وخفيف»: فهو لا يسجّل تغييرات الملفات بعد. «كامل الميزات» يسجّلها.',

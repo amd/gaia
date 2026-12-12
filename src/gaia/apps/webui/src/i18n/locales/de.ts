@@ -516,6 +516,7 @@ const messages: Messages = {
     'msg.cutOff.scheduleDeleted': 'Dieser Lauf wurde gestoppt, weil sein Zeitplan gelöscht wurde.',
     'msg.cutOff.schedulePaused': 'Dieser Lauf wurde gestoppt, weil sein Zeitplan pausiert wurde.',
     'msg.cutOff.toolsRan': 'Bevor er gestoppt wurde, hatte er diese Tools gestartet: {tools}.',
+    'msg.cutOff.ranCommands': 'Was seine Befehle gestartet haben, läuft vielleicht noch. Fortsetzen macht dort weiter, wo er war, und Erneut versuchen fängt von vorn an.',
     'request.gaiaUnreachable': 'GAIA ist gerade nicht erreichbar.',
     'turnChanges.loadError': 'Die Dateiänderungen dieser Antwort konnten nicht geprüft werden: {error}',
     'turnChanges.nativeNoUndo': 'Rückgängig ist mit „Schnell und schlank“ nicht verfügbar: Es zeichnet Dateiänderungen noch nicht auf. „Voll ausgestattet“ tut das.',
