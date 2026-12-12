@@ -2101,7 +2101,7 @@ const messages: Messages = {
     'settings.developer.coderModelHint': 'Nur Modelle, die die eigenen Korrekturtests von GAIA bestanden haben, werden aufgeführt.',
     'settings.section.images': 'Bilderstellung',
     'images.settings.lede': 'Wenn du GAIA um ein Bild bittest, erstellt es das auf diesem PC mit einem Modell von Lemonade. Das sind die Standardwerte; eine Größe oder ein Modell im Chat anzufragen funktioniert weiterhin.',
-    'images.settings.fastAgentCannot': '„Schnell und schlank“ kann keine Bilder erstellen, daher gelten die Einstellungen zur Bilderstellung nur für „Voll ausgestattet“.',
+    'images.settings.fastAgentCannot': '„Schnell und schlank“ kann keine Bilder erstellen. Wechsle zu „Voll ausgestattet“, um Bildmodell, Größe und Schritte zu wählen.',
     'images.settings.chatModelCannot': '{model}, das Chatmodell, ist zu klein für die Bilderstellung, daher werden diese Einstellungen erst nach einem Wechsel genutzt.',
     'images.settings.chooseChatModel': 'Chatmodell auswählen',
     'images.settings.modelGone': '{model} ist nicht mehr im Lemonade dieses PCs. Wähle ein anderes Modell.',

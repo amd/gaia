@@ -2213,7 +2213,7 @@ const messages: Messages = {
     'settings.developer.coderModelHint': "تُعرض فقط النماذج التي اجتازت اختبارات الإصلاح الخاصة بـ GAIA.",
     'settings.section.images': "إنشاء الصور",
     'images.settings.lede': "عندما تطلب من GAIA صورة، ينشئها على هذا الجهاز بنموذج من Lemonade. هذه هي الإعدادات الافتراضية؛ ويظل بإمكانك طلب حجم أو نموذج في المحادثة.",
-    'images.settings.fastAgentCannot': "لا يستطيع «سريع وخفيف» إنشاء الصور، لذا تنطبق إعدادات إنشاء الصور على «كامل الميزات» فقط.",
+    'images.settings.fastAgentCannot': "لا يستطيع «سريع وخفيف» إنشاء الصور. بدّل إلى «كامل الميزات» لاختيار نموذج الصور وحجمها وعدد خطواتها.",
     'images.settings.chatModelCannot': "نموذج المحادثة {model} أصغر من أن يُتاح له إنشاء الصور، لذا لن تُستخدم هذه الإعدادات حتى تغيّره.",
     'images.settings.chooseChatModel': "اختر نموذج المحادثة",
     'images.settings.modelGone': "لم يعد {model} موجودًا في Lemonade على هذا الجهاز. اختر نموذجًا آخر.",

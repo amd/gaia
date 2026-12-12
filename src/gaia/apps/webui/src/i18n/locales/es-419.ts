@@ -2169,7 +2169,7 @@ const messages: Messages = {
     'settings.developer.coderModelHint': 'Solo se listan los modelos que pasaron las pruebas de corrección propias de GAIA.',
     'settings.section.images': 'Creación de imágenes',
     'images.settings.lede': 'Cuando le pides una imagen a GAIA, la crea en esta PC con un modelo de Lemonade. Estos son los valores predeterminados; pedir un tamaño o un modelo en el chat también funciona.',
-    'images.settings.fastAgentCannot': 'Rápido y ligero no puede crear imágenes, así que la configuración para crear imágenes solo se aplica a Completo.',
+    'images.settings.fastAgentCannot': 'Rápido y ligero no puede crear imágenes. Cambia a Completo para elegir el modelo, el tamaño y los pasos de las imágenes.',
     'images.settings.chatModelCannot': '{model}, el modelo de chat, es demasiado pequeño para ofrecerle la creación de imágenes, así que esta configuración no se usará hasta que cambies de modelo.',
     'images.settings.chooseChatModel': 'Elegir un modelo de chat',
     'images.settings.modelGone': '{model} ya no está en el Lemonade de esta PC. Elige otro modelo.',
