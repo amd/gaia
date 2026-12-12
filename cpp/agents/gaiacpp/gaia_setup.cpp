@@ -4,6 +4,7 @@
 #include "gaia_setup.h"
 
 #include "gaia/history_summary.h"
+#include "gaia/http_client.h"
 #include "gaia/json_utils.h"
 #include "gaia/keyring.h"
 #include "gaia/model_registry.h"
@@ -350,6 +351,87 @@ GaiaServer runningGaiaServer() {
     return s;
 }
 
+namespace {
+
+// The daemon's directory (instance.json, daemon.log), as src/gaia/daemon/paths.py finds it.
+fs::path daemonHostDir() {
+    const std::string override = paths::normalize(paths::envValue("GAIA_DAEMON_HOME"));
+    if (!override.empty()) return fs::u8path(override);
+    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
+    if (!home.empty()) return fs::u8path(home) / "host";
+    const fs::path user = userHome();
+    return user.empty() ? fs::path() : user / ".gaia" / "host";
+}
+
+// "1.4" -> 4; 0 when unreadable.
+int apiMinor(const std::string& version) {
+    const size_t dot = version.find('.');
+    if (dot == std::string::npos) return 0;
+    try {
+        return std::stoi(version.substr(dot + 1));
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+// Asks GAIA's running daemon to start GAIA's stopped server, as the TUI and
+// gaiapy do. False when no daemon runs; throws when one runs and can't start it.
+bool daemonStartedServer() {
+    const fs::path host = daemonHostDir();
+    std::error_code ec;
+    if (host.empty() || !fs::is_regular_file(host / "instance.json", ec)) return false;
+    std::ifstream in(host / "instance.json", std::ios::binary);
+    const json inst = parseBoundedJsonOrDiscarded(in);
+    const int port = portSetting(inst);
+    if (!port || !inst.contains("pid") || !inst["pid"].is_number_integer() ||
+        !pidAlive(inst["pid"].get<long long>()) || !inst.contains("token") || !inst["token"].is_string()) {
+        return false;  // a daemon that crashed leaves its record behind
+    }
+    const std::string log = (host / "daemon.log").u8string();
+    const std::string version = inst.value("api_version", std::string());
+    if (apiMinor(version) < 2) {
+        throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon (host API v" + version +
+                                 ") is too old to start it. Run `gaia daemon restart`, then try again.");
+    }
+    const std::string addr = inst.contains("host") && inst["host"].is_string() ? inst["host"].get<std::string>()
+                                                                               : std::string("127.0.0.1");
+    const std::string url = "http://" + addr + ":" + std::to_string(port);
+    const auto detail = [](const HttpError& e) {
+        try {
+            const json body = json::parse(e.body());
+            if (body.is_object() && body.contains("detail") && body["detail"].is_string()) {
+                return body["detail"].get<std::string>();
+            }
+        } catch (const json::exception&) {
+        }
+        return std::string("HTTP ") + std::to_string(e.status());
+    };
+    std::cerr << "[gaiacpp] GAIA's model server is stopped; asking the GAIA daemon to start it" << std::endl;
+    try {
+        HttpClient http(url);
+        // Starting Lemonade can take a minute; the daemon answers once it is healthy.
+        http.post("/daemon/v1/lemonade/ensure", "", {{"Authorization", "Bearer " + inst["token"].get<std::string>()}},
+                  80, 5);
+    } catch (const HttpError& e) {
+        if (e.status() != 0) {
+            std::string why = gaia::detail::trim(detail(e));
+            if (!why.empty() && why.back() != '.') why += '.';
+            // 503 is a start that failed or hasn't finished; anything else won't change on its own.
+            const std::string next = e.status() == 503 ? " Try again in a moment; if this persists, run "
+                                                         "`gaia daemon status`"
+                                                       : " Run `gaia daemon status`";
+            throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon couldn't start it: " +
+                                     why + next + " and check the daemon log at " + log + ".");
+        }
+        throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon at " + url +
+                                 " didn't answer when asked to start it (" + e.what() +
+                                 "). Run `gaia daemon status` and check the daemon log at " + log + ".");
+    }
+    return true;
+}
+
+}  // namespace
+
 GaiaServer resolveGaiaServer() {
     GaiaServer s = runningGaiaServer();
     s.configFile = gaiaConfigFile();
@@ -399,6 +481,22 @@ GaiaServer resolveGaiaServer() {
 
     s.baseUrl = kStandardUrl;
     s.origin = {ServerSource::Default, s.lemonadeDir.empty() ? std::string("~/.gaia/lemonade") : s.lemonadeDir.u8string()};
+    return s;
+}
+
+GaiaServer startStoppedGaiaServer(GaiaServer s) {
+    if (s.origin.source != ServerSource::GaiaStopped || !daemonStartedServer()) return s;
+    const GaiaServer running = runningGaiaServer();
+    if (!running.runningPort) {
+        throw GaiaServerStartFailed("The GAIA daemon said it started GAIA's model server, but " +
+                                 (s.lemonadeDir / "state.json").u8string() +
+                                 " names no running server. Run `gaia daemon status` and check the daemon log at " +
+                                 (daemonHostDir() / "daemon.log").u8string() + ".");
+    }
+    s.runningPort = running.runningPort;
+    s.runningKey = running.runningKey;
+    s.baseUrl = portUrl(s.runningPort);
+    s.origin = {ServerSource::GaiaRunning, s.lemonadeDir.u8string()};
     return s;
 }
 
