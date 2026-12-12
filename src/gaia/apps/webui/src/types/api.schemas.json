@@ -3085,8 +3085,8 @@
           {
             "discriminator": {
               "mapping": {
-                "False": "#/components/schemas/EstimatedTokenizer",
-                "True": "#/components/schemas/ExactTokenizer"
+                "false": "#/components/schemas/EstimatedTokenizer",
+                "true": "#/components/schemas/ExactTokenizer"
               },
               "propertyName": "exact"
             },
@@ -15948,7 +15948,14 @@
         "type": "array"
       },
       "npu": {
-        "$ref": "#/components/schemas/SetupNpuStatus"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SetupNpuStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "options": {
         "items": {
@@ -16190,7 +16197,14 @@
         "type": "array"
       },
       "npu": {
-        "$ref": "#/components/schemas/SetupNpuStatus"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SetupNpuStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "options": {
         "items": {
