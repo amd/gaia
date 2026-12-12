@@ -151,7 +151,7 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flaky-plan
           path: ${{ runner.temp }}/plan
@@ -253,7 +253,7 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flaky-plan
           path: ${{ runner.temp }}/plan
@@ -305,12 +305,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: flaky-plan
 
       # A re-run group that crashed leaves no file; its tests report as unverified.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         if: needs.collect.outputs.count != '0' || needs.collect.outputs.vitest_count != '0'
         with:
           pattern: flaky-result-*
