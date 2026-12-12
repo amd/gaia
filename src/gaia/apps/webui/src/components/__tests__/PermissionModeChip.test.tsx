@@ -100,6 +100,46 @@ describe('PermissionModeChip on an existing chat', () => {
     });
 });
 
+describe('PermissionModeChip in workspace mode', () => {
+    it('switches to workspace without a confirmation', async () => {
+        mockedApi.setPermissionMode.mockResolvedValue({
+            session_id: 'chat-1', mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: null,
+        });
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+
+        await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledExactlyOnceWith('chat-1', 'workspace'));
+        expect(await screen.findByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('says why commands still ask when this PC has no sandbox', async () => {
+        mockedApi.setPermissionMode.mockResolvedValue({
+            session_id: 'chat-1', mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'not_installed',
+        });
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+
+        expect(await within(menu).findByRole('status')).toHaveTextContent('install bubblewrap');
+        expect(screen.getByRole('dialog', { name: 'Permission mode' })).toBeInTheDocument();
+    });
+
+    it('shows why workspace could not be turned on', async () => {
+        mockedApi.setPermissionMode.mockRejectedValue(new Error("Add a folder to this chat first: Workspace access covers only the chat's folders."));
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+
+        expect(await within(menu).findByText(/Add a folder to this chat first/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Permission mode: ask before acting' })).toBeInTheDocument();
+    });
+});
+
 describe('PermissionModeChip before the chat exists', () => {
     it('holds the choice as the draft mode without calling the API', async () => {
         render(<PermissionModeChip sessionId={null} />);

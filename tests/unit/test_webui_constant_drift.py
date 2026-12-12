@@ -61,7 +61,7 @@ def test_max_session_title_chars_matches_python():
 
 
 def test_max_speech_chars_matches_python():
-    ts = _int_const(f"{WEBUI}/src/services/speechApi.ts", "MAX_SPEECH_CHARS")
+    ts = _int_const(f"{WEBUI}/src/utils/speechText.ts", "MAX_SPEECH_CHARS")
     assert ts == MAX_SPEECH_CHARS, (
         f"webui MAX_SPEECH_CHARS {ts} differs from "
         f"gaia.ui.routers.speech.MAX_SPEECH_CHARS {MAX_SPEECH_CHARS}."

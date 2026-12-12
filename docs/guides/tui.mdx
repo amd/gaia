@@ -642,7 +642,7 @@ log.
 | `Ctrl+Delete`, `Alt+Delete`, `Alt+D` | Delete the word after the cursor |
 | `Esc` | Idle: clear the composer. Streaming: stop the turn; the agent keeps its session. Press again to stop at once — an agent the TUI runs itself is then restarted without its loaded skills or grants |
 | `Ctrl+C` | Quit |
-| `Shift+Tab` | Change the permission mode: ask → accept edits → full access — see [When the agent asks first](#when-the-agent-asks-first) |
+| `Shift+Tab` | Change the permission mode: ask → accept edits → workspace → full access — see [When the agent asks first](#when-the-agent-asks-first) |
 | `↑` / `↓`, `PgUp` / `PgDn` | Scroll the conversation one line / one page |
 | `Home` / `End` | Jump to the top / bottom, if the composer is empty |
 | Drag and drop a file or folder | Its path lands in the composer, quoted by your terminal if it has spaces |
@@ -816,6 +816,10 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
+| `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: edits and commands in the folder you started GAIA in run without asking, the commands in a sandbox |
+| `/workspace off` | Turn it off for this session |
+| `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
+| `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |
 | `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the [Agent UI](/guides/agent-ui#settings). A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |
 | `/read-aloud` | Read the last reply aloud through Lemonade's voice model, played by the PC's own player. Run it again, or `/read-aloud stop`, to stop. Works while the agent is still answering. To turn a whole document into an MP3, type its path and ask ([Dictate a Document](/guides/dictation)); the audio card appears here and `Ctrl+F` plays it. Not offered on macOS yet: it says why instead of reading |
 | `/voice` | Show the read-aloud voice, speed and auto-read, and list the voices (American or British English, female or male). `/voice bm_george` picks one, `/voice speed 125` sets the speed in percent (50–200), `/voice auto on` reads each finished reply (refused on macOS, where read aloud isn't offered yet). Saved to `~/.gaia/config.json`, shared with the [Agent UI](/guides/agent-ui/chat#read-aloud) |
@@ -824,7 +828,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/cost help` | Where the rates come from, and how to set your own |
 | `/copy` | Pick any message with `↑` / `↓` and copy it with `Enter` (`Esc` cancels) |
 | `/copy all` | Copy the whole conversation as markdown |
-| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` (Beta) first when it isn't on this PC — see [Which agent program answers](#which-agent-program-answers) |
+| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC — see [Which agent program answers](#which-agent-program-answers) |
 | `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Features — see [Features](/guides/features) |
 | `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
@@ -1000,9 +1004,11 @@ With the box empty, a `y` or `n` that starts a word is typed too; pressed on its
 own it answers a moment later, or at once with `Enter`. Send the message once
 you have answered.
 
-An email prompt too long for the screen scrolls with `↑`/`↓`/`PgUp`/`PgDn`, and
-`y` only works once its last line has been on screen, because you are approving
-exactly what goes out. `n` and `Esc` work throughout.
+A prompt too long for the screen, such as a multi-line script, scrolls with
+`↑`/`↓`/`PgUp`/`PgDn`: it shows which lines are on screen and keeps the answer
+keys in view. For an email, `y` only works once its last line has been on
+screen, because you are approving exactly what goes out. `n` and `Esc` work
+throughout.
 
 A prompt nobody answers expires after 10 minutes. The agent is told it **timed
 out**, not that you refused, so it asks whether you still want it rather than
@@ -1016,6 +1022,7 @@ giving up on something you never saw.
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `workspace` | Edits as in `accept edits`, and shell commands that start in that folder, run without asking, the commands in a sandbox — see [Workspace mode](#workspace-mode). Everything else asks as in `ask` |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 
 Full access is never switched on by a stray keypress. The first time `Shift+Tab`
@@ -1026,11 +1033,61 @@ straight to it. Turning it off is never gated. While it is on, a banner says so
 on every frame.
 
 Commands GAIA's checks don't cover — printing a credential (`gh auth token`), a
-`git` option that hides a script — ask once in `ask` and `accept edits`, showing
-the exact line, and no `a` answer covers them. An encoded PowerShell command, or
+`git` option that hides a script — ask once in `ask`, `accept edits` and
+`workspace`, showing the exact line, and no `a` answer covers them. An encoded PowerShell command, or
 one that deletes or discards work on such a line, stays refused. Full access
 lifts all of this: the shell runs any command, asks nothing and refuses
 nothing. See [Full access](/reference/cli#full-access).
+
+#### Workspace mode
+
+Workspace mode is the terminal's "trust this folder". It covers the folder you
+started GAIA in:
+
+- **File edits** there run without asking, with the same exceptions as
+  `accept edits`.
+- **Shell commands** that start there run without asking, inside a sandbox the
+  operating system enforces, with no network: they can write only that folder,
+  the agent's scratch folder and a private `/tmp`, and in that folder nothing
+  that runs code on its own, the same files an edit asks about: hidden files
+  and folders (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs
+  (`.git/hooks`, `.git/config`) and folders on your `PATH`. What a command
+  creates at such a path is moved into `~/.gaia/workspace-set-aside` once it
+  ends, and the agent is told to ask you instead. Caches tools rebuild
+  (`.pytest_cache`, `.next`) and `node_modules` stay writable. GAIA's own data
+  (`~/.gaia`), credential files and folders (`~/.ssh`, `~/.aws`, `~/.npmrc`,
+  browser profiles…) and the sockets that would start a program outside the
+  sandbox (`/run` is emptied, and the container and VM managers' sockets are
+  hidden) are hidden from them. A command that writes past the folder fails
+  there, and the agent is told where it may write.
+- **Everything else asks**, as in `ask`: a command that names a path outside
+  the folder, installs into the system, pushes to a remote or reaches your local
+  network, one that starts outside the folder, one that needs the internet
+  (`pip install`, `npm install`, `git fetch`, `curl`), Python runs, and every
+  other gated tool. Deletes stay refused. A prompt you decline, or one that times out,
+  isn't put to you again in that request, and the agent carries on with what it
+  may do.
+
+`/workspace` (or `Shift+Tab`) turns it on for the session. `/workspace always`
+trusts the folder: every launch there starts in workspace mode, and the chat
+says so when it opens. `/workspace never` stops trusting it. Your home folder or a drive
+root is never a workspace, since it holds everything you own: `/workspace`
+refuses it and `Shift+Tab` steps past the mode there.
+
+The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) on
+Linux (`sudo apt install bubblewrap`). Without it, and on Windows and macOS for
+now, edits still run without asking but commands ask as in `ask`, and turning
+the mode on says why. What workspace mode doesn't protect: a command can read
+files outside the folder (it has no network to send them anywhere), and it can
+change any other file in the folder, a build script, `node_modules` or a commit
+included, so look over what you later run or push from it yourself.
+
+When the TUI reaches the agent through the background service, workspace mode
+needs agent contract 2.35 (`gaia agent install gaia` updates an older one; the
+TUI says so). The folder goes with each message, so a reply's first command is
+already covered. That connection has no `accept edits` step, so `Shift+Tab`
+goes ask → workspace → full access. `gaiacpp`, the Fast and light agent,
+doesn't have workspace mode yet: `/workspace` names Full-featured instead.
 
 A session launched with `--use-claude` skips first-boot setup entirely and does not
 start the local server — that flag exists to avoid the local backend, so running an
@@ -1194,18 +1251,19 @@ and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and
 GAIA's agent comes as two programs: `gaiacpp`, which is Fast and light, and
 `gaia-agent`, which is Full-featured. The terminal installers and the one-line installers put `gaiacpp` next
 to `gaia-cli` on Windows x64, Linux x64 and Apple silicon, alongside `gaia-agent`. The
-terminal UI runs `gaia-agent` until you choose `gaiacpp`, the same default as the Agent UI,
-so `--use-claude` and `--resume` keep working. Once chosen, `gaiacpp` is looked for in `~/.gaia/bin`
+terminal UI runs `gaiacpp` unless you choose `gaia-agent`, the same default as the Agent UI;
+on a PC with no `gaiacpp` build it runs `gaia-agent`. `gaiacpp` has no Claude provider and
+keeps no sessions yet, so for `--use-claude` or `--resume` choose Full-featured first
+(`/agent gaiapy`, or `--agent-program gaiapy` for one launch). `gaiacpp` is looked for in `~/.gaia/bin`
 (where GAIA downloads it), next to `gaia-cli`, on your PATH, then in
 `~/.gaia/agents/gaia`. With `GAIA_HOME` set, both `~/.gaia` folders are looked for
-under it instead. The header says which program is answering, and that `gaiacpp`
-is a Beta:
+under it instead. The header says which program is answering:
 
 ```
- GAIA  │ agent gaia v0.25.4 (gaiacpp · Beta) │ Gemma-4-E4B-it-GGUF
+ GAIA  │ agent gaia v0.25.4 (Fast and light) │ Gemma-4-E4B-it-GGUF
 ```
 
-Without `(gaiacpp · Beta)` Full-featured is answering, as it does on an Intel Mac,
+Without `(Fast and light)` Full-featured is answering, as it does by default on an Intel Mac,
 Windows on Arm or Linux on Arm, where no `gaiacpp` is built.
 
 ### Choosing one
@@ -1216,7 +1274,7 @@ which one you saved:
 | Choice | Good at | Trade-off |
 |---|---|---|
 | `gaiapy`, **Full-featured** (the Python agent, `gaia-agent`) | Every tool and feature, and well tested | Heavier: slower to start and uses more memory |
-| `gaiacpp`, **Fast and light** (the native C++ agent, **Beta**) | Starts quickly and uses little memory | Fewer tools and features so far, and less tested |
+| `gaiacpp`, **Fast and light** (the native C++ agent, the default) | Starts quickly and uses little memory | Fewer tools and features so far |
 
 `/agent gaiapy` and `/agent gaiacpp` switch. The agent restarts on the other
 program right away: the readiness check runs for it, the transcript stays on
@@ -1249,7 +1307,8 @@ and keeps no sessions the terminal UI can reopen.
 
 ### When the saved gaiacpp can't start
 
-If `gaiacpp` is your saved choice and it is missing or fails its check, GAIA
+If `gaiacpp` is your agent (saved, or the default you never changed) and it is
+missing or fails its check, GAIA
 opens on a short screen instead of stopping with an error. It says why and
 waits for you to pick:
 
@@ -1277,11 +1336,11 @@ Which program a launch runs is decided in this order:
 1. `--agent-program`
 2. `GAIA_TUI_AGENT`
 3. The saved choice, `flagship_agent` (`gaiapy` or `gaiacpp`)
-4. With none of those, `gaia-agent`, even when `gaiacpp` is installed
+4. With none of those, `gaiacpp` on a PC it is built for, else `gaia-agent`
 
 If the one named by `--agent-program` or `GAIA_TUI_AGENT` is not installed,
 `gaia-cli` stops and lists where it looked; it does not start the other one. A
-saved `gaiacpp` that is not installed opens the screen described in
+saved or default `gaiacpp` that is not installed opens the screen described in
 [When the saved gaiacpp can't start](#when-the-saved-gaiacpp-cant-start).
 
 A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it

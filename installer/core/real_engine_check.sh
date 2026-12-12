@@ -44,6 +44,8 @@ step "frozen gaia"
 
 step "first run: choose the small chat model"
 "${GAIA}" config set default_model "${CHAT_MODEL}" || fail "gaia config set failed"
+# This checks the engine, not gaiacpp: a version bump runs here before its release publishes gaiacpp.
+"${GAIA}" config set flagship_agent gaiapy || fail "gaia config set failed"
 
 step "gaia init (real Lemonade, real download)"
 # GitHub's release-asset URLs intermittently fail (HTTP 618 jwt:expired),

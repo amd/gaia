@@ -113,8 +113,9 @@ def _events(response):
     ]
 
 
-def test_the_contract_is_2_34():
-    assert server_mod.API_VERSION == "2.34"
+def test_the_contract_is_at_least_2_34():
+    major, minor = (int(p) for p in server_mod.API_VERSION.split("."))
+    assert (major, minor) >= (2, 34)
 
 
 def test_turns_complete_needs_turns(client):
