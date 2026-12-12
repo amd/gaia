@@ -103,7 +103,7 @@ export function AttachmentLink({ href, children }: { href: string; children: Rea
     const shown = parts.every((c) => typeof c === 'string') ? middleTruncate(name) : children;
     return (
         <>
-            <button type="button" className="md-link attachment-link" title={name} onClick={() => setOpen(true)}>{shown}</button>
+            <button type="button" className="md-link attachment-link" title={name} aria-label={shown !== children ? name : undefined} onClick={() => setOpen(true)}>{shown}</button>
             {open && <AttachmentPreview href={href} name={name} onClose={() => setOpen(false)} />}
         </>
     );

@@ -19,12 +19,17 @@ describe('AttachmentLink', () => {
         expect(button).toHaveTextContent(middleTruncate(LONG));
         expect(button.textContent).not.toBe(LONG);
         expect(button).toHaveAttribute('title', LONG);
+        // The shortened text is not the whole name, so the full name is the accessible name.
+        expect(button).toHaveAttribute('aria-label', LONG);
+        expect(screen.getByRole('button', { name: LONG })).toBe(button);
     });
 
-    it('shows a short file name whole', () => {
+    it('shows a short file name whole, with no aria-label to override it', () => {
         render(<AttachmentLink href="/api/files/uploads/notes.txt">notes.txt</AttachmentLink>);
 
-        expect(screen.getByRole('button', { name: 'notes.txt' })).toHaveTextContent('notes.txt');
+        const button = screen.getByRole('button', { name: 'notes.txt' });
+        expect(button).toHaveTextContent('notes.txt');
+        expect(button).not.toHaveAttribute('aria-label');
     });
 
     it('does not wrap the name mid-word', () => {

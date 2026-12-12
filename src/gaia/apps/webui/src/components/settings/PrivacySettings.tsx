@@ -42,8 +42,9 @@ export function PrivacySettings() {
         return () => { active = false; };
     }, []);
 
-    // The dialog hands focus back to its button, which the delete just disabled, so focus (and the
-    // pane's scroll with it) jumped to the top. Land on the result line instead, where the eye is.
+    // A result line (the delete outcome, or an open-folder failure) is an alert the eye is already
+    // looking for. The dialog hands focus back to its button, which a delete just disabled, so
+    // focus (and the pane's scroll with it) jumped to the top. Land on the result instead.
     const resultRef = useRef<HTMLParagraphElement>(null);
     useEffect(() => {
         if (!result) return;
