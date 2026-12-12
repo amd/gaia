@@ -61,6 +61,7 @@ HELPER_NAMES = (
     "splitNonEmpty",
     "startsWith",
     "endsWith",
+    "programName",
 )
 _NAMES = "|".join(HELPER_NAMES)
 
@@ -90,7 +91,7 @@ _ENV_READ = re.compile(
 
 HELPERS_FIX = (
     "Use gaia::detail:: from cpp/src/text_util.h (lowerAscii, trim, trimAllSpace, "
-    "splitLines, splitNonEmpty, join, startsWith, endsWith), or add the helper there."
+    "splitLines, splitNonEmpty, join, startsWith, endsWith, programName), or add the helper there."
 )
 SETTINGS_FIX = (
     "Read it with gaia::setting(gaia::Setting::...) or an EnvSettings snapshot "
