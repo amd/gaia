@@ -2612,17 +2612,27 @@ _relayed_contexts: dict = {}
 _relayed_contexts_lock = threading.Lock()
 
 
+#: gaiacpp's ``final.context_error``: it never reports what fills its context.
+_NATIVE_CONTEXT_ERROR = (
+    "Not available yet: gaiacpp doesn't report what fills its context."
+)
+#: gaiapy's failed-measurement framing; what follows it is the agent's detail.
+_MEASUREMENT_FAILED_PREFIX = "GAIA couldn't measure this chat's context: "
+
+
 def record_relayed_context(
     session_id: str,
     usage: Optional[dict],
     reason: Optional[str],
     reason_code: Optional[str] = None,
+    reason_detail: Optional[str] = None,
 ) -> None:
     """Keep what a relayed turn measured, or why it has no measurement.
 
     ``reason_code`` lets the Agent UI translate ``reason``; without one it
-    shows the English. A turn with neither (an error, a Stop) keeps the
-    previous measurement.
+    shows the English. ``reason_detail`` carries an agent error's own words
+    beside the code, so the UI translates the framing around them. A turn
+    with neither (an error, a Stop) keeps the previous measurement.
     """
     with _relayed_contexts_lock:
         if usage is not None:
@@ -2631,6 +2641,8 @@ def record_relayed_context(
             entry = {"reason": reason}
             if reason_code:
                 entry["reason_code"] = reason_code
+            if reason_detail:
+                entry["reason_detail"] = reason_detail
             _relayed_contexts[session_id] = entry
 
 
@@ -2641,9 +2653,33 @@ def relayed_context_reason(profile, api_version, handler) -> Optional[str]:
     return getattr(handler, "relay_context_error", None)
 
 
-def relayed_context_reason_code(profile, api_version) -> Optional[str]:
-    """The stable code for :func:`relayed_context_reason`, when GAIA wrote it."""
-    return None if context_supported(profile, api_version) else "agent_too_old"
+def relayed_context_reason_code(profile, api_version, handler=None) -> Optional[str]:
+    """The stable code for :func:`relayed_context_reason`.
+
+    An old agent is ``agent_too_old``. Otherwise the agent's own
+    ``context_error`` is coded here, where GAIA meets it: ``not_reported``
+    when the agent never reports (gaiacpp), ``measurement_failed`` when its
+    measurement failed, so the UI translates the framing without needing a
+    code in the sidecar contract.
+    """
+    if not context_supported(profile, api_version):
+        return "agent_too_old"
+    error = getattr(handler, "relay_context_error", None) if handler else None
+    if not error:
+        return None
+    return "not_reported" if error == _NATIVE_CONTEXT_ERROR else "measurement_failed"
+
+
+def relayed_context_reason_detail(profile, api_version, handler=None) -> Optional[str]:
+    """An agent error's own words, beside its code; ``None`` when it has none."""
+    if not context_supported(profile, api_version):
+        return None
+    error = getattr(handler, "relay_context_error", None) if handler else None
+    if not error or error == _NATIVE_CONTEXT_ERROR:
+        return None
+    if error.startswith(_MEASUREMENT_FAILED_PREFIX):
+        return error[len(_MEASUREMENT_FAILED_PREFIX) :] or None
+    return error
 
 
 def forget_relayed_context(session_id: str) -> None:
@@ -3884,7 +3920,8 @@ def _dispatch_sidecar_query(
             session_id,
             getattr(sse_handler, "relay_context", None),
             relayed_context_reason(profile, handle.api_version, sse_handler),
-            relayed_context_reason_code(profile, handle.api_version),
+            relayed_context_reason_code(profile, handle.api_version, sse_handler),
+            relayed_context_reason_detail(profile, handle.api_version, sse_handler),
         )
 
 

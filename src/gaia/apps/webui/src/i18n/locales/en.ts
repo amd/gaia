@@ -2070,6 +2070,8 @@ export const enMessages = {
     'ctx.reason.agent_too_old': 'The installed GAIA agent is too old to report what fills its context. Update GAIA to the latest version, then send a message.',
     'ctx.reason.remeasure_next_turn': 'Measured again with your next message: GAIA restarted or switched models since this chat\'s last answer.',
     'ctx.reason.not_answered_yet': 'Measured once GAIA has answered in this chat.',
+    'ctx.reason.measurement_failed': 'GAIA couldn\'t measure this chat\'s context: {detail}',
+    'ctx.reason.unavailable': 'GAIA couldn\'t measure this chat\'s context.',
     'ctx.used': '{pct}% used',
     'ctx.of': 'of',
     'ctx.tokensWord': 'tokens',

@@ -2027,6 +2027,8 @@ const messages: Messages = {
     'ctx.reason.agent_too_old': 'O agente GAIA instalado é antigo demais para informar o que ocupa o contexto dele. Atualize o GAIA para a versão mais recente e envie uma mensagem.',
     'ctx.reason.remeasure_next_turn': 'Medido de novo com sua próxima mensagem: o GAIA reiniciou ou trocou de modelo desde a última resposta desta conversa.',
     'ctx.reason.not_answered_yet': 'Medido quando o GAIA tiver respondido nesta conversa.',
+    'ctx.reason.measurement_failed': 'O GAIA não conseguiu medir o contexto desta conversa: {detail}',
+    'ctx.reason.unavailable': 'O GAIA não conseguiu medir o contexto desta conversa.',
     'ctx.used': '{pct}% usado',
     'ctx.of': 'de',
     'ctx.tokensWord': 'tokens',

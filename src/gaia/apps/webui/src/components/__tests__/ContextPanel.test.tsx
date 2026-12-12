@@ -437,15 +437,39 @@ describe('ContextMeter entry point', () => {
             await waitFor(() => expect(text(document.body)).toContain('سيُقاس بعد أن يجيب GAIA في هذه المحادثة.'));
         });
 
-        it("shows a reason as sent when its code is unknown or its English changed", async () => {
+        it('translates a failed measurement and keeps its detail', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
-                reason: 'Measured once GAIA has answered — reworded.',
-                reason_code: 'not_answered_yet',
+                reason: "GAIA couldn't measure this chat's context: tokenizer exploded",
+                reason_code: 'measurement_failed',
+                reason_detail: 'tokenizer exploded',
             });
-            const { unmount } = render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await screen.findByText('Measured once GAIA has answered — reworded.');
-            unmount();
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة: tokenizer exploded'));
+        });
+
+        it('says in Arabic why Fast and light has no measurement when the code is sent', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: "Not available yet: gaiacpp doesn't report what fills its context.",
+                reason_code: 'not_reported',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+        });
+
+        it('falls back to a generic Arabic note for a code it does not know', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: 'Measured once GAIA has answered, a future wording.',
+                reason_code: 'some_future_code',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة.'));
+            expect(text(document.body)).not.toContain('a future wording');
+        });
+
+        it('shows a reason with no code as sent', async () => {
             mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'tokenizer exploded' });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
             await screen.findByText('tokenizer exploded');

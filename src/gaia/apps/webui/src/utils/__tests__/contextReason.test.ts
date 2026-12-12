@@ -1,0 +1,61 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+/** Why the context panel has no figure, in the chosen language. */
+
+import { describe, expect, it } from 'vitest';
+import { stripIsolates } from '../../i18n/registry';
+import { tEn, translator } from '../../i18n/useT';
+import { contextReason } from '../contextReason';
+
+const NATIVE = "Not available yet: gaiacpp doesn't report what fills its context.";
+const FAILED = "GAIA couldn't measure this chat's context: tokenizer exploded";
+
+describe('contextReason', () => {
+    it('translates a failed measurement and keeps its detail, in English, Arabic and German', () => {
+        const unavailable = { reason: FAILED, code: 'measurement_failed', detail: 'tokenizer exploded' };
+        expect(contextReason(tEn, unavailable)).toBe(FAILED);
+        expect(stripIsolates(contextReason(translator('ar'), unavailable)))
+            .toContain('تعذّر على GAIA قياس سياق هذه المحادثة: tokenizer exploded');
+        expect(contextReason(translator('de'), unavailable))
+            .toBe('GAIA konnte den Kontext dieses Chats nicht messen: tokenizer exploded');
+    });
+
+    it('keeps the detail from the reason when the backend sent no detail field', () => {
+        expect(contextReason(tEn, { reason: FAILED, code: 'measurement_failed' })).toBe(FAILED);
+        expect(contextReason(tEn, { reason: 'tokenizer exploded', code: 'measurement_failed' }))
+            .toBe(FAILED);
+    });
+
+    it('translates the not-reported case through the native unavailable note', () => {
+        expect(contextReason(tEn, { reason: NATIVE, code: 'not_reported' }))
+            .toBe("Not available yet: Fast and light doesn't report what fills its context.");
+        expect(stripIsolates(contextReason(translator('ar'), { reason: NATIVE, code: 'not_reported' })))
+            .toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
+    });
+
+    it('falls back to a generic translated note for a code it does not know', () => {
+        const unavailable = { reason: 'A future framing sentence from the backend.', code: 'some_future_code' };
+        expect(contextReason(tEn, unavailable)).toBe("GAIA couldn't measure this chat's context.");
+        const arabic = stripIsolates(contextReason(translator('ar'), unavailable));
+        expect(arabic).toContain('تعذّر على GAIA قياس سياق هذه المحادثة.');
+        expect(arabic).not.toContain('A future framing sentence');
+    });
+
+    it('falls back to the generic note when a known code no longer matches its English', () => {
+        const unavailable = { reason: 'Measured once GAIA has answered, reworded.', code: 'not_answered_yet' };
+        expect(contextReason(tEn, unavailable)).toBe("GAIA couldn't measure this chat's context.");
+    });
+
+    it('still translates a known code whose English matches the backend', () => {
+        const unavailable = { reason: 'Measured once GAIA has answered in this chat.', code: 'not_answered_yet' };
+        expect(stripIsolates(contextReason(translator('ar'), unavailable)))
+            .toContain('سيُقاس بعد أن يجيب GAIA في هذه المحادثة.');
+    });
+
+    it('shows a reason with no code as sent, apart from the native case', () => {
+        expect(contextReason(tEn, { reason: NATIVE }))
+            .toBe("Not available yet: Fast and light doesn't report what fills its context.");
+        expect(contextReason(translator('ar'), { reason: 'tokenizer exploded' })).toBe('tokenizer exploded');
+    });
+});
