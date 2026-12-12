@@ -4083,7 +4083,7 @@ TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 1u);
     const std::string system = systemMessageText(bodies[0]);
-    EXPECT_NE(system.find("3. For PDF and Word (.docx) documents, use query_documents"), std::string::npos);
+    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents"), std::string::npos);
     EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
     EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
               "Tool 'no_such_tool' not found");
