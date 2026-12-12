@@ -322,8 +322,7 @@ async def create_session(
     """Create a new chat session.
 
     A paired device may give it folders and documents as the PC can. Each one
-    goes to the audit log under that device, the PC is told, and unpairing the
-    device takes them back.
+    goes to the audit log under that device, and the PC is told.
     """
     device = allowed_device(http_request)
     request.agent_type = flagship_only(http_request, request.agent_type)
@@ -390,17 +389,12 @@ async def create_session(
 async def _note_device_grants(
     http_request: Request, device_id: str, session: dict, request: CreateSessionRequest
 ) -> None:
-    """Remember what a paired device gave a new chat, so unpairing takes it back,
-    and tell the PC."""
-    devices = http_request.app.state.devices
+    """Audit what a paired device gave a new chat, and tell the PC."""
     session_id = session["id"]
     folders = [
         str(Path(os.path.expanduser(folder)).resolve()) for folder in request.folders
     ]
-    for folder in folders:
-        devices.record_grant(device_id, session_id, "folder", folder)
     for doc_id in request.document_ids:
-        devices.record_grant(device_id, session_id, "document", doc_id)
         audit_approval(http_request, f"document {doc_id} given to chat {session_id}")
     await emit_pc_event(
         {

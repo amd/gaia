@@ -1716,6 +1716,13 @@ std::string inflate(const std::string& data, size_t maxBytes) {
     return out;
 }
 
+std::string inflateRaw(const std::string& data, size_t maxBytes) {
+    std::string out;
+    Inflater inf(reinterpret_cast<const unsigned char*>(data.data()), data.size(), maxBytes, out);
+    inf.run();
+    return out;
+}
+
 std::string pdfText(const std::string& bytes, size_t maxBytes) {
     Document doc(bytes, maxBytes);
     const Obj catalog = doc.resolve(*doc.trailerGet("Root"));

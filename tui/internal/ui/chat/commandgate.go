@@ -53,6 +53,7 @@ var nativeLacks = map[string]string{
 	"/sessions":         "keep sessions",
 	"/context":          "report what fills the model's context",
 	skillsCommandPrefix: "list or add skills on command",
+	"/workspace":        "run commands in the workspace sandbox",
 }
 
 // nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".

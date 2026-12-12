@@ -921,3 +921,218 @@ async def test_a_non_streamed_turn_ended_while_queued_leaves_no_marker(
     assert contents == expected
     # The chat is free for the next message.
     assert not http_request.app.state.session_locks[sid].locked()
+
+
+class _CommandAgent:
+    """Starts a background job with one command, then is cut off checking on it."""
+
+    STARTED = "Started run 2026-12-12-code-hunt-u2sr\nDashboard: http://127.0.0.1:53770/#run=u2sr"
+
+    def __init__(self):
+        self.model_id = "M-GGUF"
+        self.conversation_history = []
+        self.indexed_files = set()
+        self._cancel_event = None
+        self.console = None
+        self.checking = threading.Event()
+        self.release = threading.Event()
+
+    def _register_tools(self):
+        pass
+
+    def process_query(self, _message):
+        console = self.console
+        console.print_tool_usage("run_shell_command")
+        console.pretty_print_json({"command": "armada code start ."}, "Arguments")
+        console.pretty_print_json(
+            {
+                "command": "armada code start .",
+                "stdout": self.STARTED,
+                "stderr": "",
+                "return_code": 0,
+            },
+            "Result",
+        )
+        console.print_tool_complete()
+        console.print_tool_usage("run_shell_command")
+        console.pretty_print_json(
+            {"command": "armada answers u2sr --wait 60"}, "Arguments"
+        )
+        self.checking.set()
+        self.release.wait(10)
+        return "late answer"
+
+
+async def test_a_cut_off_reply_keeps_its_steps_and_what_its_commands_started(
+    runtime,
+):
+    """A chat that started a background job and was cut off checking on it
+    came back with no trace of the job: Try again would have started a second."""
+    db, db_path, manager, http_request = runtime
+    agent = _CommandAgent()
+    sid = _seed(db, agent)
+
+    stream = await _start_stream(sid, http_request, db)
+    try:
+        assert await asyncio.to_thread(agent.checking.wait, 5)
+        await _wait_until(lambda: "armada answers" in _saved_steps(db))
+        restarted = ChatDatabase(db_path)
+        try:
+            with _new_server():
+                assert recover_interrupted_work(restarted)["turns"] == 1
+            reply = restarted.get_messages(sid)[-1]
+            model_view = helpers.model_context_messages(restarted, sid)[-1]["content"]
+        finally:
+            restarted.close()
+    finally:
+        agent.release.set()
+        run = manager.get(sid)
+        if run is not None:
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
+        stream.cancel()
+        await asyncio.gather(stream, return_exceptions=True)
+
+    tools = [s for s in reply["agent_steps"] if s["type"] == "tool"]
+    assert [s["tool"] for s in tools] == ["run_shell_command", "run_shell_command"]
+    assert tools[0]["commandOutput"]["stdout"] == _CommandAgent.STARTED
+    assert not any(s["active"] for s in reply["agent_steps"])
+    assert restart_recovery.COMMANDS_RAN_HEADER in reply["content"]
+    assert reply["content"].endswith(INTERRUPTED_TURN_NOTICE)
+    # The next turn's model reads which run is already going.
+    assert "Started run 2026-12-12-code-hunt-u2sr" in model_view
+    assert (
+        "$ armada answers u2sr --wait 60\n(still running when GAIA closed)"
+        in model_view
+    )
+
+
+def _saved_steps(db):
+    row = db._conn.execute("SELECT steps FROM unfinished_turns").fetchone()
+    return (row[0] if row else None) or ""
+
+
+def _command_step(command, stdout="", **extra):
+    step = {"type": "tool", "tool": "run_shell_command", "active": False}
+    if stdout is not None:
+        step["commandOutput"] = {"command": command, "stdout": stdout, "stderr": ""}
+    else:
+        step["command"] = command
+    return {**step, **extra}
+
+
+async def test_the_commands_record_keeps_the_end_of_what_each_printed():
+    lines = "\n".join(f"line {n}" for n in range(1, 21))
+    record = restart_recovery.commands_ran_notice(
+        [
+            {"type": "thinking", "detail": "plan"},
+            {"type": "tool", "tool": "read_file", "detail": "path: a.txt"},
+            _command_step("make build", lines),
+            _command_step("sleep 600", stdout=None),
+        ]
+    )
+    assert record == (
+        f"{restart_recovery.COMMANDS_RAN_HEADER}\n\n```text\n"
+        "$ make build\n" + "\n".join(f"line {n}" for n in range(13, 21)) + "\n\n"
+        "$ sleep 600\n(still running when GAIA closed)\n```"
+    )
+
+
+async def test_the_commands_record_is_empty_without_a_command():
+    assert (
+        restart_recovery.commands_ran_notice([{"type": "tool", "tool": "read_file"}])
+        == ""
+    )
+
+
+async def test_output_holding_a_fence_cannot_end_the_record_early():
+    record = restart_recovery.commands_ran_notice(
+        [_command_step("cat README.md", "```python\nprint(1)\n```")]
+    )
+    assert record.startswith(f"{restart_recovery.COMMANDS_RAN_HEADER}\n\n````text\n")
+    assert record.endswith("\n````")
+
+
+async def test_steps_are_saved_again_only_when_one_starts_or_ends(tmp_path):
+    """A turn's steps can hold long command output; a thought growing word by
+    word must not write them all out twice a second."""
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    steps = [{"type": "thinking", "detail": "I", "active": True}]
+    try:
+        sid = db.create_session()["id"]
+        db.begin_turn(sid, "build it")
+        journal = restart_recovery.TurnJournal(
+            db, sid, interval=0.0, steps=lambda: steps
+        )
+        with patch.object(db, "save_turn_partial", wraps=db.save_turn_partial) as save:
+            journal.observe(_chunk("Building"))
+            steps[0]["detail"] += " will build"
+            journal.observe(_chunk(" now"))
+            steps.append(_command_step("make", "ok", active=True))
+            journal.observe(_chunk("."))
+        saved = [call.args[3] for call in save.call_args_list]
+    finally:
+        db.close()
+    assert [s is not None for s in saved] == [True, False, True]
+
+
+async def test_a_comment_before_a_command_shows_once_after_a_restart(tmp_path):
+    """The words written before a command become a step; the cut-off reply
+    showed them as its text as well."""
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    steps = []
+    try:
+        sid = db.create_session()["id"]
+        db.begin_turn(sid, "hunt for bugs")
+        journal = restart_recovery.TurnJournal(
+            db, sid, interval=0.0, steps=lambda: steps
+        )
+        journal.observe(_chunk("Let me start the run."))
+        steps.append({"type": "commentary", "detail": "Let me start the run."})
+        journal.observe(
+            'data: {"type": "commentary", "content": "Let me start the run."}\n\n'
+        )
+        steps.append(_command_step("armada code start .", "Started run u2sr"))
+        journal.observe('data: {"type": "tool_start", "tool": "run_shell_command"}\n\n')
+        journal.observe(_chunk("It started run u2sr; checking"))
+        with _new_server():
+            assert recover_interrupted_work(db)["turns"] == 1
+        reply = db.get_messages(sid)[-1]
+    finally:
+        db.close()
+    assert reply["content"].startswith("It started run u2sr; checking\n\n")
+    assert reply["content"].count("Let me start the run.") == 0
+    assert reply["agent_steps"][0]["detail"] == "Let me start the run."
+
+
+async def test_a_command_that_ends_after_a_later_thought_keeps_its_output(tmp_path):
+    """A thought added while a command ran hid its finish from the save check,
+    so a cut-off reply called a finished command still running."""
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    command = _command_step("armada code start .", stdout=None, active=True)
+    steps = [command]
+    try:
+        sid = db.create_session()["id"]
+        db.begin_turn(sid, "hunt for bugs")
+        journal = restart_recovery.TurnJournal(
+            db, sid, interval=0.0, steps=lambda: steps
+        )
+        journal.observe(_chunk("Starting"))
+        steps.append({"type": "thinking", "detail": "wait for it", "active": True})
+        journal.observe(_chunk("."))
+        command.update(
+            active=False,
+            result="done",
+            commandOutput={
+                "command": "armada code start .",
+                "stdout": "Started run u2sr",
+            },
+        )
+        journal.observe(_chunk("."))
+        with _new_server():
+            assert recover_interrupted_work(db)["turns"] == 1
+        reply = db.get_messages(sid)[-1]["content"]
+    finally:
+        db.close()
+    assert "$ armada code start .\nStarted run u2sr" in reply
+    assert "still running when GAIA closed" not in reply

@@ -36,6 +36,8 @@
     font-family: var(--font-sans);
     font-size: var(--fs-prose);
     line-height: 1.5;
+    /* It sizes itself by reading scrollHeight; a height transition would read the old height. */
+    transition: none;
 }
 
 /* The text box and, behind it, a copy that marks the skill command it holds. */

@@ -294,7 +294,7 @@ class SetupPlanResponse(WireModel):
     catalog: List[SetupCatalogEntry]
     components: List[SetupComponent]
     backends: List[SetupBackend]
-    npu: SetupNpuStatus
+    npu: Optional[SetupNpuStatus]
     system: SetupSystem
     vision_model: Optional[str]
 

@@ -485,6 +485,10 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    // The workspace a command is checked against: with the loaded skills' folders when the shell
+    // guard can follow the command, since that guard (unlike the path scan) refuses a write there.
+    // `strict` also wants nothing outside them, for the check made as the command runs.
+    std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
@@ -513,6 +517,14 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(GitTools::gitShow(), ws, {"path"}));
         const std::shared_ptr<ShellSession> shell = options_.shell;
         shellFolder = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        shellScope = [ws, shell](const std::string& command, bool strict) -> std::shared_ptr<const Workspace> {
+            if (BashTools::detectShell().empty()) return ws;
+            ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            std::shared_ptr<const Workspace> view = ws->forReading();
+            const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), view.get());
+            const bool followed = strict ? judged.inside() : judged.opaque.empty();
+            return followed ? view : std::shared_ptr<const Workspace>(ws);
+        };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
             std::string cmd = " " + command + " ";
@@ -542,7 +554,10 @@ void GaiaAgent::registerTools() {
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
         ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
-                                              !BashTools::detectShell().empty(), proven, shellFolder);
+                                              !BashTools::detectShell().empty(), proven, shellFolder,
+                                              [scope = shellScope](const std::string& command) {
+                                                  return scope(command, true);
+                                              });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
         sh.callback = [ws, shell, runShell](const json& args) -> json {
@@ -640,8 +655,8 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
-                                                                         const json& args) -> std::optional<json> {
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+                                   const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -721,8 +736,10 @@ void GaiaAgent::registerTools() {
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+                // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
-                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "");
                 });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
@@ -730,7 +747,8 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(asRun);
+                        const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
+                        judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
@@ -991,7 +1009,7 @@ std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& sess
     return at;
 }
 
-ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
+ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace* in) const {
     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
     if (BashTools::detectShell().empty()) {
         // cmd.exe: only its plain reads are understood.
@@ -999,7 +1017,7 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
         if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
         return out;
     }
-    return judgeShellCommand(command, session.cwd(), session.environment(), workspace_.get());
+    return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
 }
 
 std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
@@ -1363,56 +1381,8 @@ namespace {
 // The command that starts Python 3 here, or "" when there is none. On Windows
 // `python3` is usually a Store stub that runs nothing, and a model that tries
 // it first spends several steps hunting for an interpreter.
-// The first folder on PATH that holds `program`, skipping the Store's app aliases, or "".
-std::string onPath(const std::string& program) {
-#ifdef _WIN32
-    const char separator = ';';
-#else
-    const char separator = ':';
-#endif
-    std::istringstream path(getEnvVar("PATH"));
-    for (std::string dir; std::getline(path, dir, separator);) {
-        if (dir.empty() || dir.find("WindowsApps") != std::string::npos) continue;
-        std::error_code ec;
-        const fs::path candidate = fs::u8path(dir) / program;
-        if (fs::is_regular_file(candidate, ec) && !ec) return candidate.u8string();
-    }
-    return "";
-}
-
 const std::string& pythonCommand() {
-    static const std::string found = [] {
-        // Found on PATH without running it: starting a program is the slow part of an agent's
-        // own start, and many agents starting together queue on it.
-#ifdef _WIN32
-        if (!onPath("python.exe").empty()) return std::string("python");
-        if (!onPath("py.exe").empty()) return std::string("py -3");
-        const char* const candidates[] = {"python3"};
-#else
-        if (!onPath("python3").empty()) return std::string("python3");
-        const char* const candidates[] = {"python"};
-#endif
-        for (const char* candidate : candidates) {
-#ifdef _WIN32
-            // By full path: cmd.exe would run a python3.bat in the working folder first.
-            const std::string program = findProgramOnPath(candidate);
-            if (program.empty()) continue;
-            // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string probe = "\"\"" + program + "\" --version\"";
-#else
-            const std::string probe = std::string(candidate) + " --version";
-#endif
-            try {
-                const ProcessResult r = ProcessRunner::run(probe, 5000);
-                if (r.exitCode == 0 && (r.stdout_output + r.stderr_output).find("Python 3") != std::string::npos) {
-                    return std::string(candidate);
-                }
-            } catch (const std::exception&) {
-                // Not startable counts as not there; the prompt then says none was found.
-            }
-        }
-        return std::string();
-    }();
+    static const std::string found = BashTools::findPython().command;
     return found;
 }
 }  // namespace
@@ -1872,7 +1842,7 @@ std::string GaiaAgent::systemContext() const {
         std::string python = pythonCommand();
 #if !defined(_WIN32) && !defined(__APPLE__)
         // Looked for again while none was found: the model may have installed it since.
-        if (python.empty() && !onPath("python3").empty()) python = "python3";
+        if (python.empty()) python = BashTools::findPython().command;
         const bool mayInstall = config().headless && options_.fullAccess;
 #else
         const bool mayInstall = false;  // the apt advice is for Linux task images

@@ -1271,18 +1271,6 @@ class FailedRedemption(BaseModel):
     reason: PairFailureReason
 
 
-class DeviceGrantLeft(BaseModel):
-    """A folder an unpaired device gave a chat that GAIA could not take back.
-
-    The chat's agent runs as its own process and keeps its folders until the
-    chat is closed; the PC removes the chat or works on in it knowingly.
-    """
-
-    device_id: str
-    session_id: str
-    folder: str
-
-
 class DeviceAccessStatus(BaseModel):
     """What the PC shows about access from the home network. Carries no secret."""
 
@@ -1295,4 +1283,3 @@ class DeviceAccessStatus(BaseModel):
     idle_expiry_days: int
     pending_expiry_minutes: int
     failed_redemptions: List[FailedRedemption] = Field(default_factory=list)
-    grants_left: List[DeviceGrantLeft] = Field(default_factory=list)

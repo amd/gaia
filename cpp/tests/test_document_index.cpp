@@ -801,7 +801,7 @@ TEST(DocumentIndexTest, XlsxFormatsBuiltInDateAndPercentStyles) {
     EXPECT_EQ(pages[0].second.find("45231"), std::string::npos) << pages[0].second;
 }
 
-TEST(DocumentIndexTest, RejectsZipEntryWithGlobWildcards) {
+TEST(DocumentIndexTest, APartWithBracketsInItsNameIsReadByItsExactName) {
     TempDir d;
     const std::string workbookXml = R"(<?xml version="1.0"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -819,7 +819,9 @@ TEST(DocumentIndexTest, RejectsZipEntryWithGlobWildcards) {
             {"xl/_rels/workbook.xml.rels", relsXml},
             {"xl/worksheets/sheet[1].xml", "<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>"},
         }));
-    EXPECT_THROW(DocumentIndex::extractPages(badXlsx), std::runtime_error);
+    const auto pages = DocumentIndex::extractPages(badXlsx);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_NE(pages[0].second.find("Sheet: Bad"), std::string::npos) << pages[0].second;
 }
 
 TEST(DocumentIndexTest, UnsupportedOfficeFormatsReportPlainEnglishErrors) {
@@ -917,23 +919,24 @@ std::vector<std::string> filesIn(const fs::path& dir) {
 
 }  // namespace
 
-TEST(OfficeReaderHardeningTest, PartNamesOutsideThePlainCharacterSetAreNotRead) {
+TEST(OfficeReaderHardeningTest, PartNamesAreOnlyEverLookedUpInsideTheArchive) {
     TempDir d;
     for (const std::string& name :
-         {std::string("xl/worksheets/a\"b.xml"), std::string("xl/worksheets/a&b.xml"),
-          std::string("xl/worksheets/a%b%.xml"), std::string("xl/worksheets/a$b.xml"),
-          std::string("xl/worksheets/a`b.xml"), std::string("xl/worksheets/a;b|c.xml"),
-          std::string("xl/worksheets/a'b.xml"), std::string("xl/worksheets/a^b!c.xml"),
-          std::string("xl/worksheets/a<b>.xml"), std::string("xl/worksheets/a\\b.xml"),
+         {std::string("xl/worksheets/a&b.xml"), std::string("xl/worksheets/a%PATH%b.xml"),
+          std::string("xl/worksheets/a$b.xml"), std::string("xl/worksheets/a`b.xml"),
+          std::string("xl/worksheets/a;b|c.xml"), std::string("xl/worksheets/a'b.xml"),
+          std::string("xl/worksheets/a^b!c.xml"), std::string("xl/worksheets/a*?.xml"),
           std::string("xl/worksheets/caf\xC3\xA9.xml"), std::string("-x.xml")}) {
         const std::string target = name[0] == '-' ? "/" + name : name.substr(3);
         const std::string xlsx = writeBinary(
             d.path / "names.xlsx", buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
                                                     {"xl/_rels/workbook.xml.rels", workbookRels(target)},
-                                                    {name, sheetWithText("never read")}}));
-        const std::string err = extractError(xlsx);
-        EXPECT_FALSE(err.empty()) << name;
-        EXPECT_EQ(err.find("never read"), std::string::npos) << name;
+                                                    {name, sheetWithText("InsideOnly")}}));
+        std::vector<std::pair<int, std::string>> pages;
+        const std::string err = extractError(xlsx, &pages);
+        ASSERT_EQ(err, "") << name;
+        ASSERT_EQ(pages.size(), 1u) << name;
+        EXPECT_NE(pages[0].second.find("InsideOnly"), std::string::npos) << name;
     }
     EXPECT_EQ(filesIn(d.path), std::vector<std::string>{"names.xlsx"}) << "the reader wrote a file";
 }
@@ -1243,4 +1246,106 @@ TEST(OfficeReaderHardeningTest, ANestedArchiveIsNeverOpened) {
     ASSERT_EQ(pages.size(), 1u);
     EXPECT_NE(pages[0].second.find("OuterMarker"), std::string::npos);
     EXPECT_EQ(filesIn(d.path), std::vector<std::string>{"outer.xlsx"});
+}
+
+namespace {
+
+std::string hexBytes(const std::string& hex) {
+    std::string out;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    }
+    return out;
+}
+
+// A one-part zip whose part is deflated (method 8), with the sizes and CRC it declares.
+std::string deflatedZip(const std::string& name, const std::string& packed, std::uint32_t size, std::uint32_t crc) {
+    std::string zip = buildStoredZip({{name, packed}});
+    for (size_t at : {size_t{0}, zip.find(std::string("PK\x01\x02", 4))}) {
+        const bool central = at != 0;
+        zip[at + (central ? 10 : 8)] = 8;  // method: deflate
+        const size_t crcAt = at + (central ? 16 : 14);
+        const size_t sizeAt = at + (central ? 24 : 22);
+        for (int i = 0; i < 4; ++i) {
+            zip[crcAt + i] = static_cast<char>((crc >> (i * 8)) & 0xFFu);
+            zip[sizeAt + i] = static_cast<char>((size >> (i * 8)) & 0xFFu);
+        }
+    }
+    return zip;
+}
+
+const char* kDeflatedSlideHex =
+    "458e4d0ac2301085f7827708b3b7b1e0424a9382883b57d6038464d4629a842496f6f626add2cd376ffe5fdd8cbd2603fad059c3a0"
+    "2cf640d048ab3af364706f2fbb2390108551425b830c260cd0f0eda67655d08aa46d132ac140c04f3b060e786acb9b563906d77ac4"
+    "4565c6f164d5c46b51b90c9f11f9191f5a445444a17c57448b8f912fd2db2195a22557e1535a1e8a9ae6e94c3f33dda0eb4dba3ca1"
+    "eb57fa374267c3fc0b";
+
+}  // namespace
+
+TEST(OfficeReaderHardeningTest, DeflatedPartsAreInflatedAndChecked) {
+    TempDir d;
+    const std::string packed = hexBytes(kDeflatedSlideHex);
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string ok = writeBinary(d.path / "deflated.pptx",
+                                       deflatedZip("ppt/slides/slide1.xml", packed, 241, 0xDFC290CDu));
+    ASSERT_EQ(extractError(ok, &pages), "");
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_NE(pages[0].second.find("Deflated deck: launch moved to March 14."), std::string::npos) << pages[0].second;
+
+    // A wrong checksum, a wrong size, or a cut stream is a damaged file.
+    for (const auto& [file, zip] : std::vector<std::pair<std::string, std::string>>{
+             {"crc.pptx", deflatedZip("ppt/slides/slide1.xml", packed, 241, 0x12345678u)},
+             {"size.pptx", deflatedZip("ppt/slides/slide1.xml", packed, 240, 0xDFC290CDu)},
+             {"cut.pptx", deflatedZip("ppt/slides/slide1.xml", packed.substr(0, 100), 241, 0xDFC290CDu)}}) {
+        const std::string err = extractError(writeBinary(d.path / file, zip));
+        EXPECT_NE(err.find("not a valid .pptx"), std::string::npos) << file << ": " << err;
+    }
+}
+
+TEST(OfficeReaderHardeningTest, ADeflateBombStopsAtItsDeclaredSize) {
+    TempDir d;
+    // About 1 KB of deflate that inflates to a megabyte, declared as 64 bytes.
+    const std::string bomb = hexBytes("edc1310d003008003049fc8420840f0ff8cf44ec6d5b9bd703" + std::string(2030, '0') +
+                                      "f0a962f3fa01");
+    const auto start = std::chrono::steady_clock::now();
+    const std::string err =
+        extractError(writeBinary(d.path / "bomb.pptx", deflatedZip("ppt/slides/slide1.xml", bomb, 64, 0x9DFD9B84u)));
+    EXPECT_NE(err.find("not a valid .pptx"), std::string::npos) << err;
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+TEST(OfficeReaderHardeningTest, ABigDeckIsReadQuicklyAndInOrder) {
+    TempDir d;
+    const int slides = 400;
+    std::vector<std::pair<std::string, std::string>> parts;
+    std::string ids;
+    std::string rels;
+    for (int i = 1; i <= slides; ++i) {
+        const std::string n = std::to_string(i);
+        ids += R"(<p:sldId r:id="rId)" + n + R"("/>)";
+        rels += R"(<Relationship Id="rId)" + n + R"(" Target="slides/slide)" + n + R"(.xml"/>)";
+        parts.emplace_back("ppt/slides/slide" + n + ".xml",
+                           R"(<p:sld><a:p><a:r><a:t>Body )" + n + R"(</a:t></a:r></a:p></p:sld>)");
+        parts.emplace_back("ppt/slides/_rels/slide" + n + ".xml.rels",
+                           R"(<Relationships><Relationship Id="rIdN" Type="notesSlide" Target="../notesSlides/notesSlide)" +
+                               n + R"(.xml"/></Relationships>)");
+        parts.emplace_back("ppt/notesSlides/notesSlide" + n + ".xml",
+                           R"(<p:notes><a:p><a:r><a:t>Note )" + n + R"(</a:t></a:r></a:p></p:notes>)");
+    }
+    parts.emplace_back("ppt/presentation.xml", R"(<p:presentation><p:sldIdLst>)" + ids + "</p:sldIdLst></p:presentation>");
+    parts.emplace_back("ppt/_rels/presentation.xml.rels", "<Relationships>" + rels + "</Relationships>");
+    const std::string deck = writeBinary(d.path / "big.pptx", buildStoredZip(parts));
+
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::pair<int, std::string>> pages;
+    ASSERT_EQ(extractError(deck, &pages), "");
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_EQ(pages.size(), static_cast<size_t>(slides));
+    for (int i : {1, 2, 10, 399, 400}) {
+        const std::string& page = pages[static_cast<size_t>(i - 1)].second;
+        EXPECT_EQ(pages[static_cast<size_t>(i - 1)].first, i);
+        EXPECT_NE(page.find("Body " + std::to_string(i) + "\n"), std::string::npos) << page;
+        EXPECT_NE(page.find("Note " + std::to_string(i)), std::string::npos) << page;
+    }
+    EXPECT_LT(took, std::chrono::seconds(5)) << "1,200 parts should take no extraction program";
 }

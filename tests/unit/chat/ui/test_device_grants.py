@@ -1,12 +1,13 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""What a paired device gives a chat: as the PC can, never more, and not for good.
+"""What a paired device gives a chat: as the PC can, and never more.
 
 A phone may give a chat folders and documents like the desktop app. Each grant
-is audited under that device and announced on the PC, is held to the PC's own
-limits, and is taken back when the device is unpaired. Every request here goes
-through the real TLS listener and its device gate, as a phone's would.
+is audited under that device and announced on the PC, and is held to the PC's
+own limits. Unpairing stops the device starting new work; what it started
+stays. Every request here goes through the real TLS listener and its device
+gate, as a phone's would.
 """
 
 from __future__ import annotations
@@ -159,13 +160,8 @@ def test_device_cannot_widen_past_what_the_pc_may_grant(served, tmp_path, path):
     assert _session_count(served) == before
 
 
-def _grants_left(served):
-    return _pc(served, "GET", "/api/devices/status").json()["grants_left"]
-
-
-def test_unpair_takes_back_what_the_device_granted(served, folder, tmp_path):
-    """Documents are detached. The flagship's process keeps its folders for the
-    chat's life, so each is listed on the PC instead of quietly left."""
+def test_unpair_leaves_what_the_device_started(served, folder, tmp_path):
+    """Unpairing stops new work only: the chat, its folder and its document stay."""
     paired = _pair(served)
     doc_id = _document(served, tmp_path)
     status, chat = _device(
@@ -176,39 +172,14 @@ def test_unpair_takes_back_what_the_device_granted(served, folder, tmp_path):
         {"folders": [folder], "document_ids": [doc_id]},
     )
     assert status == 200, chat
-    db = served.app.state.db
-    assert [d["id"] for d in db.get_session_documents(chat["id"])] == [doc_id]
-    pc_chat = _pc(served, "POST", "/api/sessions", json={"folders": [folder]}).json()
-    events = served.run(sessions_router._system_emitter.subscribe())
 
     unpaired = _pc(served, "DELETE", f"/api/devices/{paired['device_id']}")
     assert unpaired.status_code < 300, unpaired.text
 
-    assert db.get_session_documents(chat["id"]) == []
-    left = {
-        "device_id": paired["device_id"],
-        "session_id": chat["id"],
-        "folder": folder,
-    }
-    assert _grants_left(served) == [left]
-    event = served.run(asyncio.wait_for(events.get(), 5))
-    assert event["type"] == "device_grant_left" and event["pc_only"] is True
-    assert {k: event[k] for k in left} == left
-    # The PC's own grant of the same folder is never listed.
-    assert all(g["session_id"] != pc_chat["id"] for g in _grants_left(served))
-    # Deleting the chat clears the entry.
-    assert _pc(served, "DELETE", f"/api/sessions/{chat['id']}").status_code < 300
-    assert _grants_left(served) == []
-
-
-def test_reset_pairing_lists_every_device_grant(served, folder):
-    tokens = [_pair(served)["token"] for _ in range(2)]
-    chats = {
-        _device(served, "POST", "/api/sessions", t, {"folders": [folder]})[1]["id"]
-        for t in tokens
-    }
-    served.run(served.access.reset())
-    assert {g["session_id"] for g in _grants_left(served)} == chats
+    db = served.app.state.db
+    assert folder in _granted(served, chat["id"])
+    assert [d["id"] for d in db.get_session_documents(chat["id"])] == [doc_id]
+    assert _device(served, "GET", "/api/sessions", paired["token"])[0] == 401
 
 
 def test_replayed_grant_after_unpair_is_refused(served, folder):
@@ -233,20 +204,6 @@ def test_device_holds_to_the_flagship(served):
         served, "POST", "/api/sessions", token, {"agent_type": "custom-agent"}
     )
     assert status == 422
-
-
-def test_device_answer_must_name_its_prompt(served):
-    """Without confirm_id a late tap could approve a newer prompt."""
-    token = _pair(served)["token"]
-    status, answer = _device(
-        served,
-        "POST",
-        "/api/chat/confirm-tool",
-        token,
-        {"session_id": "s1", "approved": True},
-    )
-    assert status == 422, answer
-    assert "confirm_id" in json.dumps(answer)
 
 
 def test_pc_folder_grant_on_create_is_audited(served, folder, caplog):

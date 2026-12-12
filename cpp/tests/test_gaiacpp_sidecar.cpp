@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <cctype>
 #include <fstream>
+#include <atomic>
 #include <functional>
 #include <future>
 #include <map>
@@ -314,6 +315,7 @@ protected:
                 {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
+                {"GAIA_DAEMON_HOME", std::nullopt},
                 {"HOME", home},
                 {"USERPROFILE", home},
                 {"GAIACPP_CONFIG", (root_ / "no-config.json").string()}};
@@ -2847,6 +2849,87 @@ TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
 }
 #endif
 
+// A skill the model opens with load_skill is read without a folder card however the path is spelled
+// (C:\, a lowercase drive, Git Bash /c/, through a variable or a cd), and never written unasked.
+TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillAsks) {
+    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "the shell forms need bash";
+    // Not under the temp folder: commands may always read system folders.
+    struct Scratch {
+        fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-sidecar-skill-" + std::to_string(std::random_device{}()));
+        ~Scratch() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } scratch;
+    const fs::path home = scratch.dir / "home";
+    const fs::path skill = home / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES_5521\n";
+
+    // As the model writes them: the system's spelling, a lowercase drive, and Git Bash's /c/.
+    const std::string native = skill.string();
+    std::string lowerDrive = native;
+    std::string bashForm = skill.generic_string();
+#ifdef _WIN32
+    lowerDrive[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(lowerDrive[0])));
+    bashForm = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(bashForm[0])))) +
+               bashForm.substr(2);
+#endif
+    const std::string readLower = (fs::path(lowerDrive) / "references" / "layout.md").string();
+    const std::vector<std::string> reads = {
+        "ls -R \"" + bashForm + "\"",
+        "SK=\"" + bashForm + "\"; cat \"$SK/references/layout.md\"",
+        "cd \"" + skill.generic_string() + "\" && cat references/layout.md",
+    };
+    const std::string write = "SK=\"" + bashForm + "\"; echo x > \"$SK/references/new.md\"";
+    mock().pushResponse(toolReply("load_skill", {{"name", "deck-notes"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", readLower}}));
+    for (const auto& c : reads) mock().pushResponse(toolReply("bash_execute", {{"command", c}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", write}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", home.string()}}));
+
+    Turn t(port_, queryBody("run-skill-files", "make a deck",
+                            {{"session_id", "chat-skill-files"}, {"allowed_paths", json::array({work_.string()})}}));
+    // Commands GAIA can't prove read-only still show their own card: approved here, as the person would.
+    std::set<std::string> answered;
+    std::vector<json> folderCards;
+    for (;;) {
+        auto card = t.waitEvent([&](const json& e) {
+            return e.value("type", "") == "needs_confirmation" && !answered.count(e.value("confirm_id", ""));
+        });
+        if (!card) break;
+        answered.insert((*card)["confirm_id"].get<std::string>());
+        if (isFolderCard(*card)) folderCards.push_back(*card);
+        auto r = decide("run-skill-files", isFolderCard(*card) ? "deny" : "allow",
+                        (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(r);
+        ASSERT_EQ(r->status, 200) << r->body;
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    std::vector<json> results;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result") results.push_back(e);
+    }
+    ASSERT_EQ(results.size(), 6u) << t.describe();
+    EXPECT_EQ(results[0]["data"].value("status", ""), "success") << results[0].dump();
+    EXPECT_NE(results[1]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
+        << "file_read, lowercase drive: " << results[1].dump();
+    EXPECT_NE(results[2]["data"].dump().find("layout.md"), std::string::npos) << reads[0] << ": " << results[2].dump();
+    for (size_t i = 3; i <= 4; ++i) {
+        EXPECT_NE(results[i]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
+            << reads[i - 2] << ": " << results[i].dump();
+    }
+    ASSERT_EQ(folderCards.size(), 1u) << "only the write asks: " << t.describe();
+    EXPECT_NE(folderCards[0]["args"].value("path", "").find("deck-notes"), std::string::npos) << folderCards[0].dump();
+    EXPECT_EQ(results[5]["data"].value("status", ""), "error") << results[5].dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md")) << "a loaded skill's folder was written";
+}
+
 TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
     const fs::path secret = root_ / "outside" / "secret.txt";
     mock().pushResponse(answerReply("Hello."));
@@ -3160,6 +3243,90 @@ TEST_F(GaiacppSidecar, GaiasModelServerStoppedSaysHowToStartIt) {
         << inApp;
     EXPECT_EQ(inApp.find("gaia daemon start"), std::string::npos) << inApp;
     EXPECT_EQ(inApp.find("Open GAIA"), std::string::npos) << inApp;
+}
+
+// GAIA's server stopped (the daemon stops it when idle) and the daemon still runs.
+class StoppedServerDaemon {
+public:
+    // On 200 the daemon does what it does: GAIA's server runs again, on `onStart`.
+    StoppedServerDaemon(const fs::path& home, int status, std::string body, std::function<void()> onStart) {
+        fs::create_directories(home / "lemonade" / "dist" / "10.0.0");
+        std::ofstream(home / "lemonade" / "dist" / "10.0.0" / "lemond") << "";
+        {
+            bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+            std::ofstream(home / "lemonade" / "last_port.json") << json{{"port", gone.port()}}.dump();
+        }
+        srv_.Post("/daemon/v1/lemonade/ensure", [=](const httplib::Request& req, httplib::Response& res) {
+            ++calls;
+            if (req.get_header_value("Authorization") != "Bearer daemon-token") {
+                res.status = 401;
+                return;
+            }
+            if (status == 200) onStart();
+            res.status = status;
+            res.set_content(body, "application/json");
+        });
+        const int port = srv_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { srv_.listen_after_bind(); });
+        EXPECT_TRUE(testsupport::waitListening(srv_));
+#ifdef _WIN32
+        const long long pid = _getpid();
+#else
+        const long long pid = getpid();
+#endif
+        fs::create_directories(home / "host");
+        std::ofstream(home / "host" / "instance.json")
+            << json{{"pid", pid}, {"port", port}, {"token", "daemon-token"}, {"host", "127.0.0.1"},
+                    {"api_version", "1.4"}, {"service", "gaia-daemon"}}
+                   .dump();
+    }
+    ~StoppedServerDaemon() {
+        srv_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    std::atomic<int> calls{0};
+
+private:
+    httplib::Server srv_;
+    std::thread thread_;
+};
+
+TEST_F(GaiacppSidecar, AMessageToAStoppedServerHasTheDaemonStartItFirst) {
+    StoppedServerDaemon daemon(root_ / "home", 200, R"({"started": true})",
+                               [this] { writeGaiaServer(mock().port(), "restarted-key"); });
+    mock().pushResponse(answerReply("Back again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    // Asking whether GAIA is ready never starts the server: only a message waiting on it does.
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    EXPECT_EQ(daemon.calls, 0);
+
+    Turn t(port_, queryBody("run-restarted", "hello?", {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Back again.") << t.describe();
+    EXPECT_EQ(daemon.calls, 1);
+    ASSERT_EQ(mock().requestCount(), 1);
+    EXPECT_EQ(mock().receivedAuthorization()[0], "Bearer restarted-key");
+}
+
+TEST_F(GaiacppSidecar, ADaemonThatCantStartTheServerLetsTheAppOfferItsStart) {
+    StoppedServerDaemon daemon(root_ / "home", 503, R"({"detail": "lemond exited with code 3"})", [] {});
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-start-fails", "hello?", {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_NE(answer.find("lemond exited with code 3"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << "the daemon is running: " << answer;
+    EXPECT_EQ(daemon.calls, 1);
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 // The server answers when the turn starts and is gone by the time the model is called again.
@@ -4375,7 +4542,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
 }
 
 #ifndef _WIN32
-TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
+TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
     const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
@@ -4398,9 +4565,10 @@ TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWor
     auto events = t.events();
     const int idx = indexOf(events, "tool_result");
     ASSERT_GE(idx, 0) << t.describe();
-    const std::string summary = events[idx]["data"].value("summary", "");
-    EXPECT_NE(summary.find("report.docx: this PC has no unzip program"), std::string::npos) << summary;
-    EXPECT_EQ(summary.find("looks damaged"), std::string::npos) << summary;
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    ASSERT_EQ(data["indexed"].size(), 1u) << data.dump();
+    EXPECT_TRUE(data["failed"].empty()) << data.dump();
 }
 #endif
 
