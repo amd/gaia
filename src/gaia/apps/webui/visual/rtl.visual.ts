@@ -4358,22 +4358,33 @@ for (const locale of ['ar', 'en']) {
         // the wheel. Edge points proved unreliable on the macOS runner (the
         // overlay scrollbar lives there), so probe for a spot that is inside
         // the pane but on no control.
-        const wheelPoint = await page.evaluate(([x0, y0, w, h]) => {
-            const interactive = 'button, a, input, select, textarea, summary, [role="button"]';
-            for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) {
-                for (const fy of [0.5, 0.3, 0.7, 0.15, 0.85]) {
-                    const x = x0 + w * fx;
-                    const y = y0 + h * fy;
-                    const el = document.elementFromPoint(x, y);
-                    if (el?.closest('.settings-scroll') && !el.closest(interactive)) return [x, y];
+        let scrolled = false;
+        for (let attempt = 0; attempt < 3 && !scrolled; attempt++) {
+            const box = await scroller.boundingBox();
+            if (!box) throw new Error('settings pane left the layout');
+            const wheelPoint = await page.evaluate(([x0, y0, w, h]) => {
+                const interactive = 'button, a, input, select, textarea, summary, [role="button"]';
+                for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+                    for (const fy of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+                        const x = x0 + w * fx;
+                        const y = y0 + h * fy;
+                        const el = document.elementFromPoint(x, y);
+                        if (el?.closest('.settings-scroll') && !el.closest(interactive)) return [x, y];
+                    }
                 }
+                return null;
+            }, [box.x, box.y, box.width, box.height] as const);
+            if (!wheelPoint) throw new Error('no scrollable patch in the settings pane');
+            await page.mouse.move(wheelPoint[0], wheelPoint[1]);
+            await page.mouse.wheel(0, 10_000);
+            try {
+                await expect.poll(() => scroller.evaluate((el) => el.scrollTop), { timeout: 3_000 }).toBeGreaterThan(100);
+                scrolled = true;
+            } catch {
+                // The point went stale under load; probe again on the next pass.
             }
-            return null;
-        }, [scrollerBox.x, scrollerBox.y, scrollerBox.width, scrollerBox.height] as const);
-        if (!wheelPoint) throw new Error('no scrollable patch in the settings pane');
-        await page.mouse.move(wheelPoint[0], wheelPoint[1]);
-        await page.mouse.wheel(0, 10_000);
-        await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+        }
+        expect(scrolled, 'the settings pane did not scroll').toBe(true);
         // The tab title stays in view as a header (#7402).
         const titleAfter = await title.boundingBox();
         expect(titleAfter && titleAfter.y >= dialogBox.y && titleAfter.y < titleBefore.y + 1).toBe(true);
@@ -7660,7 +7671,9 @@ for (const locale of ['ar', 'en']) {
             await withoutFlagship(p);
         });
         await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
-        const notice = page.locator('.app-notice').first();
+        // The notice the overlay margin covers is the main column's own; a
+        // setup-error notice can precede it in the DOM under load.
+        const notice = page.locator('.main-content > .app-notice').first();
         await expect(notice.getByRole('button')).toBeVisible();
         // The marker lands with the app's first module; measure only once it
         // is on the root, so the overlay margin above is in effect.
