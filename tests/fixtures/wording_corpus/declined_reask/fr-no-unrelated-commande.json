@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated French question about expected output must not lift the decline, so the call stays declined.",
+  "message": "Qu'est-ce que cette commande devait afficher ?",
+  "expect_lift": false,
+  "lang": "fr"
+}

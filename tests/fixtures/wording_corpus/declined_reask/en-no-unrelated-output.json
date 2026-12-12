@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated English follow-up about output must not lift the decline, so the call stays declined.",
+  "message": "what was the output supposed to be?",
+  "expect_lift": false,
+  "lang": "en"
+}
