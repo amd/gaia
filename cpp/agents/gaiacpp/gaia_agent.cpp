@@ -1354,56 +1354,8 @@ namespace {
 // The command that starts Python 3 here, or "" when there is none. On Windows
 // `python3` is usually a Store stub that runs nothing, and a model that tries
 // it first spends several steps hunting for an interpreter.
-// The first folder on PATH that holds `program`, skipping the Store's app aliases, or "".
-std::string onPath(const std::string& program) {
-#ifdef _WIN32
-    const char separator = ';';
-#else
-    const char separator = ':';
-#endif
-    std::istringstream path(getEnvVar("PATH"));
-    for (std::string dir; std::getline(path, dir, separator);) {
-        if (dir.empty() || dir.find("WindowsApps") != std::string::npos) continue;
-        std::error_code ec;
-        const fs::path candidate = fs::u8path(dir) / program;
-        if (fs::is_regular_file(candidate, ec) && !ec) return candidate.u8string();
-    }
-    return "";
-}
-
 const std::string& pythonCommand() {
-    static const std::string found = [] {
-        // Found on PATH without running it: starting a program is the slow part of an agent's
-        // own start, and many agents starting together queue on it.
-#ifdef _WIN32
-        if (!onPath("python.exe").empty()) return std::string("python");
-        if (!onPath("py.exe").empty()) return std::string("py -3");
-        const char* const candidates[] = {"python3"};
-#else
-        if (!onPath("python3").empty()) return std::string("python3");
-        const char* const candidates[] = {"python"};
-#endif
-        for (const char* candidate : candidates) {
-#ifdef _WIN32
-            // By full path: cmd.exe would run a python3.bat in the working folder first.
-            const std::string program = findProgramOnPath(candidate);
-            if (program.empty()) continue;
-            // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string probe = "\"\"" + program + "\" --version\"";
-#else
-            const std::string probe = std::string(candidate) + " --version";
-#endif
-            try {
-                const ProcessResult r = ProcessRunner::run(probe, 5000);
-                if (r.exitCode == 0 && (r.stdout_output + r.stderr_output).find("Python 3") != std::string::npos) {
-                    return std::string(candidate);
-                }
-            } catch (const std::exception&) {
-                // Not startable counts as not there; the prompt then says none was found.
-            }
-        }
-        return std::string();
-    }();
+    static const std::string found = BashTools::findPython().command;
     return found;
 }
 }  // namespace
@@ -1862,7 +1814,7 @@ std::string GaiaAgent::systemContext() const {
         std::string python = pythonCommand();
 #if !defined(_WIN32) && !defined(__APPLE__)
         // Looked for again while none was found: the model may have installed it since.
-        if (python.empty() && !onPath("python3").empty()) python = "python3";
+        if (python.empty()) python = BashTools::findPython().command;
         const bool mayInstall = config().headless && options_.fullAccess;
 #else
         const bool mayInstall = false;  // the apt advice is for Linux task images

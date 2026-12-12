@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -254,6 +255,152 @@ std::string sizeText(const json& entry) {
     std::ostringstream s;
     s << " (" << std::fixed << std::setprecision(1) << gb << " GB)";
     return s.str();
+}
+
+uint64_t plannedBytes(const json* entry) {
+    if (!entry || !entry->contains("size") || !(*entry)["size"].is_number()) return 0;
+    const double gb = (*entry)["size"].get<double>();
+    return gb > 0 ? static_cast<uint64_t>(gb * 1e9) : 0;
+}
+
+// Draws a pull's progress on `out`: one bar redrawn in place on a terminal, else a line
+// every 10%. Lemonade counts bytes per file, so the model's bytes are the files already
+// finished plus the one in flight.
+class DownloadProgress {
+public:
+    DownloadProgress(std::ostream& out, bool live, std::string model, uint64_t planned)
+        : out_(out), live_(live), model_(std::move(model)), planned_(planned), total_(planned) {}
+    ~DownloadProgress() { endLine(); }
+
+    void operator()(const PullProgress& e) {
+        const auto now = Clock::now();
+        const bool first = !seen_;
+        if (first) {
+            seen_ = true;
+            startedAt_ = now;
+        } else if (e.file != file_) {
+            finished_ += fileTotal_;
+            fileTotal_ = 0;
+        }
+        file_ = e.file;
+        fileTotal_ = (std::max)({fileTotal_, e.bytesTotal, e.bytesDownloaded});
+        done_ = finished_ + e.bytesDownloaded;
+        if (first) doneAtStart_ = done_;  // a resumed download starts part way
+        const uint64_t whole = e.totalDownloadSize ? e.totalDownloadSize : planned_ ? planned_ : finished_ + fileTotal_;
+        total_ = (std::max)(whole, done_);
+        if (total_ == 0) return;
+        const int percent = static_cast<int>(std::min<uint64_t>(100, done_ * 100 / total_));
+        if (!live_) {
+            if (percent < nextLog_) return;
+            nextLog_ = (percent / kLogStep + 1) * kLogStep;
+            out_ << "gaiacpp: downloading " << model_ << ": " << percent << "% (" << sizes() << ")\n" << std::flush;
+            return;
+        }
+        if (lineOpen_ && now - drawnAt_ < kRedraw) return;
+        drawnAt_ = now;
+        draw(percent, now);
+    }
+
+    // The pull completed: show the full bar and end its line.
+    void finish() {
+        if (!lineOpen_) return;
+        done_ = total_;
+        draw(100, Clock::now());
+        endLine();
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    static constexpr int kLogStep = 10;
+    static constexpr int kBarWidth = 24;
+    static constexpr auto kRedraw = std::chrono::milliseconds(200);
+
+    std::string sizes() const {
+        const bool gb = total_ >= 1000000000ull;
+        const double unit = gb ? 1e9 : 1e6;
+        std::ostringstream s;
+        s << std::fixed << std::setprecision(1) << done_ / unit << " / " << total_ / unit << (gb ? " GB" : " MB");
+        return s.str();
+    }
+
+    void draw(int percent, Clock::time_point now) {
+        const int filled = kBarWidth * percent / 100;
+        std::ostringstream s;
+        s << "\r  [" << std::string(filled, '#') << std::string(kBarWidth - filled, '-') << "] " << std::setw(3)
+          << percent << "%  " << sizes();
+        const double secs = std::chrono::duration<double>(now - startedAt_).count();
+        if (secs >= 1 && done_ > doneAtStart_) {
+            s << "  " << std::fixed << std::setprecision(1) << (done_ - doneAtStart_) / secs / 1e6 << " MB/s";
+        }
+        std::string text = s.str();
+        if (text.size() < 72) text.append(72 - text.size(), ' ');
+        out_ << text << std::flush;
+        lineOpen_ = true;
+    }
+
+    void endLine() {
+        if (!lineOpen_) return;
+        lineOpen_ = false;
+        out_ << "\n" << std::flush;
+    }
+
+    std::ostream& out_;
+    const bool live_;
+    const std::string model_;
+    const uint64_t planned_;
+    uint64_t total_;
+    uint64_t done_ = 0, doneAtStart_ = 0, finished_ = 0, fileTotal_ = 0;
+    std::string file_;
+    bool seen_ = false, lineOpen_ = false;
+    int nextLog_ = kLogStep;
+    Clock::time_point startedAt_, drawnAt_;
+};
+
+const json* catalogEntry(const json& catalog, const std::string& model) {
+    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return nullptr;
+    for (const auto& m : catalog["data"]) {
+        if (m.is_object() && m.value("id", "") == model) return &m;
+    }
+    return nullptr;
+}
+
+// A server that ignores show_all lists only what is on disk.
+bool onDisk(const json& entry) {
+    return !entry.contains("downloaded") || entry.value("downloaded", false) == true;
+}
+
+// Downloads `model` once a person agreed: `yes`, or y to a question that gives its size.
+// Otherwise throws and nothing is downloaded. `instead` is the other way out a refusal
+// names ("--model with a model you have"), or "".
+void downloadAfterYes(LemonadeClient& client, const std::string& model, const json* entry, bool yes,
+                      const DownloadPrompt& prompt, const std::string& instead,
+                      const std::string& checkpoint = "", const std::string& recipe = "") {
+    const std::string size = entry ? sizeText(*entry) : "";
+    if (!yes) {
+        const std::string missing = model + " is not downloaded" + size;
+        if (!prompt.interactive || !prompt.in || !prompt.err) {
+            throw std::runtime_error(missing +
+                                     ", and there is no terminal to ask whether to download it, so nothing "
+                                     "was downloaded. Pass --yes to download it" +
+                                     (instead.empty() ? "" : ", or " + instead) + ".");
+        }
+        *prompt.err << "gaiacpp: " << missing << ". Download it now? [y/N] " << std::flush;
+        std::string answer;
+        if (!std::getline(*prompt.in, answer)) *prompt.err << "\n";
+        answer = gaia::detail::lowerAscii(gaia::detail::trim(answer));
+        if (answer != "y" && answer != "yes") {
+            throw std::runtime_error("Nothing was downloaded. Run the command again and answer y to download " +
+                                     model +
+                                     (instead.empty() ? ", or pass --yes to download without being asked."
+                                                      : ", pass --yes to download without being asked, or pass " +
+                                                            instead + "."));
+        }
+    }
+    std::ostream& err = prompt.err ? *prompt.err : std::cerr;
+    err << "gaiacpp: downloading " << model << size << ". Ctrl+C stops the download.\n" << std::flush;
+    DownloadProgress progress(err, prompt.interactive, model, plannedBytes(entry));
+    client.pullModel(model, checkpoint, recipe, [&progress](const PullProgress& e) { progress(e); });
+    progress.finish();
 }
 
 }  // namespace
@@ -719,44 +866,26 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
     }
     if (model.empty() || model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0) return;
 
-    const json* entry = nullptr;
-    for (const auto& m : catalog["data"]) {
-        if (m.is_object() && m.value("id", "") == model) {
-            entry = &m;
-            break;
-        }
-    }
+    const json* entry = catalogEntry(catalog, model);
     if (!entry) {
         throw std::runtime_error(model + " isn't a model the model server at " + url +
                                  " knows, so gaiacpp can't run it. Run `gaiacpp models list` to see the "
                                  "models it has, and pass one with --model.");
     }
     if (entry->value("recipe", "") == "cloud") return;
-    // A server that ignores show_all lists only what is on disk.
-    const bool downloaded = !entry->contains("downloaded") || entry->value("downloaded", false) == true;
-    if (downloaded) return;
+    if (onDisk(*entry)) return;
 
-    const std::string missing = model + " is not downloaded" + sizeText(*entry);
-    if (!yes) {
-        if (!prompt.interactive || !prompt.in || !prompt.err) {
-            throw std::runtime_error(missing +
-                                     ", and there is no terminal to ask whether to download it, so nothing "
-                                     "was downloaded. Pass --yes to download it, or --model with a model you have.");
-        }
-        *prompt.err << "gaiacpp: " << missing << ". Download it now? [y/N] " << std::flush;
-        std::string answer;
-        if (!std::getline(*prompt.in, answer)) *prompt.err << "\n";
-        answer = gaia::detail::lowerAscii(gaia::detail::trim(answer));
-        if (answer != "y" && answer != "yes") {
-            throw std::runtime_error("Nothing was downloaded. Run the command again and answer y to download " +
-                                     model + ", pass --yes to download without being asked, or pass --model "
-                                     "with a model you have.");
-        }
-    }
+    downloadAfterYes(client, model, entry, yes, prompt, "--model with a model you have");
     std::ostream& err = prompt.err ? *prompt.err : std::cerr;
-    err << "gaiacpp: downloading " << model << sizeText(*entry) << ". Ctrl+C stops the download.\n" << std::flush;
-    client.pullModel(model);
     err << "gaiacpp: downloaded " << model << "\n" << std::flush;
+}
+
+void pullModelAsked(LemonadeClient& client, const std::string& model, const std::string& checkpoint,
+                    const std::string& recipe, bool yes, const DownloadPrompt& prompt) {
+    const json catalog = client.listModels(true);
+    const json* entry = catalogEntry(catalog, model);
+    // Nothing new to agree to when the model is already on disk.
+    downloadAfterYes(client, model, entry, yes || (entry && onDisk(*entry)), prompt, "", checkpoint, recipe);
 }
 
 const char* minLemonadeVersion() {

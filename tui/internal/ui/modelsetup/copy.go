@@ -83,7 +83,7 @@ const (
 	labelUntested = "Untested"
 	// labelUntestedBackend is setup.label.untestedBackend: a model on a Lemonade
 	// engine GAIA hasn't tested, beside its own Verified or Untested label.
-	labelUntestedBackend = "Untested backend"
+	labelUntestedBackend = lemonade.UntestedBackendTag
 	jobChatTitle         = "Chat"
 	jobVisionTitle       = "Reading images"
 	jobDocsTitle         = "Documents and memory"

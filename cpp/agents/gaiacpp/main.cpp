@@ -1386,17 +1386,18 @@ gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
     return o;
 }
 
+std::atomic<int> g_signals{0};
+
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
     client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
+    client.setAbortCheck([] { return g_signals.load() > 0; });  // the first Ctrl+C ends a download
     gaia::checkServerAndModel(client, settings.cfg.modelId, settings.server, cli.yes, gaia::terminalPrompt());
 }
 
 std::atomic<gaia::Agent*> g_agent{nullptr};
 std::atomic<gaia::ApiServer*> g_server{nullptr};
-
-std::atomic<int> g_signals{0};
 
 // How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
 constexpr unsigned kServeStopGraceSeconds = 10;
@@ -2031,10 +2032,11 @@ void printModelsUsage() {
     std::cout <<
         "Usage:\n"
         "  gaiacpp models list [options]\n"
-        "  gaiacpp models pull <name> [--checkpoint C --recipe R] [options]\n\n"
+        "  gaiacpp models pull <name> [--checkpoint C --recipe R] [--yes] [options]\n\n"
         "Options:\n"
         "  --checkpoint C      Model checkpoint when registering a user.* model\n"
         "  --recipe R          Model recipe when registering a user.* model\n"
+        "  -y, --yes           Download without asking first\n"
         "  --base-url URL      OpenAI-compatible / Lemonade endpoint\n"
         "  --provider NAME     lemonade (default) or fireworks\n"
         "  --api-key-env VAR   Variable holding the endpoint key\n"
@@ -2114,10 +2116,10 @@ int runSkills(int argc, char** argv) {
                "[--allow-experimental] | remove <name>");
 }
 
-// gaiacpp models list | pull <name> [--checkpoint C --recipe R]   (Lemonade)
+// gaiacpp models list | pull <name> [--checkpoint C --recipe R] [--yes]   (Lemonade)
 int runModels(int argc, char** argv) {
     static const char* kUsage =
-        "usage: gaiacpp models list | pull <name> [--checkpoint C --recipe R] "
+        "usage: gaiacpp models list | pull <name> [--checkpoint C --recipe R] [--yes] "
         "[--base-url URL] [--provider NAME] [--api-key-env VAR] [--config FILE]";
     Cli cli;
     std::string checkpoint, recipe;
@@ -2138,6 +2140,8 @@ int runModels(int argc, char** argv) {
         if (target) {
             if (i + 1 >= argc) usageError(a + " needs a value");
             *target = argv[++i];
+        } else if (a == "--yes" || a == "-y") {
+            cli.yes = true;
         } else if (!a.empty() && a[0] == '-') {
             usageError("unknown argument '" + a + "'");
         } else {
@@ -2148,8 +2152,8 @@ int runModels(int argc, char** argv) {
     const bool isList = sub == "list" && words.size() <= 1;
     const bool isPull = sub == "pull" && words.size() == 2;
     if (!isList && !isPull) usageError(kUsage);
-    if (isList && (!checkpoint.empty() || !recipe.empty())) {
-        usageError("--checkpoint and --recipe go with 'models pull'");
+    if (isList && (!checkpoint.empty() || !recipe.empty() || cli.yes)) {
+        usageError("--checkpoint, --recipe and --yes go with 'models pull'");
     }
 
     // Same endpoint and key the agent itself would use.
@@ -2164,8 +2168,7 @@ int runModels(int argc, char** argv) {
         return 0;
     }
     const std::string& name = words[1];
-    std::cerr << "Downloading " << name << " through " << client.displayUrl() << " ...\n";
-    client.pullModel(name, checkpoint, recipe);
+    gaia::pullModelAsked(client, name, checkpoint, recipe, cli.yes, gaia::terminalPrompt());
     std::cout << "Downloaded " << name << "\n";
     return 0;
 }

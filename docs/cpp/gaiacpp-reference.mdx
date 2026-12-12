@@ -31,7 +31,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `gaiacpp skills install … --allow-experimental` | Also installs an unsigned skill, or one signed by a key you don't trust |
 | `gaiacpp skills remove <name>` | Removes an installed skill. Exit 1 when there is none by that name |
 | `gaiacpp models list` | Lists the model server's models |
-| `gaiacpp models pull <name>` | Downloads a model through Lemonade. `--checkpoint C --recipe R` register a new `user.*` model |
+| `gaiacpp models pull <name>` | Downloads a model through Lemonade, showing its progress. It gives the size and asks first; `--yes` (`-y`) downloads without asking, and with no terminal to ask at it exits 1 without downloading. A model already on disk isn't asked about. `--checkpoint C --recipe R` register a new `user.*` model |
 
 `models` takes `--base-url`, `--provider`, `--api-key-env` and `--config`, and reaches the same server a run would. Skills are covered in [Skills](/cpp/gaia-agent#skills).
 
@@ -67,7 +67,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--continue` | | `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
 | `--no-session-persistence` | | `-p` | Doesn't save this run's session; the record has no `session_id` |
 | `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
-| `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
+| `-y`, `--yes` | | Interactive, `-p`, `models pull` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
 | `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
 | `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
 | `--max-turn-seconds S` | 0 to 1e9, decimals allowed; 0 for no limit | All but daemon | Wall-clock limit per turn; overrides the settings file's `maxTurnSeconds`. The `-p` JSON record then carries `stop_reason` `time_limit_reached`. In the daemon, send `time_limit` with each request |

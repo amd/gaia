@@ -1,0 +1,76 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+# The phone app's own checks: design tokens, types, lint and its jest suites
+# (iOS, Android and web projects). No device build runs here.
+
+name: Test Phone App
+
+on:
+  push:
+    branches: ["main"]
+    paths: &paths
+      - 'src/gaia/apps/mobile/**'
+      # The app imports the Agent UI's source through the @webui alias.
+      - 'src/gaia/apps/webui/src/**'
+      - 'src/gaia/apps/webui/package.json'
+      - 'src/gaia/apps/webui/package-lock.json'
+      - 'src/gaia/apps/webui/tsconfig*.json'
+      # Backend files its tests read to stay on the routes a paired phone may call.
+      - 'src/gaia/ui/security.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/devices/**'
+      - '.github/workflows/test_mobile.yml'
+  pull_request:
+    # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths: *paths
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-phone-app:
+    name: Test Phone App
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # Type-checking follows @webui imports into the Agent UI, which resolves its own packages.
+      # npm 11 writes both lockfiles; Node 22 bundles npm 10.
+      - name: Install Agent UI dependencies
+        working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      - name: Install phone app dependencies
+        working-directory: src/gaia/apps/mobile
+        run: npx -y npm@11 ci
+
+      - name: Check design tokens are current
+        working-directory: src/gaia/apps/mobile
+        run: npm run check:tokens
+
+      - name: Type-check
+        working-directory: src/gaia/apps/mobile
+        run: npm run typecheck
+
+      - name: Lint
+        working-directory: src/gaia/apps/mobile
+        run: npm run lint
+
+      - name: Test
+        working-directory: src/gaia/apps/mobile
+        run: npm test
