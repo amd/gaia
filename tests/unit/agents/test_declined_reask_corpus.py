@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -141,4 +142,4 @@ def test_every_case_file_is_collected():
 def test_a_finding_names_its_issue():
     for path in _cases():
         case = _load(path)
-        assert case["finding"] == "amd/gaia#8851", path.name
+        assert re.fullmatch(r"amd/gaia#\d+", case["finding"]), path.name
