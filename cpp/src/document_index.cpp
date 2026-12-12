@@ -190,18 +190,6 @@ constexpr size_t kMaxSpreadsheetColumns = 256;
 // Parsed cells and shared strings, counted with their per-string overhead.
 constexpr size_t kMaxOfficeParsedBytes = 4 * kMaxExtractBytes;
 
-std::string trimAscii(std::string_view s) {
-    size_t start = 0;
-    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
-        ++start;
-    }
-    size_t end = s.size();
-    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
-        --end;
-    }
-    return std::string(s.substr(start, end - start));
-}
-
 bool looksEncryptedError(const std::string& stderrText) {
     const std::string low = detail::lowerAscii(stderrText);
     return low.find("password") != std::string::npos || low.find("encrypted") != std::string::npos;
@@ -877,13 +865,13 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
             if (cellType == "inlineStr") {
                 value = collectTElements(cellBody, true, false, false);
             } else if (cellType == "s") {
-                const std::string idxText = trimAscii(extractFirstV(cellBody));
+                const std::string idxText = detail::trim(extractFirstV(cellBody));
                 size_t idx = 0;
                 if (parseUnsignedDecimal(idxText, sharedStrings.size(), idx) && idx < sharedStrings.size()) {
                     value = sharedStrings[idx];
                 }
             } else if (cellType == "b") {
-                const std::string raw = trimAscii(extractFirstV(cellBody));
+                const std::string raw = detail::trim(extractFirstV(cellBody));
                 if (raw == "1") value = "TRUE";
                 else if (raw == "0") value = "FALSE";
                 else value = raw;
@@ -908,7 +896,7 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
             // A cell past the column cap, or with no usable reference past it, is dropped.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
             if (col >= kMaxSpreadsheetColumns) continue;
-            if (!trimAscii(value).empty()) hasAnyText = true;
+            if (!detail::trim(value).empty()) hasAnyText = true;
             if (cells.size() <= col) {
                 budget.parsed((col + 1 - cells.size()) * sizeof(std::string));
                 cells.resize(col + 1);
@@ -922,7 +910,7 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
 }
 
 bool isNumericCell(const std::string& cell) {
-    const std::string t = trimAscii(cell);
+    const std::string t = detail::trim(cell);
     if (t.empty()) return false;
     bool digit = false;
     for (unsigned char c : t) {
@@ -944,7 +932,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
     auto nonEmptyCount = [](const std::vector<std::string>& row) {
         size_t n = 0;
         for (const auto& c : row) {
-            if (!trimAscii(c).empty()) ++n;
+            if (!detail::trim(c).empty()) ++n;
         }
         return n;
     };
@@ -964,7 +952,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
             for (size_t i = 0; i < firstWide; ++i) {
                 std::string title;
                 for (const auto& c : rows[i]) {
-                    const std::string t = trimAscii(c);
+                    const std::string t = detail::trim(c);
                     if (!t.empty()) title += (title.empty() ? "" : " ") + t;
                 }
                 if (!title.empty()) lines.push_back(std::move(title));
@@ -976,7 +964,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
     const auto& header = rows[0];
     bool hasHeader = false;
     for (const auto& c : header) {
-        if (!trimAscii(c).empty() && !isNumericCell(c)) {
+        if (!detail::trim(c).empty() && !isNumericCell(c)) {
             hasHeader = true;
             break;
         }
@@ -985,7 +973,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
     if (hasHeader && rows.size() > 1) {
         std::string cols;
         for (const auto& c : header) {
-            const std::string t = trimAscii(c);
+            const std::string t = detail::trim(c);
             if (!t.empty()) cols += (cols.empty() ? "" : ", ") + t;
         }
         budget.text(cols.size());
@@ -993,9 +981,9 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
         for (size_t r = 1; r < rows.size(); ++r) {
             std::string rowLine;
             for (size_t c = 0; c < rows[r].size(); ++c) {
-                const std::string val = trimAscii(rows[r][c]);
+                const std::string val = detail::trim(rows[r][c]);
                 if (val.empty()) continue;
-                std::string colName = c < header.size() ? trimAscii(header[c]) : "";
+                std::string colName = c < header.size() ? detail::trim(header[c]) : "";
                 if (colName.empty()) colName = "Col" + std::to_string(c + 1);
                 // The column name repeats on every row, so it is charged every time.
                 budget.text(colName.size() + val.size() + 5);
@@ -1007,7 +995,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
         for (const auto& row : rows) {
             std::string rowLine;
             for (const auto& c : row) {
-                const std::string val = trimAscii(c);
+                const std::string val = detail::trim(c);
                 budget.text(val.size() + 3);
                 if (!val.empty()) rowLine += (rowLine.empty() ? "" : " | ") + val;
             }
@@ -1144,7 +1132,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
                         const size_t closeP = findMatchingClose(tcBody, pPos, "p", afterP);
                         if (closeP == std::string_view::npos) break;
                         const std::string para =
-                            trimAscii(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField, true));
+                            detail::trim(collectTElements(tcBody.substr(pPos, closeP - pPos), false, skipSlideNumField, true));
                         if (!para.empty()) cellText += (cellText.empty() ? "" : " ") + para;
                         pPos = afterP;
                     }
@@ -1159,7 +1147,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
             const size_t closeP = findMatchingClose(xml, pos, "p", afterP);
             if (closeP == std::string_view::npos) break;
             const std::string para =
-                trimAscii(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true));
+                detail::trim(collectTElements(xml.substr(pos, closeP - pos), false, skipSlideNumField, true));
             if (!para.empty()) lines.push_back(para);
             pos = afterP;
         }
