@@ -93,6 +93,19 @@ def entry_ctx_size(entry: Any) -> Optional[int]:
     return None
 
 
+def entry_request_window(entry: Any) -> Optional[int]:
+    """The window one request gets on a loaded ``/health`` entry, or None.
+
+    With parallel requests that is ``parallel.context_tokens``: a llama.cpp
+    started with ``-np`` and no unified KV cache splits ``ctx_size`` between
+    its slots. Otherwise the loaded window (:func:`entry_ctx_size`).
+    """
+    if not isinstance(entry, dict):
+        return None
+    per_request = _positive_int(_as_dict(entry.get("parallel")).get("context_tokens"))
+    return per_request if per_request is not None else entry_ctx_size(entry)
+
+
 def _as_dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 

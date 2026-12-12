@@ -265,6 +265,10 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
+    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
+    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
+
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
@@ -806,6 +810,10 @@ private:
     bool acceptingFollowups_ = false;
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::function<void(const json&)> contextCallback_;
+    /// Hand the call's server count to contextCallback_, when both are there.
+    void reportContext(const UsageStats& call, const std::vector<Message>& messages,
+                       const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);

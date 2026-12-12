@@ -352,7 +352,7 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                                     {' '}· {t.bare('ctx.gaiaUses')} <Tokens n={usage.window} window /> {t.bare('ctx.ofModel')} <Tokens n={usage.model_window} window />
                                 </span>
                             )}
-                            {usage.tokenizer && !usage.tokenizer.exact && (
+                            {usage.tokenizer && !usage.tokenizer.exact && !usage.measured && (
                                 <span className="cp-chip" title={usage.tokenizer.reason}>{t('ctx.approx')}</span>
                             )}
                         </p>
@@ -378,10 +378,15 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                             </div>
                         </dl>
                         <p className="cp-note">
-                            {usage.tokenizer?.exact
+                            {usage.measured
+                                ? t('ctx.measured', {
+                                    prompt: exact(usage.measured.prompt_tokens),
+                                    written: exact(usage.measured.completion_tokens),
+                                })
+                                : usage.tokenizer?.exact
                                 ? t('ctx.exactTokenizer', { model: usage.tokenizer.model })
                                 : t('ctx.estimated', { reason: usage.tokenizer?.reason ?? ref('ctx.sharedTokenizer') })}
-                            {latest?.last_prompt_tokens != null && (
+                            {latest?.last_prompt_tokens != null && !usage.measured && (
                                 <>{' '}{t('ctx.lastRequest', { n: exact(latest.last_prompt_tokens) })}</>
                             )}
                         </p>

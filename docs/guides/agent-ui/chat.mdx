@@ -324,7 +324,15 @@ Once the model's context window is more than half full, a meter beside the
 run-mode chip shows how much of it the next message carries. Until then, and with
 an agent that doesn't report it, the figure is only in the session panel's
 **Context & performance** section. Click the meter for the breakdown: system prompt, tools,
-documents, conversation, and the room kept free for the reply. As the window
+documents, conversation, and the room kept free for the reply.
+
+On a Lemonade Server that counts each request, the meter shows what the model
+server holds, as Lemonade counted it: the latest request and its reply, with any
+thinking GAIA sent back, against the window one request gets there (with
+parallel requests, its share). It moves after every step of a long turn, not
+only when the turn starts or ends. The parts are then estimates fitted to that
+total, and **Formatting and other** is what Lemonade counted beyond them, such as
+the chat template. Any other server keeps the estimate. As the window
 fills, a one-line note above the message box says the oldest turns will soon
 be summarized, or, where summaries are off or can't run, that they will drop
 out of the model's view; **Details** names them by their question, and you

@@ -12,6 +12,17 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
+### Changed
+
+- **The context meter shows what Lemonade holds, during the turn.** `context_usage` now
+  follows every model call, not just the turn's start, and when Lemonade counts the
+  request (its `x_lemonade_context`) `used` is that count, prompt plus reply with any
+  thinking sent back, against the window one request gets on the server. The new
+  `measured` field says so; `thinking` and `other` (chat formatting and what else the
+  estimate cannot itemize) join the parts. Other servers keep the estimate. On a
+  Lemonade that runs requests in parallel, the window GAIA fits a chat to on your own
+  server is one request's share.
+
 ### Fixed
 
 - **Work happens in the folder you allow.** Once a chat is granted one of your

@@ -1417,6 +1417,9 @@ class SSEOutputHandler(OutputHandler):
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
 
+    def report_context(self, usage: Dict[str, Any]):
+        self._emit({"type": "context_usage", **usage})
+
     # === Structured-render map (#2109) ===
 
     # Mapping from tool name to the card "kind" the frontend's render-card

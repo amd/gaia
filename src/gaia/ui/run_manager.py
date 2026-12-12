@@ -130,6 +130,8 @@ class Run:
         self._last_event: Optional[dict] = None
         # ((tool, target), frame) of the draft frame a newer draft replaces.
         self._draft_at: Optional[tuple] = None
+        # The latest ``context_usage`` frame: each one is the whole meter.
+        self._context_frame: Optional[str] = None
         self._trimmed = False
         # ``_TURN_STATE_TYPES`` frames, replayed ahead of the buffer and never trimmed.
         self._turn_state: List[str] = []
@@ -228,7 +230,12 @@ class Run:
             self._last_event = event
             if self._replace_draft(event, line + "\n\n"):
                 return True
-            self._append(line + "\n\n")
+            if event is not None and event.get("type") == "context_usage":
+                self._drop_frame(self._context_frame)
+                self._context_frame = line + "\n\n"
+                self._append(self._context_frame)
+            else:
+                self._append(line + "\n\n")
         if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
             self._trim()
         return True
@@ -236,6 +243,15 @@ class Run:
     def _append(self, frame: str) -> None:
         self.buffer.append(frame)
         self._buffer_bytes += len(frame)
+
+    def _drop_frame(self, frame: Optional[str]) -> None:
+        """Remove *frame* (this very object) if the buffer still holds it."""
+        if frame is None:
+            return
+        for i in range(len(self.buffer) - 1, -1, -1):
+            if self.buffer[i] is frame:
+                self._buffer_bytes -= len(self.buffer.pop(i))
+                return
 
     def _replace_draft(self, event: Optional[dict], frame: str) -> bool:
         """Keep one frame per tool-call draft: each carries the whole text so far.

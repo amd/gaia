@@ -3,6 +3,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
+#include "gaia/context_load.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
@@ -881,6 +882,7 @@ struct StreamSummary {
 
 StreamSummary summarizeStream(const std::string& raw) {
     StreamSummary summary;
+    json serverContext;  // on the final choice event, ahead of the usage one
     for (size_t pos = 0; pos < raw.size();) {
         size_t end = raw.find('\n', pos);
         if (end == std::string::npos) end = raw.size();
@@ -890,6 +892,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         const json event = parseBoundedJsonOrDiscarded(line.substr(5));
         if (!event.is_object()) continue;
         if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
+        if (const auto context = event.find("x_lemonade_context"); context != event.end()) serverContext = *context;
         const auto choices = event.find("choices");
         if (choices == event.end() || !choices->is_array() || choices->empty()) continue;
         const json& choice = (*choices)[0];
@@ -906,6 +909,7 @@ StreamSummary summarizeStream(const std::string& raw) {
             }
         }
     }
+    readServerContext(serverContext, summary.usage);
     return summary;
 }
 
@@ -927,6 +931,9 @@ UsageStats extractUsage(const json& responseJson) {
         }
         usage.peakContextTokens = usage.promptTokens + usage.completionTokens;
     }
+    if (const auto context = responseJson.find("x_lemonade_context"); context != responseJson.end()) {
+        readServerContext(*context, usage);
+    }
     return usage;
 }
 } // namespace
@@ -941,6 +948,12 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     return tail == kSuffix;
 }
 } // namespace
+
+void Agent::reportContext(const UsageStats& call, const std::vector<Message>& messages,
+                          const std::string& systemPrompt, const AgentConfig& cfg) {
+    if (!contextCallback_ || call.serverPromptTokens <= 0) return;
+    contextCallback_(measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+}
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
@@ -4304,6 +4317,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
+        reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
 
@@ -4876,9 +4890,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
                     closingCfg.reasoningBudget = 0;
                 }
+                const std::string closingPrompt = composeSystemPromptFor(cfg);
                 LlmResult closingResult =
-                    callLlmResilient(messages, evictedOriginals, composeSystemPromptFor(cfg), closingCfg, false);
+                    callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
+                reportContext(closingResult.usage, messages, closingPrompt, cfg);
                 logLlmCall(stepsTaken, closingStarted, closingResult,
                            turnLlmRetries_ - closingRetriesBefore,
                            turnRateLimited_ - closingRateLimitedBefore);

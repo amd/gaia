@@ -287,6 +287,7 @@ add_library(gaia_core
     src/planted_instructions.cpp
     src/agent.cpp
     src/context_eviction.cpp
+    src/context_load.cpp
     src/history_summary.cpp
     src/agent_events.cpp
     src/run_budget.cpp
@@ -683,6 +684,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_resilience.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
+        tests/test_context_load.cpp
         tests/test_history_summary.cpp
         tests/test_run_budget.cpp
         tests/test_secure_random.cpp

@@ -26,6 +26,7 @@
 
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
+#include <gaia/context_load.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
@@ -70,7 +71,8 @@ constexpr const char* kApiVersion = "2.27";
 // version because the contracts between 2.27 and 2.32 are not all implemented.
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
-// Shown by the Agent UI's context meter in place of a measurement.
+// Shown by the Agent UI's context meter when Lemonade counted none of the turn's calls.
+// The app localizes this exact text (liveStatus.ts).
 constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
 
 // A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
@@ -164,6 +166,7 @@ struct Run {
     std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
     std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
     std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
+    json lastContext;  // guarded by mu; the latest context_usage Lemonade counted, for final.context
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
@@ -1523,12 +1526,24 @@ private:
     }
 
     // The final of a turn its time limit stopped: not a failure, but not the whole answer either.
-    static json timeLimitFinal(const Run& run) {
-        return {{"type", "final"},
-                {"answer", "Stopped at the " + std::to_string(run.timeLimit) +
-                               "-second time limit (--time-limit) before the turn finished."},
-                {"time_limit_reached", true},
-                {"context_error", kNoContextMeasure}};
+    static json timeLimitFinal(Run& run) {
+        json terminal = {{"type", "final"},
+                         {"answer", "Stopped at the " + std::to_string(run.timeLimit) +
+                                        "-second time limit (--time-limit) before the turn finished."},
+                         {"time_limit_reached", true}};
+        withContext(run, terminal);
+        return terminal;
+    }
+
+    // final.context: the latest call Lemonade counted; else why there is none.
+    static void withContext(Run& run, json& terminal) {
+        std::lock_guard<std::mutex> lock(run.mu);
+        if (run.lastContext.is_object()) {
+            terminal["context"] = run.lastContext;
+            terminal["context"]["categories"] = contextCategories(run.lastContext);
+        } else {
+            terminal["context_error"] = kNoContextMeasure;
+        }
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
@@ -2101,6 +2116,16 @@ private:
                 liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
                     if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
                 });
+                // After every model call Lemonade counted, so the meter moves during a long turn.
+                liveAgent->setContextCallback([run](const json& context) {
+                    {
+                        std::lock_guard<std::mutex> lock(run->mu);
+                        run->lastContext = context;
+                    }
+                    json event = context;
+                    event["type"] = "context_usage";
+                    run->push(event);
+                });
                 {
                     std::lock_guard<std::mutex> lock(run->mu);
                     run->enqueueFollowup = [liveAgent](const std::string& msg) {
@@ -2114,6 +2139,7 @@ private:
                     ~ClearFollowupHook() {
                         agent->setFollowupTakenCallback(nullptr);
                         agent->setFollowupReturnedCallback(nullptr);
+                        agent->setContextCallback(nullptr);
                         std::vector<std::string> returned;
                         {
                             std::lock_guard<std::mutex> lock(r.mu);
@@ -2144,8 +2170,8 @@ private:
                 } else if (run->cancelled) {
                     terminal = {{"type", "final"}, {"answer", ""}};
                 } else {
-                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
-                                {"context_error", kNoContextMeasure}};
+                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
+                    withContext(*run, terminal);
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
                     }

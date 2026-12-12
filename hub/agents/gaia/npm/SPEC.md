@@ -496,6 +496,14 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+The same event follows every model call of the turn. When Lemonade counted
+that request (its `x_lemonade_context`), `measured` carries the count and
+`used` is the server's total, prompt plus reply with any thinking sent back
+included, against `window`, the window one request gets on the server (with
+parallel requests, its share). The parts stay estimates, fitted to that total,
+with `thinking` and `other` (what the estimate cannot itemize) beside them.
+Until the next request goes out, every later `context_usage` and
+`final.context` shows that count. Without one, every number is the estimate.
 
 While a local model writes, the stream also carries `speed` events, at most
 twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
@@ -912,8 +920,9 @@ host kills the process before the turn ends. Another process sharing the
 history file leaves a turn that is still running out of its model view.
 
 Over stdio, a recorded turn is followed by the same `context_usage` event,
-measured for the next message, so the terminal UI's context meter moves with
-every answer; and a turn that runs a plan sends it on a `status` as
+measured for the next message, and every model call is followed by one, so
+the terminal UI's context meter moves while a turn runs; and a turn that runs a
+plan sends it on a `status` as
 `plan: {steps, current_step}`. Both are in §10.3 of
 `docs/spec/agent-ui-query-sse-contract.md`.
 

@@ -166,7 +166,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+                                                   "needs_confirmation", "final", "error", "context_usage"};
     return types;
 }
 
@@ -806,6 +806,12 @@ int StdioServer::run() {
         events_ = events.get();
         events_->attach(agent_);
         agent_.setOutputHandler(std::move(events));
+        // After every model call Lemonade counted: the terminal UI's context meter.
+        agent_.setContextCallback([this](const json& context) {
+            json event = context;
+            event["type"] = "context_usage";
+            write(event);
+        });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
         if (options_.preApproveTools) {

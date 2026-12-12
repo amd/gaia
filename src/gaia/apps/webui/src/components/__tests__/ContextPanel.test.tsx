@@ -106,6 +106,23 @@ describe('ContextPanel', () => {
         expect(screen.getByText('2 more tools load only when needed')).toBeInTheDocument();
     });
 
+    it("shows Lemonade's own count of the latest request as the total, not an estimate", async () => {
+        const measured = usage({
+            window: 1048576, used: 430000, thinking: 120000, other: 15000, estimated_used: 410000,
+            tokenizer: { exact: false, reason: 'Loom has no tokenizer.' },
+            categories: [...CATEGORIES, { key: 'thinking', label: 'Thinking', tokens: 120000 }, { key: 'other', label: 'Chat formatting and other', tokens: 15000 }],
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...measured });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        expect(within(panel()).getByText('Chat formatting and other')).toBeInTheDocument();
+        expect(screen.getByText(/Lemonade's own count of the latest request: 429,000 tokens read and 1,000 written/)).toBeInTheDocument();
+        expect(screen.queryByText('approx.')).toBeNull();
+        expect(screen.queryByText(/The last request carried/)).toBeNull();
+    });
+
     it('says approx. with the reason when the model tokenizer was not used', async () => {
         mockedApi.getContextUsage.mockResolvedValue({
             available: true,
@@ -371,6 +388,31 @@ describe('ContextMeter entry point', () => {
         const note = stripIsolates(document.querySelector('.context-meter-note')?.textContent ?? '');
         expect(note).toContain('2 earlier turns are in view; 3 older are summarized.');
         expect(note).not.toContain('out of view');
+    });
+
+    it('fills with the load Lemonade counted, thinking and formatting listed', () => {
+        render(
+            <ContextMeter
+                usage={usage({
+                    window: 1048576, used: 700000, thinking: 120000, other: 15000,
+                    measured: { source: 'lemonade', prompt_tokens: 699000, completion_tokens: 1000, window: 1048576 },
+                })}
+                sessionId="s1"
+            />,
+        );
+        const meter = screen.getByRole('button', { name: /^Context 67% full/ });
+        fireEvent.click(meter);
+        expect(screen.getByText('Thinking')).toBeInTheDocument();
+        expect(screen.getByText('Formatting and other')).toBeInTheDocument();
+        const note = stripIsolates(document.querySelector('.context-meter-note:not(.is-setup)')?.textContent ?? '');
+        expect(note).toContain('Total counted by Lemonade on the latest request; parts estimated.');
+    });
+
+    it('lists no thinking or formatting row when there is none', () => {
+        render(<ContextMeter usage={full()} sessionId="s1" />);
+        fireEvent.click(screen.getByRole('button', { name: /^Context \d+% full/ }));
+        expect(screen.queryByText('Thinking')).toBeNull();
+        expect(screen.queryByText('Formatting and other')).toBeNull();
     });
 
     it('shows nothing, not a dash, when the agent cannot report usage', () => {

@@ -865,10 +865,13 @@ their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
 
-On `gaiacpp`, the native agent, `/sessions`, `/context`, `/skills` and `/image`
+On `gaiacpp`, the native agent, `/sessions`, `/skills` and `/image`
 are not available yet. They drop out of `/help` and the palette
 too, and typing one answers with a line that names the Python agent
 (`/agent gaiapy` switches to it). Every other command works on both programs.
+On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade
+counted: they fill after the first model call Lemonade counts, and stay empty on
+another model server.
 
 With the GAIA agent, a line that starts with `/` and one word is read as a command and is
 never sent to the model. If it is not a command or an installed skill, the answer

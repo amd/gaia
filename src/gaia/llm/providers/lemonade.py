@@ -4,6 +4,7 @@
 
 import json
 import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -119,6 +120,102 @@ def _reasoning_tokens(usage: dict) -> Optional[int]:
             if isinstance(value, int) and not isinstance(value, bool):
                 return value
     return None
+
+
+#: ``x_lemonade_context`` counts a request carries (Lemonade's chat_completions schema).
+_LEMONADE_CONTEXT_FIELDS = (
+    "last_prompt_tokens",
+    "evaluated_prompt_tokens",
+    "cached_prompt_tokens",
+    "uncached_prompt_tokens",
+    "capacity_tokens",
+    "retained_context_tokens",
+    "slot_id",
+)
+
+
+def _whole(value: Any) -> Optional[int]:
+    """*value* when it is a whole count above zero, else ``None``."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _prompt_counts(own: dict, context: Optional[dict]) -> set[int]:
+    """The counts ``/stats`` may give as this request's ``prompt_tokens``.
+
+    Lemonade's ``prompt_tokens`` is the whole prompt from the backend's usage,
+    cache included. A backend whose usage names none leaves it the evaluated
+    part (llama.cpp ``timings.prompt_n``), which leaves a prefix-cache hit out.
+    Both of ours count, so a cache hit can't make the request look foreign.
+    """
+    counts = set()
+    whole = _whole(own.get("prompt_tokens"))
+    if whole is not None:
+        counts.add(whole)
+        cached = own.get("cached_tokens")
+        if isinstance(cached, int) and not isinstance(cached, bool):
+            uncached = _whole(whole - cached)
+            if uncached is not None:
+                counts.add(uncached)
+    for key in (
+        "last_prompt_tokens",
+        "evaluated_prompt_tokens",
+        "uncached_prompt_tokens",
+    ):
+        count = _whole((context or {}).get(key))
+        if count is not None:
+            counts.add(count)
+    return counts
+
+
+def _stats_are_this_request(
+    server: dict, own: dict, context: Optional[dict] = None
+) -> bool:
+    """Whether Lemonade's ``/stats`` describes the request *own* is the usage of.
+
+    ``/stats`` is the last request the server finished, from any client. Its
+    output count must match ours, and its prompt count, when it reports one,
+    must be one of this request's (see :func:`_prompt_counts`).
+    """
+    written = server.get("output_tokens")
+    if not isinstance(written, int) or written != own.get("completion_tokens"):
+        return False
+    prompt = server.get("prompt_tokens")
+    return prompt is None or prompt in _prompt_counts(own, context)
+
+
+def _server_timing(usage: dict, timings: Optional[dict]) -> dict:
+    """The ttft and writing speed the backend sent with a response.
+
+    Read as Lemonade's ``/stats`` reads them (llama.cpp ``timings``, or the
+    usage fields FastFlowLM sends), but from this response, so a parallel
+    request can't stand in for it.
+    """
+    timing: dict = {}
+    timings = timings if isinstance(timings, dict) else {}
+    prompt_ms = timings.get("prompt_ms")
+    ttft = prompt_ms / 1000.0 if _seconds(prompt_ms) else None
+    if ttft is None and _seconds(usage.get("prefill_duration_ttft")):
+        ttft = float(usage["prefill_duration_ttft"])
+    if ttft is not None:
+        timing["time_to_first_token"] = ttft
+    speed = timings.get("predicted_per_second")
+    if not _seconds(speed) or not speed:
+        speed = usage.get("decoding_speed_tps")
+    if _seconds(speed) and speed:
+        timing["tokens_per_second"] = float(speed)
+    return timing
+
+
+def _seconds(value: Any) -> bool:
+    """Whether *value* is a finite, non-negative number."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
 
 
 _THINK_TAG_RE = re.compile(r"<(/?)think>", re.IGNORECASE)
@@ -1202,6 +1299,9 @@ class LemonadeProvider(LLMClient):
     #: client can show what is being written before the call is complete.
     tool_call_draft: Optional[Callable[[str, str], None]] = None
 
+    #: The ttft and writing speed the latest response carried (_server_timing).
+    _last_server_timing: Optional[dict] = None
+
     #: Called with the reasoning word count so far while a thinking model
     #: reasons. Its text is held back a line at a time, so a one-paragraph
     #: thought otherwise shows nothing until it is finished.
@@ -1249,6 +1349,8 @@ class LemonadeProvider(LLMClient):
         # ``usage`` field, captured here since ``chat()`` itself returns
         # just the message content/tool-call envelope as ``str``.
         self._last_usage: Optional[dict] = None
+        # Lemonade's ``x_lemonade_context`` for the same request, when it sent one.
+        self._last_context: Optional[dict] = None
         self._last_reasoning: Optional[str] = None
         self._last_finish_reason: Optional[str] = None
         self._last_ttft_seconds: Optional[float] = None
@@ -1320,6 +1422,8 @@ class LemonadeProvider(LLMClient):
     ) -> Union[str, dict, Iterator[str]]:
         # Reset from any previous call — these are per-call, not cumulative.
         self._last_usage = None
+        self._last_context = None
+        self._last_server_timing = None
         self._last_reasoning = None
         self._last_finish_reason = None
         self._last_ttft_seconds = None
@@ -1423,6 +1527,7 @@ class LemonadeProvider(LLMClient):
         usage = response.get("usage")
         if isinstance(usage, dict):
             self._capture_usage(usage, response.get("timings"))
+        self._capture_context(response.get("x_lemonade_context"))
 
         if not response["choices"] or len(response["choices"]) == 0:
             raise ValueError("Empty choices in response from Lemonade Server")
@@ -1536,17 +1641,70 @@ class LemonadeProvider(LLMClient):
     def get_performance_stats(self) -> dict:
         if self._backend.cloud_model_provider(self._last_model or DEFAULT_MODEL_NAME):
             # Server-global stats can belong to a concurrent local or cloud request.
-            return {
-                key: value
-                for key, value in (self._last_usage or {}).items()
-                if key != "tokens_per_second"
-            }
+            return self._own_stats(
+                {
+                    key: value
+                    for key, value in (self._last_usage or {}).items()
+                    if key != "tokens_per_second"
+                }
+            )
         # A non-streaming local call carries its own usage. /stats counts only
-        # the uncached part of whichever request the server served last. A
-        # streamed local call keeps /stats: it carries the ttft the UI shows.
+        # the uncached part of whichever request the server served last.
         if self._last_usage and not self._last_streamed:
-            return dict(self._last_usage)
-        return self._backend.get_stats() or {}
+            return self._own_stats(dict(self._last_usage))
+        server = self._backend.get_stats() or {}
+        if not self._last_usage:
+            return server
+        # A streamed call's counts come from its own usage chunk: with parallel
+        # requests /stats may be another one. Its ttft and speed come from the
+        # backend's timings on that chunk, which /stats reads them from too.
+        # What the chunk lacked is borrowed from /stats only when its counts
+        # are this request's.
+        own = dict(self._last_usage)
+        timing = self._last_server_timing or {}
+        if "time_to_first_token" in timing:
+            own["time_to_first_token"] = timing["time_to_first_token"]
+        if not own.get("tokens_per_second") and timing.get("tokens_per_second"):
+            own["tokens_per_second"] = timing["tokens_per_second"]
+        if _stats_are_this_request(server, own, self._last_context):
+            if (
+                "time_to_first_token" not in own
+                and server.get("time_to_first_token") is not None
+            ):
+                own["time_to_first_token"] = server["time_to_first_token"]
+            if not own.get("tokens_per_second") and server.get("tokens_per_second"):
+                own["tokens_per_second"] = server["tokens_per_second"]
+            if "cached_tokens" not in own and "cache_tokens" in server:
+                # /stats' input_tokens is the uncached part, read with cache_tokens.
+                for key in ("cache_tokens", "input_tokens"):
+                    if key in server:
+                        own[key] = server[key]
+        return self._own_stats(own)
+
+    def _own_stats(self, stats: dict) -> dict:
+        """This request's own *stats*, with Lemonade's context for it when sent."""
+        if self._last_context:
+            stats["context"] = dict(self._last_context)
+            if (
+                "cached_tokens" not in stats
+                and "cached_prompt_tokens" in stats["context"]
+            ):
+                stats["cached_tokens"] = stats["context"]["cached_prompt_tokens"]
+        return stats
+
+    def _capture_context(self, context: Any) -> None:
+        """Keep the counts of Lemonade's ``x_lemonade_context`` that are whole numbers."""
+        if not isinstance(context, dict):
+            return
+        kept = {
+            key: context[key]
+            for key in _LEMONADE_CONTEXT_FIELDS
+            if isinstance(context.get(key), int)
+            and not isinstance(context.get(key), bool)
+            and context[key] >= 0
+        }
+        if kept:
+            self._last_context = kept
 
     def _capture_usage(self, usage: dict, timings: Optional[dict]) -> None:
         """Record one response's token accounting.
@@ -1576,6 +1734,7 @@ class LemonadeProvider(LLMClient):
             (timings or {}).get("predicted_per_second") or 0.0
         )
         self._last_usage = captured
+        self._last_server_timing = _server_timing(usage, timings)
         perf_trace.note_server_timings(timings)
 
     def get_last_usage(self) -> Optional[dict]:
@@ -1655,6 +1814,8 @@ class LemonadeProvider(LLMClient):
             if chunk.get("usage"):
                 usage_seen = True
                 self._capture_usage(chunk["usage"], timings=chunk.get("timings"))
+            # Lemonade puts it on the final choice chunk, ahead of the usage one.
+            self._capture_context(chunk.get("x_lemonade_context"))
             if "choices" in chunk and chunk["choices"]:
                 choice = chunk["choices"][0]
                 finish_reason = choice.get("finish_reason") or finish_reason

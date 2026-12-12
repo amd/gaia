@@ -174,7 +174,7 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 ### Where gaiacpp differs from the shared fixture
 
-`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp never sends `needs_input`, `context_usage`, `draft` or `speed` events; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and it keeps no session index, so the terminal UI's `/sessions`, `/context`, `/skills` and `/image` are refused there.
+`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp never sends `needs_input`, `draft` or `speed` events, and sends `context_usage` only after a model call Lemonade counted (its `x_lemonade_context`): `used` and `window` are the server's, the parts an estimate at about four bytes a token, and the history fields zero; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and it keeps no session index, so the terminal UI's `/sessions`, `/skills` and `/image` are refused there. `/context` runs: it shows the latest `context_usage`, so it has nothing to show until Lemonade has counted a model call.
 
 ### The same protocol from your own C++ program
 
@@ -217,12 +217,12 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `draft` | `tool`, `text`, `target`: a `file_write` as the model writes it |
 | `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `prompt_context`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
-| `final` | `answer`, `usage`, `performance`, `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
+| `final` | `answer`, `usage`, `performance`, `context` (the latest call Lemonade counted) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
-gaiacpp does not send `context_usage`, `speed`, `needs_input`, `session_created`, `route` or `skipped_tools`, and has no `DELETE /v1/gaia/sessions/{id}`.
+gaiacpp sends `context_usage` only after a model call Lemonade counted, as on stdio. It does not send `speed`, `needs_input`, `session_created`, `route` or `skipped_tools`, and has no `DELETE /v1/gaia/sessions/{id}`.
 
 ## Serve (OpenAI-compatible HTTP)
 
