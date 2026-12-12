@@ -18,7 +18,7 @@ import * as memoryApi from '../services/memoryApi';
 import * as scheduleApi from '../services/scheduleApi';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
-import type { PermissionMode, Session, SetupCheck, StartCard } from '../types';
+import type { DefaultPermissionMode, PermissionMode, Session, SetupCheck, StartCard } from '../types';
 import { AGENT_PROGRAMS } from '../test/setupApiMocks';
 
 const mocked = vi.mocked(api);
@@ -323,7 +323,7 @@ describe('a new chat', () => {
 describe('the Settings default for new chats, without a reload', () => {
     const CHOICE = { ask: 'Ask', auto: 'Auto', full_access: 'Full access' } as const;
 
-    function backendDefault(mode: PermissionMode) {
+    function backendDefault(mode: DefaultPermissionMode) {
         mocked.listAllPermissions.mockResolvedValue({ default_mode: mode, sessions: [] });
     }
 
@@ -334,7 +334,7 @@ describe('the Settings default for new chats, without a reload', () => {
         });
     });
 
-    async function chooseInSettings(mode: PermissionMode) {
+    async function chooseInSettings(mode: DefaultPermissionMode) {
         act(() => useChatStore.getState().openSettings('permissions'));
         const choice = await screen.findByRole('radio', { name: CHOICE[mode] });
         await waitFor(() => expect(choice).toBeEnabled());

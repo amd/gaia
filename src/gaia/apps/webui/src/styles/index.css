@@ -357,6 +357,10 @@ a:hover { text-decoration: underline; }
 .composer-mirror:dir(rtl) {
     line-height: 1.85;
 }
+/* An RTL interface's empty box takes the taller line; Latin text would otherwise shrink it on the first key. */
+:root[dir="rtl"] .composer-input {
+    min-height: calc(var(--fs-prose) * 1.85 + 8px);
+}
 
 /* The English of a bracketed label, split out by src/i18n/jsx. Inline-block keeps it
    whole: it wraps as a unit, and a clipped row drops it instead of cutting it mid-word.

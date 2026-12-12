@@ -310,11 +310,13 @@ const char* SESSION_LARGE_OUTPUT = "for /L %%i in (1,1,5000) do @echo line_%%i";
 const char* PRINT_CWD   = "cd";
 const char* SET_VAR     = "set GAIA_SESSION_VAR=persisted_9876";
 const char* PRINT_VAR   = "echo %GAIA_SESSION_VAR%";
+const char* EXIT_SEVEN  = "exit /b 7";
 #else
 const char* SESSION_LARGE_OUTPUT = LARGE_OUTPUT;
 const char* PRINT_CWD   = "pwd";
 const char* SET_VAR     = "export GAIA_SESSION_VAR=persisted_9876";
 const char* PRINT_VAR   = "echo $GAIA_SESSION_VAR";
+const char* EXIT_SEVEN  = "(exit 7)";
 #endif
 
 std::string changeDirTo(const fs::path& dir) {
@@ -472,6 +474,37 @@ TEST_F(ShellSessionTest, ResetRestoresTheStartingState) {
 
     auto echoed = session.run(PRINT_VAR, 10000);
     EXPECT_EQ(echoed.stdout_output.find("persisted_9876"), std::string::npos);
+}
+
+// The shell's own environment is read in the first command's launch, before the session's values go on.
+TEST_F(ShellSessionTest, AValueSetBeforeTheFirstCommandOutlivesIt) {
+    ShellSession session;
+    session.setEnv("GAIA_SESSION_VAR", "persisted_9876");
+
+    auto first = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(first.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << first.stdout_output;
+
+    auto second = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(second.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << second.stdout_output;
+
+    const auto env = session.environment();
+    ASSERT_EQ(env.count("GAIA_SESSION_VAR"), 1u);
+    EXPECT_EQ(env.at("GAIA_SESSION_VAR"), "persisted_9876");
+    // Only what the session changed is carried, not the shell's whole environment.
+    EXPECT_EQ(env.count("PATH"), 0u);
+    EXPECT_EQ(env.count("Path"), 0u);
+}
+
+TEST_F(ShellSessionTest, AFirstCommandThatFailsLeavesAWorkingSession) {
+    ShellSession session;
+
+    EXPECT_EQ(session.run(EXIT_SEVEN, 10000).exitCode, 7);
+
+    EXPECT_EQ(session.run(SET_VAR, 10000).exitCode, 0);
+    auto echoed = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(echoed.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << echoed.stdout_output;
+    EXPECT_EQ(session.environment().count("PATH"), 0u);
+    EXPECT_EQ(session.environment().count("Path"), 0u);
 }
 
 TEST_F(ShellSessionTest, ExitCodeStderrAndOutputCapAreUnchanged) {
@@ -972,6 +1005,30 @@ TEST(BashToolsTest, AnswerExitLeavesRealFailuresFailed) {
     EXPECT_EQ(BashTools::answerExit("cd build; grep ok log", 1), "");
     EXPECT_EQ(BashTools::answerExit("grep $(cat pattern) log", 1), "");
     EXPECT_EQ(BashTools::answerExit("echo \"x | grep y", 1), "");
+}
+
+// The command runs in the shell that then reports its environment: what it left set must not break the report.
+TEST(BashToolsTest, ACommandThatChangesTheShellStillLeavesItsVariables) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    const fs::path dir = freshDir("gaia-shell-state");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const char* command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const nlohmann::json set =
+        run("IFS=:; set -f; set -u; export GAIA_ODD='a=b c  *' GAIA_EMPTY= GAIA_PATHS=one:two; mkdir sub && cd sub");
+    const nlohmann::json odd = run("printf '[%s][%s][%s]' \"$GAIA_ODD\" \"${GAIA_EMPTY-unset}\" \"$GAIA_PATHS\"");
+    const nlohmann::json where = run("pwd");
+    const nlohmann::json gone = run("unset GAIA_ODD; true");
+    const nlohmann::json after = run("printf '[%s]' \"${GAIA_ODD-unset}\"");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(set.value("exit_code", -1), 0) << set.dump();
+    EXPECT_EQ(odd.value("stdout", ""), "[a=b c  *][][one:two]") << odd.dump();
+    EXPECT_NE(where.value("stdout", "").find("/sub"), std::string::npos) << where.dump();
+    EXPECT_EQ(gone.value("exit_code", -1), 0) << gone.dump();
+    EXPECT_EQ(after.value("stdout", ""), "[unset]") << after.dump();
 }
 
 TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
