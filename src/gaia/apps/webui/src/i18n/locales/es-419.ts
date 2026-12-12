@@ -3229,7 +3229,7 @@ const messages: Messages = {
     'settings.models.unavailable': 'El servidor de modelos local no responde, así que GAIA todavía no puede listar los modelos de esta PC.',
     'settings.models.downloads': 'Descargas',
     'settings.memory.lede': 'GAIA recuerda datos, preferencias y conversaciones anteriores entre chats, solo en esta PC. Los chats privados (el ícono del ojo en un chat) nunca se recuerdan.',
-    'settings.memory.fastAgentNotice': 'Rápido y ligero busca en la memoria por palabras en lugar de vectores, así que la configuración del modelo de embeddings solo se aplica a Completo.',
+    'settings.memory.fastAgentNotice': 'Rápido y ligero busca en la memoria por palabras en lugar de vectores. Cambia a Completo para elegir el modelo de embeddings y los resúmenes del chat.',
     'settings.memory.remember': 'Recordar entre chats',
     'settings.memory.dashboard': 'Abrir el panel de memoria',
     'settings.memory.dashboardHint': 'Busca, edita y olvida lo que GAIA recuerda.',

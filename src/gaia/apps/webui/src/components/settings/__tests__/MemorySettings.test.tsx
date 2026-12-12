@@ -91,17 +91,26 @@ describe('MemorySettings', () => {
         expect(mockedApi.updateMemorySettings).toHaveBeenCalledExactlyOnceWith({ memory_enabled: false });
     });
 
-    it('explains Fast and light searches by words, omits the embedder card, and links to Agent & model', async () => {
+    it('tells Fast and light users to switch to Full-featured for the settings it hides, and links to Agent & model', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<MemorySettings />);
         const notice = screen.getByRole('status');
-        expect(notice).toHaveTextContent('Fast and light searches memory by words rather than vectors, so embedding model settings only apply to Full-featured.');
+        expect(notice).toHaveTextContent('Fast and light searches memory by words rather than vectors. Switch to Full-featured to choose the embedding model and chat summaries.');
         expect(notice.textContent).not.toMatch(/separate memory/i);
         expect(mockedApi.getEmbedder).not.toHaveBeenCalled();
         expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();
+        expect(screen.queryByText('Summarize long chats')).toBeNull();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
         fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
         expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('shows the chat summary and embedding model settings on Full-featured, with no Fast and light notice', async () => {
+        render(<MemorySettings />);
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getByText('Summarize long chats')).toBeInTheDocument();
+        expect(screen.getByRole('region', { name: 'Embedding model' })).toBeInTheDocument();
+        expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
     });
 
     it('with memory off under Features, says so, keeps the switch but disables it, and opens Features', async () => {

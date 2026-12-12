@@ -3284,7 +3284,7 @@ export const enMessages = {
 
     // Settings: the other panes
     'settings.memory.lede': 'GAIA remembers facts, preferences and past conversations across chats, on this PC only. Private chats (the eye icon in a chat) are never remembered.',
-    'settings.memory.fastAgentNotice': 'Fast and light searches memory by words rather than vectors, so embedding model settings only apply to Full-featured.',
+    'settings.memory.fastAgentNotice': 'Fast and light searches memory by words rather than vectors. Switch to Full-featured to choose the embedding model and chat summaries.',
     'settings.memory.remember': 'Remember across chats',
     'settings.memory.dashboard': 'Open the memory dashboard',
     'settings.memory.dashboardHint': 'Search, edit and forget what GAIA remembers.',
