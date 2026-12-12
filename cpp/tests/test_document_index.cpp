@@ -1128,6 +1128,46 @@ TEST(OfficeReaderHardeningTest, WideAndSparseRowsAreCappedAtTheColumnLimit) {
     EXPECT_NE(pages[0].second.find("v255"), std::string::npos);
     EXPECT_EQ(pages[0].second.find("v256"), std::string::npos);
     EXPECT_EQ(pages[0].second.find("FarColumn"), std::string::npos);
+    EXPECT_NE(pages[0].second.find("values past column 256; those columns were not read"), std::string::npos)
+        << pages[0].second;
+
+    // A sheet within the cap carries no such note.
+    const std::string narrow = writeBinary(d.path / "narrow.xlsx",
+                                           buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("Fits")}}));
+    const std::string narrowErr = extractError(narrow, &pages);
+    ASSERT_EQ(narrowErr, "");
+    EXPECT_EQ(pages[0].second.find("not read"), std::string::npos) << pages[0].second;
+}
+
+TEST(OfficeReaderHardeningTest, WordFilesGetTheSameChecks) {
+    TempDir d;
+    const std::string doc = R"(<w:document><w:body><w:p><w:r><w:t>WordMarker</w:t></w:r></w:p></w:body></w:document>)";
+    std::string bomb = buildStoredZip({{"word/document.xml", doc}});
+    patchCentral32(bomb, 0, 24, 0x7FFFFFFFu);
+    const std::string bombErr = extractError(writeBinary(d.path / "bomb.docx", bomb));
+    EXPECT_NE(bombErr.find("Can't read Word file bomb.docx: decompressed content exceeds 64 MB"), std::string::npos)
+        << bombErr;
+
+    std::string enc = buildStoredZip({{"word/document.xml", doc}});
+    patchCentral16(enc, 0, 8, 1);
+    EXPECT_NE(extractError(writeBinary(d.path / "enc.docx", enc)).find("password-protected"), std::string::npos);
+
+    const std::string noBody = extractError(
+        writeBinary(d.path / "nobody.docx", buildStoredZip({{"docProps/app.xml", "<Properties/>"}})));
+    EXPECT_NE(noBody.find("Can't read Word file nobody.docx: it is not a valid .docx file."), std::string::npos)
+        << noBody;
+
+    const std::string dtd = extractError(writeBinary(
+        d.path / "dtd.docx",
+        buildStoredZip({{"word/document.xml", R"(<!DOCTYPE d [<!ENTITY e "x">]><w:document/>)"}})));
+    if (zipToolMissing(dtd)) GTEST_SKIP() << dtd;
+    EXPECT_NE(dtd.find("not a valid .docx"), std::string::npos) << dtd;
+
+    // A damaged Word file names only the file, never its folder or the tool's output.
+    const std::string damaged = d.write("damaged.docx", "not a zip at all");
+    const std::string damagedErr = extractError(damaged);
+    EXPECT_NE(damagedErr.find("Can't read Word file damaged.docx"), std::string::npos) << damagedErr;
+    EXPECT_EQ(damagedErr.find(d.path.filename().string()), std::string::npos) << damagedErr;
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
