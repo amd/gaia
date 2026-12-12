@@ -7671,20 +7671,23 @@ for (const locale of ['ar', 'en']) {
             await withoutFlagship(p);
         });
         await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
-        // The notice the overlay margin covers is the main column's own; a
-        // setup-error notice can precede it in the DOM under load.
-        const notice = page.locator('.main-content > .app-notice').first();
-        await expect(notice.getByRole('button')).toBeVisible();
+        // Every notice the overlay margin covers, not only the first: a
+        // setup-error notice can precede the flagship one in the DOM, and
+        // each of them must keep its action clear.
+        const notice = page.locator('.main-content > .app-notice');
+        await expect(notice.first().getByRole('button')).toBeVisible();
         // The marker lands with the app's first module; measure only once it
         // is on the root, so the overlay margin above is in effect.
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.titlebar)).toBe('overlay');
         await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--titlebar-controls-w').trim())).toBe('138px');
         const controls = { left: 1400 - WINDOW_CONTROLS_W, bottom: 48 };
-        const boxes = await notice.evaluate((el) =>
-            [el, ...el.querySelectorAll('button, a')].map((n) => {
-                const box = n.getBoundingClientRect();
-                return { right: box.right, top: box.top };
-            }),
+        const boxes = await notice.evaluateAll((els) =>
+            els.flatMap((el) =>
+                [el, ...el.querySelectorAll('button, a')].map((n) => {
+                    const box = n.getBoundingClientRect();
+                    return { right: box.right, top: box.top };
+                }),
+            ),
         );
         for (const box of boxes) {
             expect(box.right > controls.left && box.top < controls.bottom, JSON.stringify(box)).toBe(false);
