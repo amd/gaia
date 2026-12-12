@@ -3343,7 +3343,27 @@ TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
     auto console = std::make_unique<ClockJumpConsole>(&agent, 37);
     auto* jumps = console.get();
     agent.setOutputHandler(std::move(console));
+    const auto diagStart = std::chrono::steady_clock::now();  // DIAG
+    std::atomic<bool> diagDone{false};
+    std::thread diag([&] {
+        int seen = 0;
+        while (!diagDone) {
+            const int n = mock.requestCount();
+            if (n != seen) {
+                seen = n;
+                std::cerr << "[DIAG] request " << n << " at "
+                          << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count()
+                          << " s\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
     const json r = agent.processQuery("write the parser");
+    diagDone = true;
+    diag.join();
+    std::cerr << "[DIAG] jump at "
+              << std::chrono::duration<double>(jumps->jumpedAt - diagStart).count() << " s, end at "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count() << " s\n";
     const double took = jumps->sinceJump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
     EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
