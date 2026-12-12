@@ -447,6 +447,10 @@ jobs:
           # The flagship package installs with the unit deps (#8866): tests that
           # import it must run here, not skip wholesale or per-test.
           uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache while network is allowed here: the
+          # unit network guard blocks that download in-process, so token-cost
+          # tests would fail and history fitting would use an approximate count.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Check no test file skips wholesale
         # A file that skips at collection runs none of its tests; each one must
@@ -860,6 +864,9 @@ jobs:
           # The flagship package installs with the unit deps (#8866): tests that
           # import it must run here, not skip wholesale or per-test.
           uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         run: |
@@ -947,6 +954,9 @@ jobs:
           # The flagship package installs with the unit deps (#8866): tests that
           # import it must run here, not skip wholesale or per-test.
           uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         shell: bash
