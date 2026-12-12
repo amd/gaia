@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 import weakref
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -1344,8 +1344,10 @@ class _ModelRequestGate:
     nothing meanwhile, so it steps aside (:meth:`step_aside`). A load or unload
     (:meth:`begin_load`) waits until every other thread inside has stepped
     aside or left, so it never cuts off a reply; while it waits and runs, no
-    request enters or steps back. A thread steps back (:meth:`step_back`) only
-    with room under what the model serves now, which the load may have changed.
+    request enters or steps back. A load nests in a load the same thread runs
+    (an unload and load that must happen together). A thread steps back
+    (:meth:`step_back`) only with room under what the model serves now, which
+    the load may have changed.
     """
 
     def __init__(self) -> None:
@@ -1356,6 +1358,7 @@ class _ModelRequestGate:
         self._aside: Dict[int, int] = {}
         self._loads_waiting = 0
         self._loading: Optional[int] = None
+        self._load_depth = 0
 
     def acquire(
         self, blocking: bool = True, timeout: float = -1, *, capacity: int = 1
@@ -1370,7 +1373,7 @@ class _ModelRequestGate:
             if alone:
                 self._alone_waiting += 1
             try:
-                while not self._has_room(capacity, alone):
+                while not self._has_room(me, capacity, alone):
                     remaining = (
                         None if deadline is None else deadline - time.monotonic()
                     )
@@ -1396,15 +1399,26 @@ class _ModelRequestGate:
             del self._capacity[me]
             self._cv.notify_all()
 
-    def _has_room(self, capacity: int, alone: bool) -> bool:
+    def _has_room(self, me: int, capacity: int, alone: bool) -> bool:
+        if self._loading == me:
+            return True
+        # Before the empty check: a load run by a thread that is not inside
+        # still keeps newcomers out.
+        if self._load_pending():
+            return False
         if not self._depth:
             return True
-        if alone or self._alone_waiting or self._load_pending():
+        if alone or self._alone_waiting:
             return False
         return len(self._depth) < min(capacity, *self._capacity.values())
 
     def _load_pending(self) -> bool:
         return bool(self._loads_waiting) or self._loading is not None
+
+    def held_here(self) -> bool:
+        """Whether the calling thread is inside."""
+        with self._cv:
+            return threading.get_ident() in self._depth
 
     def _using(self, me: int) -> List[int]:
         """The other threads inside that have not stepped aside."""
@@ -1481,9 +1495,14 @@ class _ModelRequestGate:
 
     def begin_load(self, timeout: float) -> bool:
         """After :meth:`want_load`: wait until no other thread inside uses the
-        model and no other load runs, then run this one. False on timeout."""
+        model and no other load runs, then run this one. False on timeout.
+        Inside a load of its own the thread nests at once."""
         me = threading.get_ident()
         with self._cv:
+            if self._loading == me:
+                self._loads_waiting -= 1
+                self._load_depth += 1
+                return True
             if not self._wait_until(
                 lambda: self._loading is None and not self._using(me), timeout
             ):
@@ -1496,7 +1515,9 @@ class _ModelRequestGate:
         """Finish the calling thread's load, or give up its :meth:`want_load`."""
         me = threading.get_ident()
         with self._cv:
-            if self._loading == me:
+            if self._loading == me and self._load_depth:
+                self._load_depth -= 1
+            elif self._loading == me:
                 self._loading = None
             else:
                 self._loads_waiting -= 1
@@ -1738,14 +1759,15 @@ def _stepped_aside(model: str, capacity: Callable[[], int]):
 
 
 @contextmanager
-def _holding_model_alone(model: str):
+def _holding_model_alone(model: str, action: str = "load"):
     """Keep this process's other requests off local *model* while this thread
-    loads or unloads it.
+    loads or unloads it (*action*, for the messages).
 
     Waits, reported and cancellable, until every other request using it has
     finished its reply; the wait limit fails this load rather than cutting a
     reply off. Requests waiting for a load of their own have stepped aside and
-    do not count. Nobody enters or steps back meanwhile.
+    do not count. Nobody enters or steps back meanwhile. Nests in a load this
+    thread already runs.
     """
     gate = _local_request_lock(model)
     aside = gate.step_aside()
@@ -1759,13 +1781,15 @@ def _holding_model_alone(model: str):
                         gate.begin_load,
                         busy=(
                             "other requests in this process are still using it, "
-                            "and loading it now would cut them off"
+                            f"and {action}ing it now would cut them off"
                         ),
                         reason=(
                             "it waits for the other requests in this process "
-                            "to finish before loading"
+                            f"to finish before {action}ing"
                         ),
-                        cancel_label=f"'{model}' (to load once its replies finish)",
+                        cancel_label=(
+                            f"'{model}' (to {action} once its replies finish)"
+                        ),
                     )
                 _wait_for_drains(model)
                 yield
@@ -1774,6 +1798,28 @@ def _holding_model_alone(model: str):
     finally:
         if aside:
             gate.leave_aside()
+
+
+@contextmanager
+def _unloading_alone(model: Optional[str]):
+    """Hold each local model an unload removes alone, as a load does, when the
+    calling thread is inside a request to it (every such model when *model* is
+    None, a global unload).
+
+    A request sharing the model would otherwise unload it under the others'
+    replies. An unload from outside any request to the model runs at once, as
+    it always has.
+    """
+    with _LOCAL_REQUEST_LOCKS_GUARD:
+        gates = dict(_LOCAL_REQUEST_LOCKS)
+    if model is not None:
+        key = _local_model_key(model)
+        gates = {key: gates[key]} if key in gates else {}
+    with ExitStack() as stack:
+        # One order for every thread, so two global unloads never deadlock.
+        for key in sorted(k for k, gate in gates.items() if gate.held_here()):
+            stack.enter_context(_holding_model_alone(key, action="unload"))
+        yield
 
 
 def _capacity_from_parallel(parallel: Any) -> int:
@@ -11820,6 +11866,11 @@ class LemonadeClient:
         :func:`gaia.daemon.broker_client.model_lease`. A no-op when no broker is
         configured.
 
+        The load replaces the model under every request using it, so it also
+        waits until this process's other requests on it have finished, or fails
+        at the wait limit (:func:`_holding_model_alone`). That holds for a
+        caller inside a request sharing the model too, whose lease folds in.
+
         See :meth:`_load_model_leased` for the full parameter documentation.
         """
         if self.cloud_model_provider(model_name):
@@ -11832,7 +11883,7 @@ class LemonadeClient:
         if mr and mr.pull_kwargs():
             # Load under the user. name an auto-download registers it as.
             model_name = mr.model_id
-        with self._model_slot_lease(model_name):
+        with self._model_slot_lease(model_name), _holding_model_alone(model_name):
             response = self._load_model_leased(
                 model_name,
                 timeout=timeout,
@@ -12369,13 +12420,18 @@ class LemonadeClient:
                 refresh), an empty slot on a cold start is expected, not an
                 error. Any other failure (server down, auth, 500) still raises.
 
+        Called inside a request to the model, the unload first waits until this
+        process's other requests sharing it have finished, or fails at the wait
+        limit, rather than cutting their replies off (:func:`_unloading_alone`).
+
         Returns:
             Dict containing the status of the unload operation
         """
         url = f"{self.base_url}/unload"
         data = {"model_name": model_name} if model_name else None
         try:
-            response = self._send_request("post", url, data)
+            with _unloading_alone(model_name or None):
+                response = self._send_request("post", url, data)
         except LemonadeClientError as e:
             if ignore_if_not_loaded and model_name and "not loaded" in str(e).lower():
                 self.log.info("Model %s not loaded; nothing to unload", model_name)
