@@ -12,6 +12,7 @@ and research reviews.
 """
 
 import json
+from typing import Any, Dict, List, Optional
 
 from gaia.logger import get_logger
 
@@ -94,8 +95,9 @@ class ScratchpadToolsMixin:
 
             Args:
                 table_name: Name of the scratchpad table to insert into
-                data: JSON array of row objects keyed by column name, e.g.
-                    '[{"date": "2026-01-05", "amount": 15.99}]'
+                data: JSON array of rows: objects keyed by column, or value
+                    arrays in column order; one value per column, null for
+                    an auto-assigned INTEGER PRIMARY KEY.
             """
             if not _ensure_scratchpad():
                 return "Error: Scratchpad service not initialized."
@@ -122,7 +124,7 @@ class ScratchpadToolsMixin:
                     parsed = data
 
                 if not isinstance(parsed, list):
-                    return "Error: Data must be a JSON array of objects."
+                    return "Error: Data must be a JSON array of rows."
 
                 if not parsed:
                     return "Error: Data array is empty."
@@ -138,15 +140,36 @@ class ScratchpadToolsMixin:
                         f"{_MAX_INSERT_ROWS_PER_CALL}. Split into batches."
                     )
 
-                # Validate each item is a dict
+                # Rows arrive either as objects keyed by column name or as
+                # value arrays in the table's declared column order. Read the
+                # columns once, lazily, so object-only inserts keep their
+                # existing path and error messages.
+                column_names: Optional[List[str]] = None
+                rows: List[Dict[str, Any]] = []
                 for i, item in enumerate(parsed):
-                    if not isinstance(item, dict):
+                    if isinstance(item, dict):
+                        rows.append(item)
+                        continue
+                    if not isinstance(item, (list, tuple)):
                         return (
-                            f"Error: Item {i} is not a JSON object (dict). "
-                            "Each item must be a dict with column names as keys."
+                            f"Error: Item {i} is not a JSON object (dict) or "
+                            "an array of values. Each item must be a dict "
+                            "keyed by column name or an array in column order."
                         )
+                    if column_names is None:
+                        column_names = mixin._scratchpad.columns(table_name)
+                    if len(item) != len(column_names):
+                        expected = ", ".join(column_names)
+                        return (
+                            f"Error: Item {i} has {len(item)} value(s), but "
+                            f"table '{table_name}' has {len(column_names)} "
+                            f"columns: {expected}. Array rows need one value "
+                            "per column, in that order; pass null for an "
+                            "INTEGER PRIMARY KEY that SQLite should assign."
+                        )
+                    rows.append(dict(zip(column_names, item)))
 
-                count = mixin._scratchpad.insert_rows(table_name, parsed)
+                count = mixin._scratchpad.insert_rows(table_name, rows)
                 # The total shows rows an earlier batch or session left there.
                 try:
                     held = mixin._scratchpad.row_count(table_name)

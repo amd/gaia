@@ -4,12 +4,11 @@
 # This workflow runs code quality checks (linting) for the entire codebase
 # Provides fast feedback on code quality before running platform-specific tests
 # Platform: Linux/Ubuntu (cross-platform code analysis)
-# Uses util/lint.py for consistency with local development (util/lint.ps1)
+# Uses util/lint.py, the same script developers run locally
 
 name: Code Quality (Lint)
 
 on:
-  workflow_call:
   push:
     branches: [ main ]
     paths:
@@ -22,6 +21,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as
@@ -34,6 +35,14 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
+      # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
+      - 'cpp/src/**'
+      - 'cpp/include/**'
+      - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/**'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -47,6 +56,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as
@@ -59,6 +70,14 @@ on:
       - 'installer/**'
       # `check_agent_conventions.py` checks agents against the docs nav.
       - 'docs/docs.json'
+      # `gen_cpp_doc_tables.py --check` reads these and the docs they generate;
+      # `check_cpp_helpers.py` scans the C++ sources; release_versions.py reads gaiacpp's manifest.
+      - 'cpp/src/**'
+      - 'cpp/include/**'
+      - 'cpp/agents/gaiacpp/**'
+      - 'cpp/examples/**'
+      - 'cpp/README.md'
+      - 'docs/cpp/**'
   merge_group:
   workflow_dispatch:
 
@@ -103,6 +122,10 @@ jobs:
           GAIA_REQUIRE_HUB_AGENTS: '1'
         run: |
           python util/lint.py --all
+
+      # The frozen builds and publish jobs install only from these hashed locks.
+      - name: Check the dependency locks are current
+        run: python util/freeze_lock.py --check
 
       - name: Check added lines
         if: github.event_name == 'pull_request'

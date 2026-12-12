@@ -4,8 +4,10 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, X, AlertCircle, Bug } from 'lucide-react';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from '../utils/mediaFiles';
+import type { MessageKey } from '../i18n/types';
 import { useT } from '../i18n/useT';
 import { serverFailureText, serverNotAddedText } from '../utils/documentFailure';
+import { DOCUMENTS_OFF } from '../utils/requestErrors';
 import './UnsupportedFeature.css';
 
 const GITHUB_NEW_ISSUE_URL = 'https://github.com/amd/gaia/issues/new';
@@ -18,13 +20,18 @@ interface FileTypeCategory {
     label: string;
     extensions: Set<string>;
     message: string;
+    titleKey: MessageKey;
+    messageKey: MessageKey;
     alternatives: string[];
-    featureTitle: string;
+    /** Null when the file already works another way, so there is nothing to request. */
+    featureTitle: string | null;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     {
         label: 'Image',
+        titleKey: 'docs.uploadError.image',
+        messageKey: 'docs.uploadError.imageDetail',
         extensions: new Set(['.ico', '.heic', '.heif']),
         message: 'This image format cannot be indexed.',
         alternatives: [
@@ -34,24 +41,30 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Video',
+        titleKey: 'docs.uploadError.video',
+        messageKey: 'docs.uploadError.videoDetail',
         extensions: VIDEO_EXTENSIONS,
         message: 'Video files can\'t go in the document library.',
         alternatives: [
             'Attach the video to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support video files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Audio',
+        titleKey: 'docs.uploadError.audio',
+        messageKey: 'docs.uploadError.audioDetail',
         extensions: AUDIO_EXTENSIONS,
         message: 'Audio files can\'t go in the document library.',
         alternatives: [
             'Attach the recording to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support audio files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Archive',
+        titleKey: 'docs.uploadError.archive',
+        messageKey: 'docs.uploadError.archiveDetail',
         extensions: new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.tgz']),
         message: 'Archive files must be extracted before indexing.',
         alternatives: [
@@ -62,6 +75,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Executable',
+        titleKey: 'docs.uploadError.executable',
+        messageKey: 'docs.uploadError.executableDetail',
         extensions: new Set(['.exe', '.msi', '.dll', '.so', '.app', '.dmg', '.bin', '.com']),
         message: 'Executable and binary files cannot be indexed.',
         alternatives: [
@@ -72,6 +87,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Database',
+        titleKey: 'docs.uploadError.database',
+        messageKey: 'docs.uploadError.databaseDetail',
         extensions: new Set(['.sqlite', '.db', '.mdb', '.accdb', '.dbf']),
         message: 'Database files are not supported for direct indexing.',
         alternatives: [
@@ -82,6 +99,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Microsoft Office',
+        titleKey: 'docs.uploadError.office',
+        messageKey: 'docs.uploadError.officeDetail',
         extensions: new Set(['.doc', '.ppt', '.xls']),
         message:
             'Legacy Office formats (.doc, legacy PowerPoint .ppt, legacy Excel ' +
@@ -123,7 +142,7 @@ export function getUnsupportedCategory(extension: string): FileTypeCategory | nu
 export const SUPPORTED_EXTENSIONS = new Set([
     '.pdf', '.pptx', '.docx', '.epub',
     '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
-    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.json', '.xlsx',
+    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.tsv', '.json', '.xlsx',
     '.html', '.htm', '.xml', '.svg',
     '.yaml', '.yml', '.py', '.js', '.ts', '.java', '.c', '.cpp',
     '.h', '.rs', '.go', '.rb', '.sh', '.bat', '.ps1', '.log',
@@ -213,21 +232,14 @@ export function bugReportUrl(title: string, errorDetail?: string): string {
 // ── Upload Error Toast ───────────────────────────────────────────────────
 
 /** Failures retrying can't fix until the file changes (the backend's error kind), and what to do instead. */
-export const PERMANENT_FAILURE_HINTS: Record<string, string> = {
-    corrupted: 'The file looks damaged. Re-download or re-export it, then add the new copy.',
-    encrypted: 'The PDF needs a password to open. Save a copy without the password, then add that.',
-    empty: 'The PDF has no readable text, which usually means it is a scan. Run OCR on it, then add it again.',
-    empty_file: 'This file is empty. Add content to it, then add it again.',
-    unsupported_workbook: 'This is an old .xls workbook or has a password. Open it in Excel, save a copy as .xlsx without a password, then add that.',
+export const PERMANENT_FAILURE_HINTS: Record<string, MessageKey> = {
+    corrupted: 'docs.failureHint.corrupted',
+    encrypted: 'docs.failureHint.encrypted',
+    empty: 'docs.failureHint.empty',
+    empty_file: 'docs.failureHint.emptyFile',
+    unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
+    workbook_too_large: 'docs.failureHint.workbookTooLarge',
 };
-
-/** The backend's message without its leading category label, e.g. "File not found:". */
-function stripPrefix(message: string, prefix: string): string {
-    if (!message.startsWith(prefix)) return message;
-    const rest = message.slice(prefix.length).trim();
-    // What follows the label is now the sentence's start.
-    return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
 
 interface UploadErrorToastProps {
     /** The filename that failed. */
@@ -240,7 +252,7 @@ interface UploadErrorToastProps {
     kind?: string | null;
     /** Called when the user dismisses the toast. */
     onDismiss: () => void;
-    /** Auto-dismiss timeout in ms (default: 15000). 0 = no auto-dismiss. */
+    /** Auto-dismiss after this many ms. Off by default: an error stays until it is read and dismissed. */
     timeout?: number;
 }
 
@@ -248,7 +260,7 @@ interface UploadErrorToastProps {
  * A dismissible error toast for document upload failures.
  * Parses the backend error to show helpful context and a GitHub link.
  */
-export function UploadErrorToast({ filename, error, status, kind, onDismiss, timeout = 15000 }: UploadErrorToastProps) {
+export function UploadErrorToast({ filename, error, status, kind, onDismiss, timeout = 0 }: UploadErrorToastProps) {
     const t = useT();
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -282,10 +294,16 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
 
     const permanentHint = kind ? PERMANENT_FAILURE_HINTS[kind] : undefined;
 
+    if (kind === DOCUMENTS_OFF) {
+        // The sentence already says where to turn it back on.
+        title = t('docs.offInFeatures');
+        detail = '';
+        issueUrl = null;
+        Icon = AlertTriangle;
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
-    if (permanentHint) {
-        title = `"${filename}" can't be read`;
-        detail = permanentHint;
+    } else if (permanentHint) {
+        title = t('docs.cantBeRead', { name: filename });
+        detail = t(permanentHint);
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (serverFailureText(kind, t)) {
@@ -305,33 +323,33 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (status === 403) {
-        title = `GAIA can't read files in that location`;
-        detail = `${error} Or drop the file here instead (up to 20 MB) and GAIA keeps its own copy.`;
+        title = t('docs.uploadError.forbidden');
+        detail = `${error} ${t('docs.uploadError.forbiddenDrop')}`;
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && category) {
-        title = `${category.label} files not supported`;
-        detail = category.message;
-        issueUrl = featureRequestUrl(category.featureTitle);
+        title = t(category.titleKey);
+        detail = t(category.messageKey);
+        issueUrl = category.featureTitle ? featureRequestUrl(category.featureTitle) : null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && !ext) {
-        title = `"${filename}" has no file extension`;
-        detail = stripPrefix(error, 'File type not allowed:');
+        title = t('docs.uploadError.noExtension', { name: filename });
+        detail = t('docs.uploadError.noExtensionDetail');
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError) {
-        title = `File type not supported: ${ext}`;
-        detail = 'This file format cannot be indexed. Supported: PDF, DOCX, PPTX, XLSX, EPUB, images (PNG, JPG, WEBP, ...), TXT, MD, CSV, JSON, HTML, XML, YAML, and 30+ code file formats.';
+        title = t('docs.uploadError.unsupportedType', { ext });
+        detail = t('docs.uploadError.unsupportedTypeDetail');
         issueUrl = featureRequestUrl(`Support ${ext} file indexing`);
         Icon = AlertTriangle;
     } else if (isConnectionError) {
-        title = 'Connection error';
-        detail = 'Could not reach the GAIA server. Make sure the backend is running.';
+        title = t('docs.uploadError.connection');
+        detail = t('docs.uploadError.connectionDetail');
         issueUrl = bugReportUrl(`Upload connection error for ${filename}`);
         Icon = AlertCircle;
     } else {
-        title = `Failed to index "${filename}"`;
-        detail = error || 'An unexpected error occurred during indexing.';
+        title = t('docs.uploadError.failed', { name: filename });
+        detail = error || t('docs.uploadError.failedDetail');
         issueUrl = bugReportUrl(`Indexing error: ${error.slice(0, 80)}`);
         Icon = Bug;
     }
@@ -341,21 +359,23 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
             <Icon size={16} />
             <div className="upload-error-content">
                 <div className="upload-error-title">{title}</div>
-                <div className="upload-error-detail">
-                    {detail}
-                    {issueUrl && ' '}
-                    {issueUrl === null ? null : isFileTypeError ? (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Request this feature →
-                        </a>
-                    ) : (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Report this issue →
-                        </a>
-                    )}
-                </div>
+                {(detail || issueUrl) && (
+                    <div className="upload-error-detail">
+                        {detail}
+                        {issueUrl && ' '}
+                        {issueUrl === null ? null : isFileTypeError ? (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.requestFeature')}
+                            </a>
+                        ) : (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.reportIssue')}
+                            </a>
+                        )}
+                    </div>
+                )}
             </div>
-            <button className="upload-error-dismiss" onClick={onDismiss} aria-label="Dismiss">
+            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />
             </button>
         </div>

@@ -4,12 +4,14 @@
 
 The job's hardware path runs only on an NPU runner, so these pin the verdicts
 it reaches from what the backend and Lemonade say: the #6632 "Couldn't reach
-the local LLM" turn fails, an answer from a GPU-loaded model fails, and a
-Linux box without the amdxdna driver fails naming what to provision.
+the local LLM" turn fails, an answer from a GPU-loaded model fails, a Linux box
+without the amdxdna driver fails naming what to provision, and a turn that
+answers while its logs record a Lemonade 4xx/5xx or a traceback fails (#10121).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -227,6 +229,302 @@ def test_the_real_cause_behind_couldnt_reach_is_read_from_the_sidecar_log(tmp_pa
     )
     (line,) = npu.sidecar_request_failures(tmp_path)
     assert "model_load_error" in line and line.startswith("sidecar-51234.log")
+
+
+# ── The run's logs ──────────────────────────────────────────────────────
+
+
+def write_log(root: Path, name: str, text: str) -> Path:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_lemonade_400_in_the_gaia_log_fails(tmp_path):
+    # #10089: every NPU turn measured context with /tokenize, which FLM 400s.
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "INFO turn started\n"
+        "HTTP Request: POST http://localhost:13305/api/v1/tokenize "
+        '"HTTP/1.1 400 Bad Request"\n',
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert problem.startswith("gaia.log:2:")
+    assert "HTTP 400" in problem and "tokenize" in problem
+
+
+def test_httpx_client_error_wording_also_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "Client error '400 Bad Request' for url "
+        "'http://localhost:13305/api/v1/tokenize'\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 400" in problem and "tokenize" in problem
+
+
+def test_a_server_error_wording_also_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "Server error '503 Service Unavailable' for url "
+        "'http://127.0.0.1:13305/api/v1/chat/completions'\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 503" in problem and "chat/completions" in problem
+
+
+def test_a_traceback_in_the_backend_log_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "backend.log",
+        'INFO: 127.0.0.1:1234 - "POST /api/chat/send HTTP/1.1" 500 Internal Server Error\n'
+        "Traceback (most recent call last):\n"
+        '  File "gaia/ui/routers/chat.py", line 1, in send\n'
+        "RuntimeError: boom\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert problem.startswith("backend.log:2:")
+    assert "Python traceback" in problem
+
+
+def test_lemonades_own_400_line_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        "[Error] (Server) Error 400: POST /api/v1/tokenize\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 400" in problem and "POST /api/v1/tokenize" in problem
+
+
+def test_a_traceback_in_a_sidecar_log_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "agents/gaia/logs/sidecar-1.log",
+        "INFO turn started\n"
+        "Traceback (most recent call last):\n"
+        '  File "gaia/ui/turn_insights.py", line 256, in context_state\n'
+        "TypeError: GaiaAgent.context_state() returned None, not a dict\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert problem.startswith("agents/gaia/logs/sidecar-1.log:2:")
+    assert "Python traceback" in problem
+
+
+def test_the_known_harmless_unload_404_is_allowed(tmp_path):
+    # unload_model(ignore_if_not_loaded=True) asks for a model that may already
+    # be gone; Lemonade 404s, and the caller treats it as "nothing to unload".
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        "[Error] (Server) Error 404: POST /api/v1/unload\n"
+        "[Error] (Server) 404 Not Found details - Body length: 42\n",
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_an_httpx_unload_404_is_reported_not_allowed(tmp_path):
+    # The httpx line carries no HTTP method, so a GET 404 would look the same;
+    # only the requests-based Lemonade line is known harmless.
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "HTTP Request: POST http://127.0.0.1:13305/api/v1/unload "
+        '"HTTP/1.1 404 Not Found"\n',
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 404" in problem and "unload" in problem
+
+
+def test_an_unload_with_another_status_is_not_allowed(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "HTTP Request: POST http://127.0.0.1:13305/api/v1/unload "
+        '"HTTP/1.1 500 Internal Server Error"\n',
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 500" in problem and "unload" in problem
+
+
+def test_the_allowlist_does_not_hide_another_lemonade_404(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        "[Error] (Server) Error 404: POST /api/v1/load\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "POST /api/v1/load" in problem
+
+
+def test_a_model_lookup_404_is_not_allowed(tmp_path):
+    # get_model_details() asks GET /models/<id>. Nothing in `gaia init
+    # --force-models` calls it, so a 404 there is a real missing model, not the
+    # harmless unload; the allowlist must not grow a GET entry to hide it.
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        "[Error] (Server) Error 404: GET /api/v1/models/Gemma-4-E4B-it-GGUF\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "GET /api/v1/models/Gemma-4-E4B-it-GGUF" in problem
+
+
+def test_a_404_from_another_service_is_ignored(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "HTTP Request: GET https://api.github.com/repos/amd/gaia/releases "
+        '"HTTP/1.1 404 Not Found"\n',
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_another_services_api_v1_error_is_ignored(tmp_path):
+    # Only a local Lemonade owns /api/v1 here; a remote host's is its own API.
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "HTTP Request: GET https://api.example.com/api/v1/widgets "
+        '"HTTP/1.1 503 Service Unavailable"\n'
+        "Client error '500 Internal Server Error' for url "
+        "'https://api.example.com/api/v1/widgets'\n",
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_lemonade_on_ipv6_loopback_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "HTTP Request: POST http://[::1]:13305/api/v1/tokenize "
+        '"HTTP/1.1 400 Bad Request"\n',
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 400" in problem and "tokenize" in problem
+
+
+def test_a_clean_run_with_a_200_passes(tmp_path):
+    write_log(tmp_path, "gaia.log", "INFO all good\n")
+    write_log(
+        tmp_path,
+        "backend.log",
+        'INFO: 127.0.0.1:1234 - "POST /api/chat/send HTTP/1.1" 200 OK\n',
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_logs_are_read_recursively_and_sorted(tmp_path):
+    write_log(tmp_path, "b/gaia.log", "Traceback (most recent call last):\n")
+    write_log(tmp_path, "a/sidecar.log", "Traceback (most recent call last):\n")
+    problems = npu.check_logs(tmp_path)
+    assert [p.split(":", 1)[0] for p in problems] == [
+        "a/sidecar.log",
+        "b/gaia.log",
+    ]
+
+
+def test_collecting_logs_replaces_an_earlier_runs_copies(tmp_path):
+    # A rerun into the same --logs must not rescan the old run's failures.
+    home = tmp_path / "home"
+    write_log(home, "gaia.log", "INFO new run\n")
+    logs = tmp_path / "logs"
+    write_log(logs, "gaia_home/gaia.log", "Traceback (most recent call last):\n")
+    write_log(logs, "gaia_home/stale.log", "Traceback (most recent call last):\n")
+    npu._collect_logs(home, logs)  # pylint: disable=protected-access
+    assert (logs / "gaia_home" / "gaia.log").read_text(encoding="utf-8") == (
+        "INFO new run\n"
+    )
+    assert not (logs / "gaia_home" / "stale.log").exists()
+
+
+def test_a_missing_log_directory_fails(tmp_path):
+    problems = npu.check_logs(tmp_path / "absent")
+    assert problems and "not a directory" in problems[0]
+
+
+def test_a_log_directory_with_no_logs_fails(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "notes.txt").write_text("not a log\n", encoding="utf-8")
+    problems = npu.check_logs(tmp_path)
+    assert problems and "nothing to check" in problems[0]
+
+
+def test_the_check_logs_cli_mode_fails_on_a_traceback(tmp_path, capsys):
+    write_log(tmp_path, "gaia.log", "Traceback (most recent call last):\n")
+    assert npu.main(["--check-logs", str(tmp_path)]) == 1
+    assert "::error::log: gaia.log:1: a Python traceback" in capsys.readouterr().out
+
+
+def test_the_check_logs_cli_mode_passes_a_clean_run(tmp_path, capsys):
+    write_log(tmp_path, "gaia.log", "INFO all good\n")
+    assert npu.main(["--check-logs", str(tmp_path)]) == 0
+    assert "no Lemonade HTTP errors" in capsys.readouterr().out
+
+
+def test_the_check_logs_cli_mode_refuses_an_empty_directory(capsys):
+    # An unset shell variable expands to "", which Path() would read as the
+    # current directory, so an empty value must be an error, not a root scan.
+    with pytest.raises(SystemExit) as excinfo:
+        npu.main(["--check-logs", ""])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "--check-logs" in err and "directory" in err
+
+
+def _a_good_turn_over_fake_services(monkeypatch, home, logs):
+    """Patch every hardware call so run() reaches its final verdict."""
+
+    monkeypatch.setattr(npu, "_check_gaia_home", lambda: home)
+    monkeypatch.setattr(npu, "linux_npu_facts", lambda: {})
+    monkeypatch.setattr(npu, "linux_npu_problems", lambda: [])
+    monkeypatch.setattr(npu.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(npu, "_run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(npu, "_lemonade", lambda: ("http://lemonade", {}))
+    monkeypatch.setattr(npu, "flm_backend_problem", lambda info: None)
+    monkeypatch.setattr(npu, "_wait_for_backend", lambda base, proc: None)
+    monkeypatch.setattr(
+        npu,
+        "_send_turn",
+        lambda base, model: npu.TurnResult(answer="Hello.", done=True),
+    )
+    monkeypatch.setattr(npu, "_get_json", lambda url, headers=None: {"owner": "gaia"})
+    monkeypatch.setattr(npu, "npu_load_problems", lambda health, model: [])
+    monkeypatch.setattr(npu, "sidecar_logs", lambda gaia_home: [gaia_home / "gaia.log"])
+    monkeypatch.setattr(npu.subprocess, "Popen", lambda *args, **kwargs: object())
+    monkeypatch.setattr(npu, "_stop", lambda proc: [])
+    return argparse.Namespace(
+        model=MODEL,
+        also_llm_model="",
+        port=4317,
+        logs=str(logs),
+        force_models=False,
+    )
+
+
+def test_a_run_that_answers_but_logs_a_traceback_fails(monkeypatch, tmp_path):
+    # #10089: the turn answered while the log held a traceback, and the NPU
+    # check stayed green. The answer is no longer enough on its own.
+    home = tmp_path / "home"
+    home.mkdir()
+    write_log(
+        home, "gaia.log", "INFO turn started\nTraceback (most recent call last):\n"
+    )
+    args = _a_good_turn_over_fake_services(monkeypatch, home, tmp_path / "logs")
+    with pytest.raises(npu.CheckFailed, match="logs record failures"):
+        npu.run(args)
+
+
+def test_a_run_that_answers_with_clean_logs_passes(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    write_log(home, "gaia.log", "INFO all good\n")
+    args = _a_good_turn_over_fake_services(monkeypatch, home, tmp_path / "logs")
+    npu.run(args)
 
 
 # ── Console output ──────────────────────────────────────────────────────

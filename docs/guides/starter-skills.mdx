@@ -129,7 +129,7 @@ In chat, ask the agent to use a skill by name. From code, load it with
 `load_skill`:
 
 ```python
-from gaia_agent import GaiaAgent, GaiaAgentConfig
+from gaiapy import GaiaAgent, GaiaAgentConfig
 
 agent = GaiaAgent(GaiaAgentConfig())
 agent.load_skill("research-report")     # body joins the prompt
@@ -157,15 +157,18 @@ it names that the agent lacks is logged as unavailable.
 
 ### research-report
 
-Decomposes a topic into sub-questions, searches each, reads the best sources,
-and writes a Markdown report with inline citations and an explicit "what I could
-not confirm" section.
+Decomposes a topic into sub-questions, searches each, reads the best sources
+(primary ones over encyclopedias), checks for developments newer than its
+sources, and writes a Markdown report in the reply: every claim cited to a page
+it fetched, a "what I could not confirm" section, and a Sources list.
 
 - **Demonstrates** — multi-step planning, web search + fetch, optional RAG over
   what it fetched.
 - **Consumes** — `search_web`, `fetch_page`, `write_file`, `index_document`,
   `query_documents`.
-- **Configure** — nothing. Ask it for a report on anything.
+- **Configure** — nothing. Ask it for a report on anything, or start the
+  message with `/research` (or turn on **Research** in the Agent UI) to make
+  sure it is used. See [Deep research](/guides/gaia#deep-research).
 - **Note** — `search_web` is DuckDuckGo-backed; coverage is uneven and it is
   rate-limited.
 
@@ -346,7 +349,8 @@ refused never replaces the report.
 
 `source-watch` specialized to products: extract the current price, compare to
 the lowest ever recorded in memory, alert only on a new low. "Watch this at
-$949" saves the user's own number as the baseline and confirms, with no fetch.
+$949" saves the user's own number as the baseline, then fetches the page and
+reports today's price against it, without saving the fetched price.
 A check fetches the page, reports against that baseline first, and only then
 stores the price — only if it is a new low, or if no price is recorded yet, so
 a first check with no history still builds a baseline. A memory save that
@@ -542,7 +546,9 @@ and prove the change works before reporting it.
 - **Consumes** — `read_file`, `edit_file`, `search_file_content`,
   `search_code_index`, `run_python`, `run_shell_command`.
 - **Configure** — nothing. It declares `shell:execute:pytest`, `python`,
-  `python3` and `git`.
+  `python3` and `git`. When the agent loads it, the chat names those programs.
+  While it is loaded, Accept edits still asks before writing a `.py` file or a
+  pytest config file, because the grant would then run it.
 
 ### file-ops
 
@@ -655,6 +661,21 @@ reference of its own.
   level, tables, pictures and words for a document; slides, titles, native
   charts and pictures for a deck. It warns about an empty document, a document
   with no headings, a deck with no slides and slides with no title.
+
+### dictation
+
+Turns a document (PDF, Word, Excel, text or Markdown) into an MP3 you can
+listen to, read exactly as written or rewritten so tables, charts, footnotes and
+web addresses make sense by ear.
+
+- **Demonstrates** — a skill built around one tool that does the whole job, with
+  the skill deciding only when to ask and how to report the result.
+- **Consumes** — `dictate_document`, `text_to_speech`, `index_document`,
+  `dump_document`.
+- **Configure** — a document path or an attached file. The voice and speed are
+  the ones chosen for Read aloud, and the Kokoro voice model must be downloaded
+  (press Read aloud on any reply once, or `gaia download --agent talk`). Not
+  offered on macOS yet. See the [dictation guide](/guides/dictation).
 
 ## Fork one
 

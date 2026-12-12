@@ -33,7 +33,7 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
     runs_on_npu,
 )
-from gaia.llm.lemonade_manager import gpu_display_info
+from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.logger import get_logger
 
 from ..database import ChatDatabase
@@ -77,7 +77,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
 
     Returns ``{"lemonade_running": bool, "npu_detected": Optional[bool],
     "gpu_name": Optional[str], "gpu_vram_gb": Optional[float],
-    "lemonade_error": Optional[str]}``. A ``None`` for
+    "gpu_names": List[str], "lemonade_error": Optional[str]}``. A ``None`` for
     a device means we could not determine it (Lemonade down, or it did not
     report that device) — the caller turns that into a "couldn't verify"
     warning rather than assuming the hardware is present. A ``None`` GPU name
@@ -94,6 +94,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
         "npu_detected": None,
         "gpu_name": None,
         "gpu_vram_gb": None,
+        "gpu_names": [],
         "lemonade_error": None,
     }
     try:
@@ -112,6 +113,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
             # is present — so absence becomes a definite False, not None.
             npu_seen = False
             result["gpu_name"], result["gpu_vram_gb"] = gpu_display_info(devices)
+            result["gpu_names"] = gpu_names(devices)
             for key, dev in devices.items():
                 if not isinstance(dev, dict):
                     continue
@@ -159,6 +161,8 @@ class PreflightReport(BaseModel):
     npu_detected: Optional[bool] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     lemonade_running: bool = False
     lemonade_error: Optional[str] = None
     tier: str = "unknown"
@@ -218,6 +222,7 @@ async def onboarding_preflight() -> PreflightReport:
         npu_detected=npu_detected,
         gpu_name=devices["gpu_name"],
         gpu_vram_gb=gpu_vram,
+        gpu_names=devices["gpu_names"],
         lemonade_running=devices["lemonade_running"],
         lemonade_error=devices.get("lemonade_error"),
         tier=_classify_tier(ram_gb, npu_detected),
@@ -268,8 +273,11 @@ def new_chat_start(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
 
     When the agent can't list its skills, or be asked whether it takes
     folders, it can't run a task either, so there are no cards, the folder
-    can't be changed, and ``skills_error`` carries why.
+    can't be changed, and ``skills_error`` carries why. ``agent_problem`` is
+    ``{"code", "detail"}`` when the agent the user chose is the reason (see
+    ``agent_programs.chosen_agent_problem``), so the screen can offer its fix.
     """
+    from gaia.ui.routers.agent_programs import chosen_agent_problem
     from gaia.ui.routers.skills import list_skills
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.session_environment import EnvironmentChangeError, takes_folders
@@ -285,5 +293,10 @@ def new_chat_start(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
             "cards": [],
             "working_folder": working_folder(choosable=False),
             "skills_error": detail,
+            "agent_problem": chosen_agent_problem(),
         }
-    return {**start_screen(db, skills, choosable), "skills_error": None}
+    return {
+        **start_screen(db, skills, choosable),
+        "skills_error": None,
+        "agent_problem": None,
+    }

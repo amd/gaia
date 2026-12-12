@@ -4,10 +4,12 @@
 """Shared hostile-archive test set for ``gaia.utils.archive.safe_extract``."""
 
 import io
+import os
 import platform
 import stat
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -153,6 +155,68 @@ def test_symlink_cannot_become_a_path_component_for_a_later_write(tmp_path):
         safe_extract(archive, dest, allow_links=True)
     assert (dest / "hop").is_dir() and not (dest / "hop").is_symlink()
     assert not (dest / "sub").exists()
+
+
+#: Link chains each fine alone, but leaving dest once every link exists.
+LATER_LINK_ESCAPES = {
+    "one_hop": [("a", "b/.."), ("b", ".")],
+    "deep": [("y", "x/x/x/../../.."), ("x", ".")],
+    "nested_dir": [("d/a", "../b/../.."), ("b", "d")],
+    "two_chains": [("p", "q/r/../.."), ("q", "."), ("r", ".")],
+    "through_a_subdir": [("sub/esc", "lnk/../.."), ("sub/lnk", ".")],
+}
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("chain", LATER_LINK_ESCAPES.values(), ids=LATER_LINK_ESCAPES)
+def test_a_link_a_later_link_sends_outside_is_refused_and_removed(tmp_path, chain):
+    members = [_file("sub/keep.txt"), _file("d/keep.txt")]
+    members += [_link(name, target) for name, target in chain]
+    archive = _tar(tmp_path / "a.tar.gz", members)
+    dest = tmp_path / "dest"
+    with pytest.raises(ArchiveError, match="outside"):
+        safe_extract(archive, dest, allow_links=True)
+    root = dest.resolve()
+    for link in dest.rglob("*"):
+        if link.is_symlink():
+            real = Path(os.path.realpath(link))
+            assert real == root or root in real.parents, f"{link} -> {real}"
+
+
+@POSIX_ONLY
+def test_a_hard_link_through_an_escaped_chain_is_refused(tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    archive = _tar(
+        tmp_path / "a.tar.gz",
+        [
+            _link("a", "b/.."),
+            _link("b", "."),
+            _link("stolen", "a/secret.txt", tarfile.LNKTYPE),
+        ],
+    )
+    dest = tmp_path / "dest"
+    with pytest.raises(ArchiveError, match="outside"):
+        safe_extract(archive, dest, allow_links=True)
+    assert not (dest / "stolen").exists()
+
+
+@POSIX_ONLY
+def test_in_tree_link_chains_still_unpack(tmp_path):
+    archive = _tar(
+        tmp_path / "a.tar.gz",
+        [
+            _file("lib/libfoo.so.1.2", b"elf"),
+            _link("lib/libfoo.so.1", "libfoo.so.1.2"),
+            _link("lib/libfoo.so", "libfoo.so.1"),
+            _link("current", "lib/../lib"),
+            _link("here", "."),
+        ],
+    )
+    dest = tmp_path / "dest"
+    safe_extract(archive, dest, allow_links=True)
+    assert (dest / "lib" / "libfoo.so").read_bytes() == b"elf"
+    assert (dest / "current" / "libfoo.so").read_bytes() == b"elf"
 
 
 @POSIX_ONLY
@@ -422,3 +486,23 @@ def test_link_refusing_callers_reject_a_zip_symlink(tmp_path, caller):
     with pytest.raises(_caller_error(caller), match="is a link"):
         caller(archive, tmp_path / "dest")
     assert not (tmp_path / "dest" / "evil").exists()
+
+
+_SIZE_CAPS = {
+    _skills_cli: ("gaia.skills.install", "BUNDLE_MAX"),
+    _skills_install: ("gaia.skills.install", "BUNDLE_MAX"),
+    _hub_cpp: ("gaia.hub.installer", "CPP_ARCHIVE_MAX"),
+}
+
+
+@pytest.mark.parametrize("cap", ["MEMBER_BYTES", "TOTAL_BYTES"])
+@pytest.mark.parametrize("caller", list(_SIZE_CAPS), ids=lambda c: c.__name__)
+def test_untrusted_archive_callers_enforce_a_size_cap(
+    tmp_path, monkeypatch, caller, cap
+):
+    module, prefix = _SIZE_CAPS[caller]
+    monkeypatch.setattr(f"{module}.{prefix}_{cap}", 1500)
+    sizes = [2000] if cap == "MEMBER_BYTES" else [1000, 1000]
+    archive = _sized_archive(tmp_path, "zip", sizes)
+    with pytest.raises(_caller_error(caller), match="larger than GAIA allows"):
+        caller(archive, tmp_path / "dest")

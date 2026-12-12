@@ -4,19 +4,55 @@
 name: Test Electron Framework and Apps
 
 on:
-  workflow_call:
   push:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
+      # Repo files the Electron and Agent UI tests read outside their own trees.
+      - 'tests/fixtures/browser_pane/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
+      - 'tests/fixtures/browser_pane/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   merge_group:
   workflow_dispatch:
@@ -50,10 +86,34 @@ jobs:
         run: |
           npm ci
 
+      # test:ci measures coverage and holds package.json's coverageThreshold.
       - name: Run Electron framework unit tests
         working-directory: tests/electron
         run: |
-          npm test
+          npm run test:ci
+
+      # Main pushes hold each area at its baseline; a dispatch only reports.
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov tests/electron/coverage/lcov.info --lang jest \
+            --base-dir tests/electron --out coverage-areas-jest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-jest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-jest
+          path: coverage-areas-jest.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
 
       # node:test files (`.mjs`) for modules that don't fit Jest's CJS
       # mocking model — port-manager and the index-query helper. Keep
@@ -98,7 +158,8 @@ jobs:
       - name: Install dependencies
         working-directory: src/gaia/apps/webui
         run: |
-          npm ci
+          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          npx -y npm@11 ci
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
       - name: Type-check
@@ -106,10 +167,38 @@ jobs:
         run: |
           npx tsc --noEmit
 
+      # Main pushes and dispatches measure coverage; a PR skips the cost.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
+        env:
+          COVERAGE: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: |
-          npm test
+          if [ "$COVERAGE" = true ]; then
+            npx vitest run --coverage
+          else
+            npm test
+          fi
+
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov src/gaia/apps/webui/coverage/lcov.info --lang vitest \
+            --base-dir src/gaia/apps/webui --out coverage-areas-vitest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-vitest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-vitest
+          path: coverage-areas-vitest.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Check right-to-left layout
         working-directory: src/gaia/apps/webui
@@ -180,7 +269,8 @@ jobs:
 
       - name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: npx -y npm@11 ci
 
       - name: Install xvfb
         if: runner.os == 'Linux'
@@ -196,10 +286,39 @@ jobs:
             node --test tests/electron/sigterm-electron.test.mjs
           fi
 
+  # Open or update a bot PR when an area rose past the baseline.
+  coverage-raise-jest:
+    name: Raise the Electron coverage baseline
+    needs: test-electron-framework
+    if: >-
+      !cancelled() && needs.test-electron-framework.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: jest
+
+  coverage-raise-vitest:
+    name: Raise the Agent UI coverage baseline
+    needs: test-webui-vitest
+    if: >-
+      !cancelled() && needs.test-webui-vitest.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: vitest
+
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    if: always()
+    # Not always(): a superseded run is cancelled and its replacement reports. A
+    # child that was cancelled or timed out inside a live run fails this check.
+    if: ${{ !cancelled() }}
     needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit]
 
     steps:
@@ -216,23 +335,25 @@ jobs:
           echo ""
 
           FAILED=false
+          # Only success, or a skip (a draft PR), counts as passing.
+          bad() { [[ "$1" != "success" && "$1" != "skipped" ]]; }
 
-          if [[ "${{ needs.test-electron-framework.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-electron-framework.result }}"; then
             echo "❌ FAILED: Electron Framework tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-webui-vitest.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-webui-vitest.result }}"; then
             echo "❌ FAILED: Agent UI Vitest component tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-apps-integration.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-apps-integration.result }}"; then
             echo "❌ FAILED: Apps Integration tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-sigterm-quit.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-sigterm-quit.result }}"; then
             echo "❌ FAILED: SIGTERM did not quit the Agent UI's Electron"
             FAILED=true
           fi

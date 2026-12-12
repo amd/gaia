@@ -3,210 +3,19 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
+import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 
 // -- Helpers -------------------------------------------------------------------
 
-/**
- * Pull a human-readable message out of an error response body.
- *
- * FastAPI's `detail` is a plain string for `HTTPException`, but a *list of
- * error objects* for request-validation failures (422) — interpolating one of
- * those into a message renders "[object Object]" in the UI.
- */
-export function parseErrorDetail(errorText: string): string {
-    try {
-        const parsed = JSON.parse(errorText).detail;
-        if (Array.isArray(parsed)) {
-            return parsed.map((e) => e?.msg ?? JSON.stringify(e)).join('; ') || errorText;
-        }
-        if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string') return parsed.message;
-        if (parsed && typeof parsed !== 'string') return JSON.stringify(parsed);
-        return parsed || errorText;
-    } catch {
-        // Body isn't JSON (proxy HTML, empty response) — the raw text is the useful thing.
-        return errorText;
-    }
-}
-
-/** `detail.status` from a structured error body, e.g. `needs_key`; null otherwise. */
-export function parseErrorStatus(errorText: string): string | null {
-    try {
-        const status = JSON.parse(errorText).detail?.status;
-        return typeof status === 'string' ? status : null;
-    } catch {
-        return null;
-    }
-}
-
-/** Request fields a 422 names, from the last part of each error's `loc` (e.g. `retention_days`). */
-export function parseErrorFields(errorText: string): string[] {
-    try {
-        const parsed = JSON.parse(errorText).detail;
-        if (!Array.isArray(parsed)) return [];
-        return parsed
-            .map((e) => (Array.isArray(e?.loc) ? e.loc[e.loc.length - 1] : undefined))
-            .filter((f): f is string => typeof f === 'string');
-    } catch {
-        return [];
-    }
-}
-
-/** `detail` when the backend sent an object (e.g. a 409 asking to confirm), else null. */
-function parseErrorBody(errorText: string): Record<string, unknown> | null {
-    try {
-        const parsed = JSON.parse(errorText).detail;
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch {
-        return null;
-    }
-}
-
-/** A non-2xx answer: the message to show, the backend's own words, and its machine-readable reason. */
-export class ApiError extends Error {
-    readonly httpStatus: number;
-    readonly detail: string;
-    readonly reason: string | null;
-    readonly fields: string[];
-    /** The structured `detail` object, when the backend sent one. */
-    readonly body: Record<string, unknown> | null;
-
-    constructor(message: string, httpStatus: number, detail: string, reason: string | null, fields: string[] = [], body: Record<string, unknown> | null = null) {
-        super(message);
-        this.name = 'ApiError';
-        this.httpStatus = httpStatus;
-        this.detail = detail;
-        this.reason = reason;
-        this.fields = fields;
-        this.body = body;
-    }
-}
-
-/** Starlette's bare body or the UI server's catch-all ("Internal server error") — no cause. */
-function isBareInternalError(detail: string): boolean {
-    return detail.trim().toLowerCase() === 'internal server error';
-}
-
-/**
- * False when a 500 carries no real cause: a bare "Internal Server Error",
- * a proxy HTML page, or a raw JSON body with an empty or missing `detail`.
- */
-function hasUsefulServerDetail(detail: string): boolean {
-    const text = detail.trim();
-    return text !== '' && !isBareInternalError(text) && !/^[<{[]/.test(text);
-}
-
-export function getFriendlyError(status: number, detail: string): string {
-    switch (status) {
-        case 403: return detail || 'Access denied.';
-        // The backend's detail first: a canned "moved or deleted" hid a malformed path (#728).
-        case 404: return detail || 'The requested item was not found.';
-        case 413: return detail || 'File too large to process.';
-        case 500: return hasUsefulServerDetail(detail) ? detail : 'Server error. Please try again.';
-        // GAIA's own 502 says what the model server did; a proxy's carries no sentence.
-        case 502: return hasUsefulServerDetail(detail) && !/^(502\s+)?bad gateway\.?$/i.test(detail.trim())
-            ? detail : 'Service unavailable. Is the backend running?';
-        case 503: return detail || 'Service unavailable.';
-        default: return detail || `Request failed (HTTP ${status})`;
-    }
-}
-
-/**
- * CSRF marker required by the backend on every mutating request.
- *
- * A cross-origin page cannot set a custom header without a CORS
- * preflight, and the backend approves preflights only from its own
- * origins — so this is what stops a page the user visits from driving
- * the Agent UI. Sent on reads too: a few read routes require it, and one
- * unconditional rule is one fewer thing to forget.
- */
-export const UI_HEADER = { 'x-gaia-ui': '1', 'x-gaia-client': 'agent-ui' };
-
-const SECRET_FIELD = /key|token|secret|password/i;
-
-/** A copy of a request body safe to log: credential-looking fields are masked. */
-export function redactSecrets(body: unknown): unknown {
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
-    return Object.fromEntries(
-        Object.entries(body as Record<string, unknown>).map(([k, v]) =>
-            [k, SECRET_FIELD.test(k) && typeof v === 'string' && v ? '***' : v]),
-    );
-}
-
-/** Fetch wrapper with logging, timing, and error handling. */
-export async function apiFetch<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    extraHeaders?: Record<string, string>,
-    signal?: AbortSignal,
-): Promise<T> {
-    const url = `${getApiBase()}${path}`;
-    const t = log.api.time();
-
-    log.api.info(`${method} ${url}`, body !== undefined ? { body: redactSecrets(body) } : '');
-
-    const baseHeaders: Record<string, string> = body !== undefined
-        ? { 'Content-Type': 'application/json' }
-        : {};
-    const init: RequestInit = {
-        method,
-        // UI_HEADER first so no caller can drop it; extraHeaders next so
-        // Content-Type cannot be accidentally overridden for body requests.
-        headers: { ...UI_HEADER, ...extraHeaders, ...baseHeaders },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal,
-    };
-
-    let res: Response;
-    try {
-        res = await fetch(url, init);
-    } catch (err) {
-        log.api.error(`${method} ${url} - network error`, err);
-        throw err;
-    }
-
-    if (!res.ok) {
-        const errorText = await res.text().catch(() => '');
-        log.api.error(`${method} ${url} - HTTP ${res.status}`, { errorText });
-        const detail = parseErrorDetail(errorText);
-        throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(errorText), parseErrorFields(errorText), parseErrorBody(errorText));
-    }
-
-    // Some endpoints (DELETE, fire-and-forget POSTs) intentionally return no
-    // body, so there is no JSON to parse. A non-JSON response *with* content,
-    // however, means the request never reached the intended handler — e.g. an
-    // HTML error page or the SPA index.html served with a 200 because the route
-    // wasn't mounted. Surface that loudly instead of silently casting to
-    // `undefined`, which turns every such backend regression into an opaque
-    // "Cannot destructure ..." at the callsite (#983).
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-        const text = await res.text().catch(() => '');
-        if (res.status === 204 || text.trim() === '') {
-            log.api.timed(`${method} ${url} -> ${res.status} (no body)`, t);
-            return undefined as T;
-        }
-        log.api.error(`${method} ${url} -> ${res.status} (non-JSON body)`, {
-            contentType,
-            preview: text.slice(0, 200),
-        });
-        throw new Error(
-            `${method} ${path}: expected JSON, got ${contentType || 'no Content-Type'} ` +
-            `(HTTP ${res.status}: ${text.slice(0, 120)})`,
-        );
-    }
-
-    const data = await res.json();
-    log.api.timed(`${method} ${url} -> ${res.status}`, t, data);
-    return data;
-}
+export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
+import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
 
 // -- System --------------------------------------------------------------------
 
@@ -239,6 +48,11 @@ export async function setModelServerBackend(backend: string): Promise<ModelServe
     return apiFetch<ModelServerInfo>('PUT', '/system/model-server/backend', { backend });
 }
 
+/** Offer backends GAIA hasn't tested, and their models, or stop offering them. */
+export async function setExperimentalBackends(enabled: boolean): Promise<ModelServerInfo> {
+    return apiFetch<ModelServerInfo>('PUT', '/system/model-server/experimental', { enabled });
+}
+
 // -- Settings ------------------------------------------------------------------
 
 export async function getSettings(): Promise<Settings> {
@@ -247,6 +61,20 @@ export async function getSettings(): Promise<Settings> {
 
 export async function updateSettings(data: Partial<Settings>): Promise<Settings> {
     return apiFetch<Settings>('PUT', '/settings', data);
+}
+
+/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
+export async function getAgentPrograms(): Promise<AgentPrograms> {
+    return apiFetch<AgentPrograms>('GET', '/agent-programs');
+}
+
+/** Start downloading gaiacpp, or join the download already running. */
+export async function startAgentDownload(): Promise<AgentDownload> {
+    return apiFetch<AgentDownload>('POST', '/agent-programs/gaiacpp/download');
+}
+
+export async function getAgentDownload(): Promise<AgentDownload> {
+    return apiFetch<AgentDownload>('GET', '/agent-programs/gaiacpp/download');
 }
 
 export async function loadModel(modelName: string, ctxSize?: number, force = false): Promise<{ status: string; model: string; ctx_size: number }> {
@@ -368,98 +196,9 @@ export async function setLemonadeTarget(body: LemonadeTargetBody): Promise<Lemon
     }
 }
 
-// -- AI providers and models (the TUI's /provider) -------------------------------
+// -- AI providers, models, run modes and features (the TUI's /provider) --------
 
-export async function listProviders(): Promise<ProvidersResponse> {
-    return apiFetch('GET', '/providers');
-}
-
-export async function getActiveModel(): Promise<ActiveModel> {
-    return apiFetch('GET', '/providers/active');
-}
-
-/** Register a cloud provider. A blank key keeps the one Lemonade or the OS store already has. */
-export async function connectProvider(
-    provider: string,
-    body: ConnectProviderBody,
-): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    return apiFetch('POST', `/providers/${encodeURIComponent(provider)}/connect`, body);
-}
-
-/** How often a connect held up by an OS credential prompt asks again. */
-export const CONNECT_RETRY_MS = 2000;
-
-/**
- * Connect, waiting out an OS credential-store prompt: a 409 means the OS is
- * still asking the user, so say so and ask again until they answer.
- */
-export async function connectProviderWaitingForOs(
-    provider: string,
-    body: ConnectProviderBody,
-    onWaiting: (message: string) => void,
-    stopped: () => boolean = () => false,
-): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    for (;;) {
-        try {
-            return await connectProvider(provider, body);
-        } catch (err) {
-            if (!(err instanceof ApiError) || err.httpStatus !== 409 || stopped()) throw err;
-            onWaiting(err.detail);
-            await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_MS));
-        }
-    }
-}
-
-/** After the user closed the OS key store's unlock prompt: let GAIA ask once more. */
-export async function retryKeyStore(): Promise<{ retrying: boolean }> {
-    return apiFetch('POST', '/providers/key-store/retry');
-}
-
-export async function forgetProviderKey(provider: string): Promise<{ removed: boolean }> {
-    return apiFetch('DELETE', `/providers/${encodeURIComponent(provider)}/key`);
-}
-
-export async function listProviderModels(provider: string): Promise<ProviderModelsResponse> {
-    return apiFetch('GET', `/providers/${encodeURIComponent(provider)}/models`);
-}
-
-export async function getContextChoice(model: string): Promise<ContextChoice> {
-    return apiFetch('GET', `/providers/local/context?model=${encodeURIComponent(model)}`);
-}
-
-/** Remember a context size for a model; null returns it to Automatic. */
-export async function setContextChoice(model: string, ctxSize: number | null): Promise<ContextChoice> {
-    return apiFetch('PUT', '/providers/local/context', { model, ctx_size: ctxSize });
-}
-
-export async function getLocalModelStatus(): Promise<LocalModelStatus> {
-    return apiFetch('GET', '/providers/local/status');
-}
-
-/** Start the model server if stopped, then reload the chat model. */
-export async function restartLocalModel(confirm = false): Promise<{ status: string; model: string; starting_server: boolean }> {
-    return apiFetch('POST', '/providers/local/restart', { confirm });
-}
-
-export async function selectModel(model: string): Promise<ActiveModel> {
-    return apiFetch('POST', '/providers/select', { model });
-}
-
-/** Check a pasted Hugging Face link; nothing is saved or downloaded. */
-/** `quant` is a quantization or one of its file names. */
-export async function checkCustomModel(url: string, quant?: string): Promise<CustomModelReport> {
-    return apiFetch('POST', '/providers/local/custom/check', { url, quant: quant || null });
-}
-
-/** Add the model a link names to the local model list (downloads on first use). */
-export async function addCustomModel(url: string, quant?: string): Promise<{ report: CustomModelReport }> {
-    return apiFetch('POST', '/providers/local/custom', { url, quant: quant || null });
-}
-
-/** Remove a model the user added, and its download. */
-export async function removeCustomModel(model: string): Promise<CustomModelRemoved> {
-    return apiFetch('DELETE', `/providers/local/custom/${encodeURIComponent(model)}`);
-}
+export * from './modelsApi';
 
 // -- Cloud prices and spending (#5258) ------------------------------------------
 
@@ -469,6 +208,16 @@ export async function getCloudPrices(provider: string): Promise<CloudPriceList> 
 
 export async function getSpending(): Promise<SpendingReport> {
     return apiFetch('GET', '/spending');
+}
+
+/** The last *days* days of answers, for the Usage panel. */
+export async function getUsage(days: number): Promise<UsageReport> {
+    return apiFetch('GET', `/usage?days=${days}`);
+}
+
+/** Forget the usage history; chats and their answers stay. */
+export async function clearUsage(): Promise<{ cleared: number }> {
+    return apiFetch('DELETE', '/usage');
 }
 
 /** This chat's cloud spending and every chat's since *since*, the local day's start. */
@@ -492,6 +241,11 @@ export async function allowSpendingThisMonth(): Promise<SpendingReport> {
 
 export async function listSkills(): Promise<{ skills: SkillInfo[]; invalid: Record<string, string> }> {
     return apiFetch('GET', '/skills');
+}
+
+/** Remove a skill you added from ~/.gaia/skills; the server refuses bundled and imported ones. */
+export async function removeSkill(name: string): Promise<{ removed: string }> {
+    return apiFetch('DELETE', `/skills/${encodeURIComponent(name)}`);
 }
 
 export async function listFeaturedSkillLibraries(): Promise<{ libraries: FeaturedLibrary[] }> {
@@ -644,8 +398,8 @@ export interface StreamCallbacks {
 const AGENT_EVENT_TYPES = new Set([
     'status', 'step', 'thinking', 'commentary', 'plan',
     'tool_start', 'tool_end', 'tool_result', 'tool_args', 'tool_confirm', 'skill_use', 'agent_error',
-    'permission_request', 'needs_confirmation', 'needs_input', 'policy_alert',
-    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft',
+    'permission_request', 'permission_resolved', 'needs_confirmation', 'needs_input', 'policy_alert',
+    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft', 'speed',
 ]);
 
 /** What a send carries besides its text and callbacks. */
@@ -822,6 +576,7 @@ async function consumeSSEResponse(
     if (!res.ok) {
         const errText = await res.text().catch(() => '');
         log.stream.error(`SSE connection failed: HTTP ${res.status}`, errText);
+        noteBackendAnswer(res.status, errText);
         // The server's own words when it gave any, never a raw JSON body.
         const detail = parseErrorDetail(errText);
         const message = detail && !isBareInternalError(detail) ? detail : getFriendlyError(res.status, detail);
@@ -937,12 +692,12 @@ async function consumeSSEResponse(
         reader.releaseLock();
     }
 
-    // Only signal completion if no explicit done event was received during the stream
-    if (!doneReceived) {
+    // An error event already closed the turn through onError; a done after it would add a second message.
+    if (!doneReceived && !errorReceived) {
         log.stream.timed(`SSE connection closed without done event: ${chunkCount} chunks, ${agentEventCount} agent events`, t);
         // A send that closes having said nothing would otherwise leave the
         // message sitting there with no answer and no error.
-        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0 && !errorReceived) {
+        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0) {
             callbacks.onError(new Error(
                 'GAIA closed the connection before any answer arrived. Send the message again; ' +
                 'if it keeps happening, check the GAIA server log.',
@@ -1124,13 +879,13 @@ export async function indexFolder(folderPath: string, recursive: boolean = true)
     return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
 }
 
-export async function openFileOrFolder(path: string, reveal: boolean = true): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, reveal });
+export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, reveal, session_id: sessionId });
 }
 
 /** Open a file in its default app. The server refuses scripts and programs. */
-export async function openFileInApp(path: string): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, launch: true });
+export async function openFileInApp(path: string, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, launch: true, session_id: sessionId });
 }
 
 /** Whether each path still exists and when it last changed (unchecked outside home). */
@@ -1285,3 +1040,4 @@ export async function updateUndoSettings(retentionDays: number, maxMb: number): 
 // -- Session panel: Environment, Outputs, Changes (#5279): see sessionPanelApi.ts
 
 export * from './sessionPanelApi';
+export * from './privacyApi';

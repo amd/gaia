@@ -134,7 +134,7 @@ def test_stored_task_has_parts():
 def client():
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 def test_parse_endpoint_returns_parts(client):

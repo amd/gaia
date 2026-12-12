@@ -24,8 +24,8 @@ import sys
 import pytest
 
 from gaia.connectors.errors import ConnectorsError
+from gaia.connectors.grants import _grants_path as resolved_grants_path
 from gaia.connectors.grants import (
-    GRANTS_FILE,
     check_agent_grant,
     grant_agent,
     list_agent_grants,
@@ -57,6 +57,22 @@ class TestPathAndMode:
         path = _grants_path(fake_home)
         assert path.exists()
 
+    def test_gaia_home_holds_the_grants_and_real_home_is_untouched(
+        self, fake_home, tmp_path, monkeypatch
+    ):
+        gaia_home = tmp_path / "eval-home"
+        monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+        grant_agent("google", "builtin:chat", [S1])
+        assert resolved_grants_path() == gaia_home / "connectors" / "grants.json"
+        assert (gaia_home / "connectors" / "grants.json").exists()
+        assert check_agent_grant("google", "builtin:chat", [S1]) is True
+        assert not _grants_path(fake_home).exists()
+
+    def test_without_gaia_home_the_grants_stay_under_home(self, fake_home, monkeypatch):
+        monkeypatch.delenv("GAIA_HOME", raising=False)
+        monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+        assert resolved_grants_path() == _grants_path(fake_home)
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes only")
     def test_file_mode_0600(self, fake_home):
         grant_agent("google", "builtin:chat", [S1])
@@ -70,13 +86,6 @@ class TestPathAndMode:
         path = _grants_path(fake_home)
         mode = os.stat(path.parent).st_mode & 0o777
         assert mode == 0o700
-
-    def test_grants_file_constant_matches_runtime_path(self, fake_home):
-        # The exported GRANTS_FILE constant resolves at module-load time;
-        # tests monkeypatch Path.home AFTER import. Use the function path
-        # in tests, but verify the constant is what callers expect.
-        assert "connectors" in str(GRANTS_FILE)
-        assert str(GRANTS_FILE).endswith("grants.json")
 
 
 class TestRoundTrip:

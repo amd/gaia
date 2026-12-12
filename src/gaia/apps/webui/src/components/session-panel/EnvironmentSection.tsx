@@ -10,7 +10,7 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck,
+    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -26,8 +26,8 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES } from '../PermissionModeChip';
-import { ctxLabel } from '../modelMeta';
+import { MODES, pendingNoteKey } from '../PermissionModeChip';
+import { formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
 import { Switch } from './Switch';
@@ -86,7 +86,7 @@ export function EnvironmentSection({ sessionId, busy, usage, hideDocuments = fal
     return (
         <PanelSection id="environment" title={t('env.title')} summary={summary}>
             <div className="sp-rows">
-                <RunsOn sessionId={sessionId} busy={busy} />
+                <RunsOn sessionId={sessionId} busy={busy} usage={usage ?? null} />
                 <ContextRow usage={usage ?? null} />
                 <Mailbox sessionId={sessionId} />
                 <Project sessionId={sessionId} busy={busy} />
@@ -243,7 +243,7 @@ function sameModel(a: string, b: string): boolean {
 }
 
 /** Where the model answering this chat runs, from the same data as the model status popover. */
-function RunsOn({ sessionId, busy }: { sessionId: string; busy: boolean }) {
+function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; usage: ContextUsage | null }) {
     const t = useT();
     const place = useInferencePlace();
     const active = useModelStore((s) => s.active);
@@ -251,6 +251,8 @@ function RunsOn({ sessionId, busy }: { sessionId: string; busy: boolean }) {
     const [status, setStatus] = useState<LocalModelStatus | null>(null);
     const [error, setError] = useState<string | null>(null);
     const remote = place?.remote === true;
+    // The window this chat gets, as the context meter shows; the server's own load can be larger.
+    const window = usage && usage.window > 0 ? usage.window : status?.ctx_size ?? null;
 
     const load = useCallback(() => {
         if (remote) return;
@@ -326,9 +328,9 @@ function RunsOn({ sessionId, busy }: { sessionId: string; busy: boolean }) {
                     )}
                     title={memoryText}
                 >
-                    {status.ctx_size != null && (
+                    {window != null && (
                         <span className="sp-quiet" title={t('modelStatus.context')}>
-                            {t('settings.ctx.tokens', { size: ctxLabel(status.ctx_size) })}
+                            {t('settings.ctx.tokens', { size: formatWindow(window) })}
                         </span>
                     )}
                 </Row>
@@ -607,12 +609,12 @@ function Permission({ sessionId }: { sessionId: string }) {
     const note = MODES.find((m) => m.mode === mode)?.note;
     return (
         <Row
-            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : <ShieldCheck size={ICON} />}
+            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : mode === 'auto' ? <ShieldHalf size={ICON} /> : <ShieldCheck size={ICON} />}
             label={t('env.permissionShort')}
             info={note ? { text: t(note), label: t('env.aboutPermission') } : undefined}
             below={(
                 <>
-                    {mode === 'full_access' && promptWaiting && <span className="sp-quiet" role="status">{t('perm.fullPendingNote')}</span>}
+                    {pendingNoteKey(mode) && promptWaiting && <span className="sp-quiet" role="status">{t(pendingNoteKey(mode)!)}</span>}
                     {confirming && (
                         <span className="sp-confirm" role="alert">
                             {t('env.fullAccessWarn')}
@@ -637,7 +639,7 @@ function Permission({ sessionId }: { sessionId: string }) {
                         // Full access only turns on from "Turn it on", so a double-click can't confirm it.
                         onClick={() => (m.mode === 'full_access' ? setConfirming(true) : void save(m.mode))}
                     >
-                        {m.mode === 'ask' ? t('env.ask') : t(m.label)}
+                        {m.mode === 'ask' ? t('env.ask') : m.mode === 'auto' ? t('env.auto') : t(m.label)}
                     </button>
                 ))}
             </RadioGroup>

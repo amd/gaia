@@ -146,6 +146,36 @@ export function visibleText(value: string, multiline: boolean): string {
     return visibleWith(KEPT_AS_WRITTEN, value, multiline);
 }
 
+const KEPT_IN_NAMES: ReadonlySet<string> = new Set();
+const KEPT_IN_COMMANDS: ReadonlySet<string> = new Set(['\u0009', '\u000A']);
+const codeOf = (char: string) => `[U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`;
+const strictly = (char: string, kept: ReadonlySet<string>) => variationSelector(char) || hidden(char, kept);
+
+/**
+ * A path, URL, id, program or "always allow" label on an approval card, as
+ * `visible_strict` (`person_approval.py`) writes it: joiners, direction marks,
+ * tab, CR, LF and every variation selector are codes too, since in a name they
+ * can only make it read as another.
+ */
+export function visibleStrict(value: string): string {
+    return [...value].map((char) => (strictly(char, KEPT_IN_NAMES) ? codeOf(char) : char)).join('');
+}
+
+/** A command on an approval card: the name rule for its words, its tabs and line breaks kept. */
+export function visibleCommand(value: string): string {
+    return [...value.replace(/\r\n/g, '\n')].map((char) => (strictly(char, KEPT_IN_COMMANDS) ? codeOf(char) : char)).join('');
+}
+
+/** Whether `visibleStrict` would show a code. */
+export function unseenStrict(value: unknown): boolean {
+    return typeof value === 'string' && [...value].some((char) => strictly(char, KEPT_IN_NAMES));
+}
+
+/** Whether `visibleCommand` would show a code. */
+export function unseenCommand(value: unknown): boolean {
+    return typeof value === 'string' && [...value.replace(/\r\n/g, '\n')].some((char) => strictly(char, KEPT_IN_COMMANDS));
+}
+
 /** A file name or path from a tool, marked the way the approval card marks it. */
 export function visibleName(value: string): string {
     return visibleText(value, false);
@@ -172,7 +202,7 @@ export function markStrayDirection(text: string): string {
 }
 
 /** `HIDDEN_NOTE` plus what `calendar_tools.py` adds to it; a Python test keeps them equal. */
-const UNSEEN_NOTE = "This text holds characters that don't show. Those that hide or reorder text " +
+const UNSEEN_NOTE = "This text holds characters that don't show. Those " +
     'appear as [U+XXXX]; ideograph variant marks are kept as written. They are saved as written.';
 
 /** Mirrors `has_unseen`: a code would show, or an ideograph variant mark is kept as written. */
@@ -266,8 +296,70 @@ function When({ start, end }: { start: string; end: string }) {
     return <bdi dir="auto">{shown}</bdi>;
 }
 
+/**
+ * Each run of strong right-to-left letters, and each run of Arabic-Indic digits,
+ * as its own `<bdi>`. Plain bidi would pull European numbers after an RTL run
+ * into that run and read them backwards (`x = ع 10 - 3` drawn as `x = 3 - 10 ع`);
+ * isolated runs stay where they were written, so what is approved reads as saved.
+ * Spaces, punctuation and numbers stay inside a letter run only when another
+ * letter of the run follows, so a whole RTL phrase (with its number) reads as
+ * one phrase; digit runs are consecutive digits.
+ */
+const ARABIC_INDIC_DIGIT = /^[\u0660-\u0669\u06F0-\u06F9]$/;
+const RTL_LETTER = /^[\u0590-\u08FF\uFB1D-\uFB4F\uFB50-\uFDFF\uFE70-\uFEFF\u{1E900}-\u{1E95F}]$/u;
+const RUN_NEUTRAL = /^[\u0020\u0009\u00A0\p{M}\p{Nd}\p{P}\p{S}\u200C\u200D]$/u;
+
+type RunKind = 'letters' | 'digits';
+
+function runKind(char: string): RunKind | null {
+    if (ARABIC_INDIC_DIGIT.test(char)) return 'digits';
+    if (RTL_LETTER.test(char)) return 'letters';
+    return null;
+}
+
+export function IsolatedRuns({ text }: { text: string }) {
+    const chars = [...text];
+    const parts: ReactNode[] = [];
+    let plain = '';
+    let at = 0;
+    const flush = () => {
+        if (plain) parts.push(plain);
+        plain = '';
+    };
+    while (at < chars.length) {
+        const kind = runKind(chars[at]);
+        if (!kind) {
+            plain += chars[at];
+            at += 1;
+            continue;
+        }
+        let end = at + 1;
+        let next = at + 1;
+        while (next < chars.length) {
+            if (runKind(chars[next]) === kind) {
+                end = next + 1;
+                next += 1;
+                continue;
+            }
+            // Digit runs end at the first non-digit; letter runs keep what sits
+            // between their words (spaces, punctuation, numbers) only when
+            // another letter of the run follows.
+            if (kind === 'digits' || !RUN_NEUTRAL.test(chars[next])) break;
+            let after = next;
+            while (after < chars.length && RUN_NEUTRAL.test(chars[after])) after += 1;
+            if (after >= chars.length || runKind(chars[after]) !== kind) break;
+            next = after;
+        }
+        flush();
+        parts.push(<bdi key={at}>{chars.slice(at, end).join('')}</bdi>);
+        at = end;
+    }
+    flush();
+    return <>{parts}</>;
+}
+
 function Name({ value }: { value: string }) {
-    return <bdi dir="auto">{value}</bdi>;
+    return <bdi dir="auto"><IsolatedRuns text={value} /></bdi>;
 }
 
 /** The title, time, account and people a calendar approval turns on, with no click needed. */

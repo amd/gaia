@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/clean_console.h"
+#include "gaia/json_utils.h"
+#include "gaia/visible_text.h"
 
+#include <limits>
 #include <iostream>
 #include <sstream>
 
@@ -86,7 +89,7 @@ void CleanConsole::printPlan(const json& plan, int /*currentStep*/) {
         if (i > 0) std::cout << color::GRAY << " -> " << color::RESET;
         if (plan[i].is_object() && plan[i].contains("tool") && plan[i]["tool"].is_string()) {
             std::cout << color::CYAN
-                      << plan[i]["tool"].get<std::string>()
+                      << sanitizeTerminalText(plan[i]["tool"].get<std::string>())
                       << color::RESET;
         }
     }
@@ -97,8 +100,9 @@ void CleanConsole::printToolUsage(const std::string& toolName) {
     lastToolName_ = toolName;
     std::cout << std::endl;
     std::cout << color::YELLOW << color::BOLD
-              << "  [" << stepNum_ << "/" << stepLimit_ << "] "
-              << toolName << color::RESET << std::endl;
+              << "  [" << stepNum_;
+    if (stepLimit_ != (std::numeric_limits<int>::max)()) std::cout << "/" << stepLimit_;  // no limit: no total
+    std::cout << "] " << sanitizeTerminalText(toolName) << color::RESET << std::endl;
 }
 
 void CleanConsole::printToolComplete() {
@@ -115,7 +119,7 @@ void CleanConsole::prettyPrintJson(const json& data,
             if (!first) argsStr += ", ";
             argsStr += key + "=";
             if (val.is_string()) argsStr += val.get<std::string>();
-            else argsStr += val.dump();
+            else argsStr += val.dump(-1, ' ', false, json::error_handler_t::replace);
             first = false;
         }
         std::cout << color::GRAY << "      Args: ";
@@ -139,7 +143,7 @@ void CleanConsole::prettyPrintJson(const json& data,
     if (data.contains("error") && data["error"].is_string()) {
         std::cout << color::RED << color::BOLD << "      Error: "
                   << color::RESET << color::RED
-                  << data["error"].get<std::string>()
+                  << sanitizeTerminalText(data["error"].get<std::string>())
                   << color::RESET << std::endl;
         return;
     }
@@ -184,7 +188,7 @@ void CleanConsole::prettyPrintJson(const json& data,
         auto status = data["status"].get<std::string>();
         const char* statusColor = (status == "completed")
             ? color::GREEN : color::YELLOW;
-        std::cout << statusColor << "      Status: " << status
+        std::cout << statusColor << "      Status: " << sanitizeTerminalText(status)
                   << color::RESET << std::endl;
     }
 }
@@ -198,7 +202,7 @@ void CleanConsole::printError(const std::string& message) {
 
 void CleanConsole::printWarning(const std::string& message) {
     std::cout << color::YELLOW << "  WARNING: " << color::RESET
-              << message << std::endl;
+              << sanitizeTerminalText(message) << std::endl;
 }
 
 void CleanConsole::printInfo(const std::string& /*message*/) {}
@@ -233,7 +237,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
         if (jsonEnd != std::string::npos) {
             std::string candidate = answer.substr(jsonStart, jsonEnd - jsonStart + 1);
             try {
-                auto j = json::parse(candidate);
+                auto j = parseBoundedJson(candidate);
                 if (j.is_object()) {
                     // Best case: explicit "answer" field
                     if (j.contains("answer") && j["answer"].is_string()) {
@@ -246,7 +250,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
                         fallbackThought = j["thought"].get<std::string>();
                     }
                 }
-            } catch (...) {
+            } catch (const json::exception&) {
                 // Not valid JSON — keep searching
             }
         }
@@ -285,18 +289,6 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
         cleanAnswer = answer;
     }
 
-    // 4. Replace literal \n with actual newlines (LLM sometimes returns escaped newlines)
-    std::string processed;
-    for (size_t i = 0; i < cleanAnswer.size(); ++i) {
-        if (i + 1 < cleanAnswer.size() && cleanAnswer[i] == '\\' && cleanAnswer[i + 1] == 'n') {
-            processed += '\n';
-            ++i;
-        } else {
-            processed += cleanAnswer[i];
-        }
-    }
-    cleanAnswer = processed;
-
     std::cout << std::endl;
     std::cout << color::GREEN
               << "  ========================================================================================"
@@ -334,9 +326,9 @@ void CleanConsole::printDecisionMenu(const std::vector<Decision>& decisions) {
     for (size_t i = 0; i < decisions.size(); ++i) {
         std::cout << color::YELLOW << "  [" << (i + 1) << "] "
                   << color::RESET << color::WHITE << color::BOLD
-                  << decisions[i].label << color::RESET;
+                  << sanitizeTerminalText(decisions[i].label) << color::RESET;
         if (!decisions[i].description.empty())
-            std::cout << color::GRAY << "  \xe2\x80\x94 " << decisions[i].description
+            std::cout << color::GRAY << "  \xe2\x80\x94 " << sanitizeTerminalText(decisions[i].description)
                       << color::RESET;
         std::cout << std::endl;
     }
@@ -377,7 +369,7 @@ void CleanConsole::printStyledWord(const std::string& word, const char* prevColo
 void CleanConsole::printWrapped(const std::string& text, size_t width, size_t indent,
                                 const char* prevColor) {
     std::string indentStr(indent, ' ');
-    std::istringstream words(text);
+    std::istringstream words(sanitizeTerminalText(text));
     std::string word;
     size_t col = 0;
     bool firstWord = true;
@@ -402,8 +394,9 @@ void CleanConsole::printWrapped(const std::string& text, size_t width, size_t in
     std::cout << color::RESET << std::endl;
 }
 
-void CleanConsole::printOutputPreview(const std::string& output) {
+void CleanConsole::printOutputPreview(const std::string& rawOutput) {
     constexpr int kMaxPreviewLines = 10;
+    const std::string output = sanitizeTerminalText(rawOutput);
     std::istringstream stream(output);
     std::string line;
     int lineCount = 0;
@@ -428,7 +421,11 @@ void CleanConsole::printOutputPreview(const std::string& output) {
         // Trim trailing \r
         if (!line.empty() && line.back() == '\r') line.pop_back();
         // Truncate long lines
-        if (line.size() > 82) line = line.substr(0, 79) + "...";
+        if (line.size() > 82) {
+            line.resize(79);
+            line.resize(line.size() - unfinishedUtf8Tail(line));
+            line += "...";
+        }
         std::cout << color::GRAY << "      | " << line << color::RESET
                   << std::endl;
         ++lineCount;
@@ -443,11 +440,11 @@ void CleanConsole::printOutputPreview(const std::string& output) {
 }
 
 void CleanConsole::printStreamToken(const std::string& token) {
-    std::cout << token << std::flush;
+    std::cout << stream_.push(token) << std::flush;
 }
 
 void CleanConsole::printStreamEnd() {
-    std::cout << "\n";
+    std::cout << stream_.finish() << "\n";
 }
 
 } // namespace gaia

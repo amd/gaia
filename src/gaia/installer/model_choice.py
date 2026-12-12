@@ -52,6 +52,19 @@ VISION_ONLY_MODELS = ("Qwen3-VL-4B-Instruct-GGUF",)
 KEEP_TRYING_S = 120
 _RETRY_PAUSE_S = 5.0
 
+
+class RetryBudget:
+    """One ``--keep-trying`` window shared by a run's downloads.
+
+    It opens at the first dropped connection, so a network that stays down
+    costs the run *seconds* once, not once per model.
+    """
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.deadline: Optional[float] = None
+
+
 #: Lemonade model labels that never make a chat model.
 _NON_CHAT_LABELS = frozenset(
     {
@@ -67,12 +80,15 @@ _NON_CHAT_LABELS = frozenset(
         "realtime-transcription",
     }
 )
-_NON_CHAT_RECIPES = frozenset({"whispercpp", "sd-cpp", "kokoro"})
-
 _NETWORK_RE = re.compile(
     r"connection|connect|timed out|timeout|network|reset by peer|"
-    r"temporarily unavailable|name resolution|unreachable|remote end closed",
+    r"temporarily unavailable|name resolution|unreachable|remote end closed|"
+    r"curl error|resolve host|\bssl\b|certificate|\bproxy\b|service unavailable",
     re.IGNORECASE,
+)
+# Reads as "can't reach the server" but waiting never clears it.
+_PERMANENT_NETWORK_RE = re.compile(
+    r"\bssl\b|certificate|\bproxy\b|unsupported protocol", re.IGNORECASE
 )
 # Windows' 260-character path limit; retrying can never get past it.
 _PATH_TOO_LONG_RE = re.compile(
@@ -102,10 +118,18 @@ def ids_match(a: Optional[str], b: Optional[str]) -> bool:
     return _model_ids_match(a, b)
 
 
-def is_chat_catalog_entry(entry: Dict[str, Any]) -> bool:
-    """True for a Lemonade ``/models`` entry that can be the chat model."""
+def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
+    """True for a Lemonade ``/models`` entry that can be the chat model.
+
+    One on an engine GAIA hasn't tested passes only when *experimental*.
+    """
+    from gaia.llm.backend_support import recipe_untested
+
     labels = {str(label).lower() for label in entry.get("labels") or []}
-    if str(entry.get("recipe") or "").lower() in _NON_CHAT_RECIPES:
+    if recipe_untested(entry) and not experimental:
+        return False
+    # A collection routes to other models; it is never one itself.
+    if str(entry.get("recipe") or "").startswith("collection."):
         return False
     if "embed" in str(entry.get("id") or "").lower():
         return False
@@ -134,6 +158,18 @@ def roles_for(model_id: str, chat_model: Optional[str]) -> List[str]:
 def optional_role(model_id: str) -> Optional[str]:
     """Speech, voice or image creation for one of :data:`OPTIONAL_MODELS`."""
     return next((r for m, r in OPTIONAL_MODELS.items() if ids_match(model_id, m)), None)
+
+
+def withheld_reason(model_id: str) -> Optional[str]:
+    """Why setup doesn't offer *model_id* on this PC, or None when it does.
+
+    Only the read-aloud voice is withheld, where GAIA hasn't proven it.
+    """
+    if optional_role(model_id) != ROLE_VOICE:
+        return None
+    from gaia.config import speech_output_unproven_reason
+
+    return speech_output_unproven_reason()
 
 
 def is_vision_only(model_id: str) -> bool:
@@ -196,6 +232,14 @@ def skipped_models() -> List[str]:
     from gaia.config import GaiaConfig
 
     return list(GaiaConfig.load().skipped_models)
+
+
+def saved_chat_models() -> List[str]:
+    """``default_model`` and ``last_model``: chosen already, so always listed."""
+    from gaia.config import GaiaConfig
+
+    config = GaiaConfig.load()
+    return [m for m in (config.default_model, config.last_model) if m]
 
 
 def is_skipped(model_id: str, skipped: Iterable[str]) -> bool:
@@ -285,6 +329,7 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
     model_fit's; the numbers are converted to decimal GB.
     """
     from gaia.llm.lemonade_client import (
+        DEFAULT_MODEL_LADDER,
         find_model_requirement,
         kv_cache_for,
         runs_on_npu,
@@ -295,6 +340,7 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
         npu_capacity,
         npu_not_ready_reason,
         required_memory_gb,
+        with_app_headroom,
     )
 
     if capacity is None or not size_gb:
@@ -306,6 +352,7 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
             ),
             "fit_reason": None,
             "fit_code": None,
+            "tight": False,
         }
     if runs_on_npu(model_id):
         capacity = npu_capacity(capacity)
@@ -317,6 +364,7 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
                 "fit_reason": "runs on a Ryzen AI NPU, and Lemonade reports none "
                 "on this PC",
                 "fit_code": FIT_NPU,
+                "tight": False,
             }
         not_ready = npu_not_ready_reason(capacity)
         if not_ready:
@@ -326,18 +374,27 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
                 "capacity_gb": None,
                 "fit_reason": not_ready,
                 "fit_code": FIT_NPU,
+                "tight": False,
             }
     mr = find_model_requirement(model_id)
     kv = kv_cache_for(mr, capacity) if mr else 0.0
     memory_only = MachineCapacity(capacity.memory_gb, capacity.memory_source, None)
     verdict = check_fit(float(size_gb), memory_only, kv)
     need = required_memory_gb(float(size_gb), kv)
+    roomy = with_app_headroom(capacity)
     return {
         "fits": verdict.fits,
         "need_gb": round(to_decimal_gb(need), 1),
         "capacity_gb": round(to_decimal_gb(capacity.memory_gb), 1),
         "fit_reason": None if verdict.fits else memory_reason(need, capacity),
         "fit_code": None if verdict.fits else FIT_MEMORY,
+        # Runs, but would leave other apps less than GAIA keeps for them. Never
+        # the ladder's floor: there is no smaller model to suggest instead.
+        "tight": bool(
+            verdict.fits
+            and need > roomy.memory_gb
+            and not ids_match(model_id, DEFAULT_MODEL_LADDER[-1])
+        ),
     }
 
 
@@ -362,10 +419,16 @@ def backend_fit(
         "fits": False,
         "fit_reason": reason,
         "fit_code": FIT_NPU if recipe in NPU_RECIPES else FIT_BACKEND,
+        "tight": False,
     }
 
 
 def _hf_hub_cache() -> Path:
+    from gaia.llm.models_folder import chosen_models_folder
+
+    chosen = chosen_models_folder()
+    if chosen:
+        return chosen
     if os.environ.get("HF_HUB_CACHE"):
         return Path(os.environ["HF_HUB_CACHE"])
     if os.environ.get("HF_HOME"):
@@ -489,29 +552,44 @@ def pull_model(
     on_retry: Optional[Callable[[float], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    budget: Optional[RetryBudget] = None,
     **pull_kwargs,
 ) -> bool:
     """Pull *model_id*; with *keep_trying_s*, wait out a dropped connection.
 
     The wait is opt-in and bounded: only a network failure is retried, for at
     most *keep_trying_s* after it first fails, and Lemonade resumes from the
-    partial file. *on_retry* is told the deadline before each wait.
+    partial file. *budget* replaces *keep_trying_s* with a window shared across
+    calls. *on_retry* is told the deadline before each wait; *on_progress*
+    sees only the failure it gives up on, not each one it retried.
     """
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
         ModelDownloadCancelledError,
     )
 
+    if budget is None:
+        budget = RetryBudget(keep_trying_s)
     last_error: Dict[str, Optional[str]] = {"message": None}
+    held: List[Dict[str, Any]] = []
 
     def track(event: Dict[str, Any]) -> None:
         if event.get("event") == "error":
             last_error["message"] = str(event.get("error") or "")
+            if budget.seconds > 0:
+                # Shown only if this is the failure setup gives up on.
+                held.append(event)
+                return
         on_progress(event)
 
-    deadline = None
+    def give_up() -> bool:
+        for event in held:
+            on_progress(event)
+        return False
+
     while True:
         last_error["message"] = None
+        held.clear()
         try:
             downloaded = client.ensure_model_downloaded(
                 model_id, on_progress=track, **pull_kwargs
@@ -523,17 +601,19 @@ def pull_model(
             # old installer contract here so retry and per-model setup can
             # classify the failure and continue with later models.
             if not last_error["message"]:
-                last_error["message"] = str(exc)
-                on_progress({"event": "error", "error": str(exc)})
+                track({"event": "error", "error": str(exc)})
             downloaded = False
         if downloaded:
             return True
-        if keep_trying_s <= 0 or error_kind(last_error["message"]) != "network":
-            return False
+        if budget.seconds <= 0 or error_kind(last_error["message"]) != "network":
+            return give_up()
+        if _PERMANENT_NETWORK_RE.search(last_error["message"] or ""):
+            return give_up()
         now = clock()
-        deadline = deadline if deadline is not None else now + keep_trying_s
-        if now >= deadline:
-            return False
+        if budget.deadline is None:
+            budget.deadline = now + budget.seconds
+        if now >= budget.deadline:
+            return give_up()
         if on_retry is not None:
-            on_retry(time.time() + (deadline - now))
-        sleep(min(_RETRY_PAUSE_S, deadline - now))
+            on_retry(time.time() + (budget.deadline - now))
+        sleep(min(_RETRY_PAUSE_S, budget.deadline - now))

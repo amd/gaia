@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, ShieldAlert, ShieldCheck, ShieldHalf } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -15,37 +15,52 @@ import { announcePermissionMode, usePermissionModeEvents } from '../utils/permis
 
 export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: MessageKey }> = [
     { mode: 'ask', label: 'perm.ask', note: 'perm.askNote' },
+    { mode: 'auto', label: 'perm.auto', note: 'perm.autoNote' },
     { mode: 'full_access', label: 'perm.full', note: 'perm.fullNote' },
 ];
 
+/** The note shown while a question is already waiting: a new mode only applies from the next step. */
+export function pendingNoteKey(mode: PermissionMode | null): MessageKey | null {
+    if (mode === 'full_access') return 'perm.fullPendingNote';
+    if (mode === 'auto') return 'perm.autoPendingNote';
+    return null;
+}
+
 /**
- * This chat's permission mode — the TUI's ask / full access. With no chat yet
+ * This chat's permission mode: ask, auto (GAIA decides what to ask about) or full access. With no chat yet
  * (the new-chat screen) the choice is held and applied when the chat is made.
  */
 export function PermissionModeChip({ sessionId, disabled }: { sessionId: string | null; disabled?: boolean }) {
     const t = useT();
     const draftMode = useChatStore((s) => s.draftPermissionMode);
     const setDraftMode = useChatStore((s) => s.setDraftPermissionMode);
-    const [mode, setMode] = useState<PermissionMode>(sessionId ? 'ask' : draftMode);
+    // Unknown until the chat's saved mode is read: showing "Ask" early would promise a question that may never come.
+    const [mode, setMode] = useState<PermissionMode | null>(sessionId ? null : draftMode);
     const [open, setOpen] = useState(false);
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const anchor = useRef<HTMLButtonElement>(null);
     const promptWaiting = useNotificationStore((s) => sessionId !== null && selectSessionPermissionPrompt(sessionId)(s) !== null);
 
+    // With no chat yet the chip shows the held choice.
     useEffect(() => {
-        if (!sessionId) {
-            setMode(draftMode);
-            return;
-        }
+        if (!sessionId) setMode(draftMode);
+    }, [sessionId, draftMode]);
+
+    // A chat's saved mode is read once per chat: the held choice changing must not blank it.
+    useEffect(() => {
+        if (!sessionId) return;
         let cancelled = false;
+        setMode(null);
+        setError(null);
         api.getPermissions(sessionId)
             .then((p) => { if (!cancelled) setMode(p.mode); })
             .catch((err) => { if (!cancelled) setError(requestErrorText(err)); });
         return () => { cancelled = true; };
-    }, [sessionId, draftMode]);
+    }, [sessionId]);
 
-    usePermissionModeEvents(sessionId, setMode);
+    // A mode announced from elsewhere is the current one, so an earlier failed read no longer applies.
+    usePermissionModeEvents(sessionId, useCallback((next: PermissionMode) => { setError(null); setMode(next); }, []));
 
     const apply = useCallback(async (next: PermissionMode) => {
         if (next === 'full_access' && !confirming) {
@@ -59,7 +74,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 setMode(saved);
                 announcePermissionMode(sessionId, saved);
                 // Keep the menu up so the note about the question already waiting is seen.
-                if (!(saved === 'full_access' && promptWaiting)) setOpen(false);
+                if (!(pendingNoteKey(saved) && promptWaiting)) setOpen(false);
             } else {
                 setDraftMode(next);
                 setMode(next);
@@ -79,21 +94,25 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
     }, [confirming, promptWaiting, sessionId, setDraftMode]);
 
     const full = mode === 'full_access';
-    const Icon = full ? ShieldAlert : ShieldCheck;
+    const auto = mode === 'auto';
+    const unread = mode === null;
+    const Icon = full || (unread && error) ? ShieldAlert : auto ? ShieldHalf : ShieldCheck;
+    const chipLabel = full ? t('perm.full') : auto ? t('env.auto') : unread ? t(error ? 'perm.unknown' : 'perm.checking') : t('env.ask');
+    const pendingNote = pendingNoteKey(mode);
     return (
         <div className="composer-chip-wrap">
             <button
                 ref={anchor}
                 type="button"
-                className={`composer-chip${full ? ' is-warning' : ''}`}
+                className={`composer-chip composer-chip-permission${full || (unread && error) ? ' is-warning' : ''}`}
                 onClick={() => { setConfirming(false); setOpen((v) => !v); }}
                 disabled={disabled}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                aria-label={t('perm.chipAria', { mode: ref(full ? 'perm.fullLower' : 'perm.askLower') })}
+                aria-label={unread ? t('perm.chipAriaUnread', { state: chipLabel }) : t('perm.chipAria', { mode: ref(full ? 'perm.fullLower' : auto ? 'perm.autoLower' : 'perm.askLower') })}
             >
                 <Icon size={13} aria-hidden="true" />
-                <span className="composer-chip-label" dir="auto">{full ? t('perm.full') : t('env.ask')}</span>
+                <span className="composer-chip-label" dir="auto">{chipLabel}</span>
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')}>
@@ -118,8 +137,8 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                         <button type="button" className="link-btn" onClick={() => apply('full_access')}>{t('env.turnOn')}</button>
                     </div>
                 )}
-                {full && promptWaiting && !confirming && (
-                    <div className="popover-message" role="status">{t('perm.fullPendingNote')}</div>
+                {pendingNote && promptWaiting && !confirming && (
+                    <div className="popover-message" role="status">{t(pendingNote)}</div>
                 )}
                 {error && <div className="popover-message is-error" role="alert">{error}</div>}
             </Popover>

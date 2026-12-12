@@ -60,6 +60,7 @@ STARTER_PACK = frozenset(
         "coding",
         "daily-brief",
         "data-explore",
+        "dictation",
         "document-brief",
         "file-ops",
         "github-triage",
@@ -207,6 +208,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
     from gaia.agents.tools.audio_tools import AudioToolsMixin
     from gaia.agents.tools.browser_tools import BrowserToolsMixin
     from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin
+    from gaia.agents.tools.dictation_tools import DictationToolsMixin
     from gaia.agents.tools.email_tools import EmailToolsMixin
     from gaia.agents.tools.file_io_tools import FileIOToolsMixin
     from gaia.agents.tools.file_tools import FileSearchToolsMixin
@@ -214,6 +216,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
     from gaia.agents.tools.rag_tools import RAGToolsMixin
     from gaia.agents.tools.scratchpad_tools import ScratchpadToolsMixin
     from gaia.agents.tools.shell_tools import ShellToolsMixin
+    from gaia.agents.tools.user_input_tools import UserInputToolsMixin
     from gaia.agents.tools.wait_tools import WaitToolsMixin
     from gaia.sd.mixin import SDToolsMixin
 
@@ -243,6 +246,8 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
         (MemoryMixin, "register_memory_tools"),
         (EmailToolsMixin, "register_email_tools"),
         (WaitToolsMixin, "register_wait_tools"),
+        (UserInputToolsMixin, "register_user_input_tools"),
+        (DictationToolsMixin, "register_dictation_tools"),
     ]
 
     before = dict(_TOOL_REGISTRY)
@@ -278,19 +283,20 @@ def _chat_agent_inline_tools() -> frozenset[str]:
     each name is instead verified against the agent's source: the ``def``
     must exist in ``agent.py`` or the name is dropped — keeping this list
     incapable of drifting past a rename.
-
-    ``request_user_input`` comes from ``_register_loop_control_tools``, which
-    every non-``chat`` profile runs, so a skill that has to ask the user a
-    question before acting can legitimately declare it.
     """
     # Ships with the flagship gaia-agent-gaia wheel, which the core-only test
     # job does not install; skip rather than judge the list against nothing.
-    gaia_agent = pytest.importorskip("gaia_agent")
+    gaiapy = pytest.importorskip("gaiapy")
 
-    source = (Path(gaia_agent.__file__).parent / "chat_agent.py").read_text(
+    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
         encoding="utf-8"
     )
-    inline = {"execute_python_file", "run_python", "list_files", "request_user_input"}
+    inline = {
+        "execute_python_file",
+        "run_python",
+        "list_files",
+        "text_to_speech",
+    }
     return frozenset(t for t in inline if f"def {t}(" in source)
 
 
@@ -772,7 +778,8 @@ def test_fetch_rss_accepts_a_feed_whose_content_embeds_a_doctype(description: by
 # price-watch step order
 #
 # A pre-fetch save fired on plain re-checks and, once refused, displaced the
-# report; a fetch on "watch this at $X" overwrote the user's baseline.
+# report; saving the fetched price on "watch this at $X" overwrote the user's
+# baseline, and skipping the fetch left the user without today's price.
 # ----------------------------------------------------------------------
 
 
@@ -784,13 +791,14 @@ def _price_watch_paths() -> tuple[str, str]:
     return watch.group(1), check.group(1)
 
 
-def test_price_watch_watch_path_saves_the_stated_price_without_fetching():
+def test_price_watch_watch_path_saves_the_stated_price_then_checks_now():
     watch, _ = _price_watch_paths()
 
-    assert "remember(" in watch
     assert "stated by the user" in watch
-    assert "fetch_page(" not in watch, "a watch turn must not fetch the page"
-    assert re.search(r"Do \*\*not\*\* fetch", watch)
+    assert watch.index("remember(") < watch.index("Check the page now")
+    assert "without asking first" in watch
+    assert "already below" in watch
+    assert re.search(r"Do \*\*not\*\* save the price you fetched", watch)
     assert "Never save a price the user did not state" in watch
 
 
@@ -1000,13 +1008,13 @@ def test_daily_brief_and_guide_do_not_underclaim_tts_or_scheduling():
     """#4252: daily-brief and the guide once said TTS doesn't exist — it does.
 
     ``text_to_speech`` is a real, always-registered ChatAgent tool
-    (``gaia_agent/chat_agent.py``), so a doc listing it as a missing capability
+    (``gaiapy/chat_agent.py``), so a doc listing it as a missing capability
     tells the model to under-promise. Skill-aware scheduling genuinely is still
     missing (``gaia schedule add --skill`` is rejected, #6470), so that claim
     must stay.
     """
-    gaia_agent = pytest.importorskip("gaia_agent")
-    source = (Path(gaia_agent.__file__).parent / "chat_agent.py").read_text(
+    gaiapy = pytest.importorskip("gaiapy")
+    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
         encoding="utf-8"
     )
     assert "def text_to_speech(" in source
@@ -1046,7 +1054,7 @@ def test_the_guides_run_a_skill_snippet_still_type_checks():
     followed by ``process_query``. Renaming any of those would leave the guide
     quietly wrong, which is worse than no guide at all.
     """
-    chat_agent = pytest.importorskip("gaia_agent.chat_agent")
+    chat_agent = pytest.importorskip("gaiapy.chat_agent")
 
     assert hasattr(chat_agent.ChatAgent, "load_skill")
     assert hasattr(chat_agent.ChatAgent, "unload_skill")

@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/gaiaprogram"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/chat"
 	"github.com/amd/gaia/tui/internal/ui/components"
@@ -88,6 +90,10 @@ type FlagshipModel struct {
 	gateChatModel string
 	// launchNotice is shown once in the first chat frame.
 	launchNotice string
+	// daemonNotice collects deferred-restart notes from the daemon client,
+	// which calls back off the Update goroutine; drained into launchNotice
+	// when the chat opens.
+	daemonNotice *noticeBox
 	// updateCheck asks the first chat to check for a newer GAIA release.
 	updateCheck bool
 	// terminalVersion is the release stamped into this TUI binary.
@@ -148,6 +154,32 @@ type FlagshipModel struct {
 	// the replacement ChatModel launchAgent is about to build. Cleared once
 	// consumed there, or if the switch is cancelled from the gate.
 	pendingTranscript []chat.Message
+
+	// agentPin names what fixed the agent program at launch (a flag or a
+	// variable); empty leaves /agent free to switch it (agentprogram.go).
+	agentPin string
+	// programSwitch is a switch of agent program waiting on the gate.
+	programSwitch *programSwitch
+	// featuresRelaunch is set while a /features change waits at the gate.
+	featuresRelaunch *featuresRelaunch
+	// featuresNoticeShown keeps the one-time features notice to once per run.
+	featuresNoticeShown bool
+	// chatsPruned keeps the start-up /retention sweep to once per run.
+	chatsPruned bool
+	// programs, savedProgram and saveProgram stand in for the machine in tests.
+	programs     func(program string) (*catalog.Catalog, string, error)
+	savedProgram func() (preflight.FlagshipAgent, error)
+	saveProgram  func(choice string) (string, error)
+	// programFetch is gaiacpp being offered or downloaded (programfetch.go).
+	programFetch *programFetch
+	// programFetched marks the switch that follows a finished download, so a
+	// gaiacpp still not found is an error rather than a second offer.
+	programFetched bool
+	// checkProgram and downloadProgram stand in for the gaia CLI in tests.
+	checkProgram    func(context.Context) (gaiaprogram.Status, error)
+	downloadProgram func(context.Context, func(gaiaprogram.Progress)) (string, error)
+	// reopened is set while the session on screen is one that was reopened.
+	reopened bool
 
 	// sessionID is the session the chat on screen writes to (sessions.go).
 	sessionID string
@@ -289,6 +321,9 @@ func (m FlagshipModel) BeforeExit() error {
 // transport without cancelling it can leave a reader streaming into a screen
 // that no longer exists.
 func (m FlagshipModel) Close() error {
+	if m.programFetch != nil && m.programFetch.cancel != nil {
+		m.programFetch.cancel()
+	}
 	if m.chat != nil {
 		m.chat.Retire()
 	}
@@ -405,10 +440,12 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.preflight.Init()
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			m.model = v.ID
+			// The build the saved features run: the text-only twin while image reading is off.
+			id := featureChatModel(v.ID)
+			m.model = id
 			m.useClaude = false
 			m.claudeModel = ""
-			m = m.pickedAtGate(v.ID)
+			m = m.pickedAtGate(id)
 			// m.pending, not m.agent — the gate being reopened is the one the
 			// 'p' key was pressed on, which during a switch is the incoming
 			// agent, not the still-live outgoing one m.agent names until the
@@ -539,6 +576,21 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.switchAgent(msg.ID)
 
+	case chat.AgentProgramMsg:
+		return m.agentProgram(msg.Arg)
+
+	case chat.FeaturesChangedMsg:
+		return m.relaunchForFeatures()
+
+	case programStatusMsg:
+		return m.programStatus(msg)
+
+	case programProgressMsg:
+		return m.programProgress(msg)
+
+	case programDownloadedMsg:
+		return m.programDownloaded(msg)
+
 	case status.Outcome:
 		return m.applyOutcome(msg)
 
@@ -576,6 +628,9 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// who presses ctrl+c there means it.
 		if m.activeView == viewSplash && msg.String() == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if model, cmd, took := m.programFetchKey(msg); took {
+			return model, cmd
 		}
 	}
 
@@ -688,6 +743,7 @@ func (m FlagshipModel) logf(format string, args ...any) {
 
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
+	m.settleChatModel(agent)
 	plan, err := m.sessionLaunch(agent)
 	// Interactive: this launch opens the chat view, which renders a mid-run
 	// question and answers it.
@@ -717,6 +773,21 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 			m.activeView = viewChat
 			return m, nil
 		}
+		if m.chat != nil && m.programSwitch != nil {
+			sw := m.programSwitch
+			m.programSwitch = nil
+			m.chat.AppendStatus(fmt.Sprintf(
+				"Could not switch to %s: %v. Staying on %s. Your saved choice was not changed.",
+				sw.to, err, sw.from))
+			m.activeView = viewChat
+			return m, nil
+		}
+		if m.chat != nil && m.featuresRelaunch != nil {
+			m.abandonFeaturesRelaunch()
+			m.chat.AppendStatus(fmt.Sprintf("Could not restart the agent: %v. %s", err, featuresNotApplied))
+			m.activeView = viewChat
+			return m, nil
+		}
 		if m.chat != nil {
 			m.chat.AppendStatus(fmt.Sprintf("Could not switch to %s: %v. Staying on %s.", agent.ID, err, m.agent.ID))
 			m.activeView = viewChat
@@ -738,9 +809,11 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	}
 	m.chatClient.set(c)
 	m.sessionID = plan.id
+	m.featuresRelaunch = nil
 
-	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, m.dev, setupVerified).
-		WithHubClient(m.hub())
+	chatModel := chat.NewChatModelForFlagship(c, agent.ID, agent.Name, setupVerified).
+		WithHubClient(m.hub()).
+		WithAgentPrograms()
 	if len(m.pendingTranscript) > 0 {
 		// Set only on the switch path (switchAgent) — a fresh launch never
 		// has one, so this is a no-op there.
@@ -752,6 +825,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		// It explains this launch only; an /agents switch must not repeat it.
 		m.fullAccessNotice = ""
 	}
+	m = m.drainDaemonNotice()
 	if m.launchNotice != "" {
 		chatModel = chatModel.WithNotice(m.launchNotice)
 		m.launchNotice = ""
@@ -759,6 +833,8 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if plan.notice != "" {
 		chatModel = chatModel.WithNotice(plan.notice)
 	}
+	chatModel = m.pruneOldChats(chatModel, plan.id)
+	chatModel = m.noteAutomaticFeatures(agent, chatModel)
 	if m.updateCheck {
 		// Once per launch; an /agents switch must not check again.
 		chatModel = chatModel.WithUpdateCheck()
@@ -769,11 +845,14 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		} else if len(resumed) > 0 {
 			chatModel = chatModel.WithMessages(resumed)
 		}
+		chatModel = noteWhatsNew(chatModel)
 	}
 	chatModel = m.withStartupModel(agent, chatModel, m.gateChatModel)
 	m.gateChatModel = ""
 	m.chat = &chatModel
 	m.agent = agent
+	m.reopened = resuming
+	m.commitProgramSwitch(agent)
 	m.activeView = viewChat
 
 	var cmds []tea.Cmd

@@ -158,3 +158,18 @@ def test_import_gaia_logs_under_gaia_home(tmp_path):
     reported = result.stdout.strip().splitlines()[-1]
     assert _same_path(reported, home / "gaia.log"), reported
     assert "probe-c38" in (home / "gaia.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("error", [RuntimeError("Symlink loop"), OSError(40, "loop")])
+def test_a_log_path_that_wont_resolve_is_not_a_traceback(monkeypatch, error):
+    """A symlink loop in the GAIA home made the fallback check raise."""
+    real = Path.resolve
+
+    def resolve(self, *a, **k):
+        if "loophome" in str(self):
+            raise error
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert gaia_logger._same_path(Path("loophome/gaia.log"), Path("x.log"))
+    assert not gaia_logger._same_path(Path("a.log"), Path("b.log"))

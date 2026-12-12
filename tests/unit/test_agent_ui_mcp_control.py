@@ -7,6 +7,7 @@ same confirm_id rules as ``/api/chat/confirm-tool``, so these tests check what
 actually goes over the wire, not just that a method was called.
 """
 
+import hmac
 import json
 import math
 import threading
@@ -23,11 +24,12 @@ from gaia.mcp.servers.agent_ui_control import (
     TurnTracker,
     parse_timeout_ms,
 )
+from gaia.ui.api_token import UITokenError
 
 # The fake backend is a loopback HTTP server.
 pytestmark = pytest.mark.allow_network
 
-UI = {"X-Gaia-UI": "1"}
+UI = {"X-Gaia-UI": "1", "Authorization": "Bearer test-agent-ui-token"}
 SCOPE = "writing files in C:/work"
 
 
@@ -269,6 +271,8 @@ class FakeBackend:
                 backend.headers_seen.append(dict(self.headers))
                 if self.headers.get("X-Gaia-UI") != "1":
                     return self._json(403, {"detail": "missing X-Gaia-UI header"})
+                if self.headers.get("Authorization") != UI["Authorization"]:
+                    return self._json(401, {"detail": "API token required"})
                 body = self._body()
                 sid = body.get("session_id")
                 if url.path == "/api/chat/send":
@@ -355,7 +359,7 @@ def backend():
 
 @pytest.fixture
 def turns(backend):
-    return TurnRegistry(backend.url, UI)
+    return TurnRegistry(backend.url, lambda: dict(UI))
 
 
 def _prompt(turns, sid):
@@ -418,8 +422,24 @@ def test_full_turn_prompt_approve_read_back(backend, turns):
         40,
     )
     assert m["agent_elapsed_s"] == 1.5 and m["wall_s"] > 0
-    # Every request carried the CSRF header the backend requires.
+    # Every request carried the CSRF header and token the backend requires.
     assert all(h.get("X-Gaia-UI") == "1" for h in backend.headers_seen)
+    assert all(
+        h.get("Authorization") == UI["Authorization"] for h in backend.headers_seen
+    )
+
+
+def test_a_missing_api_token_is_named_not_hung(backend):
+    def no_token():
+        raise UITokenError("Cannot read the Agent UI API token at /x/agent-ui-token")
+
+    turns = TurnRegistry(backend.url, no_token)
+    backend.sessions["s1"] = "write"
+
+    started = turns.start("s1", "go")
+    assert started["status"] == "error"
+    assert "/x/agent-ui-token" in started["detail"]
+    assert "/x/agent-ui-token" in turns._call("GET", "/chat/active")["detail"]
 
 
 def test_always_grants_only_the_scope_shown(backend, turns):
@@ -911,7 +931,9 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
     with patch("gaia.mcp.servers.agent_ui_mcp._api", return_value={"ok": 1}) as api:
         tools["set_model"].fn(model="Gemma-4-E4B-it-GGUF")
         tools["set_model_server"].fn(mode="external", base_url="http://localhost:13305")
-        tools["list_models"].fn(provider="../sessions")
+        tools["list_models"].fn(provider="a?b#c")
+        with pytest.raises(ValueError, match="not a valid id"):
+            tools["list_models"].fn(provider="../sessions")
         tools["get_settings"].fn()
     calls = [(c.args[1], c.args[2], c.kwargs.get("json")) for c in api.call_args_list]
     assert calls == [
@@ -921,7 +943,7 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
             "/lemonade/target",
             {"mode": "external", "base_url": "http://localhost:13305"},
         ),
-        ("get", "/providers/..%2Fsessions/models", None),
+        ("get", "/providers/a%3Fb%23c/models", None),
         ("get", "/providers/active", None),
         ("get", "/lemonade/target", None),
     ]
@@ -1030,8 +1052,52 @@ def test_run_http_cannot_be_called_around_the_check(monkeypatch):
     from unittest.mock import patch
 
     with patch.object(mcp, "run") as run, pytest.raises(RemoteBindError):
-        run_http(mcp, "0.0.0.0", 9999)
+        run_http(mcp, "0.0.0.0", 9999, "")
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "0.0.0.0"])
+def test_run_http_refuses_to_serve_without_a_token(monkeypatch, host):
+    from gaia.mcp.servers.agent_ui_control import RemoteBindError
+    from gaia.mcp.servers.agent_ui_mcp import run_http
+
+    served = []
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: served.append(a))
+    for token in (None, ""):
+        with pytest.raises(RemoteBindError):
+            run_http(_server(monkeypatch), host, 9999, token)
+    assert served == []
+
+
+def test_run_http_serves_loopback_through_the_guarded_app(monkeypatch):
+    """mcp.run() starts its own uvicorn, which can't arm the listener guard."""
+    from unittest.mock import patch
+
+    from gaia.mcp.servers.agent_ui_mcp import run_http
+
+    mcp = _server(monkeypatch)
+    served = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(app=app, **kw))
+    with patch.object(mcp, "run") as run:
+        run_http(mcp, "127.0.0.1", 9998, TOKEN)
+    run.assert_not_called()
+    assert served["host"] == "127.0.0.1" and served["port"] == 9998
+    assert served["app"].app.router.lifespan_context.__name__ == "lifespan"
+
+
+def test_the_guarded_loopback_app_still_refuses_a_web_page(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import loopback_app
+
+    app = loopback_app(_server(monkeypatch), "127.0.0.1")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        response = client.post(
+            "/mcp",
+            headers={"Origin": "http://localhost:3000"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "::", "myhost.lan"])
@@ -1145,3 +1211,145 @@ def test_cli_refusal_never_echoes_the_token(monkeypatch, capsys, allow_remote):
     out = capsys.readouterr()
     assert secret not in out.out and secret not in out.err
     assert "GAIA_AGENT_UI_MCP_TOKEN" in out.err
+
+
+# ── Loopback binds: a bearer token too ─────────────────────────────────────
+
+
+@pytest.fixture
+def gaia_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_AGENT_UI_MCP_TOKEN", raising=False)
+    return tmp_path
+
+
+def _loopback_client(monkeypatch, token=TOKEN):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import guarded_loopback_app
+
+    app = guarded_loopback_app(_server(monkeypatch), "127.0.0.1", token)
+    return TestClient(app, base_url="http://127.0.0.1:8766")
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,
+        "",
+        "Bearer ",
+        "Bearer wrong-token",
+        f"Bearer {TOKEN[:-1]}",
+        f"Bearer {TOKEN}x",
+        TOKEN,
+        f"Basic {TOKEN}",
+        f"bearer {TOKEN}",
+        f"Bearer  {TOKEN}",
+    ],
+)
+def test_loopback_without_the_right_token_is_refused(monkeypatch, caplog, auth):
+    caplog.set_level("DEBUG")
+    headers = dict(MCP_HEADERS)
+    if auth is not None:
+        headers["Authorization"] = auth
+    with _loopback_client(monkeypatch) as client:
+        r = client.post("/mcp", json=INIT, headers=headers)
+    assert r.status_code == 401
+    assert TOKEN not in r.text and TOKEN not in caplog.text
+
+
+def test_loopback_with_the_token_is_served_and_still_refuses_pages(monkeypatch):
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with _loopback_client(monkeypatch) as client:
+        ok = client.post("/mcp", json=INIT, headers=headers)
+        page = client.post(
+            "/mcp", json=INIT, headers={**headers, "Origin": "http://localhost:3000"}
+        )
+    assert ok.status_code == 200
+    assert page.status_code == 403
+
+
+def test_loopback_with_the_token_still_refuses_a_rebinding_host(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import guarded_loopback_app
+
+    app = guarded_loopback_app(_server(monkeypatch), "127.0.0.1", TOKEN)
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app, base_url="http://attacker.example:8766") as client:
+        assert client.post("/mcp", json=INIT, headers=headers).status_code == 421
+
+
+def test_the_token_is_compared_in_constant_time(monkeypatch):
+    from unittest.mock import patch
+
+    from gaia.mcp.servers import agent_ui_control
+
+    headers = {**MCP_HEADERS, "Authorization": "Bearer guess"}
+    with (
+        patch.object(
+            agent_ui_control.hmac, "compare_digest", wraps=hmac.compare_digest
+        ) as compare,
+        _loopback_client(monkeypatch) as client,
+    ):
+        assert client.post("/mcp", json=INIT, headers=headers).status_code == 401
+    compare.assert_called_once_with(b"Bearer guess", f"Bearer {TOKEN}".encode())
+
+
+def test_loopback_token_is_generated_once_owner_only(gaia_home):
+    import os
+    import stat
+    import sys
+
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    token, source = http_bind_token("127.0.0.1", allow_remote=False)
+    path = gaia_home / "agent-ui-mcp-token"
+    assert source == str(path)
+    assert path.read_text(encoding="utf-8") == token and len(token) >= 32
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert http_bind_token("localhost", allow_remote=False) == (token, source)
+
+
+def test_loopback_token_comes_from_the_environment_when_set(gaia_home, monkeypatch):
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    monkeypatch.setenv("GAIA_AGENT_UI_MCP_TOKEN", TOKEN)
+    assert http_bind_token("::1", allow_remote=False) == (
+        TOKEN,
+        "$GAIA_AGENT_UI_MCP_TOKEN",
+    )
+    assert not (gaia_home / "agent-ui-mcp-token").exists()
+
+
+def test_a_short_environment_token_is_refused_on_loopback(gaia_home, monkeypatch):
+    from gaia.mcp.servers.agent_ui_control import RemoteBindError
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    monkeypatch.setenv("GAIA_AGENT_UI_MCP_TOKEN", "Zq9xW2")
+    with pytest.raises(RemoteBindError) as exc:
+        http_bind_token("127.0.0.1", allow_remote=False)
+    assert "Zq9xW2" not in str(exc.value)
+    assert not (gaia_home / "agent-ui-mcp-token").exists()
+
+
+def test_cli_banner_names_where_the_token_is_never_the_token(gaia_home, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from gaia import cli
+
+    args = SimpleNamespace(
+        backend="http://backend", stdio=False, host="localhost", port=9881
+    )
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.create_agent_ui_mcp"),
+        patch("gaia.mcp.servers.agent_ui_mcp.run_http") as run,
+    ):
+        cli.handle_mcp_serve(args)
+    token = (gaia_home / "agent-ui-mcp-token").read_text(encoding="utf-8")
+    assert run.call_args.args[3] == token
+    out = capsys.readouterr().out
+    assert str(gaia_home / "agent-ui-mcp-token") in out
+    assert token not in out

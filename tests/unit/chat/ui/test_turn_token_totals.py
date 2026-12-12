@@ -116,7 +116,7 @@ async def test_done_and_saved_message_carry_turn_totals(runtime):
     assert done["stats"]["input_tokens"] == 382104
     assert done["stats"]["output_tokens"] == 8212
     assert done["stats"]["steps"] == 19
-    # Rate and TTFT still come from the backend's own measurement.
+    # The rate still comes from the backend's own measurement.
     assert done["stats"]["tokens_per_second"] == 255.2
     saved = db.get_messages(session["id"])[-1]
     stats = saved.get("stats") or saved.get("inference_stats")
@@ -137,10 +137,97 @@ async def test_turn_without_counted_usage_shows_no_last_call_counts(runtime):
     assert "steps" not in done["stats"]
 
 
+def _step(n, ttft):
+    """One model call's stats entry, as the base agent records it."""
+    return {
+        "role": "system",
+        "content": {
+            "type": "stats",
+            "step": n,
+            "performance_stats": {
+                "time_to_first_token": ttft,
+                "tokens_per_second": 40.0,
+                "prompt_tokens": 9000,
+                "completion_tokens": 50,
+            },
+        },
+    }
+
+
+class _MultiCallAgent(_TotalsAgent):
+    """A three-call turn whose first call is slow and whose last call is fast."""
+
+    def __init__(self, first_call_ttft, answer_ttft=None):
+        totals = {"total_tokens": 150, "input_tokens": 27000}
+        if answer_ttft is not None:
+            totals["ttft_seconds"] = answer_ttft
+        super().__init__(totals, steps=3)
+        self.first_call_ttft = first_call_ttft
+
+    def process_query(self, message):
+        super().process_query(message)
+        steps = [self.first_call_ttft, 0.4, 0.2]
+        return {
+            "result": "Three invoices saved.",
+            "timing_summary": {"llm_seconds": 12.0, "llm_calls": 3},
+            "conversation": [_step(n, t) for n, t in enumerate(steps, 1)],
+        }
+
+
+@pytest.mark.asyncio
+async def test_footer_first_word_is_the_turns_first_call_not_lemonades_last(runtime):
+    db = runtime
+    # Lemonade's /stats says 1.253 s; the turn's first call took 9.5 s.
+    agent = _MultiCallAgent(first_call_ttft=9.5, answer_ttft=9.8)
+
+    session, done = await _turn(db, agent)
+
+    assert done["stats"]["time_to_first_token"] == 9.5
+    assert done["stats"]["performance"]["first_token_seconds"] == 9.5
+    saved = db.get_messages(session["id"])[-1]
+    stats = saved.get("stats") or saved.get("inference_stats")
+    assert stats["time_to_first_token"] == 9.5
+
+
+@pytest.mark.asyncio
+async def test_unmeasured_first_word_shows_nothing_not_lemonades_last(runtime):
+    db = runtime
+    # Not streamed: no call timed its first word, and the answer carries none.
+    agent = _MultiCallAgent(first_call_ttft=0)
+
+    session, done = await _turn(db, agent)
+
+    assert not done["stats"]["performance"]["first_token_seconds"]
+    assert "time_to_first_token" not in done["stats"]
+    saved = db.get_messages(session["id"])[-1]
+    stats = saved.get("stats") or saved.get("inference_stats")
+    assert not stats.get("time_to_first_token")
+
+
 class TestTurnInferenceStats:
-    def test_last_call_counts_never_survive(self):
+    def test_last_call_counts_and_first_word_never_survive(self):
         merged = _turn_inference_stats(dict(LAST_CALL), {"type": "answer"})
-        assert merged == {"tokens_per_second": 255.2, "time_to_first_token": 1.253}
+        assert merged == {"tokens_per_second": 255.2}
+
+    def test_first_word_comes_from_the_answer_event(self):
+        merged = _turn_inference_stats(dict(LAST_CALL), {"ttft": 7.4567})
+        assert merged["time_to_first_token"] == 7.457
+
+    def test_unusable_answer_first_word_is_dropped(self):
+        for ttft in (0, -1.0, float("nan"), float("inf"), True, "3"):
+            assert _turn_inference_stats(None, {"ttft": ttft}) is None
+
+    def test_turn_performance_overrides_the_answer_event(self):
+        stats = helpers._with_turn_first_token(
+            {"time_to_first_token": 9.8, "performance": {"first_token_seconds": 9.5}}
+        )
+        assert stats["time_to_first_token"] == 9.5
+
+    def test_unmeasured_performance_keeps_the_answer_events_figure(self):
+        stats = helpers._with_turn_first_token(
+            {"time_to_first_token": 9.8, "performance": {"first_token_seconds": None}}
+        )
+        assert stats["time_to_first_token"] == 9.8
 
     def test_input_without_output_is_not_reported(self):
         merged = _turn_inference_stats(None, {"input_tokens": 500})

@@ -25,7 +25,7 @@ import (
 func gaiaTestModel(t *testing.T) ChatModel {
 	t.Helper()
 	c := &nullClient{}
-	m := NewChatModelForCatalogAgent(c, setupAgentID, "GAIA", false)
+	m := NewChatModelForCatalogAgent(c, setupAgentID, "GAIA")
 	m.width, m.height = 100, 30
 	return m
 }
@@ -39,17 +39,6 @@ func stubGaiaBinary(t *testing.T, path string) {
 	orig := gaiainit.Binary
 	gaiainit.Binary = func() (string, error) { return path, nil }
 	t.Cleanup(func() { gaiainit.Binary = orig })
-}
-
-// --- dispatch: /setup is a command, never a question -----------------------
-
-func TestSetupCommandIsNeverSentAsAQuery(t *testing.T) {
-	if !isSetupCommand("/setup") {
-		t.Error(`"/setup" must be recognised as a local command`)
-	}
-	if isSetupCommand("what does /setup do") {
-		t.Error("a question about setup is still a question")
-	}
 }
 
 func TestSetupIsListedInHelp(t *testing.T) {

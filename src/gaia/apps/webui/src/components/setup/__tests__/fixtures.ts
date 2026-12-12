@@ -32,6 +32,7 @@ export function entry(over: Partial<SetupCatalogEntry> & { id: string }): SetupC
         need_gb: 2,
         capacity_gb: 96,
         fit_reason: null,
+        setup_offer: over.fits !== false,
         ...over,
     };
 }
@@ -59,7 +60,7 @@ export const QWEN_READS = { ...QWEN, reads_images: true };
 export const GEMMA_CHAT = entry({ ...GEMMA, roles: ['chat', 'vision'], reads_images: true, feature_tier: 'compact' });
 
 /** Optional extras carry no support label and aren't chat choices. */
-const optional = (over: Partial<SetupCatalogEntry> & { id: string }) => entry({ support: null, chat_choice: false, ...over });
+export const optional = (over: Partial<SetupCatalogEntry> & { id: string }) => entry({ support: null, chat_choice: false, ...over });
 export const WHISPER = optional({ id: 'Whisper-Large-v3-Turbo', name: 'Whisper Large v3 Turbo', roles: ['speech'], purpose: 'Turns speech into text', size_gb: 1.6, full_size_gb: 1.6 });
 export const KOKORO = optional({ id: 'kokoro-v1', name: 'Kokoro', roles: ['voice'], purpose: 'Reads answers aloud', size_gb: 0.3, full_size_gb: 0.3 });
 export const SDXL = optional({ id: 'SDXL-Turbo', name: 'SDXL Turbo', roles: ['image_creation'], purpose: 'Makes pictures', size_gb: 6.9, full_size_gb: 6.9 });

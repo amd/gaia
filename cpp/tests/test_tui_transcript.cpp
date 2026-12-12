@@ -219,6 +219,18 @@ TEST(TuiTranscript, MultiLineEntriesKeepTheirLineBreaks) {
     EXPECT_TRUE(contains(plain, "2. write_file"));
 }
 
+TEST(TuiTranscript, OddPlanStepsAndInvalidUtf8DoNotThrow) {
+    TuiTranscript transcript;
+    EXPECT_NO_THROW(
+        transcript.printPlan(json::array({"read the notes", {{"tool", 7}}, {{"tool", "write_file"}}}), 0));
+    EXPECT_NO_THROW(transcript.prettyPrintJson({{"output", "bad\xff" "bytes"}}, "Tool Result"));
+
+    const std::string plain = gaia_test::stripAnsi(renderTranscript(transcript, 80, 24));
+    EXPECT_TRUE(contains(plain, "1. read the notes"));
+    EXPECT_TRUE(contains(plain, "2. ???"));
+    EXPECT_TRUE(contains(plain, "3. write_file"));
+}
+
 // ---------------------------------------------------------------------------
 // Status bar
 // ---------------------------------------------------------------------------
@@ -303,6 +315,32 @@ TEST(TuiTranscript, EmptyMessagesAreIgnored) {
     transcript.printWarning("");
     transcript.printFinalAnswer("", {});
     EXPECT_EQ(transcript.entryCount(), 0u);
+}
+
+// A model answer is untrusted: escape sequences in it must not reach the terminal.
+TEST(TuiTranscript, EscapeSequencesInModelTextNeverReachTheFrame) {
+    TuiTranscript transcript;
+    transcript.printStreamToken("safe \x1b]52;c;Y2xpcGJvYXJk\x07");
+    transcript.printStreamToken("\x1b[2J\x1b[Hfake prompt");
+    const std::string streaming = renderTranscript(transcript);
+    EXPECT_TRUE(contains(streaming, "fake prompt"));
+    EXPECT_FALSE(contains(streaming, "52;c;"));
+    EXPECT_FALSE(contains(streaming, "[2J"));
+    transcript.printStreamEnd();
+    transcript.printFinalAnswer("see \x1b]8;;https://evil.example\x1b\\docs\x1b]8;;\x1b\\ \xc2\x9b" "31mred", {});
+    transcript.printToolUsage("tool\x1b[5n");
+    transcript.startProgress("busy\x1b[6n");
+
+    const std::string frame = renderTranscript(transcript);
+    EXPECT_TRUE(contains(frame, "safe"));
+    EXPECT_TRUE(contains(frame, "fake prompt"));
+    EXPECT_TRUE(contains(frame, "docs"));
+    EXPECT_FALSE(contains(frame, "52;c;"));
+    EXPECT_FALSE(contains(frame, "[2J"));
+    EXPECT_FALSE(contains(frame, "evil.example"));
+    EXPECT_FALSE(contains(frame, "\xc2\x9b"));
+    EXPECT_FALSE(contains(frame, "[5n"));
+    EXPECT_FALSE(contains(frame, "[6n"));
 }
 
 #endif // GAIA_HAS_TUI

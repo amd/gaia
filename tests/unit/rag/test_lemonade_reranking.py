@@ -147,7 +147,7 @@ def test_reranking_moves_duplicate_provenance_with_the_chunk():
     assert snapshot["retrieved_chunks"] == ["other", "duplicate"]
     assert snapshot["duplicate_indices"] == [[], [2]]
 
-    # The reranker sees distinct candidates in FAISS order: duplicate, other,
+    # The reranker sees distinct candidates in vector-search order: duplicate, other,
     # third. The duplicate's copy must move with it before the final slice.
     assert client.rerank.call_args.args[1] == ["duplicate", "other", "third"]
 

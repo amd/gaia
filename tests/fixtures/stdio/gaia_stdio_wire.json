@@ -1,5 +1,5 @@
 {
-  "_source": "The TUI <-> flagship agent stdio protocol. Hand-maintained; both sides are checked against it: hub/agents/gaia/python/tests/test_stdio_wire_contract.py (Python, gaia_agent/stdio.py) and tui/internal/client/wire_contract_test.go + tui/internal/event/wire_contract_test.go (Go). Rename a key or verb on one side and the other side's test fails. Human-readable spec: docs/spec/agent-ui-query-sse-contract.md section 10.",
+  "_source": "The TUI <-> flagship agent stdio protocol. Hand-maintained; both sides are checked against it: hub/agents/gaia/python/tests/test_stdio_wire_contract.py (Python, gaiapy/stdio.py) and tui/internal/client/wire_contract_test.go + tui/internal/event/wire_contract_test.go (Go). Rename a key or verb on one side and the other side's test fails. Human-readable spec: docs/spec/agent-ui-query-sse-contract.md section 10.",
   "stdin": {
     "query_key": "gaia_query",
     "control_key": "gaia_control",
@@ -33,14 +33,19 @@
         "skills"
       ],
       "phase_extension": ["phase", "words", "chars"],
-      "history_cut_extension": ["history_cut"]
+      "warning_extension": ["level"],
+      "history_cut_extension": ["history_cut"],
+      "plan_extension": ["plan"],
+      "retracts_answer_extension": ["retracts_answer"],
+      "event_inbox_extension": ["event_inbox"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },
     "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
     "needs_confirmation": {
-      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "risk", "confirm_url"],
-      "not_sent_over_stdio": ["confirm_url"]
+      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
+      "stdio_extension": ["full_summary"],
+      "not_sent_over_stdio": ["confirm_url", "always_label"]
     },
     "needs_input": {
       "fields": [
@@ -54,8 +59,35 @@
         "timeout_seconds"
       ]
     },
-    "final": { "fields": ["answer", "usage"] },
-    "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] }
+    "final": {
+      "fields": ["answer", "usage", "context", "context_error"],
+      "not_sent_over_stdio": ["context", "context_error"]
+    },
+    "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] },
+    "context_usage": {
+      "fields": [
+        "window",
+        "reply_reserve",
+        "system",
+        "skills",
+        "memory",
+        "tools",
+        "tool_definitions",
+        "documents",
+        "history",
+        "query",
+        "history_budget",
+        "history_used",
+        "turns_in_view",
+        "turns_hidden",
+        "turns_summarized",
+        "at_risk",
+        "at_risk_tokens",
+        "used"
+      ]
+    },
+    "draft": { "fields": ["tool", "text", "target"] },
+    "speed": { "fields": ["tokens", "ms"] }
   },
   "session_index": {
     "_doc": "Opt-in listing the agent writes beside --history-file (<id>.sqlite3): <id>.json is replaced atomically on every status change, <id>.jsonl gains one line per finished turn, and <id>.lock is held for the life of the process. Read by tui/internal/sessionstore.",

@@ -23,6 +23,7 @@ import { untrackedWarning } from '../../utils/untrackedWork';
 import { DiffCard } from '../render/DiffCard';
 import { PanelSection } from './PanelSection';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
+import { isCodeFile } from './sessionFocus';
 import type { ChatFileChange, GitRepo, SessionChanges, SessionGit } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import { tEn, useT, type Translate } from '../../i18n/useT';
@@ -78,7 +79,10 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
             .then((res) => {
                 const loaded = expectShape(res, (r) => Array.isArray(r.files), "list of this chat's changes");
                 setChanges(loaded);
-                useSessionPanelStore.getState().setSignals(sessionId, { changedFiles: loaded.files.length });
+                useSessionPanelStore.getState().setSignals(sessionId, {
+                    changedFiles: loaded.files.length,
+                    changedCode: loaded.files.filter((f) => isCodeFile(f.path)).length,
+                });
                 setError(null);
             })
             .catch((err) => {
@@ -315,13 +319,13 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                 <div key={repo.root} className="sp-git-repo">
                     <span className="sp-meta" title={visibleName(repo.root)}>
                         <GitBranch size={12} aria-hidden="true" /> {visibleName(baseName(repo.root))} · {visibleName(repo.branch)}
-                        {repo.uncommitted.length === 0 && repo.files.length > 0 && ' · committed'}
+                        {!repo.status_unchecked && repo.uncommitted.length === 0 && repo.files.length > 0 && ' · committed'}
                     </span>
                     <span className="sp-actions-row">
                         <button
                             type="button"
                             className="sp-action"
-                            disabled={busy || repo.uncommitted.length === 0}
+                            disabled={busy || (repo.uncommitted.length === 0 && !repo.status_unchecked)}
                             onClick={() => { setDone(null); setDialog({ kind: 'commit', repo }); }}
                         >
                             <GitCommit size={12} aria-hidden="true" /> Commit…
@@ -337,6 +341,7 @@ function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy:
                         </button>
                     </span>
                     {repo.pr_blocked && <span className="sp-meta">{repo.pr_blocked}</span>}
+                    {repo.status_unchecked && <span className="sp-meta">{repo.status_unchecked}</span>}
                 </div>
             ))}
             {done && <p className="sp-ok" role="status">{done}</p>}
@@ -386,7 +391,7 @@ function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
         }
     };
 
-    const files = kind === 'commit' ? repo.uncommitted : repo.files;
+    const files = kind === 'commit' && !repo.status_unchecked ? repo.uncommitted : repo.files;
     return (
         <div className="modal-overlay" onClick={running ? undefined : onClose}>
             <div

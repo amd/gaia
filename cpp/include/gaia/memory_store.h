@@ -1,0 +1,171 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// MemoryStore: facts, preferences, reminders and past conversations the agent
+// keeps across sessions — the native side of the Python agent's remember /
+// recall / update_memory / forget / search_past_conversations tools.
+//
+// It reads and writes the Python agent's own database (memory.db, found as the
+// Python store finds it), so both agents share one memory. The Python store
+// owns the schema version; this one only creates the tables it uses, in the
+// Python store's exact shape, when they are missing.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "gaia/database.h"
+#include "gaia/export.h"
+#include "gaia/skill_overlay.h"
+#include "gaia/tool_registry.h"
+
+namespace gaia {
+
+struct GAIA_API MemoryEntry {
+    std::string id;
+    std::string category;  // fact | preference | error | skill | note | reminder | profile | system | permission
+    std::string content;
+    std::string domain;
+    std::string entity;
+    std::string context;   // "global" unless the Python agent scoped it
+    std::string source;    // tool, user, discovery, ...: who saved it
+    std::string dueAt;     // "" when it has no due date
+    bool sensitive = false;
+    std::string createdAt;
+    std::string updatedAt;
+};
+
+/// One stored conversation turn.
+struct GAIA_API ConversationTurn {
+    std::int64_t id = 0;
+    std::string sessionId;
+    std::string role;  // user | assistant
+    std::string content;
+    std::string timestamp;
+};
+
+class GAIA_API MemoryStore {
+public:
+    /// The shared database path: GAIA_MEMORY_DB, else $GAIA_HOME/memory.db, else ~/.gaia/memory.db.
+    static std::string defaultPath();
+
+    /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
+    /// gaiacpp before the shared store kept in memory-cpp.db beside it are
+    /// copied in once, minus any with a credential in domain or entity.
+    explicit MemoryStore(const std::string& path = defaultPath());
+
+    /// The categories a chat may write; the profile categories are the user's own, from Memory.
+    static const std::vector<std::string>& categories();
+
+    /// Why `content` must not be stored (credential-shaped), or "".
+    static std::string refusalFor(const std::string& content);
+
+    /// Stores a fact and returns its id. Throws std::invalid_argument for an
+    /// unknown category, empty content, a credential-shaped content, domain or entity, or a due date
+    /// that is not an ISO 8601 date.
+    std::string remember(const std::string& content, const std::string& category = "fact",
+                         const std::string& domain = "", const std::string& entity = "",
+                         bool sensitive = false, const std::string& dueAt = "");
+
+    /// Keyword search when `query` is set, else the newest entries; filters optional.
+    /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
+    /// max 1.0) and last_used, matching Python's MemoryStore.recall(count_as_use=True).
+    std::vector<MemoryEntry> recall(const std::string& query = "", const std::string& category = "",
+                                    int limit = 10, bool includeSensitive = false,
+                                    bool countAsUse = false);
+
+    /// false when there is no such memory. Throws std::invalid_argument for a
+    /// credential, or a memory the user set up under Memory › Profile setup.
+    bool update(const std::string& id, const std::string& content);
+    bool forget(const std::string& id);
+    size_t count();
+
+    /// Keeps one turn of a chat for search_past_conversations. Empty text, and
+    /// a chat the user has deleted, keep nothing.
+    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+
+    /// Records one non-memory tool call in the shared `tool_history` table for
+    /// Memory › Advanced stats. Skips deleted sessions and drops writes if all
+    /// memory was erased since `eraseCount`.
+    void logToolCall(const std::string& sessionId, const std::string& toolName, const json& args,
+                     const std::string& resultSummary, bool success, bool executed = true,
+                     const std::string& error = "", std::optional<int> durationMs = std::nullopt,
+                     std::optional<std::int64_t> eraseCount = std::nullopt);
+
+    /// Turns matching every word of `query` (else any word), newest-first
+    /// when there is no query; `days` and the ISO bounds narrow by time.
+    std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
+                                                      const std::string& timeFrom = "",
+                                                      const std::string& timeTo = "");
+
+    // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
+
+    /// Stores `delta` staged (inert until approveDelta) and returns its new id.
+    /// With `eraseCount` (eraseCount() as read when the work behind the delta
+    /// began), nothing is stored and "" comes back if memory was erased since.
+    /// Throws std::invalid_argument when it names no skill, scope or section.
+    std::string putDelta(const SkillDelta& delta, const std::string& baseRoot = "",
+                         const std::string& baseVersion = "",
+                         std::optional<std::int64_t> eraseCount = std::nullopt);
+
+    /// How many times the user has erased all of memory.
+    std::int64_t eraseCount();
+    /// Whether the user deleted this chat.
+    bool sessionDeleted(const std::string& sessionId);
+
+    /// Rows oldest first, the order they resolve in. Empty filters match everything.
+    std::vector<SkillDelta> searchDeltas(const std::string& baseName, const std::vector<std::string>& scopes,
+                                         const std::string& status = "", bool includeSuperseded = false);
+
+    std::optional<SkillDelta> findDelta(const std::string& id);
+
+    /// staged -> active, retiring the active rows in `revises` in its favour (they are
+    /// kept). All or nothing. false when the row is not a live staged one.
+    bool approveDelta(const std::string& id, const std::vector<std::string>& revises = {});
+    /// Removes a row that was never approved, text and all. false when `id` is not a staged row.
+    bool deleteStagedDelta(const std::string& id);
+    /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
+    bool archiveDelta(const std::string& id);
+
+    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
+    std::string promptBlock(int limit = 10);
+
+    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
+    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
+    /// remember asks when the fact restates `material` (what this session's tools returned)
+    /// and the user's message asked to keep nothing; without both providers it never asks.
+    /// When `writesAllowed` returns false (e.g. a private chat), `recall` still reads
+    /// memories without incrementing their retrieval counters.
+    void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
+                       std::function<std::string()> material = {},
+                       std::function<bool()> writesAllowed = {});
+
+    /// Whether the user's message asks to keep something ("remember that...", "note this down").
+    static bool asksToStore(const std::string& userText);
+    /// Whether `fact` restates `material` rather than what the user said: two or more of its
+    /// words come only from the material, and they outnumber the user's own two to one.
+    static bool copiedFromMaterial(const std::string& fact, const std::string& userText,
+                                   const std::string& material);
+
+    /// Whether the user's message asks to forget something ("forget my old address").
+    static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to change something or states that it changed.
+    static bool asksToChangeMemory(const std::string& userText);
+
+    /// `iso` as the Python store writes a due date: with a time and the local
+    /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.
+    static std::string normalizeDueAt(const std::string& iso);
+
+private:
+    void importOldStore(const std::string& path);
+    std::unique_ptr<Database> db_;
+    std::mutex mutex_;
+};
+
+} // namespace gaia

@@ -89,11 +89,11 @@ const ArtifactKindBinary = "binary"
 // gaia.hub.installer.default_install_root() exactly — a client that looked
 // somewhere else would report an agent as missing that is sitting on disk.
 func InstallRoot() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	home := gaiaHome()
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "agents")
+	return filepath.Join(home, "agents")
 }
 
 // executableNames returns the candidate file names for a binary on this OS.
@@ -222,6 +222,9 @@ type Lookup struct {
 	// file is sitting there — see presenceOnly. A caller must report "found",
 	// never "ready".
 	PresenceOnly bool
+	// OnPATH is true when Path came from a PATH search rather than GAIA's
+	// install root or the repo build.
+	OnPATH bool
 }
 
 // Found reports whether there is something to exec.
@@ -258,6 +261,7 @@ func Find(nameOrPath, agentID string) Lookup {
 		if p, err := exec.LookPath(candidate); err == nil {
 			// LookPath honours PATHEXT, so anything it returns is runnable.
 			l.Path = p
+			l.OnPATH = true
 			return l
 		}
 	}
@@ -312,7 +316,7 @@ func ResolveExecutable(nameOrPath, agentID string) (string, error) {
 		return "", fmt.Errorf(
 			"%w: reinstall %s with `%s` — %s exists but the install "+
 				"is unverified (no %s), so it is not safe to run",
-			ErrNoExecutable, agentID, InstallCommand(agentID), l.Unverified, SentinelName)
+			ErrNoExecutable, agentID, InstallCommand, l.Unverified, SentinelName)
 	}
 	return "", errors.New(MissingBinaryMessage(nameOrPath, l))
 }
@@ -384,6 +388,7 @@ func (c *Catalog) SetMockBinary(binaryPath string) {
 		c.agents[i].BinaryArgs = nil
 		c.agents[i].DevArgs = nil
 		c.agents[i].CanonicalEvents = false
+		c.agents[i].Native = false
 		c.agents[i].Status = StatusInstalled
 	}
 }
@@ -543,22 +548,9 @@ func readSentinel(path string) (*InstalledRecord, error) {
 // FlagshipID is the agent the TUI boots into. GAIA ships one.
 const FlagshipID = "gaia"
 
-// InstallCommand is the command a user runs to install agentID, or to finish an
-// install that left no sentinel. `gaia init` installs the flagship whenever it
-// is missing; any other agent installs by id through the Python CLI.
-func InstallCommand(agentID string) string {
-	if agentID == FlagshipID {
-		return "gaia init"
-	}
-	return "gaia hub install " + agentID
-}
-
-// UpdateCommand is the command that replaces an installed agent with the newest
-// published build. `gaia init` cannot stand in here, even for the flagship: it
-// leaves an agent that is already installed alone.
-func UpdateCommand(agentID string) string {
-	return "gaia hub install " + agentID
-}
+// InstallCommand is the command a user runs to install the agent, finish an
+// install that left no sentinel, or bring an outdated agent up to this release.
+const InstallCommand = "gaia init"
 
 func seedAgents() []Agent {
 	return []Agent{
@@ -581,12 +573,12 @@ func seedAgents() []Agent {
 			Category: "General", Tags: []string{"general", "chat", "rag", "memory", "skills"},
 			Icon: "✨", Status: StatusInstalled,
 			Transport:       TransportSubprocess,
-			BinaryPath:      "gaia-agent",
+			BinaryPath:      PythonAgentBinary,
 			CanonicalEvents: true,
-			// `gaia-cli --dev` also puts the child at DEBUG in
-			// ~/.gaia/logs/gaia-agent.log. Without this the TUI would go verbose
-			// while the agent kept logging errors only — and the log is where the
-			// answer usually is.
+			// `gaia-cli --dev` or `--trace` also puts the child at DEBUG in
+			// ~/.gaia/logs/gaia-agent.log: a run recorded for debugging should
+			// have the agent's side of it too, and the log is where the answer
+			// usually is.
 			DevArgs: []string{"--dev"},
 		},
 	}
