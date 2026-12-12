@@ -695,6 +695,35 @@ def test_a_temp_folder_inside_the_runtime_folder_is_writable(
     assert last_temp > hide, "the temp folder is mounted over the hidden runtime folder"
 
 
+@posix_only
+def test_a_folder_rebound_in_a_temp_folder_keeps_what_is_hidden_in_it(
+    fence_ok, repo, tmp_path, monkeypatch
+):
+    """The scratch folder in a temp folder inside the runtime folder."""
+    runtime = tmp_path / "runtime"
+    temp = runtime / "tmp"
+    scratch = temp / "scratch"
+    (scratch / "withheld").mkdir(parents=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(ws.tempfile, "gettempdir", lambda: str(temp))
+    argv = ws.command_argv(
+        "make",
+        str(repo),
+        [str(repo)],
+        withheld=[str(scratch / "withheld")],
+        scratch=str(scratch),
+    )
+    real_scratch = os.path.realpath(scratch)
+    secret = os.path.join(real_scratch, "withheld")
+    last_bind = max(
+        i for i, a in enumerate(argv) if a == "--bind" and argv[i + 1] == real_scratch
+    )
+    last_hide = max(
+        i for i, a in enumerate(argv) if a == "--tmpfs" and argv[i + 1] == secret
+    )
+    assert last_hide > last_bind, "hidden again over the re-bound folder"
+
+
 @live
 def test_live_a_temp_folder_inside_the_runtime_folder_is_writable(
     repo, monkeypatch, tmp_path

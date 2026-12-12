@@ -811,8 +811,11 @@ def command_argv(
         argv += ["--bind", folder, folder]
     if guard is None or set(guard.roots) != set(writable):
         guard = WorkspaceGuard(writable)
+    # What keeps code-running paths and secrets out of reach, in mount order.
+    # The flag is False for a path a hidden folder's mount already covers.
+    protect: List[Tuple[str, List[str], bool]] = []
     for path in guard.read_only:
-        argv += ["--ro-bind", path, path]
+        protect.append((path, ["--ro-bind", path, path], True))
     # Last, so a workspace folder can never reopen what is hidden.
     hidden = sorted(
         {*hidden_paths(), *(_real(p) for p in withheld if os.path.lexists(p))}
@@ -822,28 +825,36 @@ def command_argv(
     kept_empty = {_real(runtime)} if runtime else set()
     hidden_folders: List[str] = []
     for path in hidden:
-        if any(_inside(path, folder) for folder in hidden_folders):
-            continue
+        covered = any(_inside(path, folder) for folder in hidden_folders)
         # Gone with an emptied folder, unless a folder opened after it brought it back.
         reopened = any(_inside(path, folder) for folder in [*opened, *run_kept])
         emptied_with = any(_inside(path, folder) for folder in emptied)
         if emptied_with and not reopened and path not in kept_empty:
             continue
         if os.path.isdir(path):
-            argv += ["--tmpfs", path]
+            mount = ["--tmpfs", path]
             # Left writable when the temp folder must be made inside it.
             if not _inside(temp, path):
-                argv += ["--remount-ro", path]
-            hidden_folders.append(path)
+                mount += ["--remount-ro", path]
+            if not covered:
+                hidden_folders.append(path)
         else:
-            argv += ["--ro-bind", "/dev/null", path]
+            mount = ["--ro-bind", "/dev/null", path]
+        protect.append((path, mount, not covered))
+    for _, mount, now in protect:
+        if now:
+            argv += mount
     # A temp folder inside a hidden one (TMPDIR under the runtime folder) is
-    # mounted again on top, with any opened folder inside it.
+    # mounted again on top, with any opened folder inside it and what that
+    # folder's protection mounted over it.
     if any(_inside(temp, folder) for folder in hidden_folders):
         argv += ["--tmpfs", temp]
-        for folder in opened:
-            if _inside(folder, temp):
-                argv += ["--bind", folder, folder]
+        rebound = [folder for folder in opened if _inside(folder, temp)]
+        for folder in rebound:
+            argv += ["--bind", folder, folder]
+        for path, mount, _ in protect:
+            if any(_inside(path, folder) for folder in rebound):
+                argv += mount
     for name in _UNSET_IN_FENCE:
         argv += ["--unsetenv", name]
     argv += ["--chdir", _real(cwd), "--", "/bin/sh", "-c", command]
