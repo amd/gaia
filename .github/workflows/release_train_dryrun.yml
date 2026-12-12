@@ -479,6 +479,7 @@ jobs:
       gaiacpp: stub
       agent_ui_artifact: rc-windows-installer
       artifact_prefix: rc-
+      core_artifact: rc-gaia-core-win32-x64
 
   setup-final:
     name: Windows setup (final)
@@ -498,6 +499,7 @@ jobs:
       gaiacpp: stub
       agent_ui_artifact: final-windows-installer
       artifact_prefix: final-
+      core_artifact: final-gaia-core-win32-x64
 
   # ── The lock, generated from this run instead of committed ─────────────────
   lock:

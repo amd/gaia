@@ -270,6 +270,49 @@ def test_a_windows_setup_from_this_run_skips_the_fetch_hop():
     assert jobs["ok"]["if"] == "${{ !cancelled() && needs.smoke.result == 'success' }}"
 
 
+@pytest.mark.parametrize("flavor", ["rc", "final"])
+def test_the_setup_reuses_the_core_its_desktop_build_froze(workflow, flavor):
+    jobs = workflow["jobs"]
+    setup, ui = jobs[f"setup-{flavor}"], jobs[f"ui-{flavor}"]
+    # build-installers.yml uploads <prefix>gaia-core-win32-x64 after its
+    # real-engine check; the setup must wait for that call to pass.
+    assert ui["with"]["artifact_prefix"] == f"{flavor}-"
+    assert setup["with"]["core_artifact"] == f"{flavor}-gaia-core-win32-x64"
+    assert f"ui-{flavor}" in setup["needs"]
+    assert f"needs.ui-{flavor}.result == 'success'" in setup["if"]
+
+
+def test_a_windows_setup_with_a_core_from_this_run_freezes_none():
+    jobs = _load(WORKFLOWS / "windows_setup.yml")["jobs"]
+    assert jobs["core"]["if"] == "inputs.core_artifact == ''"
+    cond = jobs["build"]["if"]
+    # A skipped freeze passes only when the caller named the core to use.
+    assert "needs.core.result == 'success' ||" in cond
+    assert "(inputs.core_artifact != '' && needs.core.result == 'skipped')" in cond
+    assert "needs.core.result == 'skipped' ||" not in cond
+    steps = jobs["build"]["steps"]
+    (name,) = [s for s in steps if s.get("id") == "core_name"]
+    assert name["env"] == {
+        "CORE_ARTIFACT": "${{ inputs.core_artifact }}",
+        "PREFIX": "${{ inputs.artifact_prefix }}",
+    }
+    # The caller's core when it names one, else the one frozen here.
+    assert "name=${CORE_ARTIFACT:-${PREFIX}winsetup-gaia-core-win32-x64}" in name["run"]
+    downloads = [
+        s
+        for s in steps
+        if s.get("with", {}).get("path") == "core-download"
+        and str(s.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert len(downloads) == 2  # the first try and its one retry
+    for step in downloads:
+        assert step["with"]["name"] == "${{ steps.core_name.outputs.name }}"
+        assert steps.index(step) > steps.index(name)
+    core = _load(WORKFLOWS / "build-installers.yml")["jobs"]["core"]["with"]
+    assert "win32-x64" in core["platforms"].split()
+    assert core["artifact_prefix"] == "${{ inputs.artifact_prefix }}"
+
+
 def test_job_conditions_survive_a_skipped_ancestor(workflow):
     for name, job in workflow["jobs"].items():
         cond = str(job.get("if", ""))
@@ -282,7 +325,7 @@ def test_job_conditions_survive_a_skipped_ancestor(workflow):
 NEW_INPUTS = {
     "build-installers.yml": ["ref", "artifact_prefix"],
     "tui_installers.yml": ["artifact_prefix"],
-    "windows_setup.yml": ["artifact_prefix", "agent_ui_artifact"],
+    "windows_setup.yml": ["artifact_prefix", "agent_ui_artifact", "core_artifact"],
 }
 
 
