@@ -22,6 +22,12 @@ test.use({
 
 /** Stream `chunk` events into POST /api/chat/send until the page closes; `__pauseStream` holds them. */
 function streamReplies(): void {
+    // A headless page under parallel load counts as hidden, and Chromium
+    // throttles its timers to once a second: in 15s the reply then grows only
+    // a few hundred pixels and never overflows. The app window is foreground
+    // when a person reads it, so say so.
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
     const words = 'The trail crew met at dawn and walked the ridge to check every marker post. '.split(' ');
     const realFetch = window.fetch.bind(window);
     const w = window as unknown as { __pauseStream: boolean; __chunks: number };
@@ -37,9 +43,14 @@ function streamReplies(): void {
                 let n = 0;
                 timer = setInterval(() => {
                     if (w.__pauseStream) return;
-                    const word = words[n++ % words.length];
-                    const content = (n % 40 === 0 ? '\n\n' : ' ') + word;
-                    w.__chunks++;
+                    // Several words per tick: even throttled to a few ticks a
+                    // second, the reply overflows the list inside the wait.
+                    let content = '';
+                    for (let i = 0; i < 8; i++) {
+                        const word = words[n++ % words.length];
+                        content += (n % 40 === 0 ? '\n\n' : ' ') + word;
+                        w.__chunks++;
+                    }
                     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'chunk', content })}\n\n`));
                 }, 15);
             },

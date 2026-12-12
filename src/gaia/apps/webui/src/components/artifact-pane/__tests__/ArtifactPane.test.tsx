@@ -49,9 +49,13 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 async function openPlan() {
+    const watchesBefore = watch.mock.calls.length;
     render(<ArtifactPane />);
     act(() => useArtifactStore.getState().show(CHAT, PLAN));
     await screen.findByRole('heading', { name: 'Plan' });
+    // The watcher subscribes in an effect once the document is ready. A push
+    // before it does would reach the previous test's callback instead.
+    await waitFor(() => expect(watch.mock.calls.length).toBeGreaterThan(watchesBefore));
 }
 
 async function edit(text: string) {
@@ -222,6 +226,26 @@ describe('ArtifactPane', () => {
         expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText('GAIA is writing plan.md')).toBeTruthy();
         expect(read).not.toHaveBeenCalled();
+    });
+
+    it('does not read a live draft the server says is not there yet', async () => {
+        // #10068/#10067: while GAIA writes the file it is not on disk yet, so
+        // the pane must not read it at all, and never once per 404.
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nWriting no', target: PLAN } as StreamEvent); });
+        await screen.findByRole('heading', { name: 'Plan' });
+        await act(async () => { await Promise.resolve(); });
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('gives up after one 404 instead of reading the document again', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => useArtifactStore.getState().show(CHAT, PLAN));
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        await act(async () => { await Promise.resolve(); });
+        expect(read).toHaveBeenCalledTimes(1);
     });
 
     it('marks a draft the turn never finished, instead of showing it as a document', async () => {
