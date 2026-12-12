@@ -525,7 +525,7 @@ def _validate_host_ip(hostname: str) -> None:
 - DNS resolution happens BEFORE connection — resolved IP is validated
 - Blocks all RFC 1918 private ranges (`10.x`, `172.16-31.x`, `192.168.x`)
 - Blocks loopback (`127.0.0.0/8`), link-local (`169.254.x.x` — AWS/Azure/GCP metadata)
-- Blocks IPv6 private (`fc00::/7`), link-local (`fe80::/10`), mapped (`::ffff:127.0.0.1`)
+- Blocks IPv6 private (`fc00::/7`), deprecated site-local (`fec0::/10`), link-local (`fe80::/10`), mapped (`::ffff:127.0.0.1`), 6to4 (`2002::/16`) carrying a blocked IPv4 address, and all of NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`)
 - Redirects are followed manually (max 5 hops), each hop re-validated
 - Prevents DNS rebinding by checking resolved IP, not hostname
 
