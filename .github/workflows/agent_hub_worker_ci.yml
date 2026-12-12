@@ -88,7 +88,7 @@ jobs:
   deploy:
     name: Deploy Agent Hub Worker
     needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.deploy }}
     runs-on: ubuntu-latest
     environment: worker-deploy
     defaults:
