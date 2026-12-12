@@ -137,6 +137,10 @@ def _register_agent_memory_ops(agent) -> None:
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
 
+# The handler whose turn runs on this thread, so a daemon check made from
+# inside a starting turn does not count that turn against itself (#6002).
+_turn_tls = threading.local()
+
 
 def active_turn_written_files(session_id: str) -> list[str]:
     """Absolute paths written so far in *session_id*'s running turn."""
@@ -154,15 +158,23 @@ def active_turns_in_flight() -> Optional[str]:
     """Why restarting the daemon now would cut off an Agent UI turn, or None.
 
     The daemon cannot see turns this backend runs in-process or relays straight
-    to an agent. A chat still starting its turn, such as the one asking the
-    daemon whether it may restart, has neither and does not count.
+    to an agent, so they count here: a turn executing its query, a relayed run
+    parked on a tool or approval, a turn still starting (counted for every
+    caller but its own), and a stopped turn whose agent thread is still
+    running. None of these expire with the recent-traffic window.
     """
-    running = sum(
-        1
-        for handler in list(_active_sse_handlers.values())
-        if getattr(handler, "in_process_turn_active", False)
-        or getattr(handler, "active_relay_run_id", None) is not None
-    )
+    mine = getattr(_turn_tls, "handler", None)
+    running = 0
+    for handler in list(_active_sse_handlers.values()):
+        if getattr(handler, "in_process_turn_active", False) or (
+            getattr(handler, "active_relay_run_id", None) is not None
+        ):
+            running += 1
+        elif handler is not mine and getattr(handler, "turn_starting", False):
+            running += 1
+    for session_id in list(_stopping_sessions):
+        if stuck_producer(session_id) is not None:
+            running += 1
     if not running:
         return None
     return f"{running} Agent UI chat(s) are still answering"
@@ -3091,7 +3103,13 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
+    from gaia.llm.cloud_keys import (
+        CloudKeyError,
+        known_providers,
+        provider_found_no_models,
+        reconnect_provider,
+        rediscover_models,
+    )
     from gaia.llm.gateway import GatewayError
 
     provider, dot, _ = str(model_id or "").partition(".")
@@ -3099,6 +3117,9 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
         return True
     try:
         usable = reconnect_provider(provider)
+        if not usable and provider_found_no_models(provider):
+            # Lemonade shows a key before its models; a key handed now waits for the list.
+            usable = rediscover_models(provider)
     except (CloudKeyError, GatewayError, requests.RequestException) as exc:
         from .routers.providers import cloud_provider_name
 
@@ -3744,6 +3765,29 @@ def _dispatch_sidecar_query(
         )
         return
 
+    from gaia.ui.sidecar.profiles import workspace_supported
+
+    takes_workspace = bool(session_id) and workspace_supported(
+        profile, handle.api_version
+    )
+    in_workspace = (
+        bool(session_id)
+        and session_permissions.for_session(session_id).mode
+        == session_permissions.MODE_WORKSPACE
+    )
+    if in_workspace and not takes_workspace:
+        # Safe, as it can only ask more; said, so the chip isn't taken at its word.
+        sse_handler._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    f"Workspace access isn't available for the {profile.display_name} "
+                    "agent, so it asks before acting, as in Ask."
+                ),
+            }
+        )
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3786,6 +3830,11 @@ def _dispatch_sidecar_query(
                 session_permissions.for_session(session_id).mode
                 == session_permissions.MODE_FULL_ACCESS
                 if session_id and full_access_supported(profile, handle.api_version)
+                else None
+            ),
+            workspace_folders=(
+                (list(folders or []) if in_workspace else [])
+                if takes_workspace
                 else None
             ),
             profile=profile,
@@ -5355,6 +5404,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             # #2109: force a blocked email-relay socket read to error out —
             # the orphan-cleanup mirror of the explicit /api/chat/cancel path.
             sse_handler.close_active_relay_response()
+        if sse_handler is not None:
+            sse_handler.turn_starting = False
         _active_sse_handlers.pop(session_id, None)
         if sse_handler is not None:
             session_permissions.for_session(session_id).detach(sse_handler)
@@ -5384,12 +5435,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     try:
         # Create SSE handler for streaming events
         sse_handler = SSEOutputHandler()
-        session_permissions.for_session(session_id).attach(sse_handler)
+        perms = session_permissions.for_session(session_id)
+        if perms.mode == session_permissions.MODE_WORKSPACE:
+            perms.set_workspace_roots(load_environment(db, session_id)["folders"])
+        perms.attach(sse_handler)
         # Expose the handler on the run so an external Stop can signal the
         # producer to bail even after every client has detached (#1580).
         run.handler = sse_handler
         sse_handler.turn_slot = getattr(run, "slot", None)
         # Register so /api/chat/confirm-tool can find this handler.
+        sse_handler.turn_starting = True
         _active_sse_handlers[session_id] = sse_handler
 
         # ── Immediate browser feedback ────────────────────────────────────
@@ -5525,6 +5580,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         inbox_holder: dict = {}
 
         def _run_agent():
+            _turn_tls.handler = sse_handler
             recording = TurnRecording(session_id)
             turn_box["recording"] = recording
             try:
@@ -5807,6 +5863,22 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 # and the next turn's pre-flight reloads an evicted model.
                 t_query = _time.monotonic()
                 result_holder["agent"] = agent
+                # An update is installed but the daemon waits for other work
+                # to finish; say so on this chat too, as the relay path does.
+                # Re-check first: another process may have restarted the
+                # daemon since this backend last remembered the deferral.
+                from gaia.daemon.client import (
+                    deferred_notice_still_current,
+                    deferred_restart_notice,
+                )
+
+                _notice = deferred_restart_notice()
+                if _notice and not deferred_notice_still_current():
+                    _notice = None
+                if _notice:
+                    sse_handler._emit(
+                        {"type": "status", "status": "info", "message": _notice}
+                    )
                 sse_handler.in_process_turn_active = True
                 try:
                     result = agent.process_query(query)
@@ -5844,6 +5916,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 else:
                     result_holder["error"] = _agent_ui_wording(str(e))
             finally:
+                _turn_tls.handler = None
                 if "inbox" in inbox_holder:
                     untaken = followups.close_inbox(
                         session_id, inbox_holder["agent"], inbox_holder["inbox"]

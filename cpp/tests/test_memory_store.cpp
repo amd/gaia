@@ -751,6 +751,68 @@ TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {
     }
 }
 
+TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    m.storeTurn("chat-1", "user",
+                "My bank PIN is 4821, my wifi password is Tr0ub4dor&3 and the card is 4111 1111 1111 1111.\n"
+                "ACME_PASSWORD=Blue-Heron-77\nKeep the trip notes.");
+    m.storeTurn("chat-1", "assistant", "Noted for the trip notes: the PIN is 4821 and the password is Tr0ub4dor&3.");
+    const std::vector<std::string> stated = {"4821", "Tr0ub4dor", "4111", "Blue-Heron"};
+
+    std::vector<std::string> rows;
+    {
+        Database raw(db.string());
+        auto s = raw.prepare("SELECT content FROM conversations ORDER BY id");
+        while (s.step()) rows.push_back(s.columnText(0));
+    }
+    ASSERT_EQ(rows.size(), 2u);
+    for (const auto& row : rows) {
+        for (const auto& secret : stated) EXPECT_EQ(row.find(secret), std::string::npos) << row;
+        EXPECT_NE(row.find("[secret removed]"), std::string::npos) << row;
+        EXPECT_NE(row.find("trip notes"), std::string::npos) << "the rest of the turn is kept: " << row;
+    }
+
+    const auto turns = m.searchConversations("trip notes", 0, 10);
+    ASSERT_EQ(turns.size(), 2u);
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
+    ASSERT_EQ(found["count"], 2) << found.dump();
+    for (const auto& secret : stated) {
+        for (const auto& t : turns) EXPECT_EQ(t.content.find(secret), std::string::npos) << t.content;
+        EXPECT_EQ(found.dump().find(secret), std::string::npos) << found.dump();
+    }
+    EXPECT_NE(found.dump().find("[secret removed]"), std::string::npos) << found.dump();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, ATurnStoredUnmaskedIsWithheldFromSearch) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    {
+        Database raw(db.string());
+        raw.execute("INSERT INTO conversations (session_id, role, content, context, timestamp) VALUES "
+                    "('old', 'user', 'For the Zion lodge my door PIN is 4821', 'global', '2026-03-10T09:00:00-08:00'), "
+                    "('old', 'user', 'Zion script: export OPENAI_API_KEY=[secret removed] first', 'global', "
+                    "'2026-03-10T09:01:00-08:00')");
+    }
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json found = reg.executeTool("search_past_conversations", json{{"query", "Zion"}});
+    ASSERT_EQ(found["count"], 2) << found.dump();
+    const std::string shown = found.dump();
+    EXPECT_EQ(shown.find("4821"), std::string::npos) << shown;
+    EXPECT_NE(shown.find("[redacted: this memory looks like a credential."), std::string::npos) << shown;
+    EXPECT_NE(shown.find("export OPENAI_API_KEY=[secret removed] first"), std::string::npos)
+        << "a turn the Python agent already masked is shown as stored: " << shown;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(MemoryStoreTest, ADeletedChatKeepsNoTurns) {
     const fs::path dir = freshDir();
     const fs::path db = dir / "memory.db";

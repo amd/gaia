@@ -44,6 +44,9 @@ class _RecordingState(stdio.PermissionState):
     def set_accept_edits(self, enabled):
         self.calls.append(("accept_edits", enabled))
 
+    def set_workspace_access(self, enabled, roots=None):
+        self.calls.append(("workspace", enabled))
+
     def cancel_active(self, reason="stdin closed mid-turn"):
         # The pump also cancels on EOF; only the host's verb counts here.
         if reason != "stdin closed mid-turn":
@@ -92,6 +95,7 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         json.dumps({STDIN["control_key"]: "tool_decision", "decision": "allow"}),
         json.dumps({STDIN["control_key"]: "full_access", "enabled": True}),
         json.dumps({STDIN["control_key"]: "accept_edits", "enabled": True}),
+        json.dumps({STDIN["control_key"]: "workspace", "enabled": True}),
         json.dumps({STDIN["control_key"]: "cancel"}),
         json.dumps({STDIN["control_key"]: "clear_history"}),
     ]
@@ -105,6 +109,7 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         ("tool_decision", "allow", None),
         ("full_access", True),
         ("accept_edits", True),
+        ("workspace", True),
         ("cancel", "host asked to cancel"),
     ]
     assert isinstance(drained[0], stdio._ClearHistory)

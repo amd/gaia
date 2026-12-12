@@ -81,7 +81,7 @@ from gaiapy.session_index import IndexedOut, SessionIndex, guarded, open_index
 # The model switch lives in core so any agent can use it; re-exported because
 # /model, the HTTP surface and this module's tests reach these names here.
 from gaia import developer_mode
-from gaia.agents.base import model_switch
+from gaia.agents.base import model_switch, workspace_sandbox
 from gaia.agents.base.model_switch import (  # noqa: F401
     CLAUDE_MODELS,
     _apply_local_switch,
@@ -181,6 +181,12 @@ CONTROL_FULL_ACCESS = "full_access"
 #: ``accept_edits`` lets file edits inside the workspace run without asking;
 #: shell commands and code still ask. The middle of the TUI's Shift+Tab modes.
 CONTROL_ACCEPT_EDITS = "accept_edits"
+#: ``workspace`` adds shell commands that start in the workspace, run in the OS
+#: sandbox (``gaia.agents.base.workspace_sandbox``); everything else still asks.
+CONTROL_WORKSPACE = "workspace"
+#: The modes this agent can be put in, announced on the startup ``status`` so a
+#: host offers only these. A host must not offer one an agent leaves out.
+PERMISSION_MODES = ("ask", "accept_edits", "workspace", "full_access")
 #: The retired spelling of ``full_access``. A host still sending it is older
 #: than this agent, so the toggle it meant cannot be trusted in either
 #: direction: it is answered by turning full access OFF, the direction that
@@ -279,10 +285,12 @@ class PermissionState:
         lifts_shell_gates: bool = True,
         accept_edits: bool = False,
         edit_roots: Optional[tuple] = None,
+        workspace_access: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self._full_access = full_access
         self._accept_edits = accept_edits
+        self._workspace_access = workspace_access
         # The workspace is the folder the session was opened on; "accept edits"
         # never reaches past it.
         self._edit_roots = tuple(edit_roots) if edit_roots else (os.getcwd(),)
@@ -309,6 +317,16 @@ class PermissionState:
         with self._lock:
             return self._accept_edits
 
+    @property
+    def workspace_access(self) -> bool:
+        with self._lock:
+            return self._workspace_access
+
+    @property
+    def edit_roots(self) -> tuple:
+        with self._lock:
+            return self._edit_roots
+
     def _apply(self, handler: Any, enabled: bool) -> None:
         """Write this session's full-access decision onto one handler.
 
@@ -326,6 +344,7 @@ class PermissionState:
         handler.full_access = enabled and self._lifts_shell_gates
         handler.grants_paths = enabled
         handler.accept_edits = self._accept_edits
+        handler.workspace_access = self._workspace_access
         handler.edit_roots = self._edit_roots
 
     def set_full_access(self, enabled: bool) -> None:
@@ -353,6 +372,28 @@ class PermissionState:
                 self._handler.edit_roots = self._edit_roots
         audit.warning(
             "Accept edits %s (roots: %s)",
+            "ENABLED" if enabled else "disabled",
+            ", ".join(self._edit_roots),
+        )
+
+    def set_workspace_access(
+        self, enabled: bool, roots: Optional[tuple] = None
+    ) -> None:
+        """Turn workspace access on or off, from the very next gated tool.
+
+        *roots* replace the workspace: an HTTP session passes the chat's
+        folders. Without them it stays the folder the session was opened in,
+        the TUI's workspace.
+        """
+        with self._lock:
+            self._workspace_access = enabled
+            if roots is not None:
+                self._edit_roots = tuple(roots)
+            if self._handler is not None:
+                self._handler.workspace_access = enabled
+                self._handler.edit_roots = self._edit_roots
+        audit.warning(
+            "Workspace access %s (roots: %s)",
             "ENABLED" if enabled else "disabled",
             ", ".join(self._edit_roots),
         )
@@ -549,6 +590,8 @@ def apply_control(message: Dict[str, Any], state: PermissionState) -> None:
         state.set_full_access(bool(message.get("enabled")))
     elif verb == CONTROL_ACCEPT_EDITS:
         state.set_accept_edits(bool(message.get("enabled")))
+    elif verb == CONTROL_WORKSPACE:
+        state.set_workspace_access(bool(message.get("enabled")))
     elif verb == _RETIRED_CONTROL_VERB:
         state.set_full_access(False)
         audit.error(
@@ -645,6 +688,9 @@ def _model_state_event(agent: Any) -> Dict[str, Any]:
         "agent_version": agent_version,
         "gaia_version": gaia_version,
         "skills": _skill_commands(agent),
+        "permission_modes": list(PERMISSION_MODES),
+        # Why workspace commands still ask on this PC; None when they run sandboxed.
+        "commands_ask": workspace_sandbox.unavailable_code(),
     }
     # Reported even on the Claude path: embeddings (RAG, memory) still run on
     # Lemonade, so "chat is remote" does not mean Lemonade being down is fine.
@@ -1940,6 +1986,17 @@ def build_parser() -> "argparse.ArgumentParser":
         "the control channel.",
     )
     parser.add_argument(
+        "--workspace",
+        dest="workspace_access",
+        action="store_true",
+        help="Start in workspace mode: file edits inside the folder the agent "
+        "was started in run without asking, and so do shell commands that "
+        "start there, inside an OS sandbox (bubblewrap on Linux) that can "
+        "write only that folder. Without a sandbox, commands ask. Anything "
+        "outside the folder still asks. The host can toggle it over the "
+        "control channel.",
+    )
+    parser.add_argument(
         "--bypass-permissions",
         action=_RetiredFlag,
         new_name="--full-access",
@@ -1956,7 +2013,9 @@ def main(argv: Optional[list] = None) -> int:
     _configure_logging(out, dev=args.dev)
 
     state = PermissionState(
-        full_access=args.full_access, accept_edits=args.accept_edits
+        full_access=args.full_access,
+        accept_edits=args.accept_edits,
+        workspace_access=args.workspace_access,
     )
 
     # Built ONCE, before the first query, and kept for the life of the process.

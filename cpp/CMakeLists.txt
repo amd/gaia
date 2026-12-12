@@ -319,6 +319,7 @@ add_library(gaia_core
     src/workspace.cpp
     src/shell_guard.cpp
     src/document_index.cpp
+    src/pdf_text.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
@@ -697,6 +698,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
+        tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp

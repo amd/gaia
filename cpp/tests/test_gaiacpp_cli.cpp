@@ -148,6 +148,18 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
 }
 
+TEST_F(GaiacppCli, ATraceReadByAPipeCarriesNoColourCodes) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check", {{"NO_COLOR", ""}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("] file_read"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find('\x1b'), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stdout_output.find('\x1b'), std::string::npos) << r.stdout_output;
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
@@ -2553,11 +2565,18 @@ TEST_F(GaiacppCli, ATimeLimitIsToldToTheModel) {
     EXPECT_NE(system("", {{"GAIA_TIME_LIMIT", "600"}}).find("time limit of 600 seconds"), std::string::npos);
     EXPECT_EQ(system("", {}).find("time limit of"), std::string::npos) << "none unless given";
     EXPECT_EQ(system(" --time-limit 0", {}).find("time limit of"), std::string::npos);
+    // gaiacode's spelling, which ai-pc-evals passes to both agents.
+    EXPECT_NE(system(" --max-minutes 15", {}).find("time limit of 900 seconds"), std::string::npos);
     bench::MockLlmServer mock;
     for (const char* bad : {" --time-limit -5", " --time-limit soon"}) {
         const gaia::ProcessResult r = run(mock, "", bad);
         EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
         EXPECT_NE(r.stderr_output.find("--time-limit"), std::string::npos) << r.stderr_output;
+    }
+    for (const char* bad : {" --max-minutes -1", " --max-minutes soon", " --max-minutes 99999999"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--max-minutes"), std::string::npos) << r.stderr_output;
     }
     EXPECT_EQ(mock.requestCount(), 0);
 }

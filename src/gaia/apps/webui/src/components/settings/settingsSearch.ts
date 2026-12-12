@@ -4,6 +4,7 @@
 import { getUpdaterBridge } from '../../hooks/useUpdateStatus';
 import { ref, translate, type MessageKey, type Params } from '../../i18n/registry';
 import type { SettingsSection } from '../../stores/chatStore';
+import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
 
@@ -24,10 +25,12 @@ export interface SearchEntry {
 }
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 const inDesktopApp = () => !!window.gaiaAPI;
+// Phones and tablets is a section only on the PC with device pairing on.
+const devicesAvailable = () => useDeviceStore.getState().available === true;
 const hasTray = () => !!window.gaiaAPI?.tray;
 const hasUpdater = () => !!getUpdaterBridge();
 const tray = () => ({ tray: ref(isMacPlatform() ? 'settings.desktop.menuBar' : 'settings.desktop.tray') });
@@ -135,7 +138,9 @@ const SETTINGS: SearchEntry[] = [
 const sectionLabel = (section: SettingsSection) => `settings.section.${section}` as MessageKey;
 
 export const SEARCH_ENTRIES: SearchEntry[] = [
-    ...SETTINGS_SECTIONS.map((section) => ({ label: sectionLabel(section), section, ...SECTION_EXTRA[section] })),
+    ...SETTINGS_SECTIONS.map((section) => ({
+        label: sectionLabel(section), section, ...SECTION_EXTRA[section], ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+    })),
     ...SETTINGS,
 ];
 

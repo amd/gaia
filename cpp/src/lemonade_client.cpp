@@ -115,12 +115,6 @@ std::string normalizeModelId(const std::string& raw) {
     return id;
 }
 
-bool modelIdsMatch(const std::string& a, const std::string& b) {
-    const std::string na = normalizeModelId(a);
-    const std::string nb = normalizeModelId(b);
-    return !na.empty() && na == nb;
-}
-
 std::string collapseWhitespace(const std::string& s) {
     std::istringstream in(s);
     std::string out, word;
@@ -477,6 +471,12 @@ const json* loadedModel(const json& health, const std::string& model) {
 }
 
 }  // namespace
+
+bool modelIdsMatch(const std::string& a, const std::string& b) {
+    const std::string na = normalizeModelId(a);
+    const std::string nb = normalizeModelId(b);
+    return !na.empty() && na == nb;
+}
 
 int loadedContextSize(const json& entry) {
     if (!entry.is_object()) return 0;

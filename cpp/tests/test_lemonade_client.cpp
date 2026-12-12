@@ -36,6 +36,16 @@ TEST(LemonadeClientTest, ConstantsValues) {
     EXPECT_EQ(LEMONADE_MODEL_LOAD_TIMEOUT, 12000);
 }
 
+TEST(LemonadeClientTest, ModelIdsMatchToleratesUserPrefixCaseAndSpaces) {
+    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
+    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
+    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
+    EXPECT_TRUE(modelIdsMatch(" Qwen4-35B-A3B-GGUF\n", "qwen4-35b-a3b-gguf"));
+    EXPECT_FALSE(modelIdsMatch("", ""));
+    EXPECT_FALSE(modelIdsMatch("user.", "user."));
+    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
+}
+
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const CLI = path.join(__dirname, "../../src/gaia/apps/webui/bin/gaia-ui.cjs");
@@ -74,6 +75,7 @@ function loadInstaller({ platform, home, lookup = { status: 1 } }) {
     queueMicrotask,
     URL,
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(INSTALLER), name), context);
       if (name === "fs") return fakeFs;
       if (name === "path") return p;
       if (name === "os") return { ...require("os"), homedir: () => home };

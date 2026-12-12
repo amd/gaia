@@ -708,17 +708,6 @@ std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std:
     return *foundTuple >= *minTuple;
 }
 
-bool modelIdsMatch(const std::string& a, const std::string& b) {
-    auto norm = [](const std::string& raw) {
-        std::string s = gaia::detail::lowerAscii(gaia::detail::trim(raw));
-        if (s.rfind("user.", 0) == 0) s.erase(0, 5);
-        return s;
-    };
-    const std::string na = norm(a);
-    const std::string nb = norm(b);
-    return !na.empty() && na == nb;
-}
-
 InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,
                                    const std::string& modelId, const std::string& minVersion) {
     InitProbeResult out;
