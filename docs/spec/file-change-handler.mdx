@@ -18,10 +18,10 @@ title: "FileChangeHandler"
 FileChangeHandler provides a reusable file system watcher for GAIA agents. It monitors directories for file changes (create, modify, delete) and triggers callbacks, enabling agents to automatically process new files.
 
 **Key Features:**
-- File event detection (create, modify, delete)
-- Callback-based architecture
+- File event detection (create, modify, delete, move)
+- Callback-based architecture; callbacks receive the file path
 - File extension filtering
-- Pattern-based ignore rules
+- Custom filter predicate (e.g. to skip hidden or temp files)
 - Reports a file once it has finished being written, so a burst of events is one callback
 - Integration with watchdog library
 
@@ -35,12 +35,12 @@ FileChangeHandler provides a reusable file system watcher for GAIA agents. It mo
    - Detect file creation
    - Detect file modification
    - Detect file deletion
-   - Optional: Detect file moves
+   - Detect file moves
 
 2. **Filtering**
    - File extension filters
-   - Filename pattern matching
-   - Ignore patterns (e.g., temp files, hidden files)
+   - A custom `filter_func(path) -> bool`, which takes precedence over extensions
+   - Directory events ignored by default
 
 3. **Settling**
    - Report a created or modified file once it has had no events, and no size or
@@ -49,10 +49,10 @@ FileChangeHandler provides a reusable file system watcher for GAIA agents. It mo
    - Run callbacks on a dispatch thread, off the observer thread
 
 4. **Callback System**
-   - `on_created(event)` callback
-   - `on_modified(event)` callback
-   - `on_deleted(event)` callback
-   - Pass file path and metadata
+   - `on_created(path)` callback
+   - `on_modified(path)` callback
+   - `on_deleted(path)` callback
+   - `on_moved(src_path, dest_path)` callback
 
 5. **Integration with watchdog**
    - Extends `FileSystemEventHandler`
@@ -68,7 +68,7 @@ FileChangeHandler provides a reusable file system watcher for GAIA agents. It mo
 
 2. **Reliability**
    - Handle edge cases (permission errors, symlinks)
-   - Graceful degradation
+   - Log callback errors with their traceback
    - Proper cleanup
 
 3. **Usability**
@@ -89,115 +89,92 @@ src/gaia/utils/file_watcher.py
 ### Public Interface
 
 ```python
-from pathlib import Path
-from typing import Callable, Optional, Set, List
-from watchdog.events import FileSystemEventHandler, FileSystemEvent
-import time
-import logging
+from typing import Any, Callable, Dict, List, Optional
+from watchdog.events import FileSystemEventHandler
 
-logger = logging.getLogger(__name__)
+EventCallback = Callable[[str], None]
+MoveCallback = Callable[[str, str], None]  # (src_path, dest_path)
+FilterCallback = Callable[[str], bool]
 
 class FileChangeHandler(FileSystemEventHandler):
     """
-    Generic file system watcher with callback support.
+    Generic handler for file system events.
 
-    Monitors directories for file changes and triggers callbacks.
-    Reports a created or modified file once it settles, off the observer thread.
+    Callbacks run on the handler's own dispatch thread, never on the
+    observer's. A created or modified file is reported once it settles.
 
     Usage:
-        def process_new_file(event):
-            print(f"New file: {event.src_path}")
+        from gaia.utils import FileChangeHandler
+        from watchdog.observers import Observer
+
+        def handle_new_file(path: str):
+            print(f"Processing: {path}")
 
         handler = FileChangeHandler(
-            on_created=process_new_file,
-            extensions={'.pdf', '.png'},
-            debounce_seconds=1.0
+            on_created=handle_new_file,
+            extensions=[".pdf", ".png", ".jpg"],
+            debounce_seconds=2.0,
         )
 
-        from watchdog.observers import Observer
         observer = Observer()
-        observer.schedule(handler, "/path/to/watch", recursive=False)
+        observer.schedule(handler, "./intake_forms", recursive=False)
         observer.start()
-
-    Attributes:
-        on_created: Callback for file creation events
-        on_modified: Callback for file modification events
-        on_deleted: Callback for file deletion events
-        extensions: Set of file extensions to monitor (e.g., {'.pdf', '.txt'})
-        ignore_patterns: Patterns to ignore (e.g., {'.*', '~*'})
-        debounce_seconds: How long a created or modified file must go with no
-            events, and no change in size or mtime, before it is reported
     """
 
-    SUPPORTED_EXTENSIONS: Set[str] = {'.pdf', '.png', '.jpg', '.jpeg', '.txt', '.md', '.docx'}
-    DEFAULT_IGNORE_PATTERNS: Set[str] = {'.*', '~*', '*.tmp', '*.swp', '*.bak'}
+    # .pdf .txt .md .markdown .csv .json .py .js .ts .java .cpp .c
+    # .html .css .yaml .yml .xml .rst .log
+    DEFAULT_EXTENSIONS: List[str] = [...]
 
     def __init__(
         self,
-        on_created: Optional[Callable[[FileSystemEvent], None]] = None,
-        on_modified: Optional[Callable[[FileSystemEvent], None]] = None,
-        on_deleted: Optional[Callable[[FileSystemEvent], None]] = None,
-        extensions: Optional[Set[str]] = None,
-        ignore_patterns: Optional[Set[str]] = None,
-        debounce_seconds: float = 1.0,
+        on_created: Optional[EventCallback] = None,
+        on_modified: Optional[EventCallback] = None,
+        on_deleted: Optional[EventCallback] = None,
+        on_moved: Optional[MoveCallback] = None,
+        extensions: Optional[List[str]] = None,
+        filter_func: Optional[FilterCallback] = None,
+        debounce_seconds: float = 2.0,
+        ignore_directories: bool = True,
     ):
         """
-        Initialize file change handler.
-
         Args:
-            on_created: Callback when file is created
-            on_modified: Callback when file is modified
-            on_deleted: Callback when file is deleted
-            extensions: File extensions to monitor (default: all common types)
-            ignore_patterns: Patterns to ignore (default: temp/hidden files)
-            debounce_seconds: Quiet window before a created or modified file is
-                reported (default: 1.0)
+            on_created: Callback for file creation. Receives file path.
+            on_modified: Callback for file modification. Receives file path.
+            on_deleted: Callback for file deletion. Receives file path.
+            on_moved: Callback for file move/rename. Receives (src_path, dest_path).
+            extensions: File extensions to watch (e.g. [".pdf", ".txt"]).
+                None uses DEFAULT_EXTENSIONS; [] watches all files.
+            filter_func: Called with the file path; return True to process it.
+                Takes precedence over extensions.
+            debounce_seconds: How long a created or modified file must go
+                without events, its size and mtime unchanged, before its
+                callback runs.
+            ignore_directories: If True, ignores directory events.
         """
-        super().__init__()
-        self._on_created = on_created
-        self._on_modified = on_modified
-        self._on_deleted = on_deleted
-        self._extensions = extensions or self.SUPPORTED_EXTENSIONS
-        self._ignore_patterns = ignore_patterns or self.DEFAULT_IGNORE_PATTERNS
-        self._debounce_seconds = debounce_seconds
-        # path -> [kind, due time, (size, mtime_ns)], drained by a dispatch
-        # thread so callbacks never run on the observer's thread.
-        self._pending: Dict[str, list] = {}
 
-    def on_created(self, event: FileSystemEvent) -> None:
-        """Queue a created file; it is reported once it settles."""
-        if not event.is_directory and self._should_process(event):
-            self._schedule_settle("created", event.src_path)
+    # watchdog entry points: on_created / on_modified / on_attrib / on_deleted /
+    # on_moved filter the event, then queue its path for the dispatch thread.
 
-    def on_modified(self, event: FileSystemEvent) -> None:
-        """Queue a modified file; a burst of saves becomes one report."""
-        if not event.is_directory and self._should_process(event):
-            self._schedule_settle("modified", event.src_path)
+    def wait_idle(self, timeout: Optional[float] = None) -> bool:
+        """Block until every reported event has been dispatched."""
 
-    def on_deleted(self, event: FileSystemEvent) -> None:
-        """Report a deletion in order, cancelling a pending report."""
-        if not event.is_directory and self._should_process(event):
-            self._pending.pop(event.src_path, None)
-            self._schedule_now("deleted", event.src_path)
+    def reopen(self) -> None:
+        """Accept events again after close()."""
 
-    def _should_process(self, event: FileSystemEvent) -> bool:
-        """Check if file should be processed based on filters."""
-        path = Path(event.src_path)
+    def close(self) -> None:
+        """Stop the dispatch thread. Pending reports are dropped and logged."""
 
-        # Check extension
-        if self._extensions and path.suffix not in self._extensions:
-            return False
+    @property
+    def telemetry(self) -> Dict[str, Any]:
+        """Counts of created/modified/deleted/moved files and the last event time."""
 
-        # Check ignore patterns
-        for pattern in self._ignore_patterns:
-            if path.match(pattern):
-                return False
-
-        return True
-
-    # _schedule_settle / _schedule_now / the dispatch thread: see
-    # "Settling Implementation" below.
+    def reset_telemetry(self) -> None:
+        """Reset telemetry counters."""
 ```
+
+`FileWatcher` in the same module wraps a `FileChangeHandler` and an `Observer`
+for one directory (`FileWatcher(directory, on_created=..., extensions=[...])`,
+with `start()` / `stop()` or use as a context manager).
 
 ---
 
@@ -208,93 +185,50 @@ class FileChangeHandler(FileSystemEventHandler):
 **File:** `tests/unit/test_file_watcher.py`
 
 ```python
-import pytest
-from pathlib import Path
 import time
-import tempfile
-from gaia import FileChangeHandler
-from watchdog.observers import Observer
-from watchdog.events import FileCreatedEvent, FileModifiedEvent
+from pathlib import Path
 
-def test_file_change_handler_can_be_imported():
-    """Verify FileChangeHandler can be imported from gaia."""
-    from gaia import FileChangeHandler
-    assert FileChangeHandler is not None
+from gaia import FileChangeHandler
+from watchdog.events import FileCreatedEvent
+from watchdog.observers import Observer
 
 def test_handler_creation():
-    """Test handler can be created."""
+    """Defaults: document extensions, 2 s settle window."""
     handler = FileChangeHandler()
-    assert handler is not None
+    assert handler._debounce_seconds == 2.0
+    assert ".pdf" in handler._extensions
 
-def test_handler_with_callbacks():
-    """Test handler with callbacks."""
-    created_files = []
-    modified_files = []
-
-    def on_create(event):
-        created_files.append(event.src_path)
-
-    def on_modify(event):
-        modified_files.append(event.src_path)
-
+def test_extension_filtering(tmp_path):
+    """Only files with a watched extension reach the callback."""
+    seen = []
     handler = FileChangeHandler(
-        on_created=on_create,
-        on_modified=on_modify
+        on_created=seen.append, extensions=[".pdf", ".txt"], debounce_seconds=0.1
     )
+    for name in ("test.pdf", "test.txt", "test.jpg"):
+        f = tmp_path / name
+        f.write_text("x")
+        handler.on_created(FileCreatedEvent(str(f)))
 
-    assert handler._on_created is not None
-    assert handler._on_modified is not None
+    assert handler.wait_idle(5)
+    assert sorted(seen) == [str(tmp_path / "test.pdf"), str(tmp_path / "test.txt")]
+    handler.close()
 
-def test_extension_filtering():
-    """Test file extension filtering."""
-    processed_files = []
-
-    def on_create(event):
-        processed_files.append(event.src_path)
-
+def test_filter_func_skips_hidden_files(tmp_path):
+    """filter_func takes precedence over extensions."""
+    seen = []
     handler = FileChangeHandler(
-        on_created=on_create,
-        extensions={'.pdf', '.txt'}
+        on_created=seen.append,
+        filter_func=lambda p: not Path(p).name.startswith((".", "~")),
+        debounce_seconds=0.1,
     )
+    for name in ("file.txt", ".hidden", "~temp.txt"):
+        f = tmp_path / name
+        f.write_text("x")
+        handler.on_created(FileCreatedEvent(str(f)))
 
-    # Simulate events
-    pdf_event = FileCreatedEvent("test.pdf")
-    txt_event = FileCreatedEvent("test.txt")
-    jpg_event = FileCreatedEvent("test.jpg")
-
-    handler.on_created(pdf_event)
-    handler.on_created(txt_event)
-    handler.on_created(jpg_event)
-
-    # Only .pdf and .txt should be processed
-    assert len(processed_files) == 2
-    assert "test.pdf" in processed_files[0]
-    assert "test.txt" in processed_files[1]
-
-def test_ignore_patterns():
-    """Test ignore patterns."""
-    processed_files = []
-
-    def on_create(event):
-        processed_files.append(event.src_path)
-
-    handler = FileChangeHandler(
-        on_created=on_create,
-        ignore_patterns={'.*', '~*'}
-    )
-
-    # Simulate events
-    normal_event = FileCreatedEvent("file.txt")
-    hidden_event = FileCreatedEvent(".hidden")
-    temp_event = FileCreatedEvent("~temp.txt")
-
-    handler.on_created(normal_event)
-    handler.on_created(hidden_event)
-    handler.on_created(temp_event)
-
-    # Only normal file should be processed
-    assert len(processed_files) == 1
-    assert "file.txt" in processed_files[0]
+    assert handler.wait_idle(5)
+    assert seen == [str(tmp_path / "file.txt")]
+    handler.close()
 
 def test_a_burst_of_events_is_reported_once_after_it_settles(tmp_path):
     """Rapid events on one file give one callback, after the quiet window."""
@@ -314,47 +248,41 @@ def test_a_burst_of_events_is_reported_once_after_it_settles(tmp_path):
     handler.close()
 
 def test_real_file_watching(tmp_path):
-    """Test with real file system changes."""
-    processed_files = []
-
-    def on_create(event):
-        processed_files.append(Path(event.src_path).name)
-
+    """A real Observer delivers a created file's path once it settles."""
+    seen = []
     handler = FileChangeHandler(
-        on_created=on_create,
-        extensions={'.txt'}
+        on_created=lambda path: seen.append(Path(path).name),
+        extensions=[".txt"],
+        debounce_seconds=0.1,
     )
-
     observer = Observer()
     observer.schedule(handler, str(tmp_path), recursive=False)
     observer.start()
-
     try:
-        # Create a file
-        test_file = tmp_path / "test.txt"
-        test_file.write_text("test content")
-
-        # Wait for event
+        (tmp_path / "test.txt").write_text("test content")
         time.sleep(0.5)
-
-        # Verify callback was triggered
-        assert "test.txt" in processed_files
-
+        assert handler.wait_idle(5)
+        assert "test.txt" in seen
     finally:
         observer.stop()
         observer.join(timeout=5)
+        handler.close()
 
-def test_callback_error_handling():
-    """Test that callback errors don't crash handler."""
-    def bad_callback(event):
-        raise Exception("Callback error")
+def test_callback_error_is_logged_not_raised(tmp_path, caplog):
+    """A raising callback is logged with its traceback; the handler keeps going."""
+    def bad_callback(path):
+        raise RuntimeError("Callback error")
 
-    handler = FileChangeHandler(on_created=bad_callback)
-
-    # Should not raise
-    event = FileCreatedEvent("test.txt")
-    handler.on_created(event)  # Logs error but doesn't crash
+    target = tmp_path / "test.txt"
+    target.write_text("x")
+    handler = FileChangeHandler(on_created=bad_callback, debounce_seconds=0.1)
+    handler.on_created(FileCreatedEvent(str(target)))
+    assert handler.wait_idle(5)
+    assert "Error in on_created callback" in caplog.text
+    handler.close()
 ```
+
+The suite that ships is `tests/unit/test_file_watcher.py`.
 
 ---
 
@@ -381,16 +309,16 @@ class FormIntakeAgent(Agent):
 
     def _start_watching(self):
         """Start watching for new intake forms."""
-        def process_new_form(event):
-            print(f"New form detected: {event.src_path}")
+        def process_new_form(path: str):
+            print(f"New form detected: {path}")
             # Extract data from form
-            result = self._extract_form_data(event.src_path)
+            result = self._extract_form_data(path)
             print(f"Extracted: {result}")
 
         handler = FileChangeHandler(
             on_created=process_new_form,
-            extensions={'.pdf', '.png', '.jpg'},
-            debounce_seconds=2.0
+            extensions=[".pdf", ".png", ".jpg"],
+            debounce_seconds=2.0,
         )
 
         self._observer = Observer()
@@ -415,6 +343,8 @@ class FormIntakeAgent(Agent):
 ### Example 2: Document Indexing Agent
 
 ```python
+from pathlib import Path
+
 from gaia import Agent, FileChangeHandler
 from gaia.rag.sdk import RAGSDK, RAGConfig
 from watchdog.observers import Observer
@@ -429,14 +359,14 @@ class AutoIndexAgent(Agent):
 
     def _setup_watching(self, docs_dir: str):
         """Watch directory for new documents."""
-        def index_new_doc(event):
-            print(f"Indexing: {event.src_path}")
-            self.rag.index_document(event.src_path)
-            print(f"✅ Indexed: {Path(event.src_path).name}")
+        def index_new_doc(path: str):
+            print(f"Indexing: {path}")
+            self.rag.index_document(path)
+            print(f"✅ Indexed: {Path(path).name}")
 
         handler = FileChangeHandler(
             on_created=index_new_doc,
-            extensions={'.pdf', '.txt', '.md', '.docx'}
+            extensions=[".pdf", ".txt", ".md", ".docx"],
         )
 
         observer = Observer()
@@ -466,8 +396,9 @@ class FileChangeHandler(FileSystemEventHandler):
         self._on_created = on_created  # ✅ Generic callback
 
     def on_created(self, event):
-        if self._on_created:
-            self._on_created(event)  # ✅ Calls callback
+        if self._on_created and self._should_process(event.src_path):
+            # ✅ The callback later receives event.src_path, once it settles
+            self._schedule_settle("created", event.src_path)
 ```
 
 ### Settling Implementation
@@ -498,20 +429,19 @@ reported.
 ### Extension Filtering
 
 ```python
-def _should_process(self, event: FileSystemEvent) -> bool:
-    """Check if file should be processed."""
-    path = Path(event.src_path)
+def _should_process(self, file_path: str) -> bool:
+    """Check if file should be processed based on filters."""
+    # Custom filter takes precedence
+    if self._filter_func is not None:
+        return self._filter_func(file_path)
+
+    # Empty extensions list means watch all files
+    if not self._extensions:
+        return True
 
     # Check extension
-    if self._extensions and path.suffix not in self._extensions:
-        return False
-
-    # Check ignore patterns
-    for pattern in self._ignore_patterns:
-        if path.match(pattern):
-            return False
-
-    return True
+    file_lower = file_path.lower()
+    return any(file_lower.endswith(ext) for ext in self._extensions)
 ```
 
 ---
@@ -531,12 +461,14 @@ dependencies = [
 ### Import Dependencies
 
 ```python
-from pathlib import Path
-from typing import Callable, Optional, Set, Dict
-from watchdog.events import FileSystemEventHandler, FileSystemEvent
-from watchdog.observers import Observer
-import time
 import logging
+import os
+import threading
+import time
+from collections import deque
+from typing import Any, Callable, Dict, List, Optional, Set
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
 ```
 
 ---
@@ -586,7 +518,7 @@ Add new section after Tool Mixins:
 
 ### Step 3: Add Features
 - [ ] Extension filtering
-- [ ] Ignore patterns
+- [ ] Custom filter predicate
 - [ ] Settling
 - [ ] Error handling in callbacks
 - [ ] Logging
