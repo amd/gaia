@@ -282,11 +282,11 @@ public:
             fileTotal_ = 0;
         }
         file_ = e.file;
-        fileTotal_ = std::max({fileTotal_, e.bytesTotal, e.bytesDownloaded});
+        fileTotal_ = (std::max)({fileTotal_, e.bytesTotal, e.bytesDownloaded});
         done_ = finished_ + e.bytesDownloaded;
         if (first) doneAtStart_ = done_;  // a resumed download starts part way
         const uint64_t whole = e.totalDownloadSize ? e.totalDownloadSize : planned_ ? planned_ : finished_ + fileTotal_;
-        total_ = std::max(whole, done_);
+        total_ = (std::max)(whole, done_);
         if (total_ == 0) return;
         const int percent = static_cast<int>(std::min<uint64_t>(100, done_ * 100 / total_));
         if (!live_) {
