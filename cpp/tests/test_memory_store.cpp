@@ -656,6 +656,61 @@ TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveRewordedCopy) {
     fs::remove_all(dir, ec);
 }
 
+// Python keeps a lone digit joined to letters as one word ("5pm"), so the spaced variant is another memory.
+TEST(MemoryStoreTest, ForgettingAMeetingAt5pmDoesNotEraseTheSpacedVariant) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string head = m.remember("Meeting at 5pm");
+        const std::string spaced = m.remember("Meeting at 5 pm");
+        m.remember("Meeting at 5pm.");
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 1u) << "only the spaced variant stays";
+        const auto hits = m.recall("Meeting", "", 10, true);
+        ASSERT_EQ(hits.size(), 1u);
+        EXPECT_EQ(hits[0].id, spaced);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 1);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 2u) << "the 5pm copy goes with the head, the spaced variant has no tombstone";
+    EXPECT_TRUE(hasForgotten(rows, "Meeting at 5pm", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "Meeting at 5pm.", "fact", 0));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// The same one-token rule for "2nd" and "3_x": spaced spellings are different memories, joined ones copy.
+TEST(MemoryStoreTest, ForgettingDoesNotSplit2ndOrUnderscoreDigitTokens) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string arrives = m.remember("Order arrives on the 2nd day");
+        const std::string spacedArrives = m.remember("Order arrives on the 2 nd day");
+        const std::string code = m.remember("Code 3_x marks the spot");
+        const std::string spacedCode = m.remember("Code 3 _x marks the spot");
+        m.remember("Code 3_x marks the spot.");
+        EXPECT_TRUE(m.forget(arrives));
+        const auto arrivesHits = m.recall("arrives", "", 10, true);
+        ASSERT_EQ(arrivesHits.size(), 1u);
+        EXPECT_EQ(arrivesHits[0].id, spacedArrives);
+        EXPECT_TRUE(m.forget(code));
+        EXPECT_EQ(m.count(), 2u) << "both spaced variants stay";
+        const auto codeHits = m.recall("marks", "", 10, true);
+        ASSERT_EQ(codeHits.size(), 1u);
+        EXPECT_EQ(codeHits[0].id, spacedCode);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 2);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_TRUE(hasForgotten(rows, "Order arrives on the 2nd day", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "Code 3_x marks the spot", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "Code 3_x marks the spot.", "fact", 0));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // No member flagged sensitive: every member keeps its full text tombstone, exactly as before.
 TEST(MemoryStoreTest, ForgettingANonSensitiveGroupKeepsFullTextTombstones) {
     const fs::path dir = freshDir();

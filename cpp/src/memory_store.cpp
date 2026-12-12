@@ -705,6 +705,15 @@ std::vector<std::string> plainFactWords(const std::string& text) {
                 ++j;
             size_t end = j;
             while (end > i && !digit(low[end - 1])) --end;
+            // Python's number alternative needs a second digit; a lone digit joined to letters is one word.
+            if (end - i < 2 && j < low.size() && wordChar(static_cast<unsigned char>(low[i + 1]))) {
+                size_t w = i + 1;
+                while (w < low.size() && wordChar(static_cast<unsigned char>(low[w]))) ++w;
+                const std::string word = low.substr(i, w - i);
+                if (!filler.count(word)) out.push_back(word);
+                i = w;
+                continue;
+            }
             out.push_back(low.substr(i, end - i));
             i = end;
         } else if (wordChar(c)) {
