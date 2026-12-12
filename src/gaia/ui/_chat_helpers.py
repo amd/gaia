@@ -137,6 +137,10 @@ def _register_agent_memory_ops(agent) -> None:
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
 
+# The handler whose turn runs on this thread, so a daemon check made from
+# inside a starting turn does not count that turn against itself (#6002).
+_turn_tls = threading.local()
+
 
 def active_turn_written_files(session_id: str) -> list[str]:
     """Absolute paths written so far in *session_id*'s running turn."""
@@ -154,15 +158,23 @@ def active_turns_in_flight() -> Optional[str]:
     """Why restarting the daemon now would cut off an Agent UI turn, or None.
 
     The daemon cannot see turns this backend runs in-process or relays straight
-    to an agent. A chat still starting its turn, such as the one asking the
-    daemon whether it may restart, has neither and does not count.
+    to an agent, so they count here: a turn executing its query, a relayed run
+    parked on a tool or approval, a turn still starting (counted for every
+    caller but its own), and a stopped turn whose agent thread is still
+    running. None of these expire with the recent-traffic window.
     """
-    running = sum(
-        1
-        for handler in list(_active_sse_handlers.values())
-        if getattr(handler, "in_process_turn_active", False)
-        or getattr(handler, "active_relay_run_id", None) is not None
-    )
+    mine = getattr(_turn_tls, "handler", None)
+    running = 0
+    for handler in list(_active_sse_handlers.values()):
+        if getattr(handler, "in_process_turn_active", False) or (
+            getattr(handler, "active_relay_run_id", None) is not None
+        ):
+            running += 1
+        elif handler is not mine and getattr(handler, "turn_starting", False):
+            running += 1
+    for session_id in list(_stopping_sessions):
+        if stuck_producer(session_id) is not None:
+            running += 1
     if not running:
         return None
     return f"{running} Agent UI chat(s) are still answering"
@@ -780,6 +792,35 @@ def _title_model_for(session_model: str) -> Optional[str]:
     return title_model
 
 
+def _auto_reviewer(
+    db: ChatDatabase, session_id: str, latest_msg: str, model_id: Optional[str]
+):
+    """What decides this turn's gated calls while the chat is in Auto.
+
+    It checks with the model that would title the chat: the chat's own, never a
+    cloud model standing in for a local one.
+    """
+    from gaia.ui import session_environment
+    from gaia.ui.auto_mode import AutoReviewer, model_asker, user_messages_of
+
+    folders = session_environment.load(db, session_id)["folders"] or [
+        str(default_working_dir())
+    ]
+    check_model = _title_model_for(model_id) if model_id else None
+    return AutoReviewer(
+        folders=folders,
+        user_messages=user_messages_of(
+            db.get_messages(session_id, limit=-1), latest_msg
+        ),
+        ask_model=model_asker(check_model) if check_model else None,
+        no_model_reason=(
+            "Auto mode has no model it may use for this chat's checks: its model "
+            "is a safety classifier, and a local chat is never sent to a cloud "
+            "model to check it."
+        ),
+    )
+
+
 def _echoes_title_instruction(title: str) -> bool:
     """True when *title* is the title prompt's own instruction, not a title."""
     words = _WORD_RE.findall(title.lower())
@@ -1013,20 +1054,12 @@ async def _generate_session_title(
     wait, and :class:`_NoTopicYet` when the user
     has asked for nothing yet. The request itself times out at 30 s.
     """
-    from contextlib import nullcontext
-
-    from gaia.daemon.broker_client import lease_wait_limit, model_lease
     from gaia.llm.lemonade_client import (
         OWN_KEY_REFUSED,
-        SIDE_SLOT,
         LemonadeAuthError,
-        LemonadeClient,
         LemonadeClientError,
-        _model_ids_match,
-        no_thinking_kwargs,
-        reasoning_headroom,
     )
-    from gaia.llm.retry import RetryPolicy
+    from gaia.ui.side_call import ask_resident_model
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -1055,47 +1088,20 @@ async def _generate_session_title(
     )
 
     def _ask() -> Optional[dict]:
-        client = LemonadeClient(
-            base_url=base_url, verbose=False, model_lease_priority="background"
+        # A failed title just keeps the current one: one attempt, never loads.
+        return ask_resident_model(
+            model_id,
+            prompt,
+            base_url=base_url,
+            local=not _ui_cloud_provider(model_id),
+            max_tokens=24,
+            cloud_max_tokens=_CLOUD_TITLE_MAX_TOKENS,
+            # Low temperature: titles should be deterministic-ish.
+            temperature=0.3,
+            # Give up rather than hold a default-pool thread behind a long queue.
+            timeout=30,
+            priority="background",
         )
-        # A failed title just keeps the current one: never retry it.
-        client.retry_policy = RetryPolicy(max_attempts=1)
-        # A thinking model would spend all 24 tokens reasoning and title nothing.
-        kwargs = dict(no_thinking_kwargs(model_id))
-        local = not _ui_cloud_provider(model_id)
-        if local and not kwargs and model_id.upper().endswith("GGUF"):
-            # Gemma 4 registers no switch, yet reasons on a short question ("hi");
-            # llama.cpp ignores the field in a template that has no such switch.
-            kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
-        if not local:
-            max_tokens = _CLOUD_TITLE_MAX_TOKENS
-        else:
-            # A model that reasons even at its least needs room for the title after it.
-            max_tokens = 24 + reasoning_headroom(model_id)
-        # One lease over the residency check and the call, so the model can't
-        # be swapped out between them; the call's own lease folds into it.
-        lease = model_lease(model_id, priority="background") if local else nullcontext()
-        # Give up rather than hold a default-pool thread behind a long queue.
-        with lease_wait_limit(30), lease:
-            if local:
-                loaded = client.health_check().get("all_models_loaded", [])
-                if not any(
-                    _model_ids_match(m.get("model_name"), model_id) for m in loaded
-                ):
-                    return None
-                if client.slot_count(model_id) > SIDE_SLOT:
-                    kwargs["id_slot"] = SIDE_SLOT
-            return client.chat_completions(
-                model_id,
-                [{"role": "user", "content": prompt}],
-                max_tokens=max_tokens,
-                # Low temperature: titles should be deterministic-ish
-                # for the same conversation.
-                temperature=0.3,
-                timeout=30,
-                auto_download=False,
-                **kwargs,
-            )
 
     try:
         try:
@@ -3097,7 +3103,13 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
+    from gaia.llm.cloud_keys import (
+        CloudKeyError,
+        known_providers,
+        provider_found_no_models,
+        reconnect_provider,
+        rediscover_models,
+    )
     from gaia.llm.gateway import GatewayError
 
     provider, dot, _ = str(model_id or "").partition(".")
@@ -3105,6 +3117,9 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
         return True
     try:
         usable = reconnect_provider(provider)
+        if not usable and provider_found_no_models(provider):
+            # Lemonade shows a key before its models; a key handed now waits for the list.
+            usable = rediscover_models(provider)
     except (CloudKeyError, GatewayError, requests.RequestException) as exc:
         from .routers.providers import cloud_provider_name
 
@@ -3634,7 +3649,10 @@ def _dispatch_sidecar_query(
         relayed_turns is not None
         and bool(session_id)
         and session_id_supported(profile, handle.api_version)
-        and complete_turns_supported(profile, handle.api_version)
+        and (
+            complete_turns_supported(profile, handle.api_version)
+            or proxy.capabilities().get("turns_complete") is True
+        )
         and compaction_enabled()
     )
     context: list = []
@@ -3747,6 +3765,29 @@ def _dispatch_sidecar_query(
         )
         return
 
+    from gaia.ui.sidecar.profiles import workspace_supported
+
+    takes_workspace = bool(session_id) and workspace_supported(
+        profile, handle.api_version
+    )
+    in_workspace = (
+        bool(session_id)
+        and session_permissions.for_session(session_id).mode
+        == session_permissions.MODE_WORKSPACE
+    )
+    if in_workspace and not takes_workspace:
+        # Safe, as it can only ask more; said, so the chip isn't taken at its word.
+        sse_handler._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    f"Workspace access isn't available for the {profile.display_name} "
+                    "agent, so it asks before acting, as in Ask."
+                ),
+            }
+        )
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3789,6 +3830,11 @@ def _dispatch_sidecar_query(
                 session_permissions.for_session(session_id).mode
                 == session_permissions.MODE_FULL_ACCESS
                 if session_id and full_access_supported(profile, handle.api_version)
+                else None
+            ),
+            workspace_folders=(
+                (list(folders or []) if in_workspace else [])
+                if takes_workspace
                 else None
             ),
             profile=profile,
@@ -5358,6 +5404,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             # #2109: force a blocked email-relay socket read to error out —
             # the orphan-cleanup mirror of the explicit /api/chat/cancel path.
             sse_handler.close_active_relay_response()
+        if sse_handler is not None:
+            sse_handler.turn_starting = False
         _active_sse_handlers.pop(session_id, None)
         if sse_handler is not None:
             session_permissions.for_session(session_id).detach(sse_handler)
@@ -5387,12 +5435,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     try:
         # Create SSE handler for streaming events
         sse_handler = SSEOutputHandler()
-        session_permissions.for_session(session_id).attach(sse_handler)
+        perms = session_permissions.for_session(session_id)
+        if perms.mode == session_permissions.MODE_WORKSPACE:
+            perms.set_workspace_roots(load_environment(db, session_id)["folders"])
+        perms.attach(sse_handler)
         # Expose the handler on the run so an external Stop can signal the
         # producer to bail even after every client has detached (#1580).
         run.handler = sse_handler
         sse_handler.turn_slot = getattr(run, "slot", None)
         # Register so /api/chat/confirm-tool can find this handler.
+        sse_handler.turn_starting = True
         _active_sse_handlers[session_id] = sse_handler
 
         # ── Immediate browser feedback ────────────────────────────────────
@@ -5499,6 +5551,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         model_id, device_ctx = resolve_session_model(
             session, agent_type, custom_model, registry
         )
+        sse_handler.auto_reviewer = await asyncio.to_thread(
+            _auto_reviewer, db, session_id, request.message, model_id
+        )
         # Stop before a cloud turn once this month's spending reached the limit.
         refusal = spending.limit_refusal(db, model_id)
         if refusal:
@@ -5525,6 +5580,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         inbox_holder: dict = {}
 
         def _run_agent():
+            _turn_tls.handler = sse_handler
             recording = TurnRecording(session_id)
             turn_box["recording"] = recording
             try:
@@ -5807,6 +5863,22 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 # and the next turn's pre-flight reloads an evicted model.
                 t_query = _time.monotonic()
                 result_holder["agent"] = agent
+                # An update is installed but the daemon waits for other work
+                # to finish; say so on this chat too, as the relay path does.
+                # Re-check first: another process may have restarted the
+                # daemon since this backend last remembered the deferral.
+                from gaia.daemon.client import (
+                    deferred_notice_still_current,
+                    deferred_restart_notice,
+                )
+
+                _notice = deferred_restart_notice()
+                if _notice and not deferred_notice_still_current():
+                    _notice = None
+                if _notice:
+                    sse_handler._emit(
+                        {"type": "status", "status": "info", "message": _notice}
+                    )
                 sse_handler.in_process_turn_active = True
                 try:
                     result = agent.process_query(query)
@@ -5844,6 +5916,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 else:
                     result_holder["error"] = _agent_ui_wording(str(e))
             finally:
+                _turn_tls.handler = None
                 if "inbox" in inbox_holder:
                     untaken = followups.close_inbox(
                         session_id, inbox_holder["agent"], inbox_holder["inbox"]

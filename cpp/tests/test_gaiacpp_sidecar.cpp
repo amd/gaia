@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <gaia/agent.h>
+#include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
 #include <httplib.h>
 
@@ -643,6 +644,18 @@ TEST_F(GaiacppSidecar, VersionReportsApi227AndTheBinaryVersion) {
 }
 
 // ---- 3. a plain query ----
+
+TEST_F(GaiacppSidecar, AnAgentUiChatSpeaksWithGaiasVoice) {
+    mock().enableSseStreaming(true);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-voice", "why is the sky blue?", {{"session_id", "chat-voice"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto requests = modelRequests();
+    ASSERT_FALSE(requests.empty());
+    const std::string system = requests[0]["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
 
 TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     mock().enableSseStreaming(true);  // the model streams "Hello" + " world"
@@ -2720,8 +2733,8 @@ TEST_F(GaiacppSidecar, FileInsideTheChatsFoldersRaisesNoFolderCard) {
 }
 
 #ifndef _WIN32
-// A PC with no pdftotext: a Mac reads the PDF itself; elsewhere the turn ends with what to do.
-TEST_F(GaiacppSidecar, AnAttachedPdfIsReadOrTheTurnSaysWhyNot) {
+// A PC with no pdftotext still reads an attached PDF: a Mac with its own reader, other PCs with GAIA's.
+TEST_F(GaiacppSidecar, AnAttachedPdfIsReadWithoutPdftotext) {
     const fs::path pdf = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
     ASSERT_TRUE(fs::exists(pdf)) << pdf;
     fs::create_directories(root_ / "home" / "chat" / "uploads");
@@ -2737,22 +2750,12 @@ TEST_F(GaiacppSidecar, AnAttachedPdfIsReadOrTheTurnSaysWhyNot) {
     auto events = t.events();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     const json& final = events.back();
-#ifdef __APPLE__
     EXPECT_FALSE(final.value("failed", false)) << t.describe();
     const int indexed = indexOf(events, "tool_result");
     ASSERT_GE(indexed, 0) << t.describe();
     EXPECT_EQ(events[indexed]["data"].value("status", ""), "ok") << t.describe();
     ASSERT_EQ(events[indexed]["data"]["indexed"].size(), 1u) << t.describe();
     EXPECT_GT(events[indexed]["data"]["indexed"][0].value("chunks", 0), 20) << t.describe();
-#else
-    EXPECT_TRUE(final.value("failed", false)) << t.describe();
-    const std::string answer = final.value("answer", "");
-    for (const char* part : {"report.pdf", "pdftotext", "not installed", "Full-featured", "Agent & model"}) {
-        EXPECT_NE(answer.find(part), std::string::npos) << part << " in: " << answer;
-    }
-    EXPECT_EQ(answer.find("Tell the user"), std::string::npos) << "a note for the model, not the user";
-    EXPECT_EQ(mock().requestCount(), 0) << "the model was asked to guess";
-#endif
 }
 
 TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeighboursStillAsk) {
@@ -3506,6 +3509,109 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
+        EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+    }
+}
+
+// ---- turns_complete: the whole chat, with older turns folded into a summary ----
+
+TEST_F(GaiacppSidecar, TurnsCompleteNeedsTheTurnsAndTheChatsId) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const json& extra : {json{{"turns_complete", true}, {"session_id", "chat-1"}},
+                              json{{"turns_complete", true}, {"turns", json::array()}}}) {
+        auto r = client().Post("/v1/gaia/query", {{"Authorization", std::string("Bearer ") + kToken}},
+                               queryBody("run-tc", "hi", extra).dump(), "application/json");
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << extra.dump() << " -> " << r->body;
+        EXPECT_NE(r->body.find("turns_complete needs turns and session_id"), std::string::npos) << r->body;
+    }
+}
+
+TEST_F(GaiacppSidecar, AWholeChatIsSummarizedOnceAndTheTurnComesBackAsSaid) {
+    const auto isSummaryCall = [](const std::string& body) {
+        const json j = json::parse(body);
+        return j["messages"][0].value("content", "") == gaia::history_summary::kSummarySystem;
+    };
+    const auto summaryCalls = [&] {
+        size_t n = 0;
+        for (const auto& b : mock().receivedBodies()) n += isSummaryCall(b) ? 1 : 0;
+        return n;
+    };
+    // Twelve long turns: far more than a 64K window's history room.
+    json turns = json::array();
+    turns.push_back(json::array({{{"role", "user"}, {"content", "My locker code is 4719."}},
+                                 {{"role", "assistant"}, {"content", "Noted."}}}));
+    for (int i = 1; i < 12; ++i) {
+        turns.push_back(json::array(
+            {{{"role", "user"}, {"content", "Notes, part " + std::to_string(i) + ": " + std::string(20000, 'n')}},
+             {{"role", "assistant"}, {"content", "Read."}}}));
+    }
+    mock().pushResponse(reply("- The user gave a gym locker code, 4719."));
+    mock().pushResponse(answerReply("4719."));
+    mock().pushResponse(answerReply("Still 4719."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HISTORY_COMPACTION", std::nullopt}}));
+
+    const json extra = {{"session_id", "chat-fold"}, {"turns_complete", true}, {"ctx_size", 65536}};
+    json said;
+    std::string block;
+    {
+        json body = extra;
+        body["turns"] = turns;
+        Turn t(port_, queryBody("run-fold-1", "What is my locker code?", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        ASSERT_EQ(summaryCalls(), 1u) << t.describe();
+        said = events.back()["model_messages"];
+        ASSERT_TRUE(said.is_array() && said.size() >= 2) << said.dump().substr(0, 500);
+        const std::string first = said[0].value("content", "");
+        EXPECT_FALSE(gaia::history_summary::carriesSummary(first)) << "the turn as said, without the summary";
+        EXPECT_EQ(first.find("GAIA summary"), std::string::npos) << first;
+        EXPECT_NE(first.find("What is my locker code?"), std::string::npos) << first;
+        const auto bodies = mock().receivedBodies();
+        const json last = json::parse(bodies.back());
+        for (const auto& m : last["messages"]) {
+            if (m.value("role", "") != "user") continue;
+            block = gaia::history_summary::blockOf(m.value("content", ""));
+            break;
+        }
+        ASSERT_FALSE(block.empty()) << "the model reads the summary";
+        EXPECT_NE(block.find("\"My locker code is 4719.\""), std::string::npos) << block.substr(0, 600);
+    }
+    {
+        turns.push_back(said);
+        json body = extra;
+        body["turns"] = turns;
+        Turn t(port_, queryBody("run-fold-2", "And again?", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(summaryCalls(), 1u) << "the same turns reuse the summary";
+        const json last = json::parse(mock().receivedBodies().back());
+        std::string again;
+        for (const auto& m : last["messages"]) {
+            if (m.value("role", "") != "user") continue;
+            again = gaia::history_summary::blockOf(m.value("content", ""));
+            break;
+        }
+        EXPECT_EQ(again, block) << "byte for byte, so the prompt cache holds";
+    }
+}
+
+TEST_F(GaiacppSidecar, WithoutTurnsCompleteAFittedChatIsNeverSummarized) {
+    json turns = json::array();
+    for (int i = 0; i < 12; ++i) {
+        turns.push_back(json::array(
+            {{{"role", "user"}, {"content", "Notes, part " + std::to_string(i) + ": " + std::string(20000, 'n')}},
+             {{"role", "assistant"}, {"content", "Read."}}}));
+    }
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HISTORY_COMPACTION", std::nullopt}}));
+    Turn t(port_, queryBody("run-nofold", "next",
+                            {{"session_id", "chat-nofold"}, {"turns", turns}, {"ctx_size", 65536}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    for (const auto& b : mock().receivedBodies()) {
+        EXPECT_EQ(b.find("GAIA summary"), std::string::npos) << "a fitted chat is the app's to cut";
     }
 }
 
@@ -4168,13 +4274,13 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
 
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path xlsx = root_ / "home" / "chat" / "uploads" / "budget_sheet.xlsx";
-    const fs::path pptx = root_ / "home" / "chat" / "uploads" / "pitch_deck.pptx";
+    const fs::path xls = root_ / "home" / "chat" / "uploads" / "legacy_budget.xls";
+    const fs::path ppt = root_ / "home" / "chat" / "uploads" / "legacy_deck.ppt";
     const fs::path memo = root_ / "home" / "chat" / "uploads" / "memo.txt";
     {
-        const std::string fakeZip("PK\x03\x04\x00\x00binary", 12);
-        std::ofstream(xlsx, std::ios::binary).write(fakeZip.data(), static_cast<std::streamsize>(fakeZip.size()));
-        std::ofstream(pptx, std::ios::binary).write(fakeZip.data(), static_cast<std::streamsize>(fakeZip.size()));
+        const std::string ole2("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" "binary", 14);
+        std::ofstream(xls, std::ios::binary).write(ole2.data(), static_cast<std::streamsize>(ole2.size()));
+        std::ofstream(ppt, std::ios::binary).write(ole2.data(), static_cast<std::streamsize>(ole2.size()));
         std::ofstream(memo) << "Quarterly budget cap is $48,250.";
     }
     mock().pushResponse(answerReply("Unsupported."));
@@ -4186,7 +4292,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     {
         Turn t(port_, queryBody("run-idx-err", "check files",
                                 {{"session_id", "chat-idx-err"},
-                                 {"documents", json::array({xlsx.string(), pptx.string()})},
+                                 {"documents", json::array({xls.string(), ppt.string()})},
                                  {"allowed_paths", json::array({work_.string()})}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         auto events = t.events();
@@ -4200,8 +4306,8 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         EXPECT_TRUE(data["indexed"].is_array() && data["indexed"].empty()) << data.dump();
         ASSERT_TRUE(data["failed"].is_array() && data["failed"].size() == 2u) << data.dump();
         const std::string summary = data.value("summary", "");
-        EXPECT_NE(summary.find("budget_sheet.xlsx"), std::string::npos) << summary;
-        EXPECT_NE(summary.find("pitch_deck.pptx"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("legacy_budget.xls"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("legacy_deck.ppt"), std::string::npos) << summary;
         EXPECT_EQ(summary.find("registerExtractor"), std::string::npos) << summary;
     }
 
@@ -4209,7 +4315,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     {
         Turn t(port_, queryBody("run-idx-partial", "check mixed",
                                 {{"session_id", "chat-idx-partial"},
-                                 {"documents", json::array({memo.string(), xlsx.string()})},
+                                 {"documents", json::array({memo.string(), xls.string()})},
                                  {"allowed_paths", json::array({work_.string()})}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         auto events = t.events();
@@ -4223,7 +4329,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         ASSERT_EQ(data["indexed"].size(), 1u) << data.dump();
         ASSERT_EQ(data["failed"].size(), 1u) << data.dump();
         EXPECT_NE(data.value("summary", "").find("memo.txt"), std::string::npos) << data.dump();
-        EXPECT_NE(data.value("summary", "").find("budget_sheet.xlsx"), std::string::npos) << data.dump();
+        EXPECT_NE(data.value("summary", "").find("legacy_budget.xls"), std::string::npos) << data.dump();
     }
 
     // Supported only -> status: "ok", no has_errors.
@@ -4245,6 +4351,48 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         EXPECT_TRUE(data["failed"].is_array() && data["failed"].empty()) << data.dump();
         EXPECT_NE(data.value("summary", "").find("memo.txt"), std::string::npos) << data.dump();
     }
+}
+
+// A zip of stored (uncompressed) entries, as Office files are read.
+static std::string storedZip(const std::vector<std::pair<std::string, std::string>>& entries) {
+    auto crc32 = [](const std::string& data) {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (unsigned char b : data) {
+            crc ^= b;
+            for (int i = 0; i < 8; ++i) crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+        }
+        return ~crc;
+    };
+    auto put16 = [](std::string& o, std::uint16_t v) {
+        o.push_back(static_cast<char>(v & 0xFFu));
+        o.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    };
+    auto put32 = [](std::string& o, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) o.push_back(static_cast<char>((v >> (i * 8)) & 0xFFu));
+    };
+    std::string body, central;
+    for (const auto& [name, data] : entries) {
+        const std::uint32_t off = static_cast<std::uint32_t>(body.size());
+        const std::uint32_t crc = crc32(data);
+        const std::uint32_t sz = static_cast<std::uint32_t>(data.size());
+        const std::uint16_t nl = static_cast<std::uint16_t>(name.size());
+        put32(body, 0x04034B50u); put16(body, 20); put16(body, 0); put16(body, 0);
+        put16(body, 0); put16(body, 0x5C21); put32(body, crc); put32(body, sz); put32(body, sz);
+        put16(body, nl); put16(body, 0); body += name; body += data;
+        put32(central, 0x02014B50u); put16(central, 20); put16(central, 20); put16(central, 0);
+        put16(central, 0); put16(central, 0); put16(central, 0x5C21); put32(central, crc);
+        put32(central, sz); put32(central, sz); put16(central, nl); put16(central, 0);
+        put16(central, 0); put16(central, 0); put16(central, 0); put32(central, 0);
+        put32(central, off); central += name;
+    }
+    std::string eocd;
+    put32(eocd, 0x06054B50u); put16(eocd, 0); put16(eocd, 0);
+    put16(eocd, static_cast<std::uint16_t>(entries.size()));
+    put16(eocd, static_cast<std::uint16_t>(entries.size()));
+    put32(eocd, static_cast<std::uint32_t>(central.size()));
+    put32(eocd, static_cast<std::uint32_t>(body.size()));
+    put16(eocd, 0);
+    return body + central + eocd;
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput) {
@@ -4275,12 +4423,46 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput
     EXPECT_EQ(data["failed"][0].value("error", "").find('\n'), std::string::npos) << data.dump();
 }
 
+TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    const std::string cut = storedZip({{"xl/worksheets/sheet1.xml", "<worksheet/>"}});
+    std::ofstream(up / "cut.xlsx", std::ios::binary).write(cut.data(), static_cast<std::streamsize>(cut.size() - 10));
+    const std::string noSlides = storedZip({{"docProps/app.xml", "<Properties/>"}});
+    std::ofstream(up / "empty.pptx", std::ios::binary)
+        .write(noSlides.data(), static_cast<std::streamsize>(noSlides.size()));
+    std::ofstream(up / "locked.xlsx", std::ios::binary) << std::string("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1rest", 12);
+    std::ofstream(up / "memo.txt") << "Quarterly budget cap is $48,250.";
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-idx-office-damaged", "check files",
+                            {{"session_id", "chat-idx-office-damaged"},
+                             {"documents", json::array({(up / "memo.txt").string(), (up / "cut.xlsx").string(),
+                                                        (up / "empty.pptx").string(),
+                                                        (up / "locked.xlsx").string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const std::string summary = events[idx]["data"].value("summary", "");
+    EXPECT_NE(summary.find("cut.xlsx: it isn't a valid Excel workbook"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("empty.pptx: it isn't a valid PowerPoint file"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("locked.xlsx: it is password-protected"), std::string::npos) << summary;
+    for (const char* leak : {"Can't read", "/", "uploads", "\\"}) {
+        EXPECT_EQ(summary.find(leak), std::string::npos) << "leaked " << leak << ": " << summary;
+    }
+}
+
 #ifndef _WIN32
-TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
+TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
     const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
-    std::ofstream(report) << "PK";
+    const std::string docx =
+        storedZip({{"word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"}});
+    std::ofstream(report, std::ios::binary).write(docx.data(), static_cast<std::streamsize>(docx.size()));
     const char* oldPath = std::getenv("PATH");
     const std::string savedPath = oldPath ? oldPath : "";
     setenv("PATH", (root_ / "emptybin").string().c_str(), 1);
@@ -4297,11 +4479,64 @@ TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWor
     auto events = t.events();
     const int idx = indexOf(events, "tool_result");
     ASSERT_GE(idx, 0) << t.describe();
-    const std::string summary = events[idx]["data"].value("summary", "");
-    EXPECT_NE(summary.find("report.docx: this PC has no unzip program"), std::string::npos) << summary;
-    EXPECT_EQ(summary.find("looks damaged"), std::string::npos) << summary;
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    ASSERT_EQ(data["indexed"].size(), 1u) << data.dump();
+    EXPECT_TRUE(data["failed"].empty()) << data.dump();
 }
 #endif
+
+TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocuments) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path xlsx = root_ / "home" / "chat" / "uploads" / "budget_sheet.xlsx";
+    const fs::path pptx = root_ / "home" / "chat" / "uploads" / "pitch_deck.pptx";
+    {
+        const std::string xBytes = storedZip({
+            {"xl/workbook.xml",
+             R"(<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="FY26 Budget" sheetId="1" r:id="rId1"/></sheets></workbook>)"},
+            {"xl/_rels/workbook.xml.rels",
+             R"(<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>)"},
+            {"xl/worksheets/sheet1.xml",
+             R"(<?xml version="1.0"?><worksheet><sheetData><row><c t="inlineStr"><is><t>Department</t></is></c><c t="inlineStr"><is><t>Budget</t></is></c></row><row><c t="inlineStr"><is><t>Engineering</t></is></c><c><v>275000</v></c></row></sheetData></worksheet>)"},
+        });
+        const std::string pBytes = storedZip({
+            {"ppt/slides/slide1.xml",
+             R"(<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Series A Target: $12M</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>)"},
+        });
+        std::ofstream(xlsx, std::ios::binary).write(xBytes.data(), static_cast<std::streamsize>(xBytes.size()));
+        std::ofstream(pptx, std::ios::binary).write(pBytes.data(), static_cast<std::streamsize>(pBytes.size()));
+    }
+
+    mock().pushResponse(toolReply("query_documents", {{"query", "Engineering budget Series A target"}}));
+    mock().pushResponse(answerReply("Engineering budget is 275000 and Series A target is $12M on Slide 1."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-office-ok", "What is the Engineering budget and Series A target?",
+                            {{"session_id", "chat-office-ok"},
+                             {"documents", json::array({xlsx.string(), pptx.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    auto idxRes = std::find_if(events.begin(), events.end(), [](const json& e) {
+        return e.value("type", "") == "tool_result" && e.value("tool", "") == "index_documents";
+    });
+    ASSERT_NE(idxRes, events.end()) << t.describe();
+    const json& data = (*idxRes)["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    EXPECT_FALSE(data.value("has_errors", false)) << data.dump();
+    ASSERT_EQ(data["indexed"].size(), 2u) << data.dump();
+    EXPECT_TRUE(data["failed"].is_array() && data["failed"].empty()) << data.dump();
+
+    auto qRes = std::find_if(events.begin(), events.end(), [](const json& e) {
+        return e.value("type", "") == "tool_result" && e.value("tool", "") == "query_documents";
+    });
+    ASSERT_NE(qRes, events.end()) << t.describe();
+    const std::string qDump = (*qRes)["data"].dump();
+    EXPECT_NE(qDump.find("275000"), std::string::npos) << qDump;
+    EXPECT_NE(qDump.find("Slide 1"), std::string::npos) << qDump;
+}
 
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     const fs::path docA = root_ / "outside" / "report_a.txt";

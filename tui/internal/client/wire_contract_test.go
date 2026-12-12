@@ -133,6 +133,7 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 		},
 		"full_access":  func(c *SubprocessClient) error { return c.SetFullAccess(true) },
 		"accept_edits": func(c *SubprocessClient) error { return c.SetAcceptEdits(true) },
+		"workspace":    func(c *SubprocessClient) error { return c.SetWorkspace(true) },
 		"cancel":       func(c *SubprocessClient) error { return c.Cancel(context.Background()) },
 	}
 

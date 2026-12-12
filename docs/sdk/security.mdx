@@ -29,7 +29,8 @@ session = PathValidator(allowed_paths=["/home/user/documents/report.pdf"])
 is_allowed, reason = session.validate_read("/home/user/documents/report.pdf")
 
 # Writes: additionally refuses blocked directories and files that execute on
-# their own (.bashrc, PowerShell profiles, autostart entries, .git/**).
+# their own (for example .bashrc, PowerShell profiles, autostart entries,
+# the Windows Startup folder, .git/**).
 is_allowed, reason = session.validate_write("/home/user/documents/out.md")
 
 # A scratch directory for throwaway files. Only this directory is granted — the
@@ -231,6 +232,7 @@ weaken GAIA unnoticed. Unset them unless you meant to:
 | `GAIA_UI_ALLOWED_HOSTS`, `GAIA_UI_ALLOWED_ORIGINS` | Widen the Agent UI backend's host and origin checks |
 | `GAIA_MCP_ALLOWED_ORIGINS` | Widens the MCP bridge's origin check |
 | `GAIA_POLICY_FILE` | Reads the Local only policy from another file |
+| `GAIA_ALWAYS_ALLOW_FILE` | Reads the "Always allow in every chat" rules from another file |
 
 Flags count when set to `1`, `true`, `yes` or `on`; lists and paths count when
 not empty. Only names are logged, never values.

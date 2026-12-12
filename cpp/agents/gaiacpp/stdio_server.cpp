@@ -171,8 +171,8 @@ const std::vector<std::string>& StdioServer::eventTypes() {
 }
 
 const std::vector<std::string>& StdioServer::controlVerbs() {
-    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "cancel",
-                                                   "clear_history"};
+    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "workspace",
+                                                   "cancel", "clear_history"};
     return verbs;
 }
 
@@ -284,7 +284,11 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  {"skills", std::move(skillCommands)}};
+                  {"skills", std::move(skillCommands)},
+                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
+                  // commands_ask stays null because there are no sandboxed commands to explain.
+                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
+                  {"commands_ask", nullptr}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -383,6 +387,13 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
+    } else if (verb == "workspace") {
+        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
+        // sandbox, so it never offers the mode and keeps asking: a host that
+        // sends it anyway changes nothing here, and the log says so.
+        if (controlFlag(message, "enabled")) {
+            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
+        }
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -759,6 +770,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                         cfg.reasoningEffort = saved;
                         agent_.setConfig(cfg);
                     }
+                }
+                // The apps' Summarize long chats switch takes effect on the next message.
+                if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
+                    cfg.historyCompaction = !cfg.historyCompaction;
+                    agent_.setConfig(cfg);
                 }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);

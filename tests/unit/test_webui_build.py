@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -730,9 +731,20 @@ class TestInitCommandWebuiBuild(unittest.TestCase):
             mock_path.return_value.resolve.return_value.parent.parent.__truediv__.return_value.__truediv__.return_value.__truediv__
         ).return_value = fake_src
 
+        # The real constructor, so an attribute added to __init__ is set here too.
+        with (
+            patch("gaia.installer.init_command._unparsable_config", return_value=None),
+            patch(
+                "gaia.llm.lemonade_client.configured_lemonade_url", return_value=None
+            ),
+        ):
+            cmd = InitCommand(profile="minimal", skip_models=True, yes=True)
+
         with (
             patch("gaia.installer.init_command.Path", mock_path),
+            patch("gaia.installer.init_command._unparsable_config", return_value=None),
             patch("gaia.ui.build.ensure_webui_built") as mock_ensure_built,
+            patch.object(InitCommand, "_setup_lock", return_value=nullcontext()),
             patch.object(InitCommand, "_print_header"),
             patch.object(InitCommand, "_print"),
             patch.object(InitCommand, "_print_step"),
@@ -740,23 +752,12 @@ class TestInitCommandWebuiBuild(unittest.TestCase):
             patch.object(InitCommand, "_print_completion"),
             patch.object(InitCommand, "_choose_lemonade", return_value=True),
             patch.object(InitCommand, "_ensure_lemonade_ready", return_value=True),
+            patch.object(InitCommand, "_ensure_llamacpp_backend", return_value=True),
             patch.object(InitCommand, "_verify_setup", return_value=True),
             # Never touch the real ~/.gaia/config.json during a test.
             patch("gaia.config.GaiaConfig"),
         ):
-            cmd = InitCommand.__new__(InitCommand)
-            cmd.profile = "minimal"
-            cmd.skip_models = True
-            cmd.skip_webui_build = False
-            cmd.server_only = False
-            cmd.events = MagicMock()
-            cmd.remote = False
-            cmd.verbose = False
-            cmd.force_reinstall = False
-            cmd._lemonade_base_url = None
-            cmd.console = MagicMock()
-            cmd.yes = True
-            cmd.run()
+            self.assertEqual(cmd.run(), 0)
 
         return mock_ensure_built
 

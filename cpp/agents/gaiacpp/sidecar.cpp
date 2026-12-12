@@ -28,6 +28,7 @@
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
@@ -536,16 +537,21 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
     if (has("is not installed")) {
-        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
-                              : "a program needed to read it is not installed on this PC";
+        reason = "a program needed to read it is not installed on this PC";
+    } else if (has("password-protected")) {
+        reason = "it is password-protected or in an old binary format; save an unprotected copy and add it again";
     } else if (has("Can't read Word file")) {
         reason = "it isn't a valid Word file; it looks damaged";
     } else if (has("Can't read PDF")) {
         reason = "it isn't a readable PDF; it looks damaged or password-protected";
     } else if (has("has no text layer")) {
         reason = "it has no text to read; it may be scanned pages";
-    } else if (has("MB of text")) {
+    } else if (has("MB of text") || has("content exceeds")) {
         reason = "it has too much text; split it into smaller files";
+    } else if (has("Can't read Excel file")) {
+        reason = "it isn't a valid Excel workbook; it looks damaged";
+    } else if (has("Can't read PowerPoint file")) {
+        reason = "it isn't a valid PowerPoint file; it looks damaged";
     } else {
         for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
         if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
@@ -663,7 +669,7 @@ private:
     static std::string loadToken() {
         const std::string file = gaia::setting(gaia::Setting::SidecarTokenFile);
         if (!file.empty()) {
-            std::ifstream in(file, std::ios::binary);
+            std::ifstream in(fs::u8path(file), std::ios::binary);
             if (!in) throw std::runtime_error("Can't read the sidecar token file " + file);
             std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
@@ -684,7 +690,7 @@ private:
         const std::string f = gaia::setting(gaia::Setting::HostKeychainSecretFile);
         if (!f.empty()) {
             std::error_code ec;
-            fs::remove(f, ec);
+            fs::remove(fs::u8path(f), ec);
             if (ec) std::cerr << "gaiacpp: could not remove the keychain secret file " << f << ": " << ec.message() << std::endl;
         }
     }
@@ -850,10 +856,8 @@ private:
             const std::string own = gaiaHome();
             o.workspaceRoots = {((own.empty() ? fs::temp_directory_path() : fs::u8path(own)) / "gaiacpp-no-folders").u8string()};
         } else if (roots.empty()) {
-            // Roots are UTF-8; the environment's narrow strings are the code page on Windows.
 #ifdef _WIN32
-            const wchar_t* profile = _wgetenv(L"USERPROFILE");
-            const fs::path home = profile ? fs::path(profile) : fs::path();
+            const fs::path home = fs::u8path(getEnvVar("USERPROFILE"));
 #else
             const fs::path home = fs::u8path(getEnvVar("HOME"));
 #endif
@@ -1533,7 +1537,8 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true}}; }
+                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"turns_complete", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1717,6 +1722,7 @@ private:
         const bool hasTurns = body.contains("turns") && !body["turns"].is_null();
         if (hasTurns && !body["turns"].is_array()) throw BadRequest(422, "turns must be a list of turns");
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
+        const bool turnsComplete = flagField(body, "turns_complete");
         const std::string provider = body.value("provider", "");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
             throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
@@ -1752,6 +1758,10 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        if (turnsComplete && (!hasTurns || sid.empty())) {
+            throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
+                                  "with its session");
+        }
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
         // How analyze_image reads pictures this turn; both "" = as launched.
@@ -1937,7 +1947,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, workdir]() mutable {
+                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -2069,6 +2079,8 @@ private:
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
+                // Only the whole chat can be summarized; a fitted one was already cut by the app.
+                cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
@@ -2169,10 +2181,19 @@ private:
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
-                        // Before this turn the history was exactly what the UI sent; the rest is this turn.
+                        // Before this turn the history was exactly what the UI sent, less what the turn
+                        // folded or dropped from its front; the rest is this turn.
                         const auto all = s->agent->history();
+                        const size_t removed = s->agent->messagesRemovedLastTurn();
                         json msgs = json::array();
-                        for (size_t i = std::min(before, all.size()); i < all.size(); ++i) msgs.push_back(all[i].toJson());
+                        for (size_t i = std::min(before - std::min(before, removed), all.size()); i < all.size(); ++i) {
+                            Message m = all[i];
+                            // The UI records the turn as said; the summary is rebuilt from it next turn.
+                            if (msgs.empty() && m.role == MessageRole::USER) {
+                                m.content = history_summary::withoutSummary(m.content);
+                            }
+                            msgs.push_back(m.toJson());
+                        }
                         terminal["model_messages"] = msgs;
                     }
                 }
@@ -2287,7 +2308,7 @@ private:
         if (dir.empty()) {
             for (const auto& r : s.folderRoots) {
                 std::error_code ec;
-                if (fs::is_directory(r, ec)) {
+                if (fs::is_directory(fs::u8path(r), ec)) {
                     dir = r;
                     break;
                 }
@@ -2307,7 +2328,7 @@ private:
         const std::string dir = chatFolder(s, requestedWorkdir);
         if (dir.empty()) return "";
         std::error_code ec;
-        fs::current_path(dir, ec);
+        fs::current_path(fs::u8path(dir), ec);
         if (ec) return "Can't use " + dir + " as the working folder: " + ec.message();
         // The shell moves only when the chat's folder changes, so a `cd` lasts between turns.
         if (dir != s.shellDir) {

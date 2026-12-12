@@ -66,6 +66,12 @@ describe('plain permission wording', () => {
 
         expect(screen.getByRole('button', { name: /Always allow running/ }).textContent).toContain('[U+200B]');
     });
+
+    it("keeps the path in the Python agent's command grant", () => {
+        show({ tool: 'run_shell_command', toolArgs: { command: 'cat /etc/hosts' }, alwaysScope: 'cat /etc/hosts' });
+
+        expect(screen.getByRole('button', { name: 'Always allow cat /etc/hosts in this chat' })).toBeInTheDocument();
+    });
 });
 
 describe('shortScope', () => {

@@ -5,8 +5,11 @@
 
 import type {
   ActiveRuns,
+  ChatCompacted,
   ChatPerformance,
+  ContextFit,
   ContextUsageResult,
+  DefaultPermissionMode,
   PermissionMode,
   RetryChoice,
   RetryResult,
@@ -14,6 +17,14 @@ import type {
 } from '../types';
 import type { FollowUpOutcome } from '../utils/messageQueue';
 import { apiFetch } from './api';
+
+/** An "always allow" kept for every chat, across restarts, until removed. */
+export interface SavedGrant {
+  key: string;
+  label: string;
+  /** When it was saved, in seconds since the epoch. */
+  at: number;
+}
 
 /** Cancel an active streaming chat session (sets SSE handler cancelled flag). */
 export async function cancelStream(sessionId: string): Promise<{ cancelled: boolean }> {
@@ -34,6 +45,17 @@ export async function getContextUsage(sessionId: string): Promise<ContextUsageRe
     return apiFetch('GET', `/chat/context/${encodeURIComponent(sessionId)}`);
 }
 
+/** How much history the chat replays, and with `ctxSize`, whether that window holds it. */
+export async function getContextFit(sessionId: string, ctxSize?: number): Promise<ContextFit> {
+    const query = ctxSize != null ? `?ctx_size=${ctxSize}` : '';
+    return apiFetch('GET', `/chat/context-fit/${encodeURIComponent(sessionId)}${query}`);
+}
+
+/** Summarize the chat's older turns so its history fits a `ctxSize` window; rejects (409) while it answers. */
+export async function compactChat(sessionId: string, ctxSize: number): Promise<ChatCompacted> {
+    return apiFetch('POST', `/chat/compact/${encodeURIComponent(sessionId)}`, { ctx_size: ctxSize });
+}
+
 export async function getChatPerformance(sessionId: string): Promise<ChatPerformance> {
     return apiFetch('GET', `/chat/performance/${encodeURIComponent(sessionId)}`);
 }
@@ -51,16 +73,17 @@ export async function getActiveRuns(): Promise<ActiveRuns> {
     return apiFetch('GET', '/chat/active');
 }
 
-/** Answer a tool confirmation: allow once, always allow this call in this chat, or deny. */
+/** Answer a tool confirmation: allow once, always allow this call (in this chat or every chat), or deny. */
 export async function confirmTool(
     sessionId: string,
     approved: boolean,
-    options: { always?: boolean; confirmId?: string } = {},
-): Promise<{ status: string; approved: boolean; granted: string | null }> {
+    options: { always?: boolean; everywhere?: boolean; confirmId?: string } = {},
+): Promise<{ status: string; approved: boolean; granted: string | null; everywhere?: boolean }> {
     return apiFetch('POST', '/chat/confirm-tool', {
         session_id: sessionId,
         approved,
         always: options.always ?? false,
+        ...(options.always && options.everywhere ? { everywhere: true } : {}),
         ...(options.confirmId ? { confirm_id: options.confirmId } : {}),
     });
 }
@@ -80,12 +103,18 @@ export async function getPermissions(sessionId: string): Promise<SessionPermissi
     return apiFetch('GET', `/chat/permissions/${encodeURIComponent(sessionId)}`);
 }
 
-export async function listAllPermissions(): Promise<{ default_mode: PermissionMode; sessions: SessionPermissions[] }> {
+export async function listAllPermissions(): Promise<{ default_mode: DefaultPermissionMode; sessions: SessionPermissions[]; saved?: SavedGrant[] }> {
     return apiFetch('GET', '/chat/permissions');
 }
 
-/** Set the mode new chats start in (`full_access` in the config the TUI shares). */
-export async function setDefaultPermissionMode(mode: PermissionMode): Promise<{ default_mode: PermissionMode }> {
+/** Remove one "always allow" kept for every chat, or all of them when `key` is omitted. */
+export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGrant[] }> {
+    const q = key ? `?key=${encodeURIComponent(key)}` : '';
+    return apiFetch('DELETE', `/chat/permissions/saved${q}`);
+}
+
+/** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
+export async function setDefaultPermissionMode(mode: DefaultPermissionMode): Promise<{ default_mode: DefaultPermissionMode }> {
     return apiFetch('PUT', '/chat/permissions', { mode });
 }
 

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 #include <gaia/secrets.h>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -453,4 +455,21 @@ TEST(SecretsTest, APrivateKeyInToolOutputIsMasked) {
     EXPECT_NE(out.find("done"), std::string::npos);
     const std::string cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     EXPECT_EQ(gaia::redactCredentials(cert), cert) << "a certificate is public";
+}
+
+// Python runs the same table in tests/unit/test_credential_mask_parity.py.
+TEST(CredentialMaskParityTest, MasksASavedTurnAsThePythonAgentDoes) {
+    std::ifstream in(std::filesystem::u8path(GAIA_REPO_FIXTURES_DIR) / "credential_mask_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/credential_mask_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_GE(fixture["same"].size(), 40u);
+    for (const auto& c : fixture["same"]) {
+        const std::string input = c["input"].get<std::string>();
+        EXPECT_EQ(maskCredentials(input), c["masked"].get<std::string>()) << input;
+    }
+    for (const auto& c : fixture["differ"]) {
+        const std::string input = c["input"].get<std::string>();
+        EXPECT_NE(c["python"], c["gaiacpp"]) << "a case both agree on belongs in 'same': " << input;
+        EXPECT_EQ(maskCredentials(input), c["gaiacpp"].get<std::string>()) << c["why"].get<std::string>();
+    }
 }

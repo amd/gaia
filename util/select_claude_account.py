@@ -28,12 +28,10 @@ import argparse
 import functools
 import importlib.util
 import os
-import re
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -55,12 +53,6 @@ EXIT_OK = 0
 EXIT_QUOTA = 2
 EXIT_CREDENTIAL = 3
 EXIT_UNKNOWN = 4
-
-# ASCII only (see classify_claude_probe.py); \u00b7 is the CLI's separator.
-_RESET_TEXT = re.compile(
-    r"\bresets?\s+(?:at\s+)?([^|\"\n\u00b7]{1,60})", re.IGNORECASE
-)
-_RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})\b", re.IGNORECASE)
 
 # Probe children never see these: an API key makes the CLI ignore the token
 # under test, and a second token has no business in the child.
@@ -107,14 +99,7 @@ class Selection:
 
 def reset_time(text: str) -> Optional[str]:
     """The reset the CLI quoted, e.g. ``3pm (UTC)``; ``None`` when it named none."""
-    epoch = _RESET_EPOCH.search(text)
-    if epoch:
-        when = datetime.fromtimestamp(int(epoch.group(1)), tz=timezone.utc)
-        return when.strftime("%Y-%m-%d %H:%M UTC")
-    match = _RESET_TEXT.search(text)
-    if match:
-        return match.group(1).strip().rstrip(".,;")
-    return None
+    return _classifier().refusal.reset_time(text)
 
 
 def classify_reply(stdout: str, stderr: str, returncode: int) -> Probe:

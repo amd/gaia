@@ -124,9 +124,7 @@ const std::vector<std::string>& systemDirs() {
 std::string expandHome(const std::string& p) {
     if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
 #ifdef _WIN32
-        // Read wide: the narrow environment is in the code page, not UTF-8.
-        const wchar_t* profile = _wgetenv(L"USERPROFILE");
-        const std::string home = profile ? fs::path(profile).u8string() : std::string();
+        const std::string home = getEnvVar("USERPROFILE");
 #else
         const std::string home = getEnvVar("HOME");
 #endif
@@ -160,10 +158,10 @@ std::string expandCmdVariables(const std::string& command) {
         const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
             return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
         });
-        const wchar_t* value = plain ? _wgetenv(std::wstring(name.begin(), name.end()).c_str()) : nullptr;
+        std::string value;
         out.append(command, at, open - at);
-        if (value) {
-            out += fs::path(value).u8string();
+        if (plain && readEnvVar(name.c_str(), value)) {
+            out += value;
             at = close + 1;
         } else {
             out += '%';
@@ -1390,8 +1388,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
-        const char* cdPath = std::getenv("CDPATH");
-        if (cd && cdPath != nullptr && *cdPath != '\0') return false;
+        if (cd && !getEnvVar("CDPATH").empty()) return false;
         if (follows) {
             bool named = false;
             for (size_t i = 1; i < words.size(); ++i) {

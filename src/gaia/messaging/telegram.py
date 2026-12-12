@@ -521,7 +521,8 @@ class TelegramAdapter:
             accumulated = text_chunk
             delivered = True
             outcome = EditOutcome.DELIVERED
-            if accumulated != last_edited:
+            # Nothing to show yet while the model reasons: keep "Thinking...".
+            if accumulated != last_edited and (accumulated or done):
                 if done and accumulated == content_rejected_text:
                     log.warning(
                         "Final Telegram edit for user %s was already rejected", user.id

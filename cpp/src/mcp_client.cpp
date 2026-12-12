@@ -33,6 +33,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "win_utf8.h"
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -443,12 +445,7 @@ struct StdioTransport::Impl {
             }
         }
         // Wide: the command line and a resolved path (npm under C:\Users\Jürgen) are UTF-8, not the code page.
-        std::wstring wideCmd(
-            static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(),
-                                                    static_cast<int>(mutableCmd.size()), nullptr, 0)),
-            L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(), static_cast<int>(mutableCmd.size()), wideCmd.data(),
-                            static_cast<int>(wideCmd.size()));
+        std::wstring wideCmd = detail::widen(mutableCmd);
         // Killing the server must also end what it started, as process.cpp does for commands.
         job = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
@@ -1063,8 +1060,8 @@ std::string expandMcpEnvVars(const std::string& value, const std::string& contex
             throw std::invalid_argument(context + " has an empty '${}' reference. "
                                         "Write it as ${VAR_NAME}.");
         }
-        const char* resolved = std::getenv(var.c_str());  // NOLINT(concurrency-mt-unsafe)
-        if (resolved == nullptr) {
+        std::string resolved;
+        if (!readEnvVar(var.c_str(), resolved)) {
             throw std::invalid_argument(
                 context + " references the environment variable " + var +
                 ", which is not set. Set " + var +

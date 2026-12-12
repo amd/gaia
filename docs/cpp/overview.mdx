@@ -274,7 +274,8 @@ config.debug = true;
 | `maxTurnSeconds` | `double` | `0` | Stop a turn this many seconds after it starts, ending a model call or command in flight (0 = no limit). Reported as `stop_reason: "time_limit_reached"` |
 | `maxPlanIterations` | `int` | `3` | Maximum plan/replan cycles before forcing completion |
 | `maxConsecutiveRepeats` | `int` | `4` | Back-to-back repeats of one tool call, or of a cycle of two or three calls, before loop-detection triggers |
-| `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window, and the output handler gets one `printWarning` per conversation when turns are dropped |
+| `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window (unless `historyCompaction` summarizes them), and the output handler gets one `printWarning` per conversation when turns are dropped |
+| `historyCompaction` | `bool` | `false` | Fold the oldest turns into one summary instead of dropping them; see [Long Conversations](#long-conversations). Set in code only: there is no settings-file key |
 | `contextSize` | `int` | `16384` | LLM context window size in tokens (`n_ctx`) |
 | `debug` | `bool` | `false` | Enable verbose debug logging to stdout |
 | `showPrompts` | `bool` | `false` | Print full system prompts and LLM responses |
@@ -286,12 +287,22 @@ Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [
 
 ### Long Conversations
 
-The agent drops whole old turns when a conversation outgrows the context window;
-it does not summarize them, and that is a design choice rather than a gap to be
-filled. GAIA keeps long-running knowledge in memory and document retrieval
-instead of compacting history, and `gaiacpp` itself sets `maxHistoryMessages` to
-`0`. A tool result over `maxToolResultChars` stays readable in full through
-`read_tool_output`.
+By default the agent drops whole old turns when a conversation outgrows the
+context window. Set `historyCompaction` and it folds them into one summary
+instead, once the history passes 90% of its room, down to about half: the user's
+requests quoted word for word, then notes the model writes in one call without
+tools. The summary opens the oldest kept turn's user message, so `history()` and a
+saved session carry it, and it changes only at the next fold. Turn it on only
+when the agent keeps its history or the caller hands it the whole chat each turn;
+a caller that already cut the chat would summarize a fragment. A failed or
+timed-out summary call drops turns as before, only once they no longer fit, with a
+`printWarning` and a note to the model that earlier turns are missing. Under 4096
+tokens of history room it drops instead. `gaia/history_summary.h` holds the
+summary format, shared with the Python agent, and `envOverride()` reads
+`GAIA_HISTORY_COMPACTION`. `gaiacpp` turns it on unless that variable or
+`history_compaction` in GAIA's `config.json` says off, and sets
+`maxHistoryMessages` to `0`. A tool result over `maxToolResultChars` stays
+readable in full through `read_tool_output`.
 
 ---
 

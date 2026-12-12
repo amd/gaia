@@ -49,7 +49,8 @@ namespace gaia {
 ///   - processQuery() main loop
 ///   - JSON parsing with multi-strategy fallback
 ///   - Error recovery with loop detection
-/// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
+/// Drop <think>…</think> reasoning (and the text before a lone </think>) from a reply.
+/// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
@@ -57,6 +58,17 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// A result the final answer reports that the turn's record doesn't show.
+struct ClaimGap {
+    enum class Kind {
+        NoTestRun,     // no test run on record: a task with no suite, or none run
+        Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
+        Contradicted,  // a test run after the last change failed, and no later run passed
+    };
+    std::string text;  // for the user: "I couldn't confirm all of this: ..."
+    Kind kind = Kind::Unconfirmed;
+};
 
 class GAIA_API Agent {
 public:
@@ -193,8 +205,16 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        foldedPrefix_.reset();
+        failedPrefix_.reset();
+        summaryBackoff_ = false;
         tools_.forgetDeclinedCalls();
     }
+
+    /// How many messages the last turn removed from the front of the history it
+    /// started with: folded into a summary or dropped. A host that knows the
+    /// history's length before the turn finds the turn's own messages from it.
+    size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
@@ -427,6 +447,15 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The time left before this turn's time limit, if it has one.
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
+        if (!turnDeadline_) return std::nullopt;
+        return *turnDeadline_ - turnClock();
+    }
+
+    /// Tests only: move the clock the time limit is measured on forward, as a long command would.
+    void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -487,9 +516,14 @@ protected:
     /// What the final answer reports that no tool this turn shows, in words for the user,
     /// whether or not the answer was sent back. It is added under the answer and the turn
     /// ends incomplete; nullopt adds nothing.
-    virtual std::optional<std::string> unconfirmedClaims(const std::string& /*answer*/) {
+    virtual std::optional<ClaimGap> unconfirmedClaims(const std::string& /*answer*/) {
         return std::nullopt;
     }
+
+    /// Unattended, before the first answer stands: tests this turn that ran only part of a
+    /// multi-package project (one Cargo package of a workspace), as a note naming the command for
+    /// the whole of it; nullopt when the record shows nothing missing.
+    virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -591,6 +625,15 @@ private:
         std::string finishReason;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
+        /// The reply was stopped part-way because its reasoning passed cfg.reasoningBudget.
+        bool reasoningCapped = false;
+        /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
+        /// start), so the next ask can act on the plan or draft instead of working it out again.
+        std::string stoppedReasoning;
+        /// The reply's reasoning as the server returned it (empty when it sent none, or when
+        /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
+        std::string reasoningText;
+        std::string reasoningField;  // the field the server used for it
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -600,13 +643,34 @@ private:
     /// Uses OpenAI-compatible chat completions API.
     /// @param cfg  Config snapshot from the current processQuery() call.
     /// @param allowTools  false sends no tool schemas (the closing answer).
+    /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
-                      const AgentConfig& cfg, bool allowTools = true);
+                      const AgentConfig& cfg, bool allowTools = true,
+                      std::optional<bool> thinkingOverride = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// one retry after eliding old tool output when the context overflows.
-    LlmResult callLlmResilient(std::vector<Message>& messages, const std::string& systemPrompt,
-                               const AgentConfig& cfg, bool allowTools = true);
+    /// Each elided result's whole text goes into `originals`, keyed by its stub.
+    LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
+                               const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
+                               std::optional<bool> thinkingOverride = std::nullopt);
+
+    // ---- History summaries (AgentConfig::historyCompaction) ----
+
+    /// Tokens of history the window leaves once the reply, system prompt and tools
+    /// (`overheadBytes`) have their room.
+    long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
+
+    /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
+    /// history budget, down to half of it. `turnStart` (where this turn's own
+    /// messages begin) moves with them; the count removed is added to `removed`.
+    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// False when `window` is too small to summarize in, so old turns drop as before.
+    bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
+                        size_t overheadBytes, size_t& removed);
+
+    /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
+    std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
 
     // ---- Tool output store ----
 
@@ -621,13 +685,31 @@ private:
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
 
     /// Replace older tool outputs in `messages` with a pointer to the store,
-    /// keeping the newest `keepRecent`. Returns the characters freed.
-    size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent);
+    /// keeping the newest `keepRecent`, recording each whole one in `originals`. Returns the characters freed.
+    size_t elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
+                               std::map<std::string, std::string>& originals);
+
+    /// Drop the oldest outputs of earlier turns past the cap. Caller holds toolOutputsMutex_.
+    void trimToolOutputs();
+
+    /// Replace the results at `indices` with a stub naming the read_tool_output call
+    /// that returns them whole, recording each stub's whole result in `originals`.
+    /// Returns the tokens freed (estimated).
+    long evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
+                          std::map<std::string, std::string>& originals);
+
+    /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
+    bool runsOnHostedProvider(const AgentConfig& cfg) const;
+
+    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or a
+    /// hosted provider's.
+    int turnWindow(const AgentConfig& cfg, bool hosted) const;
 
     // ---- Execution Helpers ----
 
-    /// Execute a single tool call.
-    json executeTool(const std::string& toolName, const json& toolArgs);
+    /// Execute a single tool call. @p callId, when set, keeps the named file's state as
+    /// this call left it, so a stored output of the call can tell when it is out of date.
+    json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
 
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
@@ -677,6 +759,15 @@ private:
     // Cancel flag — set by requestCancel(), checked between loop steps.
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
+    /// Set while a streamed reply's reasoning has passed cfg.reasoningBudget: the stream stops.
+    std::atomic<bool> reasoningStopped_{false};
+    // When the model call in flight must end, wall clock (turnClock ticks; 0 = no limit). A reply
+    // that keeps streaming never trips a read timeout, so the stream is stopped at this time.
+    std::atomic<std::chrono::steady_clock::rep> callCutoff_{0};
+    bool pastCallCutoff() const {
+        const auto at = callCutoff_.load();
+        return at != 0 && turnClock().time_since_epoch().count() >= at;
+    }
     std::function<bool()> cancelCheck_;
     struct AddedCancelCheck {
         std::function<bool()> check;
@@ -741,6 +832,21 @@ private:
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
+    /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
+    std::string lastReasoning_;
+    std::string lastReasoningField_;  // the field it came in
+    /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
+    bool reasoningRefused_ = false;
+    /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
+    std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
+    /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
+    /// only tests set (to run a 15-minute limit in a second).
+    std::chrono::steady_clock::duration clockSkew_{};
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
+    // Retries spent after a transient model failure this turn, and how many
+    // of them followed an HTTP 429. Reset at the start of each turn.
+    int turnLlmRetries_ = 0;
+    int turnRateLimited_ = 0;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
@@ -749,9 +855,51 @@ private:
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
+    struct FileStamp {
+        std::string path;
+        std::filesystem::file_time_type modified;
+        std::uintmax_t size = 0;
+    };
+    std::map<std::string, FileStamp> callStamps_;  // tool-call id -> its file as that call left it
+    std::map<int, FileStamp> toolOutputSources_;
+    void stampFileSource(const json& toolArgs, const std::string& callId);
+    void rememberOutputSource(int id, const std::string& callId);
+    /// "changed", "gone" or "" for a stored output's source file. Caller holds toolOutputsMutex_.
+    std::string staleOutputReason(int id) const;
     int nextToolOutputId_ = 1;
+    int turnFirstOutputId_ = 1;  // outputs from here on belong to the running turn
+    std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    // Said once: the window is too small for a summary, so old turns are dropped.
+    bool toldSummaryFloor_ = false;
+    // The history messages a summary stands for, so a host that sends the whole chat
+    // each turn (the sidecar) gets the same summary back without another model call.
+    struct FoldedPrefix {
+        size_t count = 0;
+        std::string hash;
+        std::string block;
+    };
+    std::optional<FoldedPrefix> foldedPrefix_;
+    // The prefix whose summary call failed, matched like foldedPrefix_, so a host
+    // that resends the whole chat each turn does not pay for the same failure every
+    // turn. `drop` is where that attempt stopped sending turns, and `block` is the
+    // summary (or note) that preceded them.
+    struct FailedPrefix {
+        size_t count = 0;
+        std::string hash;
+        size_t drop = 0;
+        std::string block;
+    };
+    std::optional<FailedPrefix> failedPrefix_;
+    // A summary call failed: the next try waits until the history outgrows its budget.
+    bool summaryBackoff_ = false;
+    // Tokens per byte of prompt text, measured on the last turn; 0 until then.
+    double tokensPerByte_ = 0;
+    size_t removedLastTurn_ = 0;
+    // A summary call is running: thinking off, and at most this many seconds.
+    int sideCallTimeoutSec_ = 0;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

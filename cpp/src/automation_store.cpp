@@ -40,6 +40,8 @@
 #include <sys/locking.h>
 #include <sys/stat.h>
 #include <windows.h>
+
+#include "win_utf8.h"
 #else
 #include <csignal>
 #include <fcntl.h>
@@ -837,15 +839,6 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
 
 #ifdef _WIN32
 
-std::wstring utf8ToWide(const std::string& s) {
-    if (s.empty()) return L"";
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return L"";
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
 std::wstring quoteWindowsArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out(1, L'"');
@@ -935,11 +928,11 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     si.hStdOutput = outW;
     si.hStdError = errW;
 
-    const std::wstring appW = utf8ToWide(program);
+    const std::wstring appW = detail::widen(program);
     std::wstring cmdLine = quoteWindowsArg(appW);
     for (size_t i = 1; i < argv.size(); ++i) {
         cmdLine.push_back(L' ');
-        cmdLine += quoteWindowsArg(utf8ToWide(argv[i]));
+        cmdLine += quoteWindowsArg(detail::widen(argv[i]));
     }
 
     PROCESS_INFORMATION pi{};

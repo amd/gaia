@@ -28,7 +28,7 @@ _PROGRESS_EVERY_S = 0.2
 def add_subparser(subparsers) -> None:
     parser = subparsers.add_parser(
         "agent-program",
-        help="Check for or download gaiacpp, the native GAIA agent (Beta)",
+        help="Check for or download gaiacpp, the native GAIA agent",
     )
     actions = parser.add_subparsers(dest="agent_program_action", help="Action")
     status = actions.add_parser(
