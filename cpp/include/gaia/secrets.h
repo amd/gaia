@@ -31,6 +31,10 @@ GAIA_API bool looksLikeCredential(const std::string& text);
 /// @p text with each credential span replaced by "[secret removed]".
 GAIA_API std::string maskCredentials(const std::string& text);
 
+/// True when @p text keeps a secret value @p request states ("my wifi password is X"), even
+/// the bare value: Python's MemoryMixin._holds_request_secret.
+GAIA_API bool holdsRequestSecret(const std::string& text, const std::string& request);
+
 /// @p text with URL userinfo, secret query values and provider tokens replaced by "[redacted]".
 GAIA_API std::string redactCredentials(const std::string& text);
 

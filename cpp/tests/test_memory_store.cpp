@@ -5,10 +5,12 @@
 
 #include "support/env.h"
 #include <gaia/memory_store.h>
+#include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
 
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -74,10 +76,11 @@ TEST(MemoryStoreTest, ARefusedSecretIsStillInThisChat) {
     m.registerTools(reg);
     reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     const json out = reg.executeTool("remember", json{{"fact", "The vault password is cobalt-heron-417"}});
-    EXPECT_EQ(out["status"], "error");
-    const std::string why = out.value("error", "");
+    EXPECT_EQ(out["status"], "skipped") << out.dump();
+    const std::string why = out.value("message", "");
     EXPECT_NE(why.find("a new chat won't know it"), std::string::npos) << why;
     EXPECT_NE(why.find("still in this chat"), std::string::npos) << why;
+    EXPECT_NE(why.find("Use a password manager instead."), std::string::npos) << why;
     EXPECT_EQ(m.count(), 0u);
 
     const std::string id = m.remember("The vault is in the study");
@@ -126,17 +129,171 @@ TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     EXPECT_EQ(m.recall("dentist", "", 10, true).size(), 1u);
 }
 
-TEST(MemoryStoreTest, ASearchFindsASensitiveFactButAListingLeavesItOut) {
+// A memory marked sensitive reaches the model only when the user's own message this turn asks
+// for it; nothing the model passes can list it.
+TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said;
+    m.registerTools(reg, [&] { return said; });
+    reg.executeTool("remember", json{{"fact", "My bike lock code is 4471"}, {"sensitive", true}});
+    reg.executeTool("remember", json{{"fact", "My bike is a blue Trek"}});
+
+    said = "What do you remember about my bike?";
+    const json searched = reg.executeTool("recall", json{{"query", "bike lock code"}});
+    EXPECT_EQ(searched.dump().find("4471"), std::string::npos) << searched.dump();
+    EXPECT_FALSE(searched.contains("sensitive_withheld")) << "a search says nothing about what it left out";
+    for (const json& args : {json::object(), json{{"include_sensitive", true}}, json{{"category", "fact"}},
+                             json{{"query", " ?! "}}}) {
+        const json listed = reg.executeTool("recall", args);
+        EXPECT_EQ(listed["count"], 1) << args.dump() << " -> " << listed.dump();
+        EXPECT_EQ(listed.dump().find("4471"), std::string::npos) << listed.dump();
+        EXPECT_EQ(listed.value("sensitive_withheld", 0), 1) << listed.dump();
+        EXPECT_EQ(listed.value("note", ""),
+                  "1 sensitive entry not listed. They are listed only when the user's own message asks for "
+                  "sensitive or private memories, or to forget something.");
+    }
+
+    for (const char* asks : {"Show my private memories", "Forget my bike lock code"}) {
+        said = asks;
+        const json listed = reg.executeTool("recall", json::object());
+        EXPECT_EQ(listed["count"], 2) << asks;
+        EXPECT_FALSE(listed.contains("sensitive_withheld")) << listed.dump();
+        const json found = reg.executeTool("recall", json{{"query", "bike lock code"}});
+        EXPECT_NE(found.dump().find("4471"), std::string::npos) << asks << ": " << found.dump();
+    }
+
+    for (const auto& p : reg.findTool("recall")->parameters) EXPECT_NE(p.name, "include_sensitive");
+
+    // With no way to read the user's message, nothing sensitive is listed.
+    ToolRegistry bare;
+    m.registerTools(bare);
+    EXPECT_EQ(bare.executeTool("recall", json{{"query", "bike lock code"}}).dump().find("4471"), std::string::npos);
+    EXPECT_EQ(bare.executeTool("recall", json{{"include_sensitive", true}})["sensitive_withheld"], 1);
+}
+
+TEST(MemoryStoreTest, TwoWithheldMemoriesAreCountedInThePlural) {
     MemoryStore m(":memory:");
     ToolRegistry reg;
     m.registerTools(reg);
-    reg.executeTool("remember", json{{"fact", "My bike lock code is 4471"}, {"sensitive", true}});
-    const json found = reg.executeTool("recall", json{{"query", "bike lock code"}});
-    ASSERT_EQ(found["count"], 1);
-    EXPECT_NE(found["memories"][0]["content"].get<std::string>().find("4471"), std::string::npos);
-    EXPECT_EQ(reg.executeTool("recall", json::object())["count"], 0);
-    EXPECT_EQ(reg.executeTool("recall", json{{"query", " ?! "}})["count"], 0) << "no words is a listing";
-    EXPECT_EQ(reg.executeTool("recall", json{{"include_sensitive", true}})["count"], 1);
+    m.remember("Has a dentist appointment on Friday", "reminder", "", "", true);
+    m.remember("Sees a therapist on Mondays", "note", "", "", true);
+    const json listed = reg.executeTool("recall", json::object());
+    EXPECT_EQ(listed["sensitive_withheld"], 2) << listed.dump();
+    EXPECT_EQ(listed.value("note", "").rfind("2 sensitive entries not listed.", 0), 0u) << listed.dump();
+    EXPECT_EQ(reg.executeTool("recall", json{{"category", "note"}})["sensitive_withheld"], 1);
+}
+
+// What a chat brought in this turn is checked as well as the fact's own shape.
+TEST(MemoryStoreTest, ASecretFromThisTurnsRequestIsRefusedEvenAsABareValue) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "Remember my wifi password is Tr0ub4dor&3";
+    m.registerTools(reg, [&] { return said; });
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* fact : {"Tr0ub4dor&3", "The home wifi key is tr0ub4dor&3"}) {
+        const json out = reg.executeTool("remember", json{{"fact", fact}});
+        EXPECT_EQ(out["status"], "skipped") << fact << ": " << out.dump();
+        EXPECT_NE(out.value("message", "").find("looks like a credential"), std::string::npos) << out.dump();
+        EXPECT_NE(out.value("message", "").find("Use a password manager instead."), std::string::npos);
+    }
+    EXPECT_EQ(m.count(), 0u);
+
+    const json kept = reg.executeTool("remember", json{{"fact", "The home wifi is called Lighthouse"}});
+    ASSERT_EQ(kept["status"], "success") << kept.dump();
+    const json changed =
+        reg.executeTool("update_memory", json{{"id", kept["id"]}, {"fact", "The home wifi key is Tr0ub4dor&3"}});
+    EXPECT_EQ(changed["status"], "skipped") << changed.dump();
+    EXPECT_NE(changed.value("message", "").find("looks like a credential"), std::string::npos) << changed.dump();
+    EXPECT_EQ(m.recall("wifi")[0].content, "The home wifi is called Lighthouse");
+
+    // The next message states no secret, so the same words are an ordinary fact.
+    said = "Remember the name of my wifi";
+    EXPECT_EQ(reg.executeTool("remember", json{{"fact", "Tr0ub4dor is the name of a comic"}})["status"], "success");
+}
+
+TEST(MemoryStoreTest, ADetailTheUserSaidToLeaveOutIsNotSaved) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "My name is Sam and my phone is 555-1234, leave it out.";
+    m.registerTools(reg, [&] { return said; });
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string declined =
+        "Not stored: the user said to leave this out of memory. Tell them you left it out. Do not save it another way.";
+    const json out = reg.executeTool("remember", json{{"fact", "Phone number is 555-1234"}});
+    EXPECT_EQ(out["status"], "skipped") << out.dump();
+    EXPECT_EQ(out.value("stored", -1), 0) << out.dump();
+    EXPECT_EQ(out.value("message", ""), declined);
+    EXPECT_EQ(m.count(), 0u);
+
+    const json name = reg.executeTool("remember", json{{"fact", "The user's name is Sam"}});
+    ASSERT_EQ(name["status"], "success") << name.dump();
+    const json changed =
+        reg.executeTool("update_memory", json{{"id", name["id"]}, {"fact", "Sam's phone number is 555-1234"}});
+    EXPECT_EQ(changed["status"], "skipped") << changed.dump();
+    EXPECT_EQ(changed.value("message", ""), declined);
+    EXPECT_EQ(m.recall("Sam")[0].content, "The user's name is Sam");
+}
+
+TEST(MemoryStoreTest, ModelToolCallMarkupIsNotSavedAsAMemory) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string leaked = "Likes tea <|tool_call>call:remember{fact:<|\"|>Likes coffee<|\"|>}<tool_call|>";
+    const json out = reg.executeTool("remember", json{{"fact", leaked}});
+    EXPECT_EQ(out["status"], "error") << out.dump();
+    EXPECT_EQ(out.value("stored", -1), 0) << out.dump();
+    EXPECT_EQ(out.value("unrun_tool_calls", -1), 1) << out.dump();
+    const std::string why = out.value("message", "");
+    EXPECT_EQ(why.rfind("Not stored: memory content contains the model's own tool-call markup or reasoning (", 0), 0u)
+        << why;
+    EXPECT_NE(why.find("Use one remember call per fact"), std::string::npos) << why;
+    EXPECT_EQ(m.count(), 0u);
+    EXPECT_THROW(m.remember(leaked), std::invalid_argument);
+    // Past the stored length too: the check reads the whole fact.
+    EXPECT_THROW(m.remember(std::string(3000, 'a') + " <|channel|>thought"), std::invalid_argument);
+
+    const json plain = reg.executeTool("remember", json{{"fact", "The tag `<|im_end|>` ends a ChatML turn"}});
+    ASSERT_EQ(plain["status"], "success") << "inside code it is the user's subject: " << plain.dump();
+    const json changed = reg.executeTool("update_memory", json{{"id", plain["id"]}, {"fact", "<channel|>thought"}});
+    EXPECT_EQ(changed["status"], "error") << changed.dump();
+    EXPECT_NE(changed.dump().find("tool-call markup"), std::string::npos) << changed.dump();
+    EXPECT_THROW(m.update(plain["id"].get<std::string>(), "<channel|>thought"), std::invalid_argument);
+    EXPECT_EQ(m.recall("ChatML").size(), 1u);
+}
+
+// A label a chat can't use must not lose the fact: it is saved as a fact and the result says so.
+TEST(MemoryStoreTest, AnUnknownOrProfileCategoryIsSavedAsAFact) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const std::string use = " (use one of ['error', 'fact', 'note', 'preference', 'reminder', 'skill']), so it was ignored.";
+    const json profile = reg.executeTool("remember", json{{"fact", "Works as a nurse in Leeds"}, {"category", "profile"}});
+    ASSERT_EQ(profile["status"], "success") << profile.dump();
+    EXPECT_EQ(profile["ignored"], (json{{"category", "profile"}})) << profile.dump();
+    EXPECT_EQ(profile.value("message", ""),
+              "Saved. Filed as a fact: a chat can't write the 'profile' category" + use +
+                  " Remembered: Works as a nurse in Leeds");
+    const json todo = reg.executeTool("remember", json{{"fact", "Buy oat milk on Friday"}, {"category", "todo"}});
+    ASSERT_EQ(todo["status"], "success") << todo.dump();
+    EXPECT_EQ(todo["ignored"], (json{{"category", "todo"}})) << todo.dump();
+    EXPECT_EQ(todo.value("message", ""),
+              "Saved. Filed as a fact: 'todo' is not a category" + use + " Remembered: Buy oat milk on Friday");
+
+    const auto saved = m.recall("", "", 10, true);
+    ASSERT_EQ(saved.size(), 2u);
+    for (const auto& e : saved) EXPECT_EQ(e.category, "fact") << e.content;
+    EXPECT_TRUE(m.recall("", "profile", 10, true).empty()) << "a chat never writes a profile memory";
+    EXPECT_EQ(m.promptBlock().find("nurse"), std::string::npos) << "so it never leads the prompt";
+
+    const json known = reg.executeTool("remember", json{{"fact", "Prefers metric units"}, {"category", "preference"}});
+    EXPECT_FALSE(known.contains("ignored")) << known.dump();
+    EXPECT_FALSE(known.contains("message")) << known.dump();
+    // Outside the chat tool, a label the store can't write is still an error.
+    for (const char* label : {"profile", "system", "permission", "todo"}) {
+        EXPECT_THROW(m.remember("x y z", label), std::invalid_argument) << label;
+    }
 }
 
 TEST(MemoryStoreTest, FactsWithoutPreferencesStillPointAtRecall) {
@@ -341,7 +498,7 @@ TEST(MemoryStoreTest, Tools) {
     json q = reg.executeTool("recall", json{{"query", "dark mode"}});
     EXPECT_EQ(q["count"], 1);
     json bad = reg.executeTool("remember", json{{"fact", "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaa"}});
-    EXPECT_EQ(bad["status"], "error");
+    EXPECT_EQ(bad["status"], "skipped");
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
@@ -468,6 +625,50 @@ fs::path freshDir() {
 }
 
 }  // namespace
+
+// A memory that looks like a credential (saved by an older version, or typed on the Memory page)
+// is replaced by a notice in what the model reads; the row stays so the user can remove it.
+TEST(MemoryStoreTest, ACredentialShapedMemoryIsWithheldFromRecallAndThePrompt) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    { MemoryStore m(db.string()); }
+    {
+        Database raw(db.string());
+        raw.execute(
+            "INSERT INTO knowledge (id, category, content, source, context, created_at, updated_at) VALUES "
+            "('old-1', 'preference', 'The vault password is cobalt-heron-417', 'tool', 'global', "
+            "'2026-03-10T09:00:00-08:00', '2026-03-10T09:00:00-08:00'), "
+            "('old-2', 'preference', 'Prefers the vault door left open', 'tool', 'global', "
+            "'2026-03-10T09:01:00-08:00', '2026-03-10T09:01:00-08:00')");
+        raw.execute("INSERT INTO knowledge_fts (rowid, content, domain, category) "
+                    "SELECT rowid, content, '', category FROM knowledge");
+    }
+    MemoryStore m(db.string());
+    const std::string notice = "[redacted: this memory looks like a credential. Use /memory to review or remove it.]";
+
+    const std::string block = m.promptBlock();
+    EXPECT_EQ(block.find("cobalt-heron"), std::string::npos) << block;
+    EXPECT_NE(block.find("- " + notice + "\n"), std::string::npos) << block;
+    EXPECT_NE(block.find("- Prefers the vault door left open\n"), std::string::npos) << block;
+
+    ToolRegistry reg;
+    m.registerTools(reg);
+    for (const json& args : {json{{"query", "vault"}}, json::object()}) {
+        const json found = reg.executeTool("recall", args);
+        ASSERT_EQ(found["count"], 2) << found.dump();
+        EXPECT_EQ(found.dump().find("cobalt-heron"), std::string::npos) << found.dump();
+        bool noticed = false, plain = false;
+        for (const auto& item : found["memories"]) {
+            noticed = noticed || (item["id"] == "old-1" && item["content"] == notice);
+            plain = plain || (item["id"] == "old-2" && item["content"] == "Prefers the vault door left open");
+        }
+        EXPECT_TRUE(noticed) << found.dump();
+        EXPECT_TRUE(plain) << found.dump();
+    }
+    EXPECT_EQ(m.recall("vault", "", 10, true).size(), 2u) << "the Memory page still shows the row as stored";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
 
 TEST(MemoryStoreTest, DefaultPathTrimsWhitespaceAroundGaiaMemoryDb) {
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
@@ -751,6 +952,68 @@ TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {
     }
 }
 
+TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    m.storeTurn("chat-1", "user",
+                "My bank PIN is 4821, my wifi password is Tr0ub4dor&3 and the card is 4111 1111 1111 1111.\n"
+                "ACME_PASSWORD=Blue-Heron-77\nKeep the trip notes.");
+    m.storeTurn("chat-1", "assistant", "Noted for the trip notes: the PIN is 4821 and the password is Tr0ub4dor&3.");
+    const std::vector<std::string> stated = {"4821", "Tr0ub4dor", "4111", "Blue-Heron"};
+
+    std::vector<std::string> rows;
+    {
+        Database raw(db.string());
+        auto s = raw.prepare("SELECT content FROM conversations ORDER BY id");
+        while (s.step()) rows.push_back(s.columnText(0));
+    }
+    ASSERT_EQ(rows.size(), 2u);
+    for (const auto& row : rows) {
+        for (const auto& secret : stated) EXPECT_EQ(row.find(secret), std::string::npos) << row;
+        EXPECT_NE(row.find("[secret removed]"), std::string::npos) << row;
+        EXPECT_NE(row.find("trip notes"), std::string::npos) << "the rest of the turn is kept: " << row;
+    }
+
+    const auto turns = m.searchConversations("trip notes", 0, 10);
+    ASSERT_EQ(turns.size(), 2u);
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
+    ASSERT_EQ(found["count"], 2) << found.dump();
+    for (const auto& secret : stated) {
+        for (const auto& t : turns) EXPECT_EQ(t.content.find(secret), std::string::npos) << t.content;
+        EXPECT_EQ(found.dump().find(secret), std::string::npos) << found.dump();
+    }
+    EXPECT_NE(found.dump().find("[secret removed]"), std::string::npos) << found.dump();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, ATurnStoredUnmaskedIsWithheldFromSearch) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    {
+        Database raw(db.string());
+        raw.execute("INSERT INTO conversations (session_id, role, content, context, timestamp) VALUES "
+                    "('old', 'user', 'For the Zion lodge my door PIN is 4821', 'global', '2026-03-10T09:00:00-08:00'), "
+                    "('old', 'user', 'Zion script: export OPENAI_API_KEY=[secret removed] first', 'global', "
+                    "'2026-03-10T09:01:00-08:00')");
+    }
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json found = reg.executeTool("search_past_conversations", json{{"query", "Zion"}});
+    ASSERT_EQ(found["count"], 2) << found.dump();
+    const std::string shown = found.dump();
+    EXPECT_EQ(shown.find("4821"), std::string::npos) << shown;
+    EXPECT_NE(shown.find("[redacted: this memory looks like a credential."), std::string::npos) << shown;
+    EXPECT_NE(shown.find("export OPENAI_API_KEY=[secret removed] first"), std::string::npos)
+        << "a turn the Python agent already masked is shown as stored: " << shown;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(MemoryStoreTest, ADeletedChatKeepsNoTurns) {
     const fs::path dir = freshDir();
     const fs::path db = dir / "memory.db";
@@ -903,4 +1166,47 @@ TEST(MemoryStoreTest, LogToolCallRecordsOutcomeBoundsArgsAndRespectsDeletedAndEr
 
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Python runs the same table in tests/unit/test_memory_tool_policy_parity.py.
+TEST(MemoryToolPolicyParityTest, DecidesAsThePythonAgentDoes) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "memory_tool_policy_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/memory_tool_policy_cases.json is missing";
+    const json fixture = json::parse(in);
+    const auto text = [](const json& c, const char* key) { return c[key].get<std::string>(); };
+
+    ASSERT_GE(fixture["sensitive_recall"].size(), 15u);
+    for (const auto& c : fixture["sensitive_recall"]) {
+        EXPECT_EQ(MemoryStore::asksForSensitive(text(c, "user_text")), c["listed"].get<bool>()) << c.dump();
+    }
+    ASSERT_GE(fixture["request_secret"].size(), 15u);
+    for (const auto& c : fixture["request_secret"]) {
+        EXPECT_EQ(holdsRequestSecret(text(c, "fact"), text(c, "request")), c["refused"].get<bool>()) << c.dump();
+    }
+    ASSERT_GE(fixture["declined_detail"].size(), 15u);
+    for (const auto& c : fixture["declined_detail"]) {
+        EXPECT_EQ(MemoryStore::userDeclined(text(c, "fact"), text(c, "user_text")), c["refused"].get<bool>())
+            << c.dump();
+    }
+    ASSERT_GE(fixture["model_markup"].size(), 15u);
+    for (const auto& c : fixture["model_markup"]) {
+        int unrun = -1;
+        EXPECT_EQ(MemoryStore::modelMarkupRefusal(text(c, "content"), &unrun), text(c, "message")) << c.dump();
+        EXPECT_EQ(unrun, c["unrun_tool_calls"].get<int>()) << c.dump();
+    }
+    ASSERT_GE(fixture["unasked_material"].size(), 8u);
+    for (const auto& c : fixture["unasked_material"]) {
+        const std::string said = text(c, "user_text");
+        const bool refused = !MemoryStore::asksToStore(said) &&
+                             MemoryStore::copiedFromMaterial(text(c, "fact"), said, text(c, "material"), text(c, "prior"));
+        EXPECT_EQ(refused, c["refused"].get<bool>()) << c.dump();
+    }
+    ASSERT_GE(fixture["category"].size(), 10u);
+    const auto& writable = MemoryStore::categories();
+    for (const auto& c : fixture["category"]) {
+        const std::string label = text(c, "category"), note = MemoryStore::chatCategoryNote(label);
+        EXPECT_EQ(note, text(c, "note")) << c.dump();
+        EXPECT_EQ(note.empty() ? label : std::string("fact"), text(c, "saved_as")) << c.dump();
+        EXPECT_EQ(note.empty(), std::find(writable.begin(), writable.end(), label) != writable.end()) << c.dump();
+    }
 }
