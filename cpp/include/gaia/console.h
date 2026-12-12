@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,25 @@
 namespace gaia {
 
 using json = nlohmann::json;
+
+namespace ansi {
+
+/// Whether styles written to @p os are kept: never while NO_COLOR is set and not
+/// empty (https://no-color.org), otherwise only when @p os writes to this process's
+/// stdout or stderr and that is a terminal. Asked at each write, so std::cout
+/// pointed at stderr follows stderr.
+GAIA_API bool enabledFor(const std::ostream& os);
+
+/// One ANSI style. Streamed, it is dropped unless enabledFor() that stream. As
+/// text it is decided for std::cout, where the consoles write.
+struct Style {
+    const char* seq;
+    GAIA_API operator const char*() const;
+};
+
+GAIA_API std::ostream& operator<<(std::ostream& os, const Style& style);
+
+} // namespace ansi
 
 /// Model or tool text made safe to print: drops C0 controls other than \n and
 /// \t, ESC/CSI/OSC sequences, DEL and UTF-8 C1 controls, writes each byte of
@@ -152,16 +172,15 @@ public:
 
 private:
     StreamText stream_;
-    // ANSI color codes
-    static constexpr const char* RESET   = "\033[0m";
-    static constexpr const char* BOLD    = "\033[1m";
-    static constexpr const char* DIM     = "\033[90m";
-    static constexpr const char* RED     = "\033[91m";
-    static constexpr const char* GREEN   = "\033[92m";
-    static constexpr const char* YELLOW  = "\033[93m";
-    static constexpr const char* BLUE    = "\033[94m";
-    static constexpr const char* MAGENTA = "\033[95m";
-    static constexpr const char* CYAN    = "\033[96m";
+    static constexpr ansi::Style RESET   {"\033[0m"};
+    static constexpr ansi::Style BOLD    {"\033[1m"};
+    static constexpr ansi::Style DIM     {"\033[90m"};
+    static constexpr ansi::Style RED     {"\033[91m"};
+    static constexpr ansi::Style GREEN   {"\033[92m"};
+    static constexpr ansi::Style YELLOW  {"\033[93m"};
+    static constexpr ansi::Style BLUE    {"\033[94m"};
+    static constexpr ansi::Style MAGENTA {"\033[95m"};
+    static constexpr ansi::Style CYAN    {"\033[96m"};
 };
 
 /// Silent console that suppresses all output.
