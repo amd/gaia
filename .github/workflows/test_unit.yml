@@ -444,6 +444,9 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
 
       - name: Check no test file skips wholesale
         # A file that skips at collection runs none of its tests; each one must
@@ -544,9 +547,7 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run CLI tool-confirmation integration tests
@@ -855,6 +856,9 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
 
       - name: Validate packaging integrity
         run: |
@@ -889,9 +893,7 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Check no GAIA daemon outlived the tests
@@ -940,6 +942,9 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
 
       - name: Validate packaging integrity
         shell: bash
@@ -976,9 +981,7 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run daemon lifetime integration tests (Windows)
