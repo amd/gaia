@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "gaia/http_client.h"
+#include "gaia/local_only.h"
 #include "gaia/process.h"
 #include "gaia/security.h"
 #include "gaia/types.h"
@@ -162,8 +163,8 @@ bool isImageCatalogEntry(const json& entry) {
 std::string formatImageHttpError(const std::string& model, const MediaEndpoint& ep, const HttpError& e,
                                  const std::string& serverMsg) {
     if (e.status() == 0) {
-        return "Image generation with " + model + " failed: could not reach Lemonade at " + redactUrlCredentials(ep.baseUrl) + " (" +
-               e.what() + "). Check that Lemonade is running.";
+        return "Image generation with " + model + " failed: could not reach Lemonade at " +
+               redactUrlCredentials(ep.baseUrl) + " (" + e.what() + "). Check that Lemonade is running.";
     }
     if (e.status() == 401 || e.status() == 403) {
         return "Image generation with " + model + " failed (HTTP " + std::to_string(e.status()) +
@@ -446,12 +447,18 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                 const json catalog = parseBoundedJson(http.get("/models").body);
                 if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
                     return {{"status", "error"},
-                            {"error", "Lemonade at " + redactUrlCredentials(ep.baseUrl) + " returned an unexpected /models response."}};
+                            {"error", "Lemonade at " + redactUrlCredentials(ep.baseUrl) +
+                                          " returned an unexpected /models response."}};
                 }
+                const bool localOnlyNow = localOnly();
                 json models = json::array();
                 for (const auto& entry : catalog["data"]) {
                     if (!isImageCatalogEntry(entry)) continue;
                     if (entry.contains("downloaded") && !entry.value("downloaded", false)) continue;
+                    if (localOnlyNow && !(entry.contains("recipe") && entry["recipe"].is_string() &&
+                                          isLocalRecipe(entry["recipe"].get<std::string>()))) {
+                        continue;
+                    }
                     const std::string id = entry.value("id", "");
                     json item = {{"name", id}};
                     if (entry.contains("recipe") && entry["recipe"].is_string()) {
@@ -598,6 +605,14 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                 return {{"status", "error"}, {"error", "Invalid size '" + size + "'. Expected WIDTHxHEIGHT."}};
             }
 
+            const MediaEndpoint ep = opts->chatEndpoint();
+            // Local only: every catalog entry the model names must run on this PC, as Python's guard_inference checks.
+            const std::string blocked = localOnlyRefusal(model, ep.baseUrl, [&ep](const std::string& m) {
+                HttpClient http = clientFor(ep, 10);
+                return recipesInCatalog(m, http.get("/models?show_all=true").body);
+            });
+            if (!blocked.empty()) return {{"status", "error"}, {"error", blocked}};
+
             fs::path outputDir;
             if (explicitOut.empty()) {
                 const std::string dirStr =
@@ -616,7 +631,6 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                 }
             }
 
-            const MediaEndpoint ep = opts->chatEndpoint();
             // For non-legacy models, verify download status up front so we never trigger an unintended download.
             if (!isLegacySd) {
                 try {

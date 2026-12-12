@@ -402,3 +402,157 @@ TEST(MediaToolsTest, ListSdModelsFiltersImageModelsAndReportsSavedDefault) {
     EXPECT_EQ(std::find(names.begin(), names.end(), "Qwen3.6-35B-A3B-GGUF"), names.end());
     EXPECT_EQ(std::find(names.begin(), names.end(), "RealESRGAN-x4plus"), names.end());
 }
+
+namespace {
+
+void writePolicy(const fs::path& file, const char* policy) {
+    std::ofstream(file, std::ios::trunc) << json{{"network_policy", policy}}.dump();
+}
+
+json withCloudImageModel(json models) {
+    models["data"].push_back({{"id", "cloud.Flux-Pro"},
+                              {"recipe", "cloud"},
+                              {"labels", json::array({"image"})},
+                              {"downloaded", true}});
+    return models;
+}
+
+}  // namespace
+
+// Local only stops cloud models only: a cloud image model is refused before any request, a local one still works.
+TEST(MediaToolsTest, LocalOnlyRefusesACloudImageModelAndKeepsLocalGeneration) {
+    ImageMockServer s;
+    s.modelsBody = withCloudImageModel(s.modelsBody);
+    Dir home;
+    ScopedEnvVar envHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar envCfgDir("GAIA_CONFIG_DIR", "");
+    ScopedEnvVar envCfgFile("GAIA_CONFIG_FILE", "");
+    const fs::path policy = home.path / "policy.json";
+    writePolicy(policy, "local_ai_only");
+    ScopedEnvVar envPolicy("GAIA_POLICY_FILE", policy.u8string());
+
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.enableImageTools = true;
+    o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), ""}; };
+    MediaTools::registerAll(reg, o);
+
+    // Named by the model.
+    json named = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "cloud.Flux-Pro"}});
+    ASSERT_EQ(named["status"], "error") << named.dump();
+    EXPECT_NE(named["error"].get<std::string>().find("Local only is on"), std::string::npos) << named.dump();
+    EXPECT_NE(named["error"].get<std::string>().find("cloud model"), std::string::npos) << named.dump();
+    EXPECT_NE(named["error"].get<std::string>().find("network_policy cloud_allowed"), std::string::npos);
+
+    // Saved as the image model in settings, with no model argument.
+    std::ofstream(home.path / "config.json") << json{{"image_model", "cloud.Flux-Pro"}}.dump();
+    json saved = reg.executeTool("generate_image", json{{"prompt", "cat"}});
+    ASSERT_EQ(saved["status"], "error") << saved.dump();
+    EXPECT_NE(saved["error"].get<std::string>().find("Local only is on"), std::string::npos) << saved.dump();
+
+    // A name that differs only by case or a "user." prefix still resolves to the cloud entry.
+    json alias = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "user.CLOUD.flux-pro"}});
+    ASSERT_EQ(alias["status"], "error") << alias.dump();
+    EXPECT_NE(alias["error"].get<std::string>().find("Local only is on"), std::string::npos) << alias.dump();
+
+    // A model Lemonade doesn't list can't be confirmed local, so it is refused too.
+    json unknown = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "Mystery-Image"}});
+    ASSERT_EQ(unknown["status"], "error") << unknown.dump();
+    EXPECT_NE(unknown["error"].get<std::string>().find("Local only is on"), std::string::npos) << unknown.dump();
+    EXPECT_EQ(s.generateCalls, 0) << "no refused call may reach /images/generations";
+
+    // Local recipes still generate under Local only.
+    json local = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "SDXL-Turbo"}});
+    ASSERT_EQ(local["status"], "success") << local.dump();
+    json local2 = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "Z-Image-Turbo"}});
+    ASSERT_EQ(local2["status"], "success") << local2.dump();
+    EXPECT_EQ(s.generateCalls, 2);
+
+    // The model is never offered a cloud image model to pick under Local only.
+    json listed = reg.executeTool("list_sd_models", json::object());
+    ASSERT_EQ(listed["status"], "success") << listed.dump();
+    for (const auto& m : listed["models"]) EXPECT_NE(m["name"], "cloud.Flux-Pro") << listed.dump();
+    EXPECT_FALSE(listed["models"].empty());
+}
+
+// The policy is read on every call, so switching Local only mid-session applies to the next image.
+TEST(MediaToolsTest, LocalOnlyToggledMidSessionAppliesToTheNextCall) {
+    ImageMockServer s;
+    s.modelsBody = withCloudImageModel(s.modelsBody);
+    Dir home;
+    ScopedEnvVar envHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar envCfgDir("GAIA_CONFIG_DIR", "");
+    ScopedEnvVar envCfgFile("GAIA_CONFIG_FILE", "");
+    const fs::path policy = home.path / "policy.json";
+    writePolicy(policy, "cloud_allowed");
+    ScopedEnvVar envPolicy("GAIA_POLICY_FILE", policy.u8string());
+
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.enableImageTools = true;
+    o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), ""}; };
+    MediaTools::registerAll(reg, o);
+    const json cloudCall = {{"prompt", "cat"}, {"model", "cloud.Flux-Pro"}};
+
+    ASSERT_EQ(reg.executeTool("generate_image", cloudCall)["status"], "success");
+    EXPECT_EQ(s.generateCalls, 1);
+
+    writePolicy(policy, "local_ai_only");
+    json blocked = reg.executeTool("generate_image", cloudCall);
+    ASSERT_EQ(blocked["status"], "error") << blocked.dump();
+    EXPECT_NE(blocked["error"].get<std::string>().find("Local only is on"), std::string::npos);
+    EXPECT_EQ(s.generateCalls, 1);
+
+    // An unreadable policy file fails closed.
+    std::ofstream(policy, std::ios::trunc) << "{not json";
+    json broken = reg.executeTool("generate_image", cloudCall);
+    ASSERT_EQ(broken["status"], "error") << broken.dump();
+    EXPECT_EQ(s.generateCalls, 1);
+
+    writePolicy(policy, "cloud_allowed");
+    ASSERT_EQ(reg.executeTool("generate_image", cloudCall)["status"], "success");
+    EXPECT_EQ(s.generateCalls, 2);
+}
+
+// The agent's model server can come from the environment (GAIA_BASE_URL); a cloud server there is refused
+// under Local only without a request, while a Lemonade on this PC keeps working.
+TEST(MediaToolsTest, LocalOnlyRefusesACloudServerSetThroughTheEnvironment) {
+    ImageMockServer s;
+    Dir home;
+    ScopedEnvVar envHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar envCfgDir("GAIA_CONFIG_DIR", "");
+    ScopedEnvVar envCfgFile("GAIA_CONFIG_FILE", "");
+    const fs::path policy = home.path / "policy.json";
+    writePolicy(policy, "local_ai_only");
+    ScopedEnvVar envPolicy("GAIA_POLICY_FILE", policy.u8string());
+
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.enableImageTools = true;
+    o.chatEndpoint = [] {
+        const char* url = std::getenv("GAIA_BASE_URL");
+        return MediaEndpoint{url ? url : "", ""};
+    };
+    MediaTools::registerAll(reg, o);
+
+    {
+        ScopedEnvVar base("GAIA_BASE_URL", "https://api.fireworks.ai/inference/v1");
+        json r = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "SDXL-Turbo"}});
+        ASSERT_EQ(r["status"], "error") << r.dump();
+        EXPECT_NE(r["error"].get<std::string>().find("Fireworks"), std::string::npos) << r.dump();
+    }
+    {
+        // Not Lemonade and not on this PC: can't be confirmed local.
+        ScopedEnvVar base("GAIA_BASE_URL", "http://203.0.113.7:8080/v1");
+        json r = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "SDXL-Turbo"}});
+        ASSERT_EQ(r["status"], "error") << r.dump();
+        EXPECT_NE(r["error"].get<std::string>().find("Local only is on"), std::string::npos) << r.dump();
+    }
+    EXPECT_EQ(s.generateCalls, 0);
+    {
+        ScopedEnvVar base("GAIA_BASE_URL", s.url());
+        json r = reg.executeTool("generate_image", json{{"prompt", "cat"}, {"model", "SDXL-Turbo"}});
+        ASSERT_EQ(r["status"], "success") << r.dump();
+    }
+    EXPECT_EQ(s.generateCalls, 1);
+}
