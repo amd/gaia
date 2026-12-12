@@ -4306,6 +4306,7 @@ const messages: Messages = {
     'schedules.nextRun': 'Próxima ejecución: {when}',
     'schedules.name': 'Nombre',
     'schedules.namePlaceholder': 'p. ej., Resumen matutino',
+    'schedules.nameLocked': 'El nombre se queda como está, para que esta tarea conserve su chat y sus ejecuciones anteriores. Elimínala y crea una nueva para usar otro nombre.',
     'schedules.prompt': 'Qué hace GAIA',
     'schedules.promptPlaceholder': '¿Qué debería hacer GAIA cada vez?',
     'schedules.promptHint': 'Las tareas programadas se ejecutan solas, así que no pueden escribir archivos ni ejecutar comandos. Pídeselo a GAIA en un chat.',

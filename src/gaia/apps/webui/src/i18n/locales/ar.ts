@@ -4386,6 +4386,7 @@ const messages: Messages = {
     'schedules.nextRun': 'التشغيل التالي: {when}',
     'schedules.name': 'الاسم',
     'schedules.namePlaceholder': 'مثل: الملخص الصباحي',
+    'schedules.nameLocked': 'يبقى الاسم كما هو، لتحتفظ هذه المهمة بمحادثتها وعمليات تشغيلها السابقة. احذفها وأنشئ واحدة جديدة لاستخدام اسم مختلف.',
     'schedules.prompt': 'ما يفعله GAIA',
     'schedules.promptPlaceholder': 'ماذا يفعل GAIA في كل مرة؟',
     'schedules.promptHint': 'المهام المجدولة تعمل من تلقاء نفسها، لذلك لا يمكنها كتابة الملفات أو تشغيل الأوامر. اطلب ذلك من GAIA في محادثة.',
