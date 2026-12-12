@@ -310,7 +310,7 @@ describe('Composer paste', () => {
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: `Question: compare these\n${text}\nThanks` } });
         expect(screen.getByText('Pasted text · 205 lines')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
-        expect(screen.getByLabelText('Message')).toHaveValue('Question: compare these\n\nThanks');
+        expect(screen.getByLabelText('Message')).toHaveValue('Question: compare these\nThanks');
         const file = mockedApi.uploadFile.mock.calls[0][0];
         expect(file.name).toBe('pasted-text-205-lines.txt');
         expect(await file.text()).toBe(text);
@@ -330,6 +330,15 @@ describe('Composer paste', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
         expect(box).toHaveValue('Question: ');
         expect(await mockedApi.uploadFile.mock.calls[0][0].text()).toBe(normalizedText);
+    });
+
+    it('leaves no blank line where an attached paste was', () => {
+        render(<Harness />);
+        const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+        paste([{ kind: 'string', type: 'text/plain' }], text);
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: `${text}\nWhat changed?` } });
+        fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('What changed?');
     });
 
     it('keeps a large paste in the message when requested', () => {
