@@ -8,7 +8,7 @@ const { withDangerousMod } = require('expo/config-plugins');
 const BEGIN = '# @generated begin withWorkManagerKeep (plugins/withWorkManagerKeep.js)';
 const END = '# @generated end withWorkManagerKeep';
 
-// WorkManager (via expo-background-task) builds its Room database by reflection; R8 strips the constructor in release.
+// WorkManager builds its Room database by reflection; R8 strips the constructor in release.
 const RULES = `${BEGIN}
 -keep class androidx.work.impl.WorkDatabase_Impl { <init>(...); }
 -keep class * extends androidx.room.RoomDatabase { <init>(...); }

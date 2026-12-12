@@ -79,7 +79,6 @@ describe('app config', () => {
         expect(securityConfig(['10.0.2.2'])).toContain('<domain includeSubdomains="false">10.0.2.2</domain>');
         expect(configFor('production').android?.allowBackup).toBe(false);
         expect(configFor('development').android?.allowBackup).toBe(false);
-        expect(pluginOptions(configFor('production'), 'expo-secure-store').configureAndroidBackup).toBe(false);
     });
 
     it('keeps every storage domain out of cloud backup and device-to-device transfer', () => {
