@@ -813,7 +813,7 @@ void GaiaAgent::registerTools() {
                         const fs::path p = fs::u8path(path);
                         std::string ext = p.extension().u8string();
                         ext = detail::lowerAscii(std::move(ext));
-                        if (ext != ".pdf" && ext != ".docx") continue;
+                        if (ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx") continue;
                         const std::string name = p.filename().u8string();
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1134,7 +1134,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     const std::string documentStep = options_.documentsOff
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
-        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+        : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -4674,15 +4674,32 @@ std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& a
         std::regex::icase);
     if (!std::regex_search(answer, figure)) return std::nullopt;
     static const std::regex dataFile(R"(\.(?:csv|tsv|xlsx|xls)\b)", std::regex::icase);
+    static const std::regex xlsxFile(R"(\.xlsx\b)", std::regex::icase);
     static const std::regex ranOnData(R"(\.(?:csv|tsv|xlsx|xls|py)\b)", std::regex::icase);
     bool readData = false;
+    bool indexedXlsx = false;
+    bool queriedDocs = false;
     for (const auto& c : calls) {
         // A program that names a data file or a script ran, or the read itself totalled the file.
         if (c.name == "bash_execute" && std::regex_search(argsText(c), ranOnData)) return std::nullopt;
         if (c.name == "file_read" && c.output.find("\"summary\"") != std::string::npos) return std::nullopt;
+        if (c.name == "query_documents") {
+            queriedDocs = true;
+            if (std::regex_search(argsText(c), xlsxFile)) continue;
+        }
+        if (c.name == "index_document" && std::regex_search(argsText(c), xlsxFile)) {
+            indexedXlsx = true;
+            continue;
+        }
         if (readsContents(c.name) && std::regex_search(argsText(c), dataFile)) readData = true;
     }
-    if (!readData) return std::nullopt;
+    if (!readData && (!indexedXlsx || queriedDocs)) return std::nullopt;
+    // The spreadsheet is indexed but its cells were never read: search them, not a script.
+    if (!readData) {
+        return "Your answer gives totals or rates from a spreadsheet you indexed, but you have not read its cells "
+               "in this request. Search them with query_documents and answer from the rows it returns; write a "
+               "script only to compute across many rows.";
+    }
     return "Your answer gives totals or rates from a data file, but no program read that file in this "
            "request. Compute them with a short script that reads the file by its path (Python as named "
            "under Environment), then answer with the computed figures.";

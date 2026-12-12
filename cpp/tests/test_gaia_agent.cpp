@@ -2648,6 +2648,47 @@ TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", totalled));
     const std::vector<GaiaAgent::CallSeen> readMd = {{"file_read", {{"path", "notes.md"}}}};
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is 3 items.", readMd)) << "no data file";
+    const std::vector<GaiaAgent::CallSeen> indexedAndQueriedXlsx = {
+        {"index_document", {{"path", "budget.xlsx"}}},
+        {"query_documents", {{"query", "total budget"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedAndQueriedXlsx))
+        << "native .xlsx indexing + query_documents should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> scopedXlsxQuery = {
+        {"index_document", {{"path", "budget.xlsx"}}},
+        {"query_documents", {{"query", "total"}, {"file", "budget.xlsx"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsxQuery))
+        << "query_documents scoped to an .xlsx file should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> folderIndexedScopedXlsx = {
+        {"index_document", {{"path", "data/"}}},
+        {"query_documents", {{"query", "total"}, {"file", "budget.xlsx"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", folderIndexedScopedXlsx))
+        << "folder-indexed .xlsx queried by file name should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> scopedCsvQuery = {
+        {"query_documents", {{"query", "total"}, {"file", "sales.csv"}}}};
+    EXPECT_TRUE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", scopedCsvQuery))
+        << "CSV queried without computation should still push back";
+    const std::vector<GaiaAgent::CallSeen> indexedOnlyXlsx = {
+        {"index_document", {{"path", "budget.xlsx"}}}};
+    const auto indexedOnlyNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedOnlyXlsx);
+    ASSERT_TRUE(indexedOnlyNote) << "indexing .xlsx without querying it should still push back";
+    EXPECT_NE(indexedOnlyNote->find("query_documents"), std::string::npos) << *indexedOnlyNote;
+    EXPECT_EQ(indexedOnlyNote->find("Compute them with a short script"), std::string::npos)
+        << "a natively indexed spreadsheet is read with query_documents, not a script: " << *indexedOnlyNote;
+    // A folder holding the spreadsheet, then a search of every document, reads it natively too.
+    const std::vector<GaiaAgent::CallSeen> folderThenOpenQuery = {
+        {"index_document", {{"path", "data/"}}}, {"query_documents", {{"query", "total budget"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", folderThenOpenQuery));
+    // An upper-case extension is the same spreadsheet.
+    const std::vector<GaiaAgent::CallSeen> upperCaseScoped = {
+        {"index_document", {{"path", "BUDGET.XLSX"}}},
+        {"query_documents", {{"query", "total"}, {"file", "BUDGET.XLSX"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", upperCaseScoped));
+    // Legacy .xls can't be indexed, so a figure from it still needs a program.
+    const std::vector<GaiaAgent::CallSeen> scopedXlsQuery = {
+        {"query_documents", {{"query", "total"}, {"file", "budget.xls"}}}};
+    const auto xlsNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsQuery);
+    ASSERT_TRUE(xlsNote);
+    EXPECT_NE(xlsNote->find("short script"), std::string::npos) << *xlsNote;
 }
 
 TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {
@@ -4046,7 +4087,7 @@ TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 1u);
     const std::string system = systemMessageText(bodies[0]);
-    EXPECT_NE(system.find("3. For PDF and Word (.docx) documents, use query_documents"), std::string::npos);
+    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents"), std::string::npos);
     EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
     EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
               "Tool 'no_such_tool' not found");
