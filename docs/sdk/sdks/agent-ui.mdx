@@ -2135,8 +2135,6 @@ one else's:
   minutes.
 - `{"type": "device_granted", "device_id", "session_id", "title", "folders", "documents"}`
   when a device starts a chat with folders or documents (`documents` is a count).
-- `{"type": "device_grant_left", "device_id", "session_id", "folder"}` when an
-  unpaired device's folder can't be taken back from its chat.
 
 <AccordionGroup>
   <Accordion title="GET /api/devices/status">
@@ -3649,6 +3647,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `X-Gaia-UI: 1` (**403** without it).
   </Accordion>
 
+  <Accordion title="GET /api/providers/list">
+    Every provider and whether it is set up, with no key or address: a summary
+    a client can show without seeing secrets. `lemonade_error` is set when
+    Lemonade could not be reached. Requires `X-Gaia-UI: 1` (**403** without it).
+  </Accordion>
+
   <Accordion title="GET /api/providers/active">
     The model new turns run — the one a new chat starts on: the picked model,
     else `default_model` from `~/.gaia/config.json`, else Gemma. Carries
@@ -4275,15 +4279,8 @@ A device may give a new chat folders and documents (`folders` and
 `document_ids` on `POST /api/sessions`), as the PC can and within the same
 limits: a folder too broad for the PC is a **400** from a device too. Each grant
 goes to the audit log under the device's id, and the PC's windows get a
-`device_granted` event. Unpairing the device, or resetting pairing, detaches the
-documents it gave. The flagship's process keeps a chat's folders for the chat's
-life, so a folder it can't take back is listed in `grants_left` on
-`GET /api/devices/status` and sent to the PC as `device_grant_left` until the
-chat is deleted.
-
-`POST /api/chat/confirm-tool` from a device without `confirm_id` is a **422**,
-so a late tap can't approve a newer prompt. A device may answer "Always allow"
-for its chat, never for every chat.
+`device_granted` event. Unpairing a device stops it starting new work; a turn it
+already started finishes, and the chats, grants and approvals it made stay.
 
 ### Flagship only
 

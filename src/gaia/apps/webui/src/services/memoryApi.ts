@@ -3,6 +3,7 @@
 
 /** API client for the GAIA memory dashboard endpoints. */
 
+import { ApiError } from './apiErrors';
 import { apiFetch } from './apiFetch';
 import { getApiBase } from '../utils/apiBase';
 
@@ -218,12 +219,41 @@ export interface InferenceInsight {
 
 /** Open an EventSource SSE stream for system discovery. */
 export function openDiscoveryStream(): EventSource {
-    return new EventSource(`${getApiBase()}/memory/stream-discovery`);
+    return new EventSource(discoveryStreamUrl());
+}
+
+function discoveryStreamUrl(): string {
+    return `${getApiBase()}/memory/stream-discovery`;
+}
+
+function inferenceStreamUrl(includeBrowser: boolean): string {
+    return `${getApiBase()}/memory/stream-inference?include_browser=${includeBrowser}`;
 }
 
 /** Open an EventSource SSE stream for LLM profile inference. */
 export function openInferenceStream(includeBrowser: boolean): EventSource {
-    return new EventSource(`${getApiBase()}/memory/stream-inference?include_browser=${includeBrowser}`);
+    return new EventSource(inferenceStreamUrl(includeBrowser));
+}
+
+/**
+ * Ask why a profile stream failed: an EventSource can't read the status, so this reads it
+ * once and drops the body. True only for the server's 403.
+ */
+export async function streamRefusedAsPcOnly(kind: 'discovery' | 'inference', includeBrowser = false): Promise<boolean> {
+    const ctrl = new AbortController();
+    try {
+        const res = await fetch(kind === 'discovery' ? discoveryStreamUrl() : inferenceStreamUrl(includeBrowser), { signal: ctrl.signal });
+        return res.status === 403;
+    } catch {
+        return false; // unreachable server: the caller keeps its connection error
+    } finally {
+        ctrl.abort();
+    }
+}
+
+/** The server's 403 on a profile route: that action is only for the person at the PC. */
+export function isPcOnlyRefusal(err: unknown): boolean {
+    return err instanceof ApiError && err.httpStatus === 403;
 }
 
 export function commitDiscovery(items: DiscoveryFinding[]) {
@@ -255,6 +285,19 @@ export interface MemorySettingsUpdateResponse extends MemorySettings {
 
 export function updateMemorySettings(settings: Partial<MemorySettings>) {
     return apiFetch<MemorySettingsUpdateResponse>('PUT', '/memory/settings', settings);
+}
+
+/** Rows deleted per table by DELETE /api/memory/all. */
+export interface MemoryCleared {
+    knowledge: number;
+    tool_history: number;
+    conversations: number;
+}
+
+export interface MemoryReinitializeResult {
+    cleared: MemoryCleared;
+    /** ``error`` is set when memory was cleared but system discovery failed. */
+    system_context: { stored: number; error?: string };
 }
 
 export type EmbedderDevice = 'npu' | 'gpu';
@@ -294,17 +337,11 @@ export function setEmbedder(device: EmbedderDevice | null) {
 }
 
 export function clearAllMemory() {
-    return apiFetch<{ knowledge: number; tool_history: number; conversations: number }>(
-        'DELETE', '/memory/all'
-    );
+    return apiFetch<MemoryCleared>('DELETE', '/memory/all');
 }
 
 export function reinitializeMemory() {
-    return apiFetch<{
-        cleared: { knowledge: number; tool_history: number; conversations: number };
-        /** ``error`` is set when memory was cleared but system discovery failed. */
-        system_context: { stored: number; error?: string };
-    }>('POST', '/memory/reinitialize');
+    return apiFetch<MemoryReinitializeResult>('POST', '/memory/reinitialize');
 }
 
 // ── Goals & Tasks ────────────────────────────────────────────────────────────

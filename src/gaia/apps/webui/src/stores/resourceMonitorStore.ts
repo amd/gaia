@@ -12,21 +12,14 @@
 
 import { create } from 'zustand';
 import { log } from '../utils/logger';
+import { HARDWARE_KINDS, MODEL_KINDS, type TempUnit, type TileKind } from '../utils/resourceTiles.core';
+
+export { HARDWARE_KINDS, MODEL_KINDS, type TempUnit, type TileKind };
 
 const VISIBLE_KEY = 'gaia.resourceMonitor.visible';
 const TILES_KEY = 'gaia.resourceMonitor.tiles';
 
-export type TileKind =
-    | 'cpu' | 'gpu' | 'npu' | 'memory' | 'network' | 'power' | 'temp'
-    | 'speed' | 'first' | 'reading' | 'cost';
-
-/** This PC's stats, in the order the strip shows them. */
-export const HARDWARE_KINDS: readonly TileKind[] = ['cpu', 'gpu', 'npu', 'memory', 'network', 'power', 'temp'];
-/** The model's stats, shown on a row of their own after the hardware. */
-export const MODEL_KINDS: readonly TileKind[] = ['speed', 'first', 'reading', 'cost'];
 const ALL_KINDS: readonly TileKind[] = [...HARDWARE_KINDS, ...MODEL_KINDS];
-
-export type TempUnit = 'C' | 'F';
 
 /** The one-time line explaining that stats appear on their own. */
 export type HintState = 'unseen' | 'showing' | 'seen';

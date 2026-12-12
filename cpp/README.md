@@ -538,8 +538,9 @@ is directly comparable to one built by the other.
 
 **`extractFile()` doesn't read PDF, DOCX, XLSX or PPTX** — it refuses them by
 name rather than returning empty text. `gaia::DocumentIndex` reads PDFs (through
-`pdftotext`, or PDFKit on a Mac) and `.docx` itself; for anything else,
-`registerExtractor()` is the hook for linking your own parser:
+`pdftotext`, PDFKit on a Mac, or its built-in reader) and Office Open XML
+(`.docx`, `.xlsx`, `.pptx`, unzipped in-process, with no unzip program) itself; for anything
+else, `registerExtractor()` is the hook for linking your own parser:
 
 ```cpp
 gaia::registerExtractor(".pdf", [](const std::string& path) {
