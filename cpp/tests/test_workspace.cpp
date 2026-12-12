@@ -198,6 +198,22 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
+    EXPECT_NE(ws.checkCommand("dir \\\\a\\share"), "") << "a one-letter host with a share";
+    // Hosts a share can really have, beyond letters and digits: WebDAV's @SSL / @port and a non-ASCII name.
+    for (const char* cmd : {"type \\\\files@SSL\\docs\\x.txt", "type \\\\files@8080\\docs\\x.txt",
+                            "type \\\\s\xC3\xA9rveur\\docs\\x.txt"}) {
+        EXPECT_NE(ws.checkCommand(cmd, true), "") << cmd;
+        EXPECT_NE(ws.checkCommand(cmd, false), "") << cmd;
+    }
+    // A regex or string escape in inline code names no host.
+    for (const char* code : {"python -c \"import re; print(re.split('\\\\S+', 'a b'))\"",
+                             "python -c \"print('\\\\n'.join(['a', 'b']))\"",
+                             "python -c \"import re; re.compile('(\\\\d{6}) (\\\\w+)')\"",
+                             "python << 'EOF'\nimport re\nrx = re.compile(r'(/\\S+)')\nEOF",
+                             "python -c \"import re; re.compile('(/\\\\\\\\S+)')\""}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+        EXPECT_EQ(ws.checkCommand(code, false), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");

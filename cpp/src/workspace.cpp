@@ -622,6 +622,9 @@ bool looksLikeCmdSwitch(const std::string& token) {
     static const std::regex switchRe(R"(/-?[A-Za-z?](?::[^/\\]*)?)");
     return token.size() <= 64 && std::regex_match(token, switchRe);
 }
+
+// No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
+const char* const kRegexSyntax = "+*{}()[]|^$";
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -821,6 +824,13 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (share) return refused(refusal(token));
             token.erase(0, name - 1);
         }
+        // `(/\S+)` in inline code is a regex: Windows would read /\ as a network root, and no host is named S+.
+        if (token.size() > 2 && token[0] == '/' && token[1] == '\\') {
+            const size_t from = token.find_first_not_of("\\/");
+            const std::string host =
+                from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
+            if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+        }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
             // delimiter such as awk's gsub(/ /, …).
@@ -898,7 +908,15 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         static const std::string kBefore = " \t\n\v\f\r'\"=(,`", kEnds = " \t\n\v\f\r\\'\"";
         if (at > 0 && kBefore.find(command[at - 1]) == std::string::npos) continue;
         const size_t end = (std::min)(command.find_first_of(kEnds, at + 2), command.size());
-        if (end > at + 2) return refused(refusal(command.substr(at, end - at)));
+        if (end <= at + 2) continue;
+        // A regex or string escape (`'\\S+'`, `'\\n'`) names no host: no host name holds + { ( and the like,
+        // and a one-letter name with no share after it is an escape.
+        const size_t hostEnd = (std::min)(command.find_first_of("\\/", at + 2), end);
+        const std::string host = command.substr(at + 2, hostEnd - at - 2);
+        const bool regexLike = host.find_first_of(kRegexSyntax) != std::string::npos;
+        const bool shareAfter = hostEnd < command.size() && (command[hostEnd] == '\\' || command[hostEnd] == '/');
+        if (regexLike || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
+        return refused(refusal(command.substr(at, end - at)));
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
     {

@@ -414,6 +414,36 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
 
+    // A ref that names no automation (kw-16 sent "none" to fix a CSV) fails before anyone is asked.
+    for (const char* mut : {"edit_automation", "pause_automation", "resume_automation"}) {
+        json unknown = agent.toolRegistry().executeTool(mut, json{{"ref", "none"}});
+        EXPECT_EQ(unknown.value("status", ""), "error") << mut;
+        EXPECT_NE(unknown.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+            << unknown.dump();
+        EXPECT_NE(unknown.value("error", "").find("'Call Sam'"), std::string::npos) << unknown.dump();
+    }
+    EXPECT_EQ(confirmCalls, 2) << "no card for an automation that does not exist";
+    json paused = agent.toolRegistry().executeTool("pause_automation", json{{"ref", "Call Sam"}});
+    EXPECT_EQ(paused.value("status", ""), "success") << paused.dump();
+    EXPECT_EQ(confirmCalls, 3);
+
+    // A reminder that already ran is out of the list, but its waiting message is still removed by name or id.
+    std::ofstream(dir.path / "automations" / "outbox.json")
+        << json{{"deliveries", json::array({{{"id", "d1"}, {"automation_id", "a9"}, {"name", "Fed the cat"}},
+                                            {{"id", "d2"}, {"automation_id", "a8"}, {"name", "Old note"}}})}}
+               .dump();
+    json byName = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "Fed the cat"}});
+    EXPECT_EQ(byName.value("status", ""), "success") << byName.dump();
+    json byId = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "waiting:d2"}});
+    EXPECT_EQ(byId.value("status", ""), "success") << byId.dump();
+    json gone = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "none"}});
+    EXPECT_EQ(gone.value("status", ""), "error") << gone.dump();
+    EXPECT_NE(gone.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+        << gone.dump();
+    EXPECT_EQ(confirmCalls, 6) << "each remove is asked about, since the list alone can't rule a ref out";
+    json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
+    EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
+
     // Before approval: nothing delivers an automation until Discord is paired.
     EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
