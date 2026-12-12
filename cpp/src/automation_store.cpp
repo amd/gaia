@@ -1918,7 +1918,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
-    removeTool.validateArgs = knownRef(removeTool.parameters);
+    // No knownRef here: a reminder that already ran is out of the list, yet its waiting message is removed by name.
     registry.registerTool(std::move(removeTool));
 }
 

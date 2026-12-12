@@ -622,6 +622,9 @@ bool looksLikeCmdSwitch(const std::string& token) {
     static const std::regex switchRe(R"(/-?[A-Za-z?](?::[^/\\]*)?)");
     return token.size() <= 64 && std::regex_match(token, switchRe);
 }
+
+// No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
+const char* const kRegexSyntax = "+*{}()[]|^$";
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -826,10 +829,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             const size_t from = token.find_first_not_of("\\/");
             const std::string host =
                 from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
-            if (!host.empty() && host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                                       "0123456789.-_?") != std::string::npos) {
-                continue;
-            }
+            if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
         }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
@@ -913,10 +913,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         // and a one-letter name with no share after it is an escape.
         const size_t hostEnd = (std::min)(command.find_first_of("\\/", at + 2), end);
         const std::string host = command.substr(at + 2, hostEnd - at - 2);
-        const bool hostChars = host.find_first_not_of(
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_?") == std::string::npos;
+        const bool regexLike = host.find_first_of(kRegexSyntax) != std::string::npos;
         const bool shareAfter = hostEnd < command.size() && (command[hostEnd] == '\\' || command[hostEnd] == '/');
-        if (!hostChars || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
+        if (regexLike || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
         return refused(refusal(command.substr(at, end - at)));
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
