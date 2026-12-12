@@ -196,16 +196,16 @@ func TestCheckNeverConsultsTheRateLimitedAPI(t *testing.T) {
 
 func TestPinningAnOldTagNeverConsultsTheAPIOrTheFeed(t *testing.T) {
 	withScriptInstall(t)
-	f := &fakeGitHub{sums: tuiFiles("v0.20.0")}
+	f := &fakeGitHub{sums: tuiFiles("v0.25.1")}
 	withGitHub(t, f)
-	p, err := PlanTag(context.Background(), "v0.20.0")
+	p, err := PlanTag(context.Background(), "v0.25.1")
 	if err != nil || !p.Pin || p.Kind != KindScript {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
 	want := []string{
-		"GET " + page + "/download/v0.20.0/" + installerSums,
-		"GET " + page + "/download/v0.20.0/" + tuiSums,
-		"HEAD " + page + "/download/v0.20.0/gaia-linux-amd64",
+		"GET " + page + "/download/v0.25.1/" + installerSums,
+		"GET " + page + "/download/v0.25.1/" + tuiSums,
+		"HEAD " + page + "/download/v0.25.1/gaia-linux-amd64",
 	}
 	if got := f.seen(); !slices.Equal(got, want) {
 		t.Errorf("requests = %q, want %q", got, want)
