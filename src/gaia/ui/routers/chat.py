@@ -46,7 +46,6 @@ from ..run_manager import run_manager
 from ..security import (
     audit_approval,
     flagship_only,
-    on_device_listener,
     refuse_on_device_listener,
     require_local_pc,
 )
@@ -411,13 +410,6 @@ async def confirm_tool(request: ToolConfirmRequest, http_request: Request):
     endpoint resolves it with allow once, always allow (in this chat, or in
     every chat), or deny.
     """
-    if on_device_listener(http_request) and not request.confirm_id:
-        # Phone latency makes a late tap likely; it must name the prompt it saw.
-        raise HTTPException(
-            status_code=422,
-            detail="A paired device must send the confirm_id of the prompt it "
-            "answers.",
-        )
     answer = await _answer_tool_prompt(request, http_request)
     verdict = "allowed" if request.approved else "denied"
     if request.approved and request.always:
