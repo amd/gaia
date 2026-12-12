@@ -43,7 +43,13 @@ from ..dependencies import get_db
 from ..models import ChatRequest, ChatResponse
 from ..restart_recovery import CANCELLED_TURN_NOTICE
 from ..run_manager import run_manager
-from ..security import flagship_only, require_local_pc
+from ..security import (
+    audit_approval,
+    flagship_only,
+    on_device_listener,
+    refuse_on_device_listener,
+    require_local_pc,
+)
 from ..sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
     _THOUGHT_JSON_SUB_RE,
@@ -383,6 +389,22 @@ async def confirm_tool(request: ToolConfirmRequest, http_request: Request):
     endpoint resolves it with allow once, always allow (in this chat, or in
     every chat), or deny.
     """
+    if on_device_listener(http_request) and not request.confirm_id:
+        # Phone latency makes a late tap likely; it must name the prompt it saw.
+        raise HTTPException(
+            status_code=422,
+            detail="A paired device must send the confirm_id of the prompt it "
+            "answers.",
+        )
+    answer = await _answer_tool_prompt(request, http_request)
+    verdict = "allowed" if request.approved else "denied"
+    if request.approved and request.always:
+        verdict = "always allowed"
+    audit_approval(http_request, f"tool call {verdict} in chat {request.session_id}")
+    return answer
+
+
+async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request):
     from .._chat_helpers import _active_sse_handlers
 
     handler = _active_sse_handlers.get(request.session_id)
@@ -711,7 +733,10 @@ async def get_permissions(session_id: str, db: ChatDatabase = Depends(get_db)):
 
 @router.put("/api/chat/permissions/{session_id}")
 async def set_permission_mode(
-    session_id: str, body: PermissionModeRequest, db: ChatDatabase = Depends(get_db)
+    session_id: str,
+    body: PermissionModeRequest,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
 ):
     """Switch between ask, auto and full access; applies to the next gated tool."""
     _require_session(db, session_id)
@@ -720,6 +745,7 @@ async def set_permission_mode(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await _sync_relayed_mode(session_id, body.mode)
+    audit_approval(http_request, f"chat {session_id} set to {body.mode}")
     return _permissions_view(session_id)
 
 
@@ -870,7 +896,9 @@ class ScriptedUserRequest(BaseModel):
     decline_commands: List[str] = []
 
 
-@router.post("/api/eval/scripted-user")
+@router.post(
+    "/api/eval/scripted-user", dependencies=[Depends(refuse_on_device_listener)]
+)
 async def set_scripted_user(request: ScriptedUserRequest):
     """Script a user who declines these commands and answers nothing (#4447).
 
