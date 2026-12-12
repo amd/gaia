@@ -962,6 +962,8 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
+    # Whether asking again could succeed, when the failure was classified; None is unknown.
+    retryable: Optional[bool] = None
 
 
 class MessageListResponse(BaseModel):

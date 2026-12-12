@@ -44,7 +44,10 @@ from gaia.llm.inference_location import InferenceLocation, resolve_inference_loc
 from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
+    LemonadeCloudModelUnavailableError,
+    LemonadeModelNotFoundError,
     LemonadeModelUnavailableError,
+    LemonadeUnknownModelError,
     classify_lemonade_exception,
     wording_for_model,
 )
@@ -4492,6 +4495,68 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+#: Typed failures that mean the model is not there, so asking again with the
+#: same model cannot succeed (#7981). Every other typed ``retryable = False``
+#: only says GAIA must not resend automatically: those failures name a fix
+#: (start the server, repair the engine, free memory, fix the key or billing)
+#: after which a manual retry works, so they stay unknown here.
+_NON_RETRYABLE_TURN_FAILURES = (
+    LemonadeCloudModelUnavailableError,
+    LemonadeModelNotFoundError,
+    LemonadeUnknownModelError,
+)
+
+#: Wordings the typed classifier cannot reach once the error is relayed as
+#: text (a sidecar's answer), mirroring `retryWontHelp` in the web UI. Advice
+#: to fix something and send again ("won't help until it is repaired", "will
+#: fail the same way until that is fixed") is deliberately not matched: after
+#: the fix, asking again works.
+_TURN_NOT_RETRYABLE_RE = _re.compile(
+    r"no model called"
+    r"|doesn't list (?:it|this model)"
+    r"|must include the .?user.? namespace"
+    r"|isn't installed on the local LLM server"
+    r"|\bmodel\b[^\n]{0,80}\bwas not found\b"
+    r"|isn't available on [^\n]{0,60}\(HTTP 404\)"
+    r"|trying again won't help"
+    r"|resending it is refused again",
+    _re.IGNORECASE,
+)
+
+
+def _turn_retryable(
+    answer_event: Optional[dict],
+    result: Any,
+    text: str,
+) -> Optional[bool]:
+    """Whether a failed turn could succeed if the user asked again (#7981).
+
+    ``True``/``False`` when the failure was classified, ``None`` when it was
+    not: the UI keeps its Try again on an unknown, so a transient failure (or
+    one after partial output) still offers it. A producer that already knows,
+    on the answer event or the agent result, wins over this classification.
+    """
+    for source, key in (
+        (answer_event, "retryable"),
+        (result, "model_retryable"),
+        (result, "retryable"),
+    ):
+        if isinstance(source, dict) and isinstance(source.get(key), bool):
+            return source[key]
+    if not text:
+        return None
+    typed = classify_lemonade_exception(RuntimeError(text))
+    if (
+        typed is not None
+        and not typed.retryable
+        and isinstance(typed, _NON_RETRYABLE_TURN_FAILURES)
+    ):
+        return False
+    if _TURN_NOT_RETRYABLE_RE.search(text):
+        return False
+    return None
+
+
 def _turn_program(agent_type: str) -> Optional[str]:
     """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None."""
     from gaia.daemon.sidecars import fetch
@@ -4533,6 +4598,7 @@ def _done_event(
     documents_added: Optional[list] = None,
     library_notices: Optional[list[str]] = None,
     agent_program: Optional[str] = None,
+    retryable: Optional[bool] = None,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -4541,7 +4607,8 @@ def _done_event(
     Stop that lands after the agent already answered stays an ordinary turn.
     ``failed`` marks a turn a model failure ended; its content explains why,
     and ``failure`` names a cause the UI offers a fix for. ``agent_program``
-    is ``gaiacpp`` when a failed turn ran on it.
+    is ``gaiacpp`` when a failed turn ran on it. ``retryable`` is set only
+    when the failure was classified either way.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -4553,6 +4620,8 @@ def _done_event(
             event["failure"] = failure
         if agent_program:
             event["agent_program"] = agent_program
+        if retryable is not None:
+            event["retryable"] = bool(retryable)
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -6676,6 +6745,15 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 if turn_failed
                 else None
             )
+            turn_retryable = (
+                _turn_retryable(
+                    answer_event,
+                    result_holder.get("result"),
+                    full_response,
+                )
+                if turn_failed and not turn_cancelled
+                else None
+            )
             msg_id = db.upsert_message(
                 request.session_id,
                 persisted_policy_block_msg_id,
@@ -6692,6 +6770,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed=turn_failed and not turn_cancelled,
                 agent_program=_turn_program(agent_type),
                 failure=failure_kind,
+                retryable=turn_retryable,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
@@ -6726,6 +6805,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 turn_summary=turn_summary,
                 failed=turn_failed,
                 failure=failure_kind,
+                retryable=turn_retryable,
                 documents_added=documents_added,
                 library_notices=library_notices,
                 agent_program=(
@@ -6810,6 +6890,15 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
                 # No reply text: spending leaves this turn out.
                 spending.mark_no_reply(turn_summary)
+                turn_retryable = (
+                    _turn_retryable(
+                        None,
+                        result_holder.get("result"),
+                        content,
+                    )
+                    if failed and not turn_cancelled
+                    else None
+                )
                 msg_id = db.add_message(
                     request.session_id,
                     "assistant",
@@ -6823,6 +6912,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     failed=failed,
                     agent_program=_turn_program(agent_type),
                     failure=refusal_failure if failed else None,
+                    retryable=turn_retryable,
                 )
                 done_event = _done_event(
                     msg_id,
@@ -6831,6 +6921,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     turn_summary=turn_summary,
                     failed=failed,
                     failure=refusal_failure if failed else None,
+                    retryable=turn_retryable,
                     documents_added=documents_added,
                     library_notices=library_notices,
                     agent_program=(
