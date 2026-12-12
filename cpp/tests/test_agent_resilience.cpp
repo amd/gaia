@@ -3243,6 +3243,7 @@ struct ClockJumpConsole : SilentConsole {
     std::chrono::steady_clock::time_point jumpedAt{};
     explicit ClockJumpConsole(JumpAgent* a, int left) : agent(a), leftSec(left) {}
     void printWarning(const std::string& m) override {
+        std::cerr << "[DIAG] warning: " << m << "\n";
         if (leftSec && m.rfind("Model call failed (", 0) == 0) {
             agent->jumpToLeft(leftSec);
             jumpedAt = std::chrono::steady_clock::now();
