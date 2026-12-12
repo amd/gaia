@@ -27,6 +27,12 @@ ESSAY = "Chat A: write a 1200-word essay on the history of tea."
 PROVISIONAL = "Chat A: write a 1200-word essay on the history of tea"
 CLOUD_MODEL = "fireworks.deepseek-v4p1-flash"
 LEMONADE = "http://127.0.0.1:18767/api/v1"
+PASTE_LINES = "\n".join(
+    f"Line {i}: the quick brown fox jumps over the lazy dog near the river bank"
+    for i in range(1, 9)
+)
+PASTE_WITH_QUESTION = PASTE_LINES + "\nWhat are three tips for better sleep?"
+JOKE = "After that, tell me a one-line joke."
 
 
 @pytest.fixture
@@ -134,6 +140,47 @@ def test_an_image_sent_alone_is_named_by_its_file():
     assert ch._title_from_question("![red.png](/api/files/uploads/ab12_red.png)") == (
         "red.png"
     )
+
+
+def test_a_long_paste_is_titled_from_the_question_at_its_end():
+    """It was named after line 1, then renamed by a trivial follow-up."""
+    assert (
+        ch._title_from_question(PASTE_WITH_QUESTION)
+        == "What are three tips for better sleep"
+    )
+
+
+def test_a_long_paste_ending_in_a_question_without_a_question_mark():
+    paste = PASTE_LINES + "\nWhat should I change about my evening routine"
+    assert (
+        ch._title_from_question(paste)
+        == "What should I change about my evening routine"
+    )
+
+
+def test_a_long_paste_without_a_question_keeps_its_first_words():
+    title = ch._title_from_question(PASTE_LINES)
+    assert title is not None
+    assert title.startswith("Line 1: the quick brown fox")
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("hi", True),
+        ("hello there", True),
+        ("good morning, how are you?", True),
+        ("thanks!", True),
+        (ESSAY, False),
+        (PASTE_WITH_QUESTION, False),
+        ("plan a trip to Lisbon", False),
+        ("", False),
+    ],
+)
+def test_only_a_greeting_first_message_lets_a_later_message_name_the_chat(
+    text, expected
+):
+    assert ch._is_greeting_only(text) is expected
 
 
 # ── The titler replaces the provisional name ─────────────────────────────
@@ -498,6 +545,109 @@ def test_a_greeting_waits_for_the_question_that_names_the_chat(lemonade):
     assert _turn(lisbon, "Sure, here is a plan") == "Plan Lisbon weekend trip"
     prompt = json.loads(lemonade.calls[1].request.body)["messages"][0]["content"]
     assert "User: hi" in prompt and lisbon in prompt
+
+
+def test_a_long_first_message_is_titled_from_its_end_as_well_as_its_start(lemonade):
+    """Only the first 400 characters reached the model, and the question a
+    paste ended with was past them, so the model found no topic in it."""
+    lemonade.add(
+        responses.POST,
+        f"{LEMONADE}/chat/completions",
+        json=_reply("Better Sleep Tips"),
+    )
+
+    title = asyncio.run(
+        ch._generate_session_title(LEMONADE, CLOUD_MODEL, PASTE_WITH_QUESTION, "ok")
+    )
+
+    assert title == "Better Sleep Tips"
+    prompt = json.loads(lemonade.calls[0].request.body)["messages"][0]["content"]
+    assert "Line 1:" in prompt
+    assert "What are three tips for better sleep?" in prompt
+
+
+def _run_titler_with(db, sid, msg, answer, fake):
+    gen = AsyncMock(side_effect=fake)
+    with (
+        patch.object(ch, "_generate_session_title", gen),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
+            return_value=LEMONADE,
+        ),
+    ):
+        asyncio.run(ch._maybe_update_session_title(db, sid, msg, answer, CLOUD_MODEL))
+    return gen
+
+
+async def _paste_or_joke_title(**kwargs):
+    return (
+        "tell me a one-line joke" if kwargs.get("latest_msg") else "Better Sleep Tips"
+    )
+
+
+def _pasted_chat():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    db.begin_turn(sid, PASTE_WITH_QUESTION)
+    db.add_message(sid, "assistant", "Here is an answer.", ends_turn=True)
+    ch._set_provisional_title(db, sid, PASTE_WITH_QUESTION)
+    return db, sid
+
+
+def test_a_trivial_follow_up_does_not_rename_a_pasted_chat():
+    db, sid = _pasted_chat()
+    assert db.get_session(sid)["title"] == "What are three tips for better sleep"
+    db.begin_turn(sid, JOKE)
+    db.add_message(sid, "assistant", "A joke.", ends_turn=True)
+
+    gen = _run_titler_with(db, sid, JOKE, "A joke.", _paste_or_joke_title)
+
+    assert gen.await_args.kwargs["latest_msg"] == ""
+    assert db.get_session(sid)["title"] == "Better Sleep Tips"
+
+
+def test_resending_a_trivial_follow_up_does_not_rename_a_pasted_chat():
+    db, sid = _pasted_chat()
+    joke_id = db.begin_turn(sid, JOKE)
+    db.add_message(sid, "assistant", "A joke.", ends_turn=True)
+    db.delete_messages_from(sid, joke_id)
+    db.begin_turn(sid, JOKE)
+
+    gen = _run_titler_with(db, sid, JOKE, "A joke.", _paste_or_joke_title)
+
+    assert gen.await_args.kwargs["latest_msg"] == ""
+    assert db.get_session(sid)["title"] == "Better Sleep Tips"
+
+
+def test_a_follow_up_does_not_overwrite_a_finalized_title():
+    db, sid = _provisional_chat()
+    _retitle(db, sid, CLOUD_MODEL)
+    db.begin_turn(sid, JOKE)
+
+    gen = _run_titler_with(db, sid, JOKE, "A joke.", _paste_or_joke_title)
+
+    gen.assert_not_awaited()
+    assert db.get_session(sid)["title"] == "History of Tea Essay"
+
+
+def test_resending_the_first_message_does_not_rename_a_titled_chat():
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    first_id = db.begin_turn(sid, ESSAY)
+    ch._set_provisional_title(db, sid, ESSAY)
+    _retitle(db, sid, CLOUD_MODEL)
+
+    db.delete_messages_from(sid, first_id)
+    db.begin_turn(sid, ESSAY)
+    ch._set_provisional_title(db, sid, ESSAY)
+
+    async def _other_title(**_kwargs):
+        return "Something Else"
+
+    gen = _run_titler_with(db, sid, ESSAY, "Tea...", _other_title)
+
+    gen.assert_not_awaited()
+    assert db.get_session(sid)["title"] == "History of Tea Essay"
 
 
 @pytest.mark.parametrize(
