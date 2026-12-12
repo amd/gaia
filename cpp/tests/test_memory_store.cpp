@@ -483,6 +483,26 @@ std::vector<ForgottenRow> forgottenRows(const fs::path& db) {
     return rows;
 }
 
+bool hasForgotten(const std::vector<ForgottenRow>& rows, const std::string& content, const std::string& category,
+                  int sensitive) {
+    for (const auto& r : rows) {
+        if (r.content == content && r.category == category && r.sensitive == sensitive) return true;
+    }
+    return false;
+}
+
+void setSupersededBy(const fs::path& db, const std::string& id, const std::string& by) {
+    Database raw(db.string());
+    raw.prepare("UPDATE knowledge SET superseded_by = ? WHERE id = ?").bindAll(by, id).execute();
+}
+
+int rawRowCount(const fs::path& db, const char* table) {
+    Database raw(db.string());
+    auto s = raw.prepare(std::string("SELECT COUNT(*) FROM ") + table);
+    s.step();
+    return static_cast<int>(s.columnInt64(0));
+}
+
 }  // namespace
 
 TEST(MemoryStoreTest, ForgettingASensitiveMemoryKeepsOnlyItsWordStems) {
@@ -518,6 +538,232 @@ TEST(MemoryStoreTest, ForgettingASensitiveMemoryKeepsOnlyItsWordStems) {
         EXPECT_TRUE(again.recall("birthday", "", 10, true).empty());
         EXPECT_EQ(forgottenRows(db).size(), 3u) << "the tombstones survive reopening the store";
     }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A plain head over a sensitive middle version: the whole superseded chain goes, stems-only.
+TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveOlderVersions) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string oldest = m.remember("User lives in Lisbon");
+        const std::string middle =
+            m.remember("User's bank PIN hint is the dog's birthday", "fact", "", "", true);
+        const std::string head = m.remember("User changed the bank PIN hint yesterday");
+        setSupersededBy(db, oldest, middle);
+        setSupersededBy(db, middle, head);
+        EXPECT_FALSE(m.forget("no-such-id"));
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 0);
+    EXPECT_EQ(rawRowCount(db, "knowledge_fts"), 0);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_TRUE(hasForgotten(rows, "bank chan hint pin yest", "fact", 1)) << "head tombstone";
+    EXPECT_TRUE(hasForgotten(rows, "bank birt dog' hint pin", "fact", 1)) << "sensitive middle tombstone";
+    EXPECT_TRUE(hasForgotten(rows, "lisb live", "fact", 1)) << "oldest tombstone";
+    for (const auto& r : rows) {
+        EXPECT_EQ(r.sensitive, 1);
+        EXPECT_EQ(r.content.find("Lisbon"), std::string::npos) << r.content;
+        EXPECT_EQ(r.content.find("birthday"), std::string::npos) << r.content;
+    }
+    {
+        MemoryStore again(db.string());
+        EXPECT_EQ(again.count(), 0u);
+        EXPECT_TRUE(again.recall("bank", "", 10, true).empty());
+        EXPECT_EQ(forgottenRows(db).size(), 3u) << "the group tombstones survive reopening the store";
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// An unflagged copy of a sensitive memory is forgotten as sensitive; a negation is its own fact.
+TEST(MemoryStoreTest, ForgettingASensitiveMemoryErasesItsUnflaggedCopy) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string head = m.remember("User is allergic to mango", "fact", "", "user", true);
+        m.remember("Allergic to mango.");
+        const std::string negation = m.remember("User is not allergic to mango.");
+        const std::string sams = m.remember("Allergic to mango!", "fact", "", "person:Sam", true);
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 2u) << "the negation and Sam's own copy stay";
+        bool keptNegation = false, keptSams = false;
+        for (const auto& hit : m.recall("mango", "", 10, true)) {
+            keptNegation = keptNegation || hit.id == negation;
+            keptSams = keptSams || hit.id == sams;
+        }
+        EXPECT_TRUE(keptNegation);
+        EXPECT_TRUE(keptSams);
+        EXPECT_TRUE(m.forget(sams)) << "Sam's row forgets on its own";
+        EXPECT_EQ(m.count(), 1u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 1);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    for (const auto& r : rows) {
+        EXPECT_EQ(r.content, "alle mang") << "no copy may keep the full text";
+        EXPECT_EQ(r.category, "fact");
+        EXPECT_EQ(r.sensitive, 1);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// The reverse: a plain head whose copy is flagged sensitive still leaves only stems behind.
+TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveCopy) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string head = m.remember("User is allergic to mango");
+        m.remember("Allergic to mango.", "fact", "", "", true);
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 0);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 2u);
+    for (const auto& r : rows) {
+        EXPECT_EQ(r.content, "alle mang");
+        EXPECT_EQ(r.category, "fact");
+        EXPECT_EQ(r.sensitive, 1);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A looser rewording counts as a copy when either side is sensitive, as Python's copies_of decides.
+TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveRewordedCopy) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string head = m.remember("User sees a therapist on Tuesdays");
+        m.remember("User sees a therapist every Tuesday", "fact", "", "", true);
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_TRUE(hasForgotten(rows, "sees ther tues", "fact", 1));
+    EXPECT_TRUE(hasForgotten(rows, "ever sees ther tues", "fact", 1));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// No member flagged sensitive: every member keeps its full text tombstone, exactly as before.
+TEST(MemoryStoreTest, ForgettingANonSensitiveGroupKeepsFullTextTombstones) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string oldest = m.remember("User lives in Lisbon");
+        const std::string head = m.remember("User now lives in Berlin near the river");
+        m.remember("Now lives in Berlin near the river", "note");
+        m.remember("User plays the cello");
+        setSupersededBy(db, oldest, head);
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 1u) << "only the unrelated memory stays";
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 1);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_TRUE(hasForgotten(rows, "User now lives in Berlin near the river", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "User lives in Lisbon", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "Now lives in Berlin near the river", "note", 0));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A corrupt supersede cycle ends: each row is collected once.
+TEST(MemoryStoreTest, ForgettingTerminatesOnASupersedeCycle) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string a = m.remember("User likes green tea");
+        const std::string b = m.remember("User prefers oolong tea");
+        setSupersededBy(db, a, b);
+        setSupersededBy(db, b, a);
+        EXPECT_TRUE(m.forget(a));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 0);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_TRUE(hasForgotten(rows, "User likes green tea", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "User prefers oolong tea", "fact", 0));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A sensitive group member whose words have no stems is tombstoned with empty content, as Python writes it.
+TEST(MemoryStoreTest, ForgettingASensitiveGroupMemberWithNoStemsWritesEmptyContent) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string older = m.remember("the and for");
+        const std::string head =
+            m.remember("User's bank PIN hint is the dog's birthday", "fact", "", "", true);
+        setSupersededBy(db, older, head);
+        EXPECT_TRUE(m.forget(head));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_TRUE(hasForgotten(rows, "bank birt dog' hint pin", "fact", 1));
+    EXPECT_TRUE(hasForgotten(rows, "", "fact", 1));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Forgetting a copy takes that copy's own older versions with it, as Python's forget_with_copies does.
+TEST(MemoryStoreTest, ForgettingACopyAlsoErasesThatCopysOlderVersions) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string older = m.remember("User lives in Lisbon");
+        const std::string copy = m.remember("User lives in Madrid");
+        const std::string primary = m.remember("Lives in Madrid.");
+        setSupersededBy(db, older, copy);
+        EXPECT_TRUE(m.forget(primary));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 0);
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_TRUE(hasForgotten(rows, "Lives in Madrid.", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "User lives in Madrid", "fact", 0));
+    EXPECT_TRUE(hasForgotten(rows, "User lives in Lisbon", "fact", 0));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A privileged older version fails the whole forget, as Python validates every chain member.
+TEST(MemoryStoreTest, APrivilegedOlderVersionBlocksTheGroupForget) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        const std::string older = m.remember("User lives in Lisbon");
+        const std::string head = m.remember("User now lives in Berlin near the river");
+        setSupersededBy(db, older, head);
+        {
+            Database raw(db.string());
+            raw.prepare("UPDATE knowledge SET category = 'profile' WHERE id = ?").bindAll(older).execute();
+        }
+        EXPECT_THROW(m.forget(head), std::invalid_argument);
+        EXPECT_EQ(m.count(), 1u);
+    }
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 2) << "nothing was deleted";
+    EXPECT_EQ(rawRowCount(db, "forgotten"), 0) << "no tombstone was written";
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
