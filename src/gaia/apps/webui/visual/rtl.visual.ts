@@ -7223,6 +7223,25 @@ for (const locale of ['ar', 'en'] as const) {
     }
 }
 
+for (const locale of ['ar', 'en'] as const) {
+    test(`a model server with no start command words its hint in the interface language (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/system/status', (route) => route.fulfill({
+                json: {
+                    ...SYSTEM_STATUS, lemonade_running: false, lemonade_probe: 'down', model_loaded: null, start_command: null,
+                    start_instruction: "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.",
+                    start_hint_key: 'windows_tray', start_hint_params: {},
+                },
+            }));
+        });
+        const banner = page.locator('.connection-banner');
+        await expect(banner).toContainText(locale === 'ar' ? 'شغّل خادم Lemonade من أيقونة Lemonade' : 'Start Lemonade Server from the Lemonade tray icon');
+        await shot(page, `banner-no-start-command-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.connection-banner')).toEqual([]);
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`a server LEMONADE_BASE_URL picks offers GAIA's own and names no command (${locale})`, async ({ page }) => {
         await open(page, '', locale, async (p) => {

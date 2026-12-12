@@ -244,6 +244,10 @@ def test_system_status_renders_the_complete_context_remedy(
         assert body["start_command"] is None
         assert "32768" in body["start_instruction"]
         assert "reload the model" in body["start_instruction"]
+        # Additive structured hint for the Agent UI; the English sentence
+        # above stays as the fallback for the CLI and TUI (#8080).
+        assert body["start_hint_key"] == "service_context"
+        assert body["start_hint_params"] == {"context_size": 32768}
 
 
 @pytest.mark.allow_network
@@ -267,6 +271,8 @@ def test_system_status_names_the_chosen_server_not_the_tray(stub_lemonade, monke
     assert body["start_instruction"] == (
         f"The model server GAIA uses is at 127.0.0.1:4328. {OTHER_SERVER_START_HINT}"
     )
+    assert body["start_hint_key"] == "chosen_server"
+    assert body["start_hint_params"] == {"address": "127.0.0.1:4328"}
 
 
 @pytest.mark.allow_network
@@ -337,6 +343,8 @@ def test_a_server_never_seen_still_gets_setup(stub_lemonade, monkeypatch):
 
     assert body["lemonade_running"] is False
     assert body["start_instruction"] == NOT_INSTALLED_START_HINT
+    assert body["start_hint_key"] == "not_installed"
+    assert body["start_hint_params"] == {}
 
 
 @pytest.mark.allow_network

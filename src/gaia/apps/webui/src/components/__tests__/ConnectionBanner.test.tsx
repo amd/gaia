@@ -229,6 +229,73 @@ describe('the model server is down', () => {
         }
     });
 
+    it('words a no-command start hint by its key in English and Arabic (#8080)', () => {
+        const tray = "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.";
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: tray, start_hint_key: 'windows_tray', start_hint_params: {} } as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent(tray);
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('شغّل خادم Lemonade من أيقونة Lemonade');
+            expect(container).toHaveTextContent('قائمة ابدأ');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('fills a structured hint\'s params in the interface language (#8080)', () => {
+        const service = 'If Lemonade is stopped, run `systemctl --user start lemond`. In Lemonade\'s model settings, set the context size to 32768 and reload the model. Starting an already running service does not change its context size.';
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: service, start_hint_key: 'service_context', start_hint_params: { context_size: 32768 } } as unknown as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent(service);
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('عيّن حجم السياق إلى 32768');
+            expect(container).toHaveTextContent('أعد تحميل النموذج');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('shows a chosen server by its key and address, in Arabic too (#8080)', () => {
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: "The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.", start_hint_key: 'chosen_server', start_hint_params: { address: '127.0.0.1:4328' } } as unknown as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent('The model server GAIA uses is at 127.0.0.1:4328.');
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('خادم النماذج الذي يستخدمه GAIA موجود على');
+            expect(container).toHaveTextContent('127.0.0.1:4328');
+            expect(container).toHaveTextContent('لا يشغّل خادم النماذج هذا');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('falls back to the backend sentence for an unknown start hint key (#8080)', () => {
+        useChatStore.setState({ locale: 'ar', systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: 'Start the Lemonade app from Applications, then retry.', start_hint_key: 'no_such_hint', start_hint_params: {} } as SystemStatus });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('Start the Lemonade app from Applications, then retry.');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('recognises a not-installed hint by its key, not by its English words (#8080)', () => {
+        useChatStore.setState({ systemStatus: { lemonade_running: false, start_command: null, start_instruction: 'translated already, no setup command named', start_hint_key: 'not_installed', start_hint_params: {} } as SystemStatus });
+        render(<ConnectionBanner />);
+        expect(screen.getByRole('button', { name: 'Set up local models' })).toBeInTheDocument();
+    });
+
     it('offers a way to set up local models when none are installed, and only then', () => {
         const opened = vi.fn();
         window.addEventListener('gaia:set-up-local', opened);

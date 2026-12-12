@@ -703,7 +703,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     try:
         from gaia.llm.lemonade_launcher import (
             NOT_INSTALLED_START_HINT,
-            chosen_server_start_hint,
+            describe_chosen_server_hint,
             describe_start_hint,
             gaia_runs_lemonade,
         )
@@ -716,14 +716,19 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status.start_hint_key = hint.key
+            status.start_hint_params = dict(hint.params)
             status_url = resolve_lemonade_base_url()
             # A server that answered here before is installed, just stopped.
             if (
                 hint.instruction == NOT_INSTALLED_START_HINT
                 and status_url in _answered_urls
             ):
-                status.start_instruction = chosen_server_start_hint(status_url)
+                chosen_hint = describe_chosen_server_hint(status_url)
+                status.start_instruction = chosen_hint.instruction
                 status.start_command = None
+                status.start_hint_key = chosen_hint.key
+                status.start_hint_params = dict(chosen_hint.params)
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 

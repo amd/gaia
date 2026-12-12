@@ -257,6 +257,19 @@ describe('AdvancedSettings', () => {
         expect(screen.queryByRole('button', { name: 'Set up local models' })).not.toBeInTheDocument();
     });
 
+    it('words a no-command start hint by its key, in Arabic too (#8080)', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: null,
+            start_instruction: "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.",
+            start_hint_key: 'windows_tray', start_hint_params: {},
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain('شغّل خادم Lemonade من أيقونة Lemonade'));
+    });
+
     it("GAIA's own server that is not answering says it starts on its own, with no command", async () => {
         // The backend sends no start hint for the server GAIA runs.
         const down = status({

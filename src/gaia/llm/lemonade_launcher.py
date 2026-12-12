@@ -35,7 +35,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from gaia.env import child_env
 from gaia.llm.surface_hints import APP_OTHER_SERVER_START_HINT
@@ -102,6 +102,10 @@ class StartHint:
     # True when ``command`` occupies the terminal until the server stops, so
     # a caller that needs the shell back can append " &".
     foreground: bool = False
+    # Stable code for the no-command remedies, so the Agent UI words the hint
+    # in its own language; ``instruction`` stays the English fallback.
+    key: Optional[str] = None
+    params: Dict[str, Union[str, int]] = field(default_factory=dict)
 
 
 def resolve_lemonade() -> LemonadeTooling:
@@ -357,14 +361,23 @@ def server_down_advice(base_url: Optional[str] = None) -> str:
 OTHER_SERVER_START_HINT = f"{APP_OTHER_SERVER_START_HINT}."
 
 
-def chosen_server_start_hint(base_url: str) -> str:
+def describe_chosen_server_hint(base_url: str) -> StartHint:
     """How to start the server at *base_url* the user chose, naming its address."""
     from gaia.llm.lemonade_client import _endpoint_label
 
     label = _endpoint_label(base_url)
     if not label:
-        return OTHER_SERVER_START_HINT
-    return f"The model server GAIA uses is at {label}. {OTHER_SERVER_START_HINT}"
+        return StartHint(instruction=OTHER_SERVER_START_HINT, key="other_server")
+    return StartHint(
+        instruction=f"The model server GAIA uses is at {label}. {OTHER_SERVER_START_HINT}",
+        key="chosen_server",
+        params={"address": label},
+    )
+
+
+def chosen_server_start_hint(base_url: str) -> str:
+    """How to start the server at *base_url* the user chose, naming its address."""
+    return describe_chosen_server_hint(base_url).instruction
 
 
 #: No Lemonade install found on this PC.
@@ -396,7 +409,7 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
     # The tray or an install here starts a different server than the one chosen.
     chosen = configured_lemonade_url()
     if chosen:
-        return StartHint(instruction=chosen_server_start_hint(chosen))
+        return describe_chosen_server_hint(chosen)
 
     tooling = resolve_lemonade()
     system = platform.system()
@@ -410,7 +423,8 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
                 instruction=(
                     "Start Lemonade Server from the Lemonade tray icon, or "
                     "search for 'Lemonade' in the Start menu."
-                )
+                ),
+                key="windows_tray",
             )
         spec = build_start_command(tooling)
         if spec.argv[0] == "systemctl" and ctx_size is not None:
@@ -420,7 +434,9 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
                     f"In Lemonade's model settings, set the context size to {ctx_size} "
                     "and reload the model. Starting an already running service "
                     "does not change its context size."
-                )
+                ),
+                key="service_context",
+                params={"context_size": ctx_size},
             )
         command = _render_command(spec.argv, spec.env)
         if system == "Windows":
@@ -431,7 +447,9 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
                     instruction=(
                         f"Run in Command Prompt: {command} — or in PowerShell: "
                         f"{powershell}"
-                    )
+                    ),
+                    key="windows_shells",
+                    params={"command": command, "powershell_command": powershell},
                 )
         if system == "Darwin":
             # The app is the normal macOS path; the daemon is the CLI way.
@@ -446,10 +464,11 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
 
     if system == "Darwin" and _macos_app_installed():
         return StartHint(
-            instruction="Start the Lemonade app from Applications, then retry."
+            instruction="Start the Lemonade app from Applications, then retry.",
+            key="macos_app",
         )
 
-    return StartHint(instruction=NOT_INSTALLED_START_HINT)
+    return StartHint(instruction=NOT_INSTALLED_START_HINT, key="not_installed")
 
 
 def describe_upgrade_hint(base_url: Optional[str] = None) -> str:

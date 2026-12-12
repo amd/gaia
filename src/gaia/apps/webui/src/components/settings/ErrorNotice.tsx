@@ -31,10 +31,47 @@ export function startInstructionText(t: Translate, text: string | null | undefin
     return text;
 }
 
+type StartHintStatus = Pick<SystemStatus, 'start_instruction' | 'start_hint_key' | 'start_hint_params'>;
+
+/** The backend's no-command start hint, worded by its key with its parts; an unknown key, or missing parts, shows the English sentence as sent. */
+export function startHintText(t: Translate, status: StartHintStatus | null | undefined): string | null {
+    if (!status) return null;
+    const params = status.start_hint_params ?? {};
+    switch (status.start_hint_key) {
+        case 'other_server':
+            return t('server.otherServerStart');
+        case 'chosen_server': {
+            const address = params.address;
+            if (typeof address !== 'string' || !address) break;
+            return `${t('server.chosenServerAt', { address })} ${t('server.otherServerStart')}`;
+        }
+        case 'windows_tray':
+            return t('server.startHint.windowsTray');
+        case 'macos_app':
+            return t('server.startHint.macosApp');
+        case 'not_installed':
+            return t('server.startHint.notInstalled');
+        case 'service_context': {
+            const contextSize = params.context_size;
+            if (contextSize === undefined) break;
+            return t('server.startHint.serviceContext', { contextSize });
+        }
+        case 'windows_shells': {
+            const { command, powershell_command: powershellCommand } = params;
+            if (typeof command !== 'string' || !command || typeof powershellCommand !== 'string' || !powershellCommand) break;
+            return t('server.startHint.windowsShells', { command, powershellCommand });
+        }
+        default:
+            break;
+    }
+    return startInstructionText(t, status.start_instruction);
+}
+
 /** True when this PC has no model server yet, the one case setup, not waiting, fixes. */
 export function needsLocalSetup(status: SystemStatus | null | undefined): boolean {
     return !!status && !status.lemonade_running
-        && (namesSetupCommand(status.start_command) || namesSetupCommand(status.start_instruction));
+        && (status.start_hint_key === 'not_installed'
+            || namesSetupCommand(status.start_command) || namesSetupCommand(status.start_instruction));
 }
 
 /** Reopens setup on local models, with a way back. */

@@ -18166,6 +18166,31 @@
         ],
         "title": "Start Command"
       },
+      "start_hint_key": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Start Hint Key"
+      },
+      "start_hint_params": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "title": "Start Hint Params",
+        "type": "object"
+      },
       "start_instruction": {
         "anyOf": [
           {

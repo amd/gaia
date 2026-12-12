@@ -500,6 +500,10 @@ def test_start_hint_modern_linux_names_systemctl_not_lemonade_server(mocker):
     assert "lemonade-server" not in hint.instruction
     # systemctl returns immediately — callers must not append " &".
     assert hint.foreground is False
+    # The Agent UI translates by this key, with the English sentence kept for
+    # the CLI and TUI (#8080).
+    assert hint.key == "service_context"
+    assert hint.params == {"context_size": 32768}
 
 
 @pytest.mark.usefixtures("no_chosen_server")
@@ -524,6 +528,8 @@ def test_start_hint_modern_windows_points_at_the_tray_not_a_shell_command(mocker
     assert hint.command is None
     assert "lemonade-server" not in hint.instruction
     assert "tray" in hint.instruction.lower()
+    assert hint.key == "windows_tray"
+    assert hint.params == {}
 
 
 @pytest.mark.usefixtures("no_chosen_server")
@@ -553,6 +559,11 @@ def test_start_hint_windows_override_path_is_joined_for_cmd_not_posix(mocker):
         "— or in PowerShell: "
         "& 'C:\\Program Files\\lemonade\\lemond'"
     )
+    assert hint.key == "windows_shells"
+    assert hint.params == {
+        "command": '"C:\\Program Files\\lemonade\\lemond"',
+        "powershell_command": "& 'C:\\Program Files\\lemonade\\lemond'",
+    }
 
 
 def test_render_command_windows_renders_env_the_cmd_way_never_drops_it(mocker):
@@ -672,7 +683,8 @@ def test_start_hint_macos_app_installed_but_no_binaries_describes_the_app(mocker
     hint = describe_start_hint()
 
     assert hint == StartHint(
-        instruction="Start the Lemonade app from Applications, then retry."
+        instruction="Start the Lemonade app from Applications, then retry.",
+        key="macos_app",
     )
 
 
@@ -691,7 +703,8 @@ def test_start_hint_macos_nothing_installed_points_at_gaia_init(mocker):
         instruction=(
             "Lemonade Server is not installed. Run `gaia init` to install it, "
             "or set LEMONADE_SERVER_PATH to an existing install."
-        )
+        ),
+        key="not_installed",
     )
 
 
@@ -721,7 +734,8 @@ def test_start_hint_not_installed_on_supported_platform_points_at_gaia_init(
         instruction=(
             "Lemonade Server is not installed. Run `gaia init` to install it, "
             "or set LEMONADE_SERVER_PATH to an existing install."
-        )
+        ),
+        key="not_installed",
     )
 
 
@@ -752,7 +766,9 @@ def test_start_hint_for_a_chosen_server_never_says_not_installed(mocker, system)
         instruction=(
             f"The model server GAIA uses is at 127.0.0.1:59999. "
             f"{OTHER_SERVER_START_HINT}"
-        )
+        ),
+        key="chosen_server",
+        params={"address": "127.0.0.1:59999"},
     )
     assert "gaia init" not in hint.instruction
 
@@ -787,7 +803,9 @@ def test_start_hint_for_a_chosen_server_names_it_not_the_install_here(mocker, la
         instruction=(
             f"The model server GAIA uses is at 127.0.0.1:4328. "
             f"{OTHER_SERVER_START_HINT}"
-        )
+        ),
+        key="chosen_server",
+        params={"address": "127.0.0.1:4328"},
     )
     for wrong in ("tray", "Start menu", "Run", "systemctl", "lemond"):
         assert wrong not in hint.instruction
