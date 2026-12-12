@@ -547,7 +547,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # The flagship package came in with the unit dependencies above.
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run CLI tool-confirmation integration tests
@@ -893,7 +894,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # The flagship package came in with the unit dependencies above.
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Check no GAIA daemon outlived the tests
@@ -981,7 +983,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # The flagship package came in with the unit dependencies above.
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run daemon lifetime integration tests (Windows)
