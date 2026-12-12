@@ -3103,7 +3103,13 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
+    from gaia.llm.cloud_keys import (
+        CloudKeyError,
+        known_providers,
+        provider_found_no_models,
+        reconnect_provider,
+        rediscover_models,
+    )
     from gaia.llm.gateway import GatewayError
 
     provider, dot, _ = str(model_id or "").partition(".")
@@ -3111,6 +3117,9 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
         return True
     try:
         usable = reconnect_provider(provider)
+        if not usable and provider_found_no_models(provider):
+            # Lemonade shows a key before its models; a key handed now waits for the list.
+            usable = rediscover_models(provider)
     except (CloudKeyError, GatewayError, requests.RequestException) as exc:
         from .routers.providers import cloud_provider_name
 
