@@ -112,6 +112,10 @@ dependencies:
       util/select_tests.py names it in FULL_RUN_FILES for the unit-test
       selection. This workflow runs only its lane-scope command, which reads
       build_tui.yml's own paths filter, never test_unit.yml.
+    tests/unit/test_unit_daemon_isolation.py: >-
+      util/select_tests.py names it as CONFTEST_SMOKE_TEST for the unit-test
+      selection, never reading it. This workflow runs only its lane-scope
+      command; test_unit.yml runs the test itself on any change to it.
 
   build-installers.yml:
     src/gaia/apps/webui/**: >-
