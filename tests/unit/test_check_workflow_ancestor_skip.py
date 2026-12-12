@@ -79,6 +79,20 @@ def test_flags_needs_without_a_status_call(workflow_dir, condition, capsys):
     assert "job `b`" in capsys.readouterr().err
 
 
+def test_error_message_covers_every_need_and_the_whole_chain(workflow_dir, capsys):
+    assert _job_if(workflow_dir, "\"github.event_name == 'push'\"") == 1
+    err = capsys.readouterr().err
+    # One result check per needed job, not just one parent.
+    assert "check per job in `needs:`" in err
+    # A parent that itself bypasses implicit success() breaks the chain
+    # implication, so required ancestors need their own guards.
+    assert "also guard every ancestor whose success is required here" in err
+    assert "acknowledge the loosening explicitly" in err
+    # Both fix shapes stay in the message.
+    assert "`!cancelled() &&`" in err
+    assert "`always() &&`" in err
+
+
 @pytest.mark.parametrize(
     "condition",
     [

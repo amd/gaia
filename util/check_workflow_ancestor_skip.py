@@ -23,9 +23,14 @@ pattern can't recur silently a third time.
 
 The fix depends on what the job should do after a skipped ancestor. A job
 that should only run after its predecessors succeed keeps today's behavior
-explicitly: prefix with `!cancelled() && needs.<job>.result == 'success' &&`.
-A job that must run anyway opts out with `always()` (or `!cancelled()`) and
-then handles a 'skipped' or 'failure' result explicitly.
+explicitly: prefix with `!cancelled() &&` plus one
+`needs.<job>.result == 'success'` check per job in `needs:`. When a needed
+job itself runs with `always()` or `!cancelled()` without requiring its own
+predecessors to succeed, that parent succeeding no longer implies the whole
+chain succeeded, so guard every ancestor whose success is required, or
+acknowledge the loosening explicitly. A job that must run anyway opts out
+with `always()` (or `!cancelled()`) and then handles a 'skipped' or
+'failure' result explicitly.
 
 Only flags a job that has `needs:`. With no predecessor there is no ancestor
 to skip, so the implicit success() AND cannot silently drop the job. Whether
@@ -124,10 +129,16 @@ def run_check() -> int:
                 f"needs: chain silently skips this job too, even when the "
                 f"written condition would otherwise be true. If this job "
                 f"should only run after its predecessors succeed, prefix with "
-                f"`!cancelled() && needs.<job>.result == 'success' &&` to make "
-                f"that explicit. If it must run after a 'skipped' or 'failure' "
-                f"ancestor, prefix with `always() &&` (or `!cancelled() &&`) "
-                f"and handle that outcome explicitly (#3929, #3948)."
+                f"`!cancelled() &&` plus one `needs.<job>.result == 'success'` "
+                f"check per job in `needs:`. If a needed job itself runs with "
+                f"`always()` or `!cancelled()` without requiring its own "
+                f"predecessors to succeed, that parent succeeding no longer "
+                f"implies the whole chain succeeded, so also guard every "
+                f"ancestor whose success is required here, or acknowledge the "
+                f"loosening explicitly. If it must run after a 'skipped' or "
+                f"'failure' ancestor, prefix with `always() &&` (or "
+                f"`!cancelled() &&`) and handle that outcome explicitly "
+                f"(#3929, #3948)."
             )
 
     if errors:
