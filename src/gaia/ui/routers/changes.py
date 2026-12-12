@@ -28,7 +28,7 @@ from gaia.logger import get_logger
 
 from .. import artifacts, session_git
 from ..database import ChatDatabase
-from ..dependencies import get_db, get_document_locks
+from ..dependencies import get_db, get_document_locks, require_session
 
 logger = get_logger(__name__)
 
@@ -45,11 +45,6 @@ class UndoRequest(BaseModel):
 class UndoSettings(BaseModel):
     retention_days: int = Field(..., ge=1, le=365)
     max_mb: int = Field(..., ge=10, le=100_000)
-
-
-def _require_session(db: ChatDatabase, session_id: str) -> None:
-    if db.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
 
 
 def _snapshot_http_error(e: file_snapshots.SnapshotError) -> HTTPException:
@@ -157,7 +152,7 @@ def _refuse_if_macos_blocks(turns: list) -> None:
 @router.get("/api/sessions/{session_id}/changes")
 async def list_changes(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Every turn in the session that changed files, oldest first."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     try:
         turns = await asyncio.to_thread(file_snapshots.list_turns, session_id)
     except file_snapshots.SnapshotError as e:
@@ -170,7 +165,7 @@ async def diff_changes(
     session_id: str, turn_id: str, db: ChatDatabase = Depends(get_db)
 ):
     """What the turn did to each file, as unified diffs."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     try:
         files = await asyncio.to_thread(file_snapshots.diff_turn, session_id, turn_id)
     except file_snapshots.SnapshotError as e:
@@ -188,7 +183,7 @@ async def undo_changes(
     document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the turn changed back as it was; all or nothing."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     turns = await _list_turns(session_id)
     mine = [t for t in turns if t["turn_id"] == turn_id]
     await asyncio.to_thread(_refuse_if_macos_blocks, mine)
@@ -218,7 +213,7 @@ async def undo_changes(
 @router.get("/api/sessions/{session_id}/changes/total")
 async def session_changes(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Every file the chat changed, before its first turn against after its last."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     try:
         return await asyncio.to_thread(file_snapshots.session_changes, session_id)
     except file_snapshots.SnapshotError as e:
@@ -234,7 +229,7 @@ async def undo_session_changes(
     document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the chat changed back as it was; all or nothing."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     live = [t for t in await _list_turns(session_id) if not t.get("restored_at")]
     await asyncio.to_thread(_refuse_if_macos_blocks, live)
     lock = http_request.app.state.session_locks.setdefault(session_id, asyncio.Lock())
@@ -277,7 +272,7 @@ class PullRequestRequest(BaseModel):
 @router.get("/api/sessions/{session_id}/changes/git")
 async def git_state(session_id: str, db: ChatDatabase = Depends(get_db)):
     """The git repositories holding the chat's changes, with drafted messages."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     try:
         return await asyncio.to_thread(session_git.describe, db, session_id)
     except (session_git.GitActionError, file_snapshots.SnapshotError) as e:
@@ -307,7 +302,7 @@ async def git_commit(
     db: ChatDatabase = Depends(get_db),
 ):
     """Commit the chat's files in one repository; needs the user's confirmation."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     return await _git_action(
         http_request,
         session_id,
@@ -328,7 +323,7 @@ async def git_pull_request(
     db: ChatDatabase = Depends(get_db),
 ):
     """Push the branch and open a pull request; needs the user's confirmation."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     return await _git_action(
         http_request,
         session_id,

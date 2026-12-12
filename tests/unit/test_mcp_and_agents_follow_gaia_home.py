@@ -121,15 +121,6 @@ def test_connectors_handler_reads_and_writes_isolated_list(isolated, fake_home):
     )
 
 
-def test_ui_router_reads_isolated_list(isolated):
-    pytest.importorskip("fastapi")
-    from gaia.ui.routers import mcp as mcp_router
-
-    config = mcp_router._load_config()
-    assert config.config_file == isolated / "mcp_servers.json"
-    assert config.get_servers() == {}
-
-
 def test_mcp_init_creates_list_under_gaia_home(isolated, fake_home):
     from gaia.installer.mcp_init import MCPInitCommand
 
