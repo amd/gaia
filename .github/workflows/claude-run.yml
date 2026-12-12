@@ -73,6 +73,11 @@ on:
         required: false
         type: string
         default: ""
+      allow_fork_prs:
+        description: "'true' to run on pull requests from forks. The action skips them by default since v1.0.290. Pass it only from jobs whose permissions are contents: read, so Claude can't push a branch built from fork commits."
+        required: false
+        type: string
+        default: "false"
       generate_evidence:
         description: "true to run the gaia-testing skill and write evidence-bundle.md before the Claude call, for the reviewer to fold in. Gated in-step to SAME-REPO PRs touching a testable surface — it never runs on fork code (fork execution with secrets is the boundary this repo forbids)."
         required: false
@@ -102,7 +107,7 @@ jobs:
       # Copies of src/gaia/eval/claude_refusal.py, which this job cannot import: it may
       # hold a fork's checkout. A unit test fails if they drift. A bare per-minute 429
       # ("rate limit") is throttling, not quota, so it is in neither.
-      QUOTA_RE: 'hit your limit|limit reached|limit resets|spend limit|usage limit|weekly limit|session limit|quota|credit balance|purchase credits|out of credit|insufficient credit|billing|upgrade your plan|admin-settings/usage'
+      QUOTA_RE: 'hit your|limit reached|limit resets|spend limit|usage limit|weekly limit|session limit|quota|credit balance|purchase credits|out of credit|insufficient credit|billing|upgrade your plan|admin-settings/usage'
       CREDENTIAL_RE: 'authentication_error|authentication failed|invalid api key|invalid x-api-key|invalid bearer token|invalid_token|unauthorized|oauth token|token has expired|please run /login|not logged in|no credential'
     steps:
       # --- PR events (pull_request_target = review, pull_request_review_comment = reply):
@@ -354,8 +359,8 @@ jobs:
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail
-          # claude-code pinned — bump deliberately. Direct CLI = no GitHub auth / no github token.
-          npm install -g @anthropic-ai/claude-code@2.1.282
+          # Same pin as .github/actions/install-claude-cli (a local action is unsafe here). Direct CLI = no GitHub auth / no github token.
+          npm install -g @anthropic-ai/claude-code@2.1.322
           # One token per step: the agent runs Bash, so the other account's token is
           # never in this environment. The tail decides whether to retry on it.
           printf '%s' "$EVIDENCE_PROMPT" > "$RUNNER_TEMP/evidence-prompt.txt"
@@ -458,7 +463,7 @@ jobs:
       # not red-X a contributor's PR CI. Visibility comes from the verification step.
       - name: Run Claude (attempt 1)
         id: a1
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
         continue-on-error: true
         with:
           # Prefer subscription OAuth, fall back to API key — see claude.yml "Authentication".
@@ -466,6 +471,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
@@ -481,13 +487,14 @@ jobs:
       - name: Run Claude (attempt 2 — retry install-phase crash)
         id: a2
         if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
         continue-on-error: true
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
@@ -542,12 +549,13 @@ jobs:
       - name: Run Claude on the secondary account (primary out of quota)
         id: b1
         if: "!cancelled() && steps.quota.outputs.retry == 'true'"
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
         continue-on-error: true
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 

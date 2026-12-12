@@ -1087,6 +1087,8 @@ class _ExecutingAgent(_Gated):
     internet_off = _Base.internet_off
     _policy_refusal = _Base._policy_refusal
     _execute_tool = _Base._execute_tool
+    _dispatch_tool = _Base._dispatch_tool
+    _thin_tool_schemas = _Base._thin_tool_schemas
     _write_target_outside_scope = _Base._write_target_outside_scope
     _read_validator = _Base._read_validator
     _path_access_without_asking = _Base._path_access_without_asking
@@ -1696,7 +1698,16 @@ def _run_capturing_subprocess(host, command):
         )
         return _FakeProcess()
 
-    def fake_pipeline(segments, modes, envs, cwd, timeout, waiter=None, marked=True):
+    def fake_pipeline(
+        segments,
+        modes,
+        envs,
+        cwd,
+        timeout,
+        waiter=None,
+        marked=True,
+        absolute_path_only=False,
+    ):
         seen["pipeline"] = segments
         return subprocess_module.CompletedProcess(segments, 0, "", "")
 
@@ -1799,7 +1810,9 @@ TIERS = [
     ("git add src/gaia/cli.py", CONFIRM),
     ("git checkout -b fix/discount", CONFIRM),
     ("git switch main", CONFIRM),
-    ("git restore src/gaia/cli.py", CONFIRM),
+    ("git restore src/gaia/cli.py", REFUSE),
+    ("git restore --staged src/gaia/cli.py", CONFIRM),
+    ("git checkout main -- src/gaia/cli.py", REFUSE),
     ("git stash push -m wip", CONFIRM),
     ("git stash list", ALLOW),
     ("git push origin main", REFUSE),
@@ -2138,9 +2151,18 @@ def test_only_git_has_an_ungranted_floor():
     assert {name for name, p in BINARY_POLICIES.items() if p.ungranted} == {"git"}
 
 
-def test_a_granted_write_is_never_pre_authorized_by_the_grant_alone():
+def test_a_granted_write_is_never_pre_authorized_by_the_grant_alone(
+    tmp_path, monkeypatch
+):
     """The property the whole CONFIRM tier rests on, re-checked for git: a
     commit reaches the user's prompt, a read does not."""
+    # A repo whose config names no program; a CI checkout's includeIf would ask.
+    git = tmp_path / ".git"
+    (git / "objects").mkdir(parents=True)
+    (git / "refs").mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
+    monkeypatch.chdir(tmp_path)
     host = _Gated("git")
     assert (
         host.skill_grant_covers_call(

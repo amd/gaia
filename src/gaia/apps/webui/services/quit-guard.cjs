@@ -9,6 +9,8 @@
  * so nothing polls while GAIA is idle.
  */
 
+const { authHeaders, defaultReader } = require("./ui-token.cjs");
+
 const CHECK_TIMEOUT_MS = 3000;
 // After the quit question fails, how long a second quit goes through without it.
 const QUIT_ANYWAY_MS = 60_000;
@@ -17,14 +19,14 @@ const QUIT_ANYWAY_MS = 60_000;
 async function backendJson(
   port,
   route,
-  { method = "GET", body, timeoutMs = CHECK_TIMEOUT_MS, fetchImpl = fetch } = {}
+  { method = "GET", body, timeoutMs = CHECK_TIMEOUT_MS, fetchImpl = fetch, tokenReader = defaultReader } = {}
 ) {
   const url = `http://127.0.0.1:${port}${route}`;
+  // The service refuses a request without its token, and a state-changing one without X-Gaia-UI (ui/security.py).
+  const headers = { "X-Gaia-UI": "1", ...authHeaders(tokenReader) };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   let resp;
   try {
-    const headers = { "X-Gaia-UI": "1" };
-    // The service refuses a state-changing request without X-Gaia-UI (ui/security.py).
-    if (body !== undefined) headers["Content-Type"] = "application/json";
     resp = await fetchImpl(url, {
       method,
       headers,
@@ -41,6 +43,8 @@ async function backendJson(
     throw new Error(`the GAIA service sent an unreadable reply from ${route} (HTTP ${resp.status}): ${err.message}`);
   }
   if (!resp.ok) {
+    // A rotated token file is re-read on the next call.
+    if (resp.status === 401) tokenReader.clear();
     const detail = reply && typeof reply.detail === "string" ? reply.detail : `HTTP ${resp.status}`;
     const error = new Error(detail);
     error.status = resp.status;
@@ -70,13 +74,15 @@ const RESTART_FOR_UPDATE = Object.freeze({
 /**
  * The warning for this work, or null when nothing would be lost.
  *
- * @param {{answers: Array<{title: string|null}>, indexing: Array<{filename: string|null}>, setup?: boolean}} work
+ * @param {{answers: Array<{title: string|null}>, indexing: Array<{filename: string|null}>, setup?: boolean, terminals?: number}} work
  * @param {string} [verb] "Quitting" or "Restarting".
  */
 function describeWork(work, verb = QUIT.verb) {
   const answers = work.answers.map((a) => a.title || "a chat");
   const files = work.indexing.map((d) => d.filename || "a document");
-  if (answers.length === 0 && files.length === 0 && !work.setup) return null;
+  // Terminal tabs with a command still running (services/terminal-manager.cjs).
+  const terminals = work.terminals || 0;
+  if (answers.length === 0 && files.length === 0 && !work.setup && terminals === 0) return null;
 
   const lines = [];
   if (work.setup) {
@@ -90,8 +96,19 @@ function describeWork(work, verb = QUIT.verb) {
   if (files.length > 0) {
     lines.push(`Indexing ${quoteList(files)} stops too; add ${files.length === 1 ? "it" : "them"} again later.`);
   }
+  if (terminals > 0) {
+    lines.push(
+      terminals === 1
+        ? `${verb} stops the command running in the terminal.`
+        : `${verb} stops the commands running in ${terminals} terminal tabs.`
+    );
+  }
   let message;
-  if (work.setup && answers.length === 0 && files.length === 0) {
+  if (terminals > 0 && answers.length === 0 && files.length === 0 && !work.setup) {
+    message = "A command is still running in the terminal.";
+  } else if (terminals > 0) {
+    message = "GAIA is still working.";
+  } else if (work.setup && answers.length === 0 && files.length === 0) {
     message = "GAIA is still setting up.";
   } else if (work.setup) {
     message = "GAIA is still working.";

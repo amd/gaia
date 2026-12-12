@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/textutil"
 )
 
 // renderCap is the contract's 500-item ceiling (§4.3): table rows, list items
@@ -413,7 +415,7 @@ func renderMedia(data json.RawMessage, width int) string {
 	b := newBox(title, width)
 	b.addWrapped("  ", "File: "+p.Path)
 	if p.SizeBytes > 0 {
-		b.addWrapped("  ", "Size: "+formatMediaBytes(p.SizeBytes))
+		b.addWrapped("  ", "Size: "+textutil.FormatBytes(p.SizeBytes))
 	}
 	if p.Size != "" {
 		b.addWrapped("  ", "Dimensions: "+p.Size)
@@ -434,16 +436,6 @@ func renderMedia(data json.RawMessage, width int) string {
 	}
 	b.addWrapped("  ", "Ctrl+F opens · Ctrl+G reveals in the file manager.")
 	return b.render()
-}
-
-func formatMediaBytes(n int64) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	if n < 1024*1024 {
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	}
-	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
 }
 
 // renderImage degrades rather than draws: `image.src` is inline base64 raster

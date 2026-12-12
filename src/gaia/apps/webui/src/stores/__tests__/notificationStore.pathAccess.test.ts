@@ -13,6 +13,15 @@ describe('pathAccessQuestion', () => {
         );
     });
 
+    it('says when the user removed the file from the chat', () => {
+        const args = { path: '/Users/me/.gaia/chat/uploads/warehouse-policy.md', kind: 'file', removed: true };
+        expect(pathAccessQuestion(args)).toBe(
+            'You removed warehouse-policy.md from this chat. GAIA wants to use it again. Allow it for this chat?'
+        );
+        expect(pathAccessQuestion(args, false, translator('pt-BR'))).toContain('Você removeu');
+        expect(pathAccessQuestion({ ...args, removed: false })).toContain('GAIA wants to use the file');
+    });
+
     it('says a folder grant covers what is in it', () => {
         expect(pathAccessQuestion({ path: 'C:\\Users\\me\\reports', kind: 'folder' })).toContain(
             'the folder C:\\Users\\me\\reports and everything in it'

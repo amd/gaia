@@ -188,7 +188,8 @@ def test_waiting_for_another_load_is_shown_and_stop_ends_it(lemonade):
         status = handler.event_queue.get(timeout=5)
         while status.get("message") == "Loading LLM model...":
             status = handler.event_queue.get(timeout=5)
-        assert "another chat" in status["message"].lower()
+        assert status["phase"] == "model_load_wait"
+        assert "another chat" not in status["message"].lower()
         handler.cancelled.set()
         assert finished.wait(5), "Stop must end the wait for the load lock"
     lemonade["client"].load_model.assert_not_called()
@@ -657,6 +658,28 @@ def test_a_summarized_turn_records_its_performance(lemonade, monkeypatch):
     assert [p["time"] for p in performance] == [{"wall_seconds": 1.0}]
 
 
+def test_a_turn_names_the_time_it_waited_on_the_user(lemonade, monkeypatch):
+    events, answers, _performance = _run_answered_turn(
+        monkeypatch,
+        lambda *_a, **_k: {"time": {"wall_seconds": 90.0, "waiting_seconds": 80.0}},
+    )
+
+    done = next(e for e in events if e.get("type") == "done")
+    assert done["stats"]["waiting_seconds"] == 80.0
+    assert answers[0]["inference_stats"]["waiting_seconds"] == 80.0
+
+
+def test_a_turn_that_never_waited_names_no_wait(lemonade, monkeypatch):
+    events, answers, _performance = _run_answered_turn(
+        monkeypatch,
+        lambda *_a, **_k: {"time": {"wall_seconds": 9.0, "waiting_seconds": 0.0}},
+    )
+
+    done = next(e for e in events if e.get("type") == "done")
+    assert "waiting_seconds" not in done["stats"]
+    assert "waiting_seconds" not in answers[0]["inference_stats"]
+
+
 # ── A restart still knows which models are the Agent UI's own ──────────────
 
 
@@ -960,6 +983,20 @@ def test_a_copy_that_reports_no_window_is_reloaded(lemonade):
 
     lemonade["client"].unload_model.assert_called_once()
     lemonade["client"].load_model.assert_called_once()
+
+
+def test_a_loom_copy_at_its_bundle_window_is_not_reloaded(lemonade):
+    # Loom takes no ctx_size; its window comes in max_context_window.
+    copy = _model("Qwen4-35B-A3B-Loom")
+    copy.update(
+        recipe="loom", recipe_options={"loom_args": ""}, max_context_window=1048576
+    )
+    lemonade["resident"] = [copy]
+
+    helpers._maybe_load_expected_model("Qwen4-35B-A3B-Loom")
+
+    lemonade["client"].unload_model.assert_not_called()
+    lemonade["client"].load_model.assert_not_called()
 
 
 # ── The panel's load record names only what was really unloaded ──────────────

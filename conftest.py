@@ -38,7 +38,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.real_home_guard import account_home, is_temporary_home, is_within
+
 REPO_ROOT = Path(__file__).resolve().parent
+
+# @pytest.mark.quarantine(issue=N, since=...) and its 14-day check.
+pytest_plugins = ["tests.quarantine"]
 
 
 def _source_roots():
@@ -46,7 +51,7 @@ def _source_roots():
 
     For a hub agent the importable root is the directory CONTAINING the package
     (``hub/agents/gaia/python``), not the package itself — putting the package
-    dir on sys.path makes ``import gaia_agent`` miss it entirely.
+    dir on sys.path makes ``import gaiapy`` miss it entirely.
 
     A hub agent is included ONLY when its package already resolves somewhere.
     This redirects an existing install to this checkout; it must not *create*
@@ -66,8 +71,8 @@ _SOURCE_ROOTS = _source_roots()
 
 #: Modules whose origin proves which checkout is under test. The hub agents are
 #: listed too: they are separately editable-installed, so ``gaia`` can resolve
-#: here while ``gaia_agent`` quietly comes from another worktree.
-_ANCHOR_MODULES = ("gaia", "gaia_agent")
+#: here while ``gaiapy`` quietly comes from another worktree.
+_ANCHOR_MODULES = ("gaia", "gaiapy")
 
 
 def _prepend_source_roots() -> None:
@@ -128,6 +133,8 @@ _STATE_ENV = {
     "GAIA_GATEWAY_FILE": ("gateway", "gateway.json"),
     # The network policy: a developer's own "Local only" must not change results.
     "GAIA_POLICY_FILE": ("policy", "policy.json"),
+    # "Always allow" answers kept for every chat.
+    "GAIA_ALWAYS_ALLOW_FILE": ("always-allow", "always_allow.json"),
     # The stdio agent writes each session's chat history under it.
     "GAIA_TUI_HOME": ("tui",),
     # Opened when gaia is first imported, so it must be set before that.
@@ -188,6 +195,11 @@ _EXIT_WITH_PID_ENV = "GAIA_DAEMON_EXIT_WITH_PID"
 
 #: The developer's real GAIA home, read before any test patches ``Path.home``.
 _REAL_GAIA_HOME = Path.home() / ".gaia"
+#: A run started with a temporary ``HOME`` has no developer install to protect:
+#: its ``<HOME>/.gaia`` is a test folder, not the person's.
+_REAL_HOME_IS_TEMPORARY = is_temporary_home(_REAL_GAIA_HOME.parent)
+#: Under a temporary ``HOME``, the account's own home; ``None`` if unknown.
+_ACCOUNT_HOME = account_home() if _REAL_HOME_IS_TEMPORARY else None
 
 #: Bound before any test patches ``os.path.realpath``: a test that breaks it
 #: must not break the guards, which coverage also reaches via sqlite3.connect.
@@ -211,6 +223,18 @@ _DB_HINT = "A database a test opens itself belongs under tmp_path."
 
 
 def _is_real_gaia_home(path: Path) -> bool:
+    if _REAL_HOME_IS_TEMPORARY:
+        # The run's own home is a test folder, but the person's real GAIA state
+        # is still their own, and stays protected however they got there.
+        if _ACCOUNT_HOME is None:
+            # Cannot identify the real account home: refuse rather than allow.
+            return True
+        try:
+            return is_within(path, _ACCOUNT_HOME / ".gaia")
+        except (OSError, ValueError):
+            # Cannot verify the path (e.g. realpath broken): refuse rather than
+            # allow a write into the protected home.
+            return True
     real = os.path.normcase(_REALPATH(_REAL_GAIA_HOME))
     candidate = os.path.normcase(_REALPATH(path))
     return candidate == real or candidate.startswith(real + os.sep)
@@ -228,6 +252,8 @@ def _child_gaia_home(env) -> Path:
 _prepend_source_roots()
 _isolate_gaia_state()
 os.environ[_EXIT_WITH_PID_ENV] = str(os.getpid())
+# Automatic features follow installed RAM; a small CI runner would test Light.
+os.environ.setdefault("GAIA_HARNESS_RAM_GB", "64")
 
 
 def pytest_sessionstart(session):  # noqa: D103 — pytest hook
@@ -277,9 +303,52 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     )
     config.addinivalue_line(
         "markers",
+        "speech_platform_gate: judge whether GAIA offers its voice by this "
+        "machine's real platform",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_path_refresh: let gaia.program_lookup read PATH from the registry "
         "or the login shell (its sources must be mocked)",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_default_flagship: an unset flagship_agent follows this PC's "
+        "platform (gaiacpp where a release builds it) instead of gaiapy",
+    )
+
+
+_REAL_DEFAULT_HARNESS = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fixed_default_flagship_session():
+    """Run an unset ``flagship_agent`` as gaiapy on every runner.
+
+    The real default depends on the runner's platform (gaiacpp where a release
+    builds it, else gaiapy), so without this a test's agent would change with
+    the CI machine. Session-wide, so module- and session-scoped fixtures that
+    start a sidecar see the pin too. Tests of the default opt out with
+    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
+    """
+    import gaia.harnesses
+
+    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
+        )
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fixed_default_flagship(request, monkeypatch):
+    """Give ``real_default_flagship`` tests the real default back."""
+    if not request.node.get_closest_marker("real_default_flagship"):
+        return
+    import gaia.harnesses
+
+    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
 
 
 _REAL_START_EMBEDDED = {}
@@ -306,6 +375,36 @@ def _no_embedded_lemonade_start():
             "start_embedded_if_stopped",
             classmethod(lambda cls: False),
         )
+        yield
+
+
+#: Tests point Lemonade at port 9 (discard) to mean "no server here".
+_DEAD_PORT = 9
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _dead_port_refuses_at_once():
+    """Refuse a connection to the dead test port at once, as Linux does.
+
+    Windows retries a refused connect for about two seconds, so a test that
+    reaches the dead port many times took most of a minute there.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+    from urllib3.util import connection
+
+    real = connection.create_connection
+
+    def create_connection(address, *args, **kwargs):
+        host, port = address[0], address[1]
+        if port == _DEAD_PORT and host in _LOCAL_HOSTS:
+            raise ConnectionRefusedError(10061, f"nothing listens on {host}:{port}")
+        return real(address, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(connection, "create_connection", create_connection)
         yield
 
 
@@ -397,6 +496,37 @@ def _no_npu_host_probe(request, monkeypatch):
     monkeypatch.setattr(npu_linux, "problems", lambda: [])
 
 
+_REAL_CURRENT_PLATFORM = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _speech_offered_on_any_platform():
+    """Run speech tests as on a platform where GAIA offers its voice.
+
+    Otherwise every read-aloud and dictation test fails on a Mac, where the
+    voice is withheld. Session scope also covers module-scoped fixtures that
+    build agents. Opt a test in to the real platform with
+    @pytest.mark.speech_platform_gate.
+    """
+    import gaia.config
+
+    _REAL_CURRENT_PLATFORM["function"] = gaia.config._current_platform
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gaia.config, "_current_platform", lambda: "linux")
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _real_speech_platform(request, monkeypatch):
+    if not request.node.get_closest_marker("speech_platform_gate"):
+        return
+    import gaia.config
+
+    monkeypatch.setattr(
+        gaia.config, "_current_platform", _REAL_CURRENT_PLATFORM["function"]
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_real_path_refresh(request, monkeypatch):
     """Keep a program a test hides from ``PATH`` hidden.
@@ -463,7 +593,8 @@ def _guard_real_gaia_home():
     real home, and a daemon spawned without ``GAIA_HOME`` -- that daemon owns,
     and on shutdown stops, the real home's server.
     """
-    from gaia.daemon import client, paths as daemon_paths
+    from gaia.daemon import client
+    from gaia.daemon import paths as daemon_paths
     from gaia.llm import lemonade_service
     from gaia.llm.lemonade_embedded import EmbeddedLemonade
 
@@ -700,6 +831,31 @@ def _redirect_default_databases():
         ):
             mp.setattr(module, "gaia_home", redirected_home)
             mp.setattr(cls, "__init__", redirect_init(cls.__init__))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_credential_vault(tmp_path):
+    """Give each test its own ``vault.enc`` unless the test moves HOME or GAIA_VAULT_FILE.
+
+    Isolates both the developer's real ``~/.gaia`` and the session-scoped
+    ``_session_gaia_home`` directory so tests that reset an in-memory keyring
+    per test never collide on a shared ``vault.enc``. Uses its own MonkeyPatch
+    context so a test calling ``monkeypatch.undo()`` cannot undo isolation.
+    """
+    from gaia.connectors import vault as vault_mod
+
+    real_vault_path = vault_mod.vault_path
+    baseline = real_vault_path()
+
+    def isolated_vault_path() -> Path:
+        candidate = real_vault_path()
+        if candidate == baseline or _is_real_gaia_home(candidate):
+            return tmp_path / ".gaia" / "connectors" / "vault.enc"
+        return candidate
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(vault_mod, "vault_path", isolated_vault_path)
         yield
 
 

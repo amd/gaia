@@ -43,7 +43,7 @@ func needsInput() event.CanonicalNeedsInputEvent {
 
 func modelWith(t *testing.T, c *respondingClient) ChatModel {
 	t.Helper()
-	m := NewChatModel(c, "notes", "", false)
+	m := NewChatModel(c, "notes", "")
 	m.width, m.height = 80, 24
 	m.resize()
 	m.streaming = true
@@ -126,7 +126,7 @@ func TestFailedAnswerIsSurfaced(t *testing.T) {
 // A transport with no Respond is a dead end for the user; say so.
 func TestAnswerOnTransportWithoutRespondIsLoud(t *testing.T) {
 	c := &nullClient{}
-	m := NewChatModel(c, "notes", "", false)
+	m := NewChatModel(c, "notes", "")
 	m.width, m.height = 80, 24
 	m.streaming = true
 	m = feed(t, m, needsInput())
@@ -270,7 +270,7 @@ func stripANSIChat(s string) string {
 func TestLongStatusLineWrapsInsteadOfLosingItsTail(t *testing.T) {
 	notice := "the installed 'notes' agent speaks contract 2.5, so it cannot ask " +
 		"questions mid-task — that needs 2.6 or newer. " +
-		"Update it with `gaia hub uninstall notes` then `gaia hub install notes`."
+		"Update it with `gaia init`."
 
 	for _, cols := range []int{80, 100, 120} {
 		t.Run(fmt.Sprintf("%dcols", cols), func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestLongStatusLineWrapsInsteadOfLosingItsTail(t *testing.T) {
 
 			view := stripANSIChat(m.View())
 			// The remedy — the actionable half — has to be on screen somewhere.
-			for _, want := range []string{"2.6 or newer", "gaia hub install notes"} {
+			for _, want := range []string{"2.6 or newer", "gaia init"} {
 				if !strings.Contains(view, want) {
 					t.Errorf("the notice lost %q at %d cols:\n%s", want, cols, view)
 				}

@@ -5,7 +5,7 @@ icon: "book-open-reader"
 ---
 
 <Info>
-  **Source Code:** [`hub/agents/gaia/python/gaia_agent/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaia_agent/chat_agent.py) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
+  **Source Code:** [`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py) | [`src/gaia/rag/sdk.py`](https://github.com/amd/gaia/blob/main/src/gaia/rag/sdk.py)
 </Info>
 
 <Badge text="development" color="orange" />
@@ -59,7 +59,7 @@ graph TD
 
     D --> G(["RAG SDK"])
 
-    G --> H[("FAISS Index")]
+    G --> H[("Vector Index")]
 
     style A fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
     style B fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
@@ -104,7 +104,7 @@ Get a working agent running to understand the basic flow.
         ```
 
         <Info>
-        Create your agent scripts in this folder. `ChatAgent` ships in the flagship `gaia-agent-gaia` package (`gaia_agent.chat_agent`); its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository subdirectory. The `rag` extra adds document-processing dependencies (faiss, pypdf, pypdfium2).
+        Create your agent scripts in this folder. `ChatAgent` ships in the flagship `gaia-agent-gaia` package (`gaiapy.chat_agent`); its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository subdirectory. The `rag` extra adds document-processing dependencies (pypdf, pypdfium2).
         </Info>
 
         <Note>
@@ -151,7 +151,7 @@ Get a working agent running to understand the basic flow.
 
     ```python title="my_chat_agent.py"
     import json
-    from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
     # Create agent with a document
     config = ChatAgentConfig(
@@ -174,7 +174,7 @@ Get a working agent running to understand the basic flow.
     1. PDF text extraction (pypdf)
     2. Chunking into 500-token segments
     3. Embedding generation (EmbeddingGemma 300M running on the GPU)
-    4. FAISS index creation
+    4. Vector index creation
     5. Query processing via vector search
     6. LLM generates answer using retrieved chunks (Ryzen AI acceleration)
   </Step>
@@ -327,7 +327,7 @@ flowchart TD
     A(["PDF Document"]) --> B(["Extract Text"])
     B --> C(["Split into Chunks"])
     C --> D(["Generate Embeddings"])
-    D --> E[("FAISS Vector Index")]
+    D --> E[("Vector Index")]
 
     F(["User Query"]) --> G(["Query Embedding"])
     G --> H(["Similarity Search"])
@@ -606,7 +606,7 @@ DocQAAgent(documents=["manual.pdf"])
       → pypdf extracts text
       → Text split into 500-token chunks (100 overlap)
       → EmbeddingGemma 300M generates embeddings (768 dimensions, runs on the GPU)
-      → Embeddings stored in FAISS index (in-memory)
+      → Embeddings stored in the vector index (in-memory)
   → Ready for queries
 ```
 

@@ -29,6 +29,7 @@ type rowEntry struct {
 	fullGB      float64
 	fits        *bool
 	fitCode     *string // "npu" and "backend" hard-block: nothing can run it
+	tight       bool    // fits, but leaves other apps little memory
 	fitReason   *string // the backend's words, for display
 	needGB      *float64
 	haveGB      *float64
@@ -37,8 +38,10 @@ type rowEntry struct {
 	installed bool
 	gaiaModel bool
 	// support is "verified", "untested" or "" for an optional model.
-	support     string
-	readsImages bool
+	support string
+	// backendUntested: it runs on a Lemonade engine GAIA hasn't tested.
+	backendUntested bool
+	readsImages     bool
 	// compact is a chat model that can't take image creation.
 	compact bool
 	// optional is the extra's role: speech, voice or image creation.
@@ -49,29 +52,31 @@ type rowEntry struct {
 
 func entryFrom(e setupapi.CatalogEntry) rowEntry {
 	r := rowEntry{
-		id:          e.ID,
-		name:        displayName(e),
-		chatable:    e.ChatChoice && !e.HasRole(setupapi.RoleEmbedding),
-		vision:      e.HasRole(setupapi.RoleVision),
-		embedding:   e.HasRole(setupapi.RoleEmbedding),
-		npu:         e.RunsOnNPU(),
-		recommended: e.Recommended,
-		planned:     e.Planned,
-		selected:    e.Selected,
-		skipped:     e.Skipped,
-		downloaded:  e.IsDownloaded(),
-		partial:     e.Partial,
-		partialGB:   e.PartialGB,
-		leftGB:      e.SizeGB,
-		fits:        e.Fits,
-		fitCode:     e.FitCode,
-		fitReason:   e.FitReason,
-		needGB:      e.NeedGB,
-		haveGB:      e.CapacityGB,
-		gaiaModel:   e.GaiaModel,
-		readsImages: e.ReadsImages,
-		compact:     e.FeatureTier == setupapi.TierCompact,
-		purpose:     e.Purpose,
+		id:              e.ID,
+		name:            displayName(e),
+		chatable:        e.ChatChoice && !e.HasRole(setupapi.RoleEmbedding),
+		vision:          e.HasRole(setupapi.RoleVision),
+		embedding:       e.HasRole(setupapi.RoleEmbedding),
+		npu:             e.RunsOnNPU(),
+		recommended:     e.Recommended,
+		planned:         e.Planned,
+		selected:        e.Selected,
+		skipped:         e.Skipped,
+		downloaded:      e.IsDownloaded(),
+		partial:         e.Partial,
+		partialGB:       e.PartialGB,
+		leftGB:          e.SizeGB,
+		fits:            e.Fits,
+		fitCode:         e.FitCode,
+		tight:           e.Tight,
+		fitReason:       e.FitReason,
+		needGB:          e.NeedGB,
+		haveGB:          e.CapacityGB,
+		gaiaModel:       e.GaiaModel,
+		readsImages:     e.ReadsImages,
+		compact:         e.FeatureTier == setupapi.TierCompact,
+		purpose:         e.Purpose,
+		backendUntested: e.BackendUntested,
 	}
 	if e.FullSizeGB != nil {
 		r.fullGB = *e.FullSizeGB

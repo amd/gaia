@@ -5,7 +5,7 @@
 The hub has no pre-release channel, so its `gaia` agent can be many commits
 older than the candidate (v0.25.0-rc2 shipped the hub's 0.2.0, which predates
 tool approvals). These tests pin the seam end to end: publish.yml's packager
-(util/flagship_rc_assets.py) writes the release file, gaia.hub.prerelease reads
+(util/gaiapy_rc_assets.py) writes the release file, gaia.hub.prerelease reads
 it, and the real installer installs from it -- never from the hub.
 """
 
@@ -32,7 +32,7 @@ SHA = hashlib.sha256(BINARY).hexdigest()
 
 def _load_packager():
     spec = importlib.util.spec_from_file_location(
-        "flagship_rc_assets", REPO_ROOT / "util" / "flagship_rc_assets.py"
+        "gaiapy_rc_assets", REPO_ROOT / "util" / "gaiapy_rc_assets.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -411,7 +411,7 @@ class TestInit:
             patch.object(installer, "install") as install,
             patch("gaia.hub.catalog.load_index") as load_index,
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
         load_index.assert_not_called()  # the hub catalog is not consulted
         return install
 
@@ -441,7 +441,7 @@ class TestInit:
             ),
             pytest.raises(prerelease.PrereleaseFlagshipError),
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
 
 
 class TestFinalReleaseReplacesACandidatesBuild:
@@ -475,7 +475,7 @@ class TestFinalReleaseReplacesACandidatesBuild:
             patch.object(InitCommand, "_restart_replaced_agent") as restart,
             patch.object(InitCommand, "_print_warning") as warn,
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
         return install, restart, warn
 
     def test_a_candidates_build_is_replaced_and_restarted(self):

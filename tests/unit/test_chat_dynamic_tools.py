@@ -25,18 +25,18 @@ import pytest
 # ChatAgent ships in the flagship gaia-agent-gaia wheel (#6099); skip the
 # whole module when a framework-only env lacks it. Must run BEFORE the optional-
 # dep stubbing below — otherwise a skip would leave MagicMock stand-ins for
-# faiss/sentence_transformers in sys.modules and poison later modules in the run.
-pytest.importorskip("gaia_agent")
+# sentence_transformers et al. in sys.modules and poison later modules in the run.
+pytest.importorskip("gaiapy")
 
 # Stub heavy optional deps only when genuinely absent (mirrors the budget test).
 _stubbed: list[str] = []
-for _mod in ("faiss", "sentence_transformers", "pdfplumber", "pypdf", "pypdfium2"):
+for _mod in ("sentence_transformers", "pdfplumber", "pypdf", "pypdfium2"):
     if _mod in sys.modules or importlib.util.find_spec(_mod) is not None:
         continue
     sys.modules[_mod] = MagicMock()
     _stubbed.append(_mod)
 
-from gaia_agent.chat_agent import (  # noqa: E402
+from gaiapy.chat_agent import (  # noqa: E402
     MAX_TOOL_SEARCH_CHARS,
     MAX_TOOL_SEARCHES,
     ChatAgent,
@@ -69,33 +69,45 @@ def _bare_agent(**attrs) -> ChatAgent:
 # ── construction gating ───────────────────────────────────────────────────
 
 
+def test_mcp_only_profile_honours_base_schema_thinning(monkeypatch):
+    agent = _bare_agent(config=SimpleNamespace(prompt_profile="web"))
+    monkeypatch.setattr(Agent, "_thin_tool_schemas", lambda self: True)
+
+    assert agent._thin_tool_schemas() is True
+
+
 @pytest.mark.parametrize(
-    ("profile", "dynamic", "expect_loader"),
+    ("profile", "dynamic", "expect"),
     [
-        ("doc", True, True),
-        ("doc", False, False),
+        ("doc", True, "profile"),
+        ("doc", False, None),
         # "full" gained a loader once FULL_CORE_TOOLS/FULL_BUNDLES covered its
         # whole registry; without that coverage its unbundled tools would have
         # become permanently invisible, which is why it was excluded before.
-        ("full", True, True),
-        ("full", False, False),
-        # Everything else has no PROFILE_TOOL_CONFIGS entry and stays on the
-        # full-registry legacy path even with the toggle on.
-        ("chat", True, False),
-        ("file", True, False),
-        ("data", True, False),
-        ("web", True, False),
+        ("full", True, "profile"),
+        ("full", False, None),
+        # Everything else has no PROFILE_TOOL_CONFIGS entry: its loader gates
+        # MCP tools only, and every other tool is core (#1972).
+        # "chat" registers no MCP tools, so there is nothing to gate.
+        ("chat", True, None),
+        ("file", True, "mcp_only"),
+        ("data", True, "mcp_only"),
+        ("web", True, "mcp_only"),
+        ("web", False, None),
     ],
 )
-def test_loader_built_only_for_configured_profiles_with_toggle_on(
-    monkeypatch, profile, dynamic, expect_loader
+def test_the_toggle_builds_a_loader_and_the_profile_picks_its_kind(
+    monkeypatch, profile, dynamic, expect
 ):
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     a = _bare_agent(
         config=ChatAgentConfig(prompt_profile=profile, dynamic_tools=dynamic)
     )
     loader = a._maybe_build_tool_loader()
-    assert (loader is not None) == expect_loader
+    if expect is None:
+        assert loader is None
+    else:
+        assert loader.mcp_only is (expect == "mcp_only")
 
 
 def test_env_toggle_overrides_config(monkeypatch):
@@ -110,7 +122,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
     """``dynamic_tools_env_override`` returns ``None`` so callers fall back to
     the persisted/config value — the single source of truth the UI router and
     the agent resolver both read (#1798)."""
-    from gaia_agent.chat_agent import dynamic_tools_env_override
+    from gaiapy.chat_agent import dynamic_tools_env_override
 
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     assert dynamic_tools_env_override() is None
@@ -133,7 +145,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
 def test_env_override_helper_parses_truthy_set(monkeypatch, raw, expected):
     """Same truthy set the resolver used to inline — pinned so the UI toggle
     and the agent never disagree on what counts as "on"."""
-    from gaia_agent.chat_agent import dynamic_tools_env_override
+    from gaiapy.chat_agent import dynamic_tools_env_override
 
     monkeypatch.setenv("GAIA_DYNAMIC_TOOLS", raw)
     assert dynamic_tools_env_override() is expected
@@ -358,7 +370,7 @@ class TestSelectToolsForTurn:
 
     def test_the_query_is_the_current_message_alone(self):
         a = _selecting_agent(self.NAMES)
-        a.tool_loader = MagicMock(session_disabled=False, turns=1)
+        a.tool_loader = MagicMock(session_disabled=False, turns=1, mcp_only=False)
         a._select_tools_for_turn("summarize it")
         assert a.tool_loader.select.call_args.args[0] == "summarize it"
 
@@ -588,13 +600,13 @@ class _SearchEmbedder:
 def searching():
     """Builds a doc skeleton on its core list, whose search answers from *scores*."""
 
-    def build(scores, skills=None):
+    def build(scores, skills=None, mode="jump"):
         agent = build_doc_agent_skeleton(
             profile="doc", deterministic=True, dynamic_tools=True
         )
         embed = _SearchEmbedder(scores)
         agent.tool_loader = ToolLoader(
-            core_tools=agent.tool_loader._core, bundles=[], embed_fn=embed
+            core_tools=agent.tool_loader._core, bundles=[], embed_fn=embed, mode=mode
         )
         agent._hosted_native_tool_caller = lambda: False
         agent._tool_docs_sent = set()
@@ -794,8 +806,7 @@ def test_the_cap_and_sent_docs_reset_each_turn(searching):
     for _ in range(MAX_TOOL_SEARCHES):
         _search(agent)
 
-    with patch.object(Agent, "_on_task_start"):
-        agent._on_task_start("next turn")
+    agent._on_task_start("next turn")
 
     assert agent._tool_searches == 0
     assert agent._tool_docs_sent == set()
@@ -917,3 +928,150 @@ def test_no_skills_are_found_once_load_skill_is_withheld(searching):
     agent._denied_tool_patterns = ("load_skill",)
 
     assert _search(agent)["skills"] == []
+
+
+# ── retrieval mode: the list grows by what each turn needs ────────────────
+
+_RETRIEVAL_NAMES = [
+    "core_tool",
+    "find_files",
+    "index_document",
+    "spare_tool",
+    "analyze_image",
+    "search_web_extra",
+]
+
+
+def _retrieving_agent(scores=None, names=_RETRIEVAL_NAMES, **attrs):
+    """``_selecting_agent`` on a retrieval-mode loader with the flagship's triggers."""
+    from gaiapy.tool_bundles import FULL_TRIGGERS
+
+    a = _selecting_agent(names, scores, **attrs)
+    old = a.tool_loader
+    a.tool_loader = ToolLoader(
+        frozenset(names[:1]),
+        [],
+        old._embed_fn,
+        mode="retrieval",
+        triggers=FULL_TRIGGERS,
+    )
+    return a
+
+
+@pytest.mark.usefixtures("registry_property")
+class TestRetrievalTurns:
+    def test_a_library_question_keeps_the_indexing_tools(self):
+        """The prompt says to index a library document first; the tool must be there."""
+        a = _retrieving_agent(library_documents=["C:/docs/lease.pdf"])
+        offered = a._select_tools_for_turn("what does my lease say about pets?")
+        assert {"index_document", "find_files"} <= set(offered)
+        assert a.tool_loader.jumped is False
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            {"attached_documents": ["C:/docs/a.pdf"]},
+            {"rag_documents": ["C:/docs/a.pdf"]},
+            {"rag": SimpleNamespace(indexed_files={"C:/docs/a.pdf"})},
+        ],
+        ids=["attached", "rag_documents", "indexed"],
+    )
+    def test_any_document_in_the_chat_keeps_the_indexing_tools(self, attrs):
+        a = _retrieving_agent(**attrs)
+        assert "index_document" in a._select_tools_for_turn("and the deposit?")
+
+    def test_a_chat_without_documents_does_not_carry_them(self):
+        a = _retrieving_agent(rag=SimpleNamespace(indexed_files=set()))
+        assert a._select_tools_for_turn("what is 15% of 200?") == ["core_tool"]
+
+    def test_a_question_about_a_document_brings_them_without_a_library(self):
+        a = _retrieving_agent()
+        offered = a._select_tools_for_turn("what does the employee handbook say?")
+        assert {"index_document", "find_files"} <= set(offered)
+
+    def test_jump_mode_leaves_a_library_session_on_its_start_list(self):
+        a = _selecting_agent(_RETRIEVAL_NAMES, library_documents=["C:/docs/lease.pdf"])
+        assert a._select_tools_for_turn("hello") == ["core_tool"]
+        assert a.tool_loader.jumped is False
+
+    def test_a_named_tool_is_added_without_a_jump(self):
+        a = _retrieving_agent()
+        assert a._select_tools_for_turn("call spare_tool now") == [
+            "core_tool",
+            "spare_tool",
+        ]
+        assert a.tool_loader.jumped is False
+        assert a._conversation_request_kwargs() == {}
+
+    @pytest.mark.parametrize(
+        "text",
+        ["can you help me with this?", "what about the other one?", "ok do it"],
+    )
+    def test_an_ambiguous_request_stays_on_core(self, text):
+        a = _retrieving_agent({"spare_tool": 0.2, "analyze_image": 0.3})
+        assert a._select_tools_for_turn(text) == ["core_tool"]
+
+    def test_a_follow_up_on_another_topic_adds_its_tools_and_keeps_the_old(self):
+        a = _retrieving_agent()
+        first = a._select_tools_for_turn("what is in bakery.png?")
+        assert "analyze_image" in first
+        second = a._select_tools_for_turn("now call spare_tool")
+        assert second[: len(first)] == first
+        assert "spare_tool" in second
+        assert a.tool_loader.jumped is False
+
+    def test_a_recalled_procedures_tool_is_added_without_a_jump(self):
+        a = _retrieving_agent()
+        a._recalled_skill_tools = lambda: ["spare_tool"]
+        assert "spare_tool" in a._select_tools_for_turn("do the usual")
+        assert a.tool_loader.jumped is False
+
+    def test_a_loaded_skills_own_tool_joins(self):
+        a = _retrieving_agent()
+        a._loaded_skill_tools = lambda: ["search_web_extra"]
+        assert "search_web_extra" in a._select_tools_for_turn("hello")
+        assert a.tool_loader.jumped is False
+
+    def test_a_reopened_chat_does_not_jump(self):
+        a = _retrieving_agent(conversation_history=[{"role": "user", "content": "hi"}])
+        assert a._select_tools_for_turn("thanks") == ["core_tool"]
+        assert a.tool_loader.jumped is False
+
+    def test_a_dead_embedder_offers_every_tool_and_says_so(self, caplog):
+        a = _retrieving_agent()
+
+        def boom(_text):
+            raise ConnectionError("embedder down")
+
+        a.tool_loader._embed_fn = boom
+        with caplog.at_level(logging.WARNING, logger="gaia.agents.base.tool_loader"):
+            assert a._select_tools_for_turn("hello") is None
+        assert a.tool_loader.session_disabled is True
+        assert "all tools will be shown" in caplog.text
+        assert a._conversation_request_kwargs() == {"id_slot": FULL_TOOLS_SLOT}
+
+    def test_retrieval_never_releases_a_slot_it_never_primed(self):
+        a = _retrieving_agent()
+        a._released_slots = set()
+        a._local_loader = lambda: True
+        a.chat = MagicMock()
+        a.chat.llm_client._backend.slot_count.return_value = 4
+        a._before_model_call([{"role": "user", "content": "x" * 200_000}])
+        a.chat.send_messages.assert_not_called()
+
+        a.tool_loader = ToolLoader(frozenset({"core_tool"}), [], lambda _t: None)
+        a._before_model_call([{"role": "user", "content": "x" * 200_000}])
+        assert a.chat.send_messages.call_args.kwargs["id_slot"] == FULL_TOOLS_SLOT
+
+
+def test_a_search_hit_off_the_list_is_added_without_a_jump(searching):
+    """A tool retrieval missed is still reachable: search_tools puts it on."""
+    agent, _ = searching({"analyze_data_file": 0.9}, mode="retrieval")
+    assert "analyze_data_file" not in agent._active_tool_filter
+
+    result = _search(agent)
+
+    assert result["tools"] == ["analyze_data_file"]
+    assert "analyze_data_file" in agent._active_tool_filter
+    assert agent.tool_loader.jumped is False
+    assert agent._active_tool_filter != list(agent._tools_registry)

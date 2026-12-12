@@ -221,6 +221,24 @@ def test_upload_display_names_reads_the_composer_link_labels():
     }
 
 
+def test_upload_display_names_keeps_a_file_name_with_brackets():
+    root = uploads_dir().resolve()
+    message = f"read [report[1].pdf]({root}/abc.pdf)"
+    assert upload_display_names(message) == {"abc.pdf": "report[1].pdf"}
+
+
+def test_upload_display_names_handles_adjacent_bang_and_nested_malformed_links():
+    root = uploads_dir().resolve()
+    message = (
+        f"[!](u)[first.pdf]({root}/abc.pdf) "
+        f"[outer [second.pdf](/api/files/uploads/def.pdf) tail](not closed"
+    )
+    assert upload_display_names(message) == {
+        "abc.pdf": "first.pdf",
+        "def.pdf": "second.pdf",
+    }
+
+
 def test_upload_display_names_matches_the_uploads_folder_however_it_is_spelled():
     root = uploads_dir().resolve()
     spellings = {
@@ -291,6 +309,31 @@ def test_a_relative_or_deleted_path_is_not_offered(tmp_path):
         {"status": "success"},
     )
     assert ledger.summary(location=LOCAL)["files"] == []
+
+
+def test_gaiacpp_relative_write_and_edit_use_resolved_result_path(tmp_path):
+    notes = tmp_path / "repro_notes.md"
+    notes.write_text("# Repro Notes\n", encoding="utf-8")
+    edited = tmp_path / "edited.txt"
+    edited.write_text("hello gaia\n", encoding="utf-8")
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "write_file",
+        {"file_path": "repro_notes.md"},
+        {"success": True, "path": str(notes), "bytes_written": 14},
+    )
+    _call(
+        ledger,
+        "edit_file",
+        {"file_path": "edited.txt"},
+        {"success": True, "path": str(edited), "replacements": 1},
+    )
+    files = ledger.summary(location=LOCAL)["files"]
+    assert [(f["name"], f["path"]) for f in files] == [
+        ("repro_notes.md", str(notes)),
+        ("edited.txt", str(edited)),
+    ]
 
 
 # ── Where it ran, live data, cost ───────────────────────────────────────
@@ -441,6 +484,19 @@ def test_turn_summary_includes_files_the_completion_evidence_saw(tmp_path):
     assert [f["path"] for f in summary["files"]] == [str(out)]
 
 
+def test_a_file_keeps_the_name_it_has_on_disk(tmp_path):
+    out = tmp_path / "Q3 Results.pptx"
+    out.write_bytes(b"x")
+    # The completion ledger keys files by their case-folded path on Windows.
+    key = os.path.normcase(os.path.realpath(out))
+    agent = SimpleNamespace(
+        _inference_location=lambda: LOCAL,
+        _completion_evidence=SimpleNamespace(written_files=lambda: [key]),
+    )
+    summary = _turn_summary(SSEOutputHandler(), agent, "make a deck", {"tokens": 3})
+    assert [f["name"] for f in summary["files"]] == ["Q3 Results.pptx"]
+
+
 def test_a_summary_that_cannot_be_built_says_why_and_keeps_the_turn(caplog):
     def broken():
         raise KeyError("model")
@@ -471,3 +527,175 @@ def test_the_turn_summary_survives_a_reload():
     assert restored.cost.kind == "unreported"
     others = [r for i, r in responses.items() if i != msg_id]
     assert others[0].turn_summary is None
+
+
+def test_gaiacpp_query_documents_results_populate_sources_with_pages():
+    ledger = TurnLedger()
+    upload = "C:/Users/me/.gaia/chat/uploads/f27f4885-cec8-4161-9dbd-ebc8a3c25005.pdf"
+    results = [
+        {
+            "file": upload,
+            "page": 2,
+            "text": "Battery Replacement Cost: $18,200",
+            "score": 0.016,
+        },
+        {
+            "file": upload,
+            "page": 1,
+            "text": "Total Active Units: 4,210",
+            "score": 0.015,
+        },
+        {
+            "file": upload,
+            "page": 2,
+            "text": "Battery Replacement Cost: $18,200",
+            "score": 0.016,
+        },
+    ]
+    _call(
+        ledger,
+        "query_documents",
+        {"query": "Total Active Units"},
+        {"status": "success", "retrieval": "keyword only", "results": results},
+    )
+    docs = ledger.summary(
+        location=LOCAL,
+        display_names={
+            "f27f4885-cec8-4161-9dbd-ebc8a3c25005.pdf": "quarterly_report.pdf"
+        },
+    )["documents"]
+    assert docs == [
+        {
+            "name": "quarterly_report.pdf",
+            "path": upload,
+            "pages": [1, 2],
+            "passages": 2,
+        }
+    ]
+
+
+def test_search_code_index_results_are_not_treated_as_document_sources():
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "search_code_index",
+        {"query": "main"},
+        {
+            "status": "success",
+            "results": [{"file": "/repo/app.py", "snippet": "def main(): pass"}],
+        },
+    )
+    assert ledger.summary(location=LOCAL)["documents"] == []
+
+
+def test_gaiacpp_indexed_documents_reads_single_and_batch_results(tmp_path):
+    ledger = TurnLedger()
+    doc_a = str(tmp_path / "a.pdf")
+    doc_b = str(tmp_path / "b.pdf")
+    _call(
+        ledger,
+        "index_document",
+        {"file_path": doc_a},
+        {"status": "success", "indexed": [{"file": doc_a, "chunks": 3}], "chunks": 3},
+    )
+    _call(
+        ledger,
+        "index_documents",
+        {"documents": ["b.pdf"]},
+        [
+            {
+                "document": "b.pdf",
+                "result": {
+                    "status": "success",
+                    "indexed": [{"file": doc_b, "chunks": 5}],
+                    "chunks": 5,
+                },
+            }
+        ],
+    )
+    assert ledger.indexed_documents() == [(doc_a, 3), (doc_b, 5)]
+    outputs = ledger.summary(location=LOCAL)["outputs"]
+    assert outputs == [{"kind": "document", "name": "a.pdf", "path": doc_a}]
+
+
+def test_gaiacpp_batch_summary_counts_indexed_files_even_when_one_failed(tmp_path):
+    ledger = TurnLedger()
+    memo = str(tmp_path / "memo.txt")
+    sheet = str(tmp_path / "budget_sheet.xlsx")
+    _call(
+        ledger,
+        "index_documents",
+        {"documents": ["memo.txt", "budget_sheet.xlsx"]},
+        {
+            "status": "partial",
+            "has_errors": True,
+            "indexed": [{"document": "memo.txt", "file": memo, "chunks": 4}],
+            "failed": [
+                {
+                    "document": "budget_sheet.xlsx",
+                    "file": sheet,
+                    "error": "Can't index budget_sheet.xlsx: Excel (.xlsx) files aren't supported.",
+                }
+            ],
+            "summary": "Indexed memo.txt (4 passages); couldn't index 1 document:",
+        },
+        success=False,
+    )
+    assert ledger.indexed_documents() == [(memo, 4)]
+
+
+def test_batch_rows_without_an_absolute_path_are_left_out():
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "index_documents",
+        {"documents": ["x.xlsx"]},
+        {
+            "status": "error",
+            "indexed": [{"file": "relative.txt", "chunks": 1}],
+            "failed": [],
+        },
+    )
+    assert ledger.indexed_documents() == []
+
+
+def test_gaiacpp_web_search_results_populate_sources_and_sites():
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "search_web",
+        {"query": "amd gaia"},
+        {
+            "status": "success",
+            "query": "amd gaia",
+            "provider": "duckduckgo",
+            "count": 2,
+            "results": [
+                {
+                    "title": "GAIA Docs",
+                    "url": "https://amd-gaia.ai/docs",
+                    "snippet": "Docs",
+                },
+                {
+                    "title": "GAIA Repo",
+                    "url": "https://github.com/amd/gaia",
+                    "snippet": "Code",
+                },
+            ],
+        },
+    )
+    summary = ledger.summary(location=LOCAL)
+    assert summary["pages"] == [
+        {
+            "url": "https://amd-gaia.ai/docs",
+            "title": "GAIA Docs",
+            "kind": "search_result",
+        },
+        {
+            "url": "https://github.com/amd/gaia",
+            "title": "GAIA Repo",
+            "kind": "search_result",
+        },
+    ]
+    assert summary["sites"] == ["duckduckgo.com"]
+    assert summary["live_data"] == {"attempted": 1, "failed": 0}

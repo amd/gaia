@@ -5,7 +5,8 @@ import "encoding/json"
 // The canonical `/query` SSE vocabulary from
 // docs/spec/agent-ui-query-sse-contract.md §4, streamed by every v2 agent
 // sidecar through the daemon relay: the frozen seven, plus `needs_input` — the
-// additive-MINOR eighth type that resolved spec §9 Q3 (#2469).
+// additive-MINOR eighth type that resolved spec §9 Q3 (#2469) — and the
+// non-terminal `context_usage` (contract 2.28) and `speed` (contract 2.33) meters.
 //
 // These are NOT the legacy in-process types in types.go (step / thinking /
 // tool_start / chunk / answer / …), which the subprocess transport still uses.
@@ -24,6 +25,9 @@ const (
 	CanonicalTypeNeedsInput        = "needs_input"
 	CanonicalTypeFinal             = "final"
 	CanonicalTypeError             = "error"
+	CanonicalTypeContextUsage      = "context_usage"
+	CanonicalTypeDraft             = "draft"
+	CanonicalTypeSpeed             = "speed"
 )
 
 // CanonicalStatusEvent — progress narration (spinner label / status line).
@@ -33,7 +37,7 @@ const (
 // frozen `/query` HTTP contract other hub agents publish
 // (docs/spec/agent-ui-query-sse-contract.md governs that one; the gaia
 // flagship agent has no such surface). They are a stdio-transport-local
-// extension: a model-state ping gaia_agent/stdio.py sends at startup and
+// extension: a model-state ping gaiapy/stdio.py sends at startup and
 // after a live `/model` switch. Safe to share this Go type with the
 // daemon-relay path anyway — an agent that never sets these fields leaves
 // them at their zero value, which decodes as an ordinary (blank) status
@@ -43,6 +47,7 @@ const (
 type CanonicalStatusEvent struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	Level   string `json:"level,omitempty"` // "warning" is kept as a chat notice.
 	// ModelID is the model actually resolved for chat (e.g. "claude-sonnet-5"
 	// or "Gemma-4-E4B-it-GGUF") — empty means this is a plain status line, not
 	// a model banner.
@@ -75,18 +80,82 @@ type CanonicalStatusEvent struct {
 	Phase string `json:"phase,omitempty"`
 	Words int    `json:"words,omitempty"`
 	Chars int    `json:"chars,omitempty"`
+	// RetractsAnswer takes back the answer text streamed since the last tool
+	// call: it was cut off ("answer_restart") or a check replaces it ("answer_check").
+	RetractsAnswer bool `json:"retracts_answer,omitempty"`
 	// HistoryCut is set when older turns just left the model's view; Message
 	// then carries the line to keep in the transcript.
 	HistoryCut *HistoryCut `json:"history_cut,omitempty"`
+	// Plan is the agent's current plan and the step it is on, re-sent each
+	// time the step moves. Message is then a headline or empty.
+	Plan *PlanState `json:"plan,omitempty"`
 	// Skills are the installed skills the user can run by typing /<name>. Sent
 	// with the model ping and after /skills; nil means "not reported".
 	Skills []SkillCommand `json:"skills,omitempty"`
+}
+
+// PlanState is a plan as the agent runs it.
+type PlanState struct {
+	Steps       []PlanStep `json:"steps"`
+	CurrentStep int        `json:"current_step"`
+}
+
+// PlanStep is one step: the tool it will call and its arguments, and the
+// model's own description when it wrote one.
+type PlanStep struct {
+	Tool        string          `json:"tool,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Args        json.RawMessage `json:"args,omitempty"`
 }
 
 // SkillCommand is one installed skill as the "/" palette lists it.
 type SkillCommand struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+}
+
+// CanonicalContextUsageEvent is how full the model's context will be for the
+// next message, by kind, in estimated tokens (contract 2.28). Not terminal.
+// HistoryBudget is how much history is replayed before older turns drop, and
+// AtRisk previews the turns the next ones will push out of view.
+type CanonicalContextUsageEvent struct {
+	Type            string   `json:"type"`
+	Window          int      `json:"window"`
+	ReplyReserve    int      `json:"reply_reserve"`
+	System          int      `json:"system"`
+	Skills          int      `json:"skills"`
+	Memory          int      `json:"memory"`
+	Tools           int      `json:"tools"`
+	ToolDefinitions int      `json:"tool_definitions"`
+	Documents       int      `json:"documents"`
+	History         int      `json:"history"`
+	Query           int      `json:"query"`
+	HistoryBudget   int      `json:"history_budget"`
+	HistoryUsed     int      `json:"history_used"`
+	TurnsInView     int      `json:"turns_in_view"`
+	TurnsHidden     int      `json:"turns_hidden"`
+	TurnsSummarized int      `json:"turns_summarized"`
+	AtRisk          []string `json:"at_risk"`
+	AtRiskTokens    int      `json:"at_risk_tokens"`
+	Used            int      `json:"used"`
+}
+
+// CanonicalDraftEvent is the text a tool call is being written with so far,
+// such as a file write_file is about to save, resent whole as it grows.
+// Target is the file it is for, when the tool names one. Not terminal.
+type CanonicalDraftEvent struct {
+	Type   string `json:"type"`
+	Tool   string `json:"tool"`
+	Text   string `json:"text"`
+	Target string `json:"target,omitempty"`
+}
+
+// CanonicalSpeedEvent is how fast a local model is writing (contract 2.33):
+// Tokens written after its first, over MS milliseconds since it. Not terminal.
+type CanonicalSpeedEvent struct {
+	Type   string `json:"type"`
+	Tokens int    `json:"tokens"`
+	MS     int    `json:"ms"`
 }
 
 // HistoryCut sizes the turns no longer replayed to the model.
@@ -148,10 +217,24 @@ type CanonicalNeedsConfirmationEvent struct {
 	// Empty means this call has no scope narrow enough to grant, so the client
 	// must not offer the choice — the agent decides that, not the renderer.
 	AlwaysScope string `json:"always_scope,omitempty"`
+	// AlwaysLabel is the grant in words ("Run `gh issue list`"), from an agent
+	// whose AlwaysScope is its own key (bash_execute:exact:…). Empty otherwise.
+	AlwaysLabel string `json:"always_label,omitempty"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
 	ConfirmURL string `json:"confirm_url,omitempty"`
+	// RerunQuestion is why this call is unusual: it repeats an effect the user
+	// declined earlier in this turn. Shown in place of the card's usual
+	// silence, and only ever answered once — the agent sends no scope for it.
+	RerunQuestion string `json:"rerun_question,omitempty"`
+	// NeedsPerson is set when only a person may approve this call: no standing
+	// grant and no pre-approval answers it for them.
+	NeedsPerson bool `json:"needs_person,omitempty"`
+	// FullSummary is Summary with nothing cut, sent only when Summary cuts
+	// something (long code, a long command). The card shows it and asks for it
+	// to be read to the end before y counts.
+	FullSummary string `json:"full_summary,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this
@@ -184,10 +267,29 @@ type CanonicalInputOption struct {
 
 // CanonicalFinalEvent — terminal success. Usage is an optional
 // {steps?, tools_used?, elapsed?, tokens?, ttft?} object.
+//
+// Context is the HTTP sidecar's context measurement: it sends no
+// context_usage event to a caller that pushes no turns. ContextError is why
+// it has none.
 type CanonicalFinalEvent struct {
-	Type   string          `json:"type"`
-	Answer string          `json:"answer"`
-	Usage  json.RawMessage `json:"usage,omitempty"`
+	Type         string          `json:"type"`
+	Answer       string          `json:"answer"`
+	Usage        json.RawMessage `json:"usage,omitempty"`
+	Context      json.RawMessage `json:"context,omitempty"`
+	ContextError string          `json:"context_error,omitempty"`
+}
+
+// ContextUsage is the measurement a final carries, when it has one.
+func (e CanonicalFinalEvent) ContextUsage() (CanonicalContextUsageEvent, bool) {
+	var usage CanonicalContextUsageEvent
+	if len(e.Context) == 0 {
+		return usage, false
+	}
+	if err := json.Unmarshal(e.Context, &usage); err != nil || usage.Window <= 0 {
+		return CanonicalContextUsageEvent{}, false
+	}
+	usage.Type = CanonicalTypeContextUsage
+	return usage, true
 }
 
 // CanonicalUsage is the shape the TUI reads out of CanonicalFinalEvent.Usage.

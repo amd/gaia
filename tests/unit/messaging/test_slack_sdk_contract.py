@@ -45,9 +45,14 @@ def test_the_adapter_only_calls_methods_that_exist(method):
 
 
 def test_post_accepts_every_keyword_the_adapter_sends():
-    assert {"channel", "text", "blocks", "thread_ts"} <= _params(
-        WebClient.chat_postMessage
-    )
+    assert {
+        "channel",
+        "text",
+        "blocks",
+        "thread_ts",
+        "unfurl_links",
+        "unfurl_media",
+    } <= _params(WebClient.chat_postMessage)
 
 
 def test_update_accepts_every_keyword_the_adapter_sends():

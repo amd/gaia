@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { RadioGroup } from './RadioGroup';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Check, ChevronLeft, ChevronRight, Cloud, Eye, EyeOff, Info, Loader2 } from 'lucide-react';
 import * as api from '../services/api';
+import { updateImageSettings } from '../services/imageApi';
 import { displayModelName, shortModelName, useModelStore } from '../stores/modelStore';
 import { lemonadeKeyRejected } from '../utils/lemonade';
+import { gpuNames } from '../utils/modelLabels';
+import { scrollBehavior } from '../utils/motion';
 import { CloudPrices } from './settings/CloudPrices';
 import './settings/CloudSpending.css';
 import { ModelsStep, ReadySummary } from './SetupSteps';
@@ -24,19 +27,23 @@ import { tooBigText } from './setup/ModelChecklist';
 import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
+import { AgentChoice, type AgentPick } from './setup/AgentChoice';
+import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
+import { ExperimentalBackendsSwitch } from './ExperimentalBackendsSwitch';
 import { DetectedSummary } from './setup/DetectedSummary';
+import { ModelsFolderForm } from './setup/ModelsFolderForm';
 import { GoBackOffer } from './setup/GoBackOffer';
 import { SetupChecks } from './setup/SetupChecks';
 import { SetupRail, type RailStep } from './setup/SetupRail';
 import { TestStep } from './setup/TestStep';
+import { CheckRow } from './setup/JobModels';
 import {
     canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
-    pendingDownloads, resolveVision, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection,
-} from './setup/selection';
+    pendingDownloads, resolveVision, savedImage, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
 import type {
     GpuMemoryStatus, LemonadeFound, LemonadeTarget, PreflightReport, ProviderId, SetupCatalogEntry,
-    SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard,
+    SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, FlagshipAgent, AgentPrograms,
 } from '../types';
 import './SetupScreen.css';
 import './setup/setup.css';
@@ -257,6 +264,82 @@ function ExistingLemonadeOffer({ onChosen, onNothingToOffer, onFound, canInstall
     );
 }
 
+/** Keeps the user's server and swaps its key, e.g. for its admin key. */
+async function saveServerKey(key: string, noUrl: string): Promise<void> {
+    const target = await api.getLemonadeTarget();
+    const url = target.saved_base_url ?? target.base_url;
+    if (!url) throw new Error(noUrl);
+    await api.setLemonadeTarget({ mode: 'external', base_url: url, api_key: key });
+}
+
+/** A Lemonade on another PC, or on a port setup doesn't look at: its address and key, typed in. */
+function OtherServerForm({ onChosen }: { onChosen: () => void }) {
+    const t = useT();
+    const [open, setOpen] = useState(false);
+    const [url, setUrl] = useState('');
+    const [key, setKey] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [keyAsked, setKeyAsked] = useState(false);
+    const connect = async () => {
+        setBusy(true);
+        setError(null);
+        try {
+            await api.setLemonadeTarget({ mode: 'external', base_url: url.trim(), api_key: key.trim() || undefined });
+            onChosen();
+        } catch (err) {
+            setKeyAsked(lemonadeKeyRejected(err));
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <div className="setup-other-server">
+            <button type="button" className="setup-log-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="setup-other-server">
+                <ChevronRight size={13} className={open ? 'is-open' : ''} aria-hidden="true" /> {t('setup.offer.otherServer')}
+            </button>
+            {open && (
+                <form id="setup-other-server" className="setup-lemonade" aria-label={t.bare('setup.offer.otherServer')} onSubmit={(e) => { e.preventDefault(); if (url.trim()) void connect(); }}>
+                    <p className="setup-choice-note">{t('setup.offer.otherServerNote')}</p>
+                    <div className="model-input-row">
+                        <input
+                            type="text"
+                            className="model-input"
+                            dir="ltr"
+                            placeholder={t.bare('setup.offer.addressExample')}
+                            value={url}
+                            onChange={(e) => { setUrl(e.target.value); setError(null); }}
+                            disabled={busy}
+                            spellCheck={false}
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            aria-label={t.bare('settings.server.address')}
+                        />
+                        <input
+                            type="password"
+                            className="model-input"
+                            dir="ltr"
+                            autoComplete="off"
+                            placeholder={t.bare('settings.server.keyOptional')}
+                            value={key}
+                            onChange={(e) => { setKey(e.target.value); setError(null); }}
+                            disabled={busy}
+                            aria-label={t.bare('settings.server.key')}
+                        />
+                        <button type="submit" className="btn-primary" disabled={busy || !url.trim()}>
+                            {busy && <Loader2 size={13} className="spin" />} {t('setup.offer.connect')}
+                        </button>
+                    </div>
+                    {error && (keyAsked
+                        ? <p className="setup-error" role="alert">{t('setup.offer.keyRejected')}</p>
+                        : <SetupAlert text={error} />)}
+                </form>
+            )}
+        </div>
+    );
+}
+
 /** The user's Lemonade isn't answering: start it, or set up GAIA's own instead. */
 function ServerProblem({ problem, onRetry, onUseGaia }: { problem: SetupProblem; onRetry: () => void; onUseGaia: () => void }) {
     const t = useT();
@@ -337,8 +420,8 @@ interface SetupScreenProps {
 }
 
 /** Where the user is. Download and Test are one run; the run's rows say which. */
-type Phase = 'check' | 'plan' | 'gpu' | 'models' | 'key' | 'download';
-const SCREEN_ORDER: Stage[] = ['check', 'plan', 'key', 'models', 'gpu', 'download', 'test', 'ready'];
+type Phase = 'check' | 'plan' | 'gpu' | 'models' | 'agent' | 'key' | 'download';
+const SCREEN_ORDER: Stage[] = ['check', 'plan', 'agent', 'key', 'models', 'gpu', 'download', 'test', 'ready'];
 type Stage = Phase | 'test' | 'ready';
 
 /** What a confirmation sheet is asking. */
@@ -347,6 +430,57 @@ type Confirm =
     | { kind: 'low_disk' }
     | { kind: 'server'; detail: SetupConfirm; then: 'chat' | 'run' }
     | { kind: 'server'; detail: SetupConfirm; then: 'retry'; id: string };
+
+/** Continue was pressed with an agent to get first: the run waits for it, with these options. */
+interface HeldRun {
+    acknowledgeLowDisk: boolean;
+}
+
+const AGENT_PICK_KEY = 'gaia.setup.agentPick';
+const AGENT_HEADING = 'setup-agent-title';
+const HELD_RUN_KEY = 'gaia.setup.heldRun';
+/** Extras added on the Download step, kept across a quit until they are handed to the download. */
+const QUEUED_EXTRAS_KEY = 'gaia.setup.queuedExtras';
+
+function readQueuedExtras(): string[] {
+    try {
+        const raw = localStorage.getItem(QUEUED_EXTRAS_KEY);
+        const ids: unknown = raw ? JSON.parse(raw) : [];
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    } catch (err) {
+        console.warn('[SetupScreen] could not read the extras added during setup; they show as Add again', err);
+        return [];
+    }
+}
+
+function writeQueuedExtras(ids: string[]): void {
+    try {
+        if (ids.length) localStorage.setItem(QUEUED_EXTRAS_KEY, JSON.stringify(ids));
+        else localStorage.removeItem(QUEUED_EXTRAS_KEY);
+    } catch (err) {
+        console.warn('[SetupScreen] could not save the extras added during setup; a restart will forget them', err);
+    }
+}
+
+/** Kept for this window only, so a reload mid-download keeps the pick and doesn't start over. */
+function readStored<T>(key: string): T | null {
+    try {
+        const raw = sessionStorage.getItem(key);
+        return raw ? (JSON.parse(raw) as T) : null;
+    } catch (err) {
+        console.warn(`[SetupScreen] could not read ${key}; the agent pick starts fresh`, err);
+        return null;
+    }
+}
+
+function writeStored(key: string, value: unknown): void {
+    try {
+        if (value == null) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+        console.warn(`[SetupScreen] could not save ${key}; a reload will lose the agent pick`, err);
+    }
+}
 
 function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -364,12 +498,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const selectModel = useModelStore((s) => s.select);
     const [choice, setChoice] = useState<ProviderId>('local');
     const [phase, setPhase] = useState<Phase>('check');
-    const [customizing, setCustomizing] = useState(false);
     // GPU memory isn't a step: it opens from Check this PC or Customize, and goes back there.
     const [gpuFrom, setGpuFrom] = useState<'check' | 'models'>('models');
     const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
     /** A step opened from the rail or Back/Next while setup is further on; null shows where setup is. */
     const [viewing, setViewing] = useState<Stage | null>(null);
+    const leftSetupFrom = useRef<Stage | null>(null);
     /** Steps already shown, so Next and the rail can return to them. */
     const [visited, setVisited] = useState<Set<Stage>>(() => new Set<Stage>(['check']));
     // Where setup really is, read by stepTo before this render computes it.
@@ -390,7 +524,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     // The plan read after setup finished: what is really on disk, for the summary.
     const [finalPlan, setFinalPlan] = useState<SetupPlan | null>(null);
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
-    const [keepTrying, setKeepTrying] = useState(false);
+    const [keepTrying, setKeepTrying] = useState(true);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
     const [noFitAcked, setNoFitAcked] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -401,14 +535,19 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [cloudPick, setCloudPick] = useState<string | null>(null);
     /** The price list's top row, shown as chosen until another is picked; null without a priced list. */
     const [cloudDefault, setCloudDefault] = useState<string | null>(null);
+    /** A cloud setup also sets up memory and document search here; null follows the saved skips. */
+    const [localSearchPick, setLocalSearch] = useState<boolean | null>(null);
     const [showKey, setShowKey] = useState(false);
     const [firstTasks, setFirstTasks] = useState<StartCard[]>([]);
-    // Optional models added from the Download step, fetched and tested after the run.
-    const [queued, setQueued] = useState<string[]>([]);
+    // Optional models added from the Download step, downloaded on their own once the run is ready.
+    const [queued, setQueued] = useState<string[]>(readQueuedExtras);
+    useEffect(() => writeQueuedExtras(queued), [queued]);
     /** Extras added during the run that never started, e.g. after a low-disk No. */
     const [notFetched, setNotFetched] = useState<string[]>([]);
     // GAIA uses a Lemonade the user runs, so the Connect step changes nothing there.
     const [usersServer, setUsersServer] = useState(false);
+    /** The user typed in another server after GAIA's own run: that run's error is no longer theirs. */
+    const [leftOwnRun, setLeftOwnRun] = useState(false);
     /** GAIA restarted during a download; the plan offers to pick it up. */
     const [interrupted, setInterrupted] = useState(false);
     // What the last run was started with, so Resume and Retry repeat it.
@@ -580,6 +719,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         starting.current = true;
         setStartError(null);
         setActionError(null);
+        setLeftOwnRun(false);
         setResumeOffer(false);
         setInterrupted(false);
         try {
@@ -640,6 +780,123 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
     const [ackDisk, setAckDisk] = useState(false);
 
+    // The agent picked on Customize. On Continue it is downloaded if need be and saved before setup's
+    // run starts, so the run's test chat talks to the agent the user chose.
+    const [agentPick, setAgentPickState] = useState<AgentPick | null>(() => readStored<AgentPick>(AGENT_PICK_KEY));
+    const setAgentPick = useCallback((pick: AgentPick | null) => {
+        setAgentPickState(pick);
+        writeStored(AGENT_PICK_KEY, pick);
+    }, []);
+    const [heldRun, setHeldRunState] = useState<HeldRun | null>(() => readStored<HeldRun>(HELD_RUN_KEY));
+    const setHeldRun = useCallback((held: HeldRun | null) => {
+        setHeldRunState(held);
+        writeStored(HELD_RUN_KEY, held);
+    }, []);
+    const [agentError, setAgentError] = useState<string | null>(null);
+    const [agentSaving, setAgentSaving] = useState(false);
+
+    /** Save the agent (unless carrying on without it), then start setup's run. A refused save stops here. */
+    const runAfterAgent = useCallback(async (held: HeldRun, save: AgentPick['id'] | null, latest?: SetupPlan) => {
+        setAgentError(null);
+        if (save) {
+            setAgentSaving(true);
+            try {
+                await api.updateSettings({ flagship_agent: save });
+            } catch (err) {
+                setAgentError(errorText(err));
+                return;
+            } finally {
+                setAgentSaving(false);
+            }
+        }
+        setAgentPick(null);
+        setHeldRun(null);
+        await download(held.acknowledgeLowDisk, latest);
+    }, [download, setAgentPick, setHeldRun]);
+
+    // Setup's run installs the Python agent when it isn't here, whichever agent is picked.
+    const [pythonAgentGb, setPythonAgentGb] = useState(0);
+    // A picked agent that isn't here downloads first, so it counts in the total too.
+    const agentGb = pythonAgentGb + (agentPick?.download && agentPick.sizeBytes ? agentPick.sizeBytes / 1e9 : 0);
+    const pickRef = useRef(agentPick);
+    pickRef.current = agentPick;
+    const heldRef = useRef(heldRun);
+    heldRef.current = heldRun;
+    const runAfterRef = useRef(runAfterAgent);
+    runAfterRef.current = runAfterAgent;
+    const agentDownload = useAgentDownload(() => {
+        const pick = pickRef.current;
+        if (pick) setAgentPick({ ...pick, download: false });
+        // Only a run waiting on it goes on; a download left after Cancel just lands.
+        if (pick && heldRef.current) void runAfterRef.current(heldRef.current, pick.id);
+    });
+    const startAgentDownload = agentDownload.start;
+    const followAgentDownload = agentDownload.follow;
+
+    /** Continue with an agent picked: get it if it isn't here, then save it and start the run. */
+    const proceedWithAgent = useCallback(async (held: HeldRun, latest?: SetupPlan) => {
+        const pick = pickRef.current;
+        setHeldRun(held);
+        setViewing(null);
+        setPhase('download');
+        if (!pick || !pick.download) {
+            await runAfterAgent(held, pick?.id ?? null, latest);
+            return;
+        }
+        setAgentError(null);
+        let listing;
+        try {
+            listing = await api.getAgentPrograms();
+        } catch (err) {
+            setAgentError(errorText(err));
+            return;
+        }
+        // It may have finished in the background since a Cancel.
+        if (listing.programs.find((p) => p.id === pick.id)?.installed) {
+            await runAfterAgent(held, pick.id, latest);
+            return;
+        }
+        if (listing.download.state === 'downloading') followAgentDownload(listing.download);
+        else void startAgentDownload();
+    }, [runAfterAgent, setHeldRun, followAgentDownload, startAgentDownload]);
+
+    /** Back to Customize; the download has no cancel and may finish on its own, which is fine. */
+    const cancelAgent = useCallback(() => {
+        setHeldRun(null);
+        setAgentError(null);
+        setViewing(null);
+        setPhase(cloud ? 'agent' : 'models');
+    }, [cloud, setHeldRun]);
+
+    /** Leave the pick and start the run on the agent in use now. */
+    const carryOn = useCallback(() => {
+        if (heldRun) void runAfterAgent(heldRun, null);
+    }, [heldRun, runAfterAgent]);
+
+    // A reload mid-download follows that download rather than starting another; the pick is kept.
+    const resumed = useRef(false);
+    useEffect(() => {
+        if (resumed.current) return;
+        resumed.current = true;
+        api.getAgentPrograms()
+            .then((l) => {
+                const py = l.programs.find((p) => p.id === 'gaiapy');
+                setPythonAgentGb(py && !py.installed && py.size_bytes ? py.size_bytes / 1e9 : 0);
+                const running = l.download.state === 'downloading';
+                followAgentDownload(l.download);
+                if (!heldRef.current) return;
+                if (running) {
+                    setPhase('download');
+                    return;
+                }
+                // It ended while the page was away: Continue again decides what comes next.
+                setHeldRun(null);
+                const pick = pickRef.current;
+                if (pick && l.programs.find((p) => p.id === pick.id)?.installed) setAgentPick({ ...pick, download: false });
+            })
+            .catch((err: unknown) => console.warn('[SetupScreen] could not read the agent programs; the Agent card says so on Customize', err));
+    }, [followAgentDownload, setHeldRun, setAgentPick]);
+
     /** Save the choices (chat model, vision model, skips), then download. */
     const committing = useRef(false);
     const commit = useCallback(async (acknowledgeLowDisk: boolean, acknowledgeNoFit = noFitAcked) => {
@@ -682,19 +939,22 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                 await applyTestedBackend();
                 const vision = savedVision(catalog, selection);
                 if (vision !== (latest.vision_model ?? null)) latest = await api.chooseSetupVisionModel(vision, false);
+                const image = savedImage(latest, selection);
+                if (image) await updateImageSettings({ model: image });
                 for (const change of skipChanges(latest, selection)) {
                     latest = await api.skipSetupModel(change.id, change.skipped, false);
                 }
             }
             setPlan(latest);
-            await download(acknowledgeLowDisk, latest);
+            if (pickRef.current) await proceedWithAgent({ acknowledgeLowDisk }, latest);
+            else await download(acknowledgeLowDisk, latest);
         } catch (err) {
             setActionError(errorText(err));
         } finally {
             committing.current = false;
             setBusy(false);
         }
-    }, [plan, selection, cloud, noFitAcked, download, t]);
+    }, [plan, selection, cloud, noFitAcked, download, proceedWithAgent, t]);
 
     const stepTo = useCallback((id: Stage) => {
         setActionError(null);
@@ -715,20 +975,35 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const customize = useCallback(() => {
         if (running && viewing != null) return;
         setChoice('local');
-        setCustomizing(true);
         stepTo('models');
     }, [stepTo, running, viewing]);
 
     // The plan screen's two ways to run GAIA; this PC is the one recommended.
     const [where, setWhere] = useState<'local' | 'cloud'>('local');
 
+    // Customize, opened at its agent picker rather than its title, or agent-only when Cloud is active.
+    const toAgent = useRef(false);
+    const customizeAgent = useCallback((e: MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        if (running && viewing != null) return;
+        if (where === 'cloud') {
+            stepTo('agent');
+            return;
+        }
+        toAgent.current = true;
+        customize();
+    }, [customize, running, stepTo, viewing, where]);
+
     // Chat already runs in the cloud: carry on there rather than recommend a local download.
-    const inUseCloud = useModelStore((s) => (s.active?.remote && s.active.provider !== 'local' ? s.active.provider : null));
+    // Setup's key step knows only the built-in providers; an added one is managed in Settings.
+    const inUseCloud = useModelStore((s) => {
+        const p = s.active?.remote ? s.active.provider : null;
+        return p === 'fireworks' ? 'fireworks' : p === 'amd' ? 'amd' : null;
+    });
     const inUseModel = useModelStore((s) => (s.active?.remote ? s.active.model : null));
 
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {
         if (running && viewing != null) return;
-        setCustomizing(false);
         setChoice(provider);
         // Back returns to the cloud choice, and the model in use stays picked.
         setWhere('cloud');
@@ -776,13 +1051,25 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         }
     }, [poll]);
 
+    /** The user's server, typed in: it replaces GAIA's own, even one still being set up. */
+    const chooseOtherServer = useCallback(() => {
+        if (run?.server_only && run.state === 'running') void cancel();
+        setLeftOwnRun(true);
+        setUsersServer(true);
+        setLemonadeChoice('external');
+        setLemonadeSettled(true);
+        loadHardware();
+        void loadPlan();
+    }, [run, cancel, loadHardware, loadPlan]);
+
     /** One model again: Retry and Resume continue from the bytes on disk; a failed load
      *  re-downloads, once the user confirmed it in the row's sheet. */
-    const retryModel = useCallback(async (id: string, kind: SetupModelProgress['error_kind']) => {
+    const retryModel = useCallback(async (id: string, kind: SetupModelProgress['error_kind'], key?: string) => {
         setActionError(null);
         setBusy(true);
         try {
             if (kind === 'verify') await api.removeSetupModel(id);
+            if (key) await saveServerKey(key, t.bare('setup.fail.noServerUrl'));
             if (kind === 'disk_full') void loadPlan();
             try {
                 setRun(await api.downloadSetupModel(id, { keepTrying }));
@@ -796,9 +1083,24 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         } finally {
             setBusy(false);
         }
-    }, [keepTrying, loadPlan]);
+    }, [keepTrying, loadPlan, t]);
 
-    const skipModel = useCallback(async (id: string) => {
+    /** The Test step's admin key: saved for the user's server, then the tests run again. */
+    const useAdminKey = useCallback(async (key: string) => {
+        setActionError(null);
+        setBusy(true);
+        try {
+            await saveServerKey(key, t.bare('setup.fail.noServerUrl'));
+            retryRun();
+        } catch (err) {
+            setActionError(errorText(err));
+        } finally {
+            setBusy(false);
+        }
+    }, [retryRun, t]);
+
+    /** Leave one model out; false when that failed (the error is shown). */
+    const skipModel = useCallback(async (id: string): Promise<boolean> => {
         setActionError(null);
         setBusy(true);
         try {
@@ -809,17 +1111,40 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             const { options } = lastRun.current;
             lastRun.current.options = { ...options, extraModels: options.extraModels?.filter((m) => m !== id) };
             setSelection((s) => (s && s.ticked.has(id) ? toggle(s, catalogOf(plan), id, false) : s));
+            return true;
         } catch (err) {
             setActionError(errorText(err));
+            return false;
         } finally {
             setBusy(false);
         }
     }, [plan]);
 
+    /** Stopped with only optional extras left: drop them and check the rest. */
+    const finishWithoutExtras = useCallback(async (ids: string[]) => {
+        for (const id of ids) {
+            if (!(await skipModel(id))) return;
+        }
+        setNotFetched((n) => [...n, ...ids.filter((id) => !n.includes(id))]);
+        retryRun();
+    }, [skipModel, retryRun]);
+
     const restartDownloads = useCallback(async () => {
         await cancel();
         retryRun();
     }, [cancel, retryRun]);
+
+    // The memory model a cloud setup may leave out, and with it the llama.cpp backend; one already here is no choice.
+    const localSearchModels = catalogOf(plan).filter((e) => isEmbedding(e) && (e.planned || e.skipped) && !e.downloaded);
+    const localSearch = localSearchPick ?? !(localSearchModels.length > 0 && localSearchModels.every((e) => e.skipped));
+    // Turned off, the backend isn't fetched either, so the download list leaves it out.
+    const contentsPlan = plan && cloud && !localSearch && localSearchModels.length > 0
+        ? { ...plan, components: plan.components?.filter((c) => c.id !== 'backend') }
+        : plan;
+    const localBackend = plan?.components?.find((c) => c.id === 'backend' && c.installed !== true);
+    const localSearchSize = localSearchModels.every((e) => e.size_gb != null) && (!localBackend || localBackend.size_gb != null)
+        ? localSearchModels.reduce((sum, e) => sum + (e.size_gb ?? 0), localBackend?.size_gb ?? 0)
+        : null;
 
     const connect = useCallback(async () => {
         if (running) return;
@@ -840,13 +1165,21 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             if (!pick) throw new Error(wanted ? t('setup.key.modelNotOffered', { model: shortModelName(wanted) }) : t('setup.key.noModels'));
             await selectModel(pick.id);
             setCloudModel(pick.id);
+            // Saved as skips, so the run and any later one leave the memory model and its backend out.
+            let latest = plan;
+            for (const e of localSearchModels) {
+                if (e.skipped === localSearch) latest = await api.skipSetupModel(e.id, !localSearch, false);
+            }
+            if (latest !== plan) setPlan(latest);
             setKey('');
             setKeyState({ busy: false, error: null, done: true });
-            void download(false);
+            saveChoice(choice);
+            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false }, latest ?? undefined);
+            else void download(false, latest);
         } catch (err) {
             setKeyState({ busy: false, error: errorText(err), done: false });
         }
-    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, t, running]);
+    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
 
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
@@ -856,18 +1189,30 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         setKeyState({ busy: false, error: null, done: false });
     }, [inUseCloud, inUseModel]);
 
-    // Extras added during the run: fetched and tested the same way, once it ends.
+    // Extras added during the run: downloaded one by one once it is ready. A second
+    // `gaia init` run would load-check the chat model again after the extras' downloads.
     useEffect(() => {
         if (!installed || queued.length === 0 || extending.current) return;
         const extras = queued;
         extending.current = true;
-        void start(false, { keepTrying, extraModels: extras }).then((started) => {
+        void (async () => {
+            const missed: string[] = [];
+            for (const id of extras) {
+                try {
+                    setRun(await api.downloadSetupModel(id, { keepTrying }));
+                } catch (err) {
+                    missed.push(id);
+                    const detail = api.setupConfirmFrom(err);
+                    if (detail) setConfirm((c) => c ?? { kind: 'server', detail, then: 'retry', id });
+                    else setStartError(errorText(err));
+                }
+            }
             extending.current = false;
             setQueued((q) => q.filter((id) => !extras.includes(id)));
             // Unstarted, the Ready screen says so rather than dropping them.
-            if (!started) setNotFetched((n) => [...n, ...extras.filter((id) => !n.includes(id))]);
-        });
-    }, [installed, queued, keepTrying, start]);
+            if (missed.length) setNotFetched((n) => [...n, ...missed.filter((id) => !n.includes(id))]);
+        })();
+    }, [installed, queued, keepTrying]);
 
     const canFinish = installed && queued.length === 0;
     const answering = cloud ? cloudModel : fullRun?.chat_model ?? (plan && !plan.decided_after_server ? plan.chat_model.id : null);
@@ -900,19 +1245,34 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
     const runFailed = run?.state === 'failed' || run?.state === 'cancelled';
     // A step that went wrong opens "Having trouble?" by itself.
-    const stepFailed = (run?.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
+    const stepFailed = (run?.state === 'failed') || (run?.models ?? []).some((m) => m.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
     // A first run has no earlier chat to pick up, so "Check in" waits for one.
     const readyTasks = again ? firstTasks : firstTasks.filter((c) => c.skill !== 'check-in');
+    const onDisk = (m: SetupModelProgress) => m.state === 'ready' || m.state === 'skipped' || m.state === 'verifying' || m.state === 'unchecked';
     const downloadDone = fullRun && (fullRun.state === 'failed' || fullRun.state === 'cancelled')
         && (fullRun.models ?? []).length > 0
-        && (fullRun.models ?? []).every((m) => m.state === 'ready' || m.state === 'skipped' || m.state === 'verifying' || m.state === 'unchecked')
+        && (fullRun.models ?? []).every(onDisk)
         && !moving;
+    const isExtra = (id: string) => !!lastRun.current.options.extraModels?.includes(id)
+        || !!plan?.catalog?.some((e) => e.id === id && isOptional(e));
+    // Every model setup needs is here; only extras the user added are left.
+    const extrasLeft = fullRun && runFailed && !moving && !downloadDone
+        && (fullRun.models ?? []).every((m) => onDisk(m) || isExtra(m.id))
+        ? (fullRun.models ?? []).filter((m) => !onDisk(m)).map((m) => m.id)
+        : [];
     // Its row in the download list says why and offers Retry, so nothing below repeats it.
     const componentFailed = !!fullRun && runFailed && !fullRun.problem
         && Object.values(fullRun.components ?? {}).includes('failed');
 
     const catalog = catalogOf(plan);
     const pending = selection ? pendingDownloads(catalog, selection) : [];
+    const isLocalSearch = (id: string) => catalog.some((e) => e.id === id && isEmbedding(e));
+    // The run that failed had no local chat model, so what failed only holds back memory and document search.
+    const localLeft = fullRun?.skip_chat_model && fullRun.state === 'failed' && !moving && !fullRun.problem
+        && (fullRun.components?.backend === 'failed' || (fullRun.models ?? []).some((m) => m.state === 'failed' && isLocalSearch(m.id)))
+        && !Object.entries(fullRun.components ?? {}).some(([id, state]) => id !== 'backend' && state === 'failed')
+        ? catalog.filter((e) => isEmbedding(e) && e.planned).map((e) => e.id)
+        : [];
     const short = plan && selection ? shortfall(plan, selection) : null;
     const modelsOnPc = selection ? catalog.filter((e) => selection.ticked.has(e.id) && e.downloaded).length : 0;
     // Settings > Setup counts every downloaded model, so step 1 must not say none are here.
@@ -921,10 +1281,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         : modelsOnPc === 0 ? (othersOnPc ? 'setup.check.ledeOthersOnPc' : 'setup.check.ledeDone')
             : pending.length === 0 ? 'setup.check.ledeAllOnPc' : 'setup.check.ledeSomeOnPc';
     const chatEntry = catalog.find((e) => e.id === selection?.defaultChat);
+    // Memory and privacy lines describe the PC the model runs on, which may be another one.
+    const remoteServer = !!plan?.lemonade.remote;
 
     const blocked = !!hardware && !hardware.compatible && hardware.blockers.length > 0;
 
-    const liveStage: Stage = canFinish ? 'ready' : phase === 'download' && testing ? 'test' : phase;
+    // The piece that failed is on the Download step, so its row and the way past it show there.
+    const liveStage: Stage = canFinish ? 'ready' : phase === 'download' && testing && localLeft.length === 0 ? 'test' : phase;
     liveRef.current = liveStage;
     const stage: Stage = viewing ?? liveStage;
     useEffect(() => {
@@ -939,8 +1302,32 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         }
         const scroller = document.querySelector('.setup-scroll');
         if (scroller) scroller.scrollTop = 0;
+        const agent = toAgent.current && stage === 'models' ? document.getElementById(AGENT_HEADING) : null;
+        toAgent.current = false;
+        if (agent) {
+            agent.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+            agent.focus({ preventScroll: true });
+            return;
+        }
         document.getElementById('setup-title')?.focus({ preventScroll: true });
     }, [stage]);
+
+    // The plan names the agent only where Customize offers a second one to pick.
+    const [agents, setAgents] = useState<AgentPrograms | null>(null);
+    useEffect(() => {
+        if (stage !== 'plan') return;
+        let live = true;
+        api.getAgentPrograms()
+            .then((l) => { if (live) setAgents(l); })
+            .catch((err: unknown) => console.warn('[SetupScreen] could not read the agents; the plan leaves out the agent line', err));
+        return () => { live = false; };
+    }, [stage]);
+    const cppProgram = agents?.programs.find((p) => p.id === 'gaiacpp');
+    const agentShown = agentPick?.id ?? agents?.current;
+    const agentLabel: MessageKey | null = !cppProgram || !(cppProgram.installed || cppProgram.can_download) ? null
+        : agentShown === 'gaiapy' ? 'setup.agent.gaiapy'
+            : agentShown === 'gaiacpp' ? 'setup.agent.gaiacpp'
+                : null;
     // One flat line of steps; Customize, the cloud key and GPU memory are screens of the step they open from.
     const trail: Array<{ id: Stage; label: string; key: MessageKey }> = [
         { id: 'check', label: t('setup.check.title'), key: 'setup.check.title' },
@@ -949,9 +1336,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         { id: 'test', label: t('setup.test.step'), key: 'setup.test.step' },
         { id: 'ready', label: t('setup.ready.step'), key: 'setup.ready.step' },
     ];
-    const railOf = (s: Stage): Stage => (s === 'models' || s === 'key' ? 'plan' : s === 'gpu' ? (gpuFrom === 'check' ? 'check' : 'plan') : s);
-    // Your setup reopens on the screen the user chose there.
-    const setupScreen: Stage = cloud ? 'key' : customizing ? 'models' : 'plan';
+    const railOf = (s: Stage): Stage => (s === 'models' || s === 'key' || s === 'agent' ? 'plan' : s === 'gpu' ? (gpuFrom === 'check' ? 'check' : 'plan') : s);
+    // Your setup reopens on the screen the user last left it from, so Back retraces their steps.
+    if (viewing == null && (phase === 'plan' || phase === 'models' || phase === 'key' || phase === 'agent')) leftSetupFrom.current = phase;
+    const setupScreen: Stage = leftSetupFrom.current ?? (cloud ? 'key' : 'plan');
     const at = trail.findIndex((s) => s.id === railOf(liveStage));
     // A step can be opened once setup has reached it.
     const runStep = (id: Stage) => id === 'download' || id === 'test' || id === 'ready';
@@ -963,11 +1351,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             hardware.ram_gb != null ? `${hardware.ram_gb} GB the OS can use` : null,
         ].filter(Boolean).join(', ');
         const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
-        checkNotes.push(`This PC: ${[hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported'}`
+        // The GPU and NPU come from the model server; without one they weren't read.
+        const devices = !hardware.lemonade_running
+            ? `GPU and NPU not read (${hardware.lemonade_error ?? 'no model server answered'})`
+            : [...gpuNames(hardware), hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported';
+        checkNotes.push(`This PC: ${devices}`
             + [memory, disk].filter(Boolean).map((part) => `; ${part}`).join(''));
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
     }
+    // Also when theirs answered only after GAIA's own came up: its own Continue is the one on screen.
+    const choosingServer = !!lemonadeFound && (!lemonadeSettled || (lemonadeFound.status !== 'too_old' && !lemonadeChoice));
     if (lemonadeFound) {
         checkNotes.push(`Found your Lemonade${lemonadeFound.version ? ` ${lemonadeFound.version}` : ''} at ${lemonadeFound.url}`);
         checkNotes.push(lemonadeChoice === 'external' ? 'You chose your own Lemonade'
@@ -989,12 +1383,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         status: i < at ? 'done'
             : i > at ? 'pending'
                 : liveStage === 'ready' ? 'done'
-                    : runFailed && (liveStage === 'download' || liveStage === 'test' || liveStage === 'check') ? 'failed'
+                    // The user's own Stop is not a failure.
+                    : run?.state === 'failed' && (liveStage === 'download' || liveStage === 'test' || liveStage === 'check') ? 'failed'
                         : running && (liveStage === 'download' || liveStage === 'test') ? 'active' : 'current',
         shown: s.id === railOf(stage),
         onOpen: s.id !== railOf(stage) && reachable(s.id, i) ? () => stepTo(s.id === 'plan' ? setupScreen : s.id) : undefined,
     }));
     const shownAt = trail.findIndex((s) => s.id === railOf(stage));
+    // A screen opened from a step keeps that step's number, so its name tells the two apart.
+    const subScreen: MessageKey | null = stage === 'key' ? 'setup.key.title'
+        : stage === 'models' ? 'setup.models.title'
+            : stage === 'agent' ? 'setup.agent.chooseTitle'
+                : stage === 'gpu' ? 'setup.gpu.title' : null;
     // Which way the screen moved, so the new one slides in from that side.
     const shownPos = stage === 'gpu' && gpuFrom === 'check' ? 0.5 : SCREEN_ORDER.indexOf(stage);
     const lastShownPos = useRef(shownPos);
@@ -1004,7 +1404,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         lastShownPos.current = shownPos;
     }
     const prevStep: Stage | null = stage === 'gpu' ? gpuFrom
-        : stage === 'models' || stage === 'key' ? 'plan'
+        : stage === 'models' || stage === 'key' || stage === 'agent' ? 'plan'
             : shownAt > 0 ? (trail[shownAt - 1].id === 'plan' ? setupScreen : trail[shownAt - 1].id) : null;
     const reachedNext = stage !== 'gpu' && shownAt >= 0 && shownAt < trail.length - 1 && reachable(trail[shownAt + 1].id, shownAt + 1) ? trail[shownAt + 1].id : null;
     // Where the screen's own Continue goes when it only moves on (never one that starts a download).
@@ -1013,9 +1413,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             : stage === 'gpu' ? gpuFrom : null;
     const nextStep = reachedNext ?? plainNext;
     navRef.current = { prev: prevStep, next: nextStep };
-    const choiceStep = stage === 'gpu' || stage === 'models' || stage === 'key';
+    const choiceStep = stage === 'gpu' || stage === 'models' || stage === 'key' || stage === 'agent';
     // Opened from further on while a run is going: the choices there wait for it.
     const runGoing = viewing != null && running;
+    const agentLine = agentLabel ? (
+        <p className="setup-agent-line">
+            {t.compose((say) => say('setup.plan.agent', { name: say(agentLabel) }))}
+            <span aria-hidden="true"> · </span>
+            <button type="button" className="link-btn" onClick={customizeAgent} disabled={busy || runGoing} aria-label={t('setup.plan.agentChangeAria')}>
+                {t('setup.plan.agentChange')}
+            </button>
+        </p>
+    ) : null;
 
     const expectedTests: SetupTest['job'][] = ['server'];
     if (!cloud) expectedTests.push('chat');
@@ -1026,6 +1435,46 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }
     expectedTests.push('agent');
 
+    const agentJob = agentDownload.job;
+    const agentFailed = agentJob?.state === 'failed';
+    // Setup's run waits on the agent: its row and bar, the rest shown waiting, and the way on.
+    const agentWait = heldRun ? (
+        <>
+            {agentJob && agentJob.state !== 'idle' && agentJob.state !== 'done' && (
+                <section className="setup-agent-download" aria-labelledby="setup-agent-download-title">
+                    <h3 className="mc-job-title" id="setup-agent-download-title">{t('setup.agent.title')}</h3>
+                    <AgentDownloadRow
+                        job={agentJob}
+                        name={agentPick?.id ?? 'gaiacpp'}
+                        onRetry={() => void startAgentDownload()}
+                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiacpp') })}
+                        interrupted={agentDownload.interrupted}
+                    />
+                </section>
+            )}
+            {agentError && <p className="setup-error" role="alert">{t('setup.agent.saveFailed', { error: agentError })}</p>}
+            {(agentSaving || (!agentJob && !agentError)) && (
+                <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('setup.download.starting')}</p>
+            )}
+            {contentsPlan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={contentsPlan} models={cloud ? [] : pending} /></section>}
+            <SetupFooter>
+                {(agentFailed || agentError) && (
+                    <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
+                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiacpp') })}
+                    </button>
+                )}
+                {agentError && heldRun && (
+                    <button type="button" className="btn-primary" onClick={() => void proceedWithAgent(heldRun)} disabled={agentSaving}>
+                        {t('setup.tryAgain')}
+                    </button>
+                )}
+                {!agentFailed && !agentError && (
+                    <button type="button" className="btn-secondary" onClick={cancelAgent} disabled={agentSaving}>{t('setup.progress.cancel')}</button>
+                )}
+            </SetupFooter>
+        </>
+    ) : null;
+
     // The key worked: say so, and which model answers, before the download list.
     const keyAccepted = cloud && keyState.done && cloudModel ? (
         <p className="setup-ok setup-key-accepted" role="status">
@@ -1033,6 +1482,16 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         </p>
     ) : null;
 
+    // An extra already in the download list above has its own row there, with Retry or Cancel.
+    const fetching = (fullRun?.models ?? []).filter((m) => m.state !== 'skipped').map((m) => m.id);
+    // Extras handed off once setup was ready; chat needn't wait for them.
+    const stillFetching = installed ? (fullRun?.models ?? []).filter((m) => m.state === 'downloading' || m.state === 'queued').map((m) => m.id) : [];
+    // A handed-off extra whose download failed after Ready must not just drop off the line above.
+    const notDownloaded = [...new Set([...notFetched, ...(installed ? (fullRun?.models ?? []).filter((m) => m.state === 'failed').map((m) => m.id) : [])])];
+    // Left out of a cloud setup: its own line says what waits for it and where to add it.
+    const localTurnedOff = catalog.some(isEmbedding) && catalog.filter(isEmbedding).every((e) => e.skipped && !e.downloaded);
+    const localMissing = !!fullRun?.skip_chat_model && (localTurnedOff || notDownloaded.some(isLocalSearch));
+    const extrasMissing = localMissing ? notDownloaded.filter((id) => !isLocalSearch(id)) : notDownloaded;
     const optional = selection && !cloud ? catalog.filter((e) => isOptional(e) && !selection.ticked.has(e.id) && !e.downloaded
         && (canCreateImages(chatEntry) || !e.roles.includes('image_creation'))) : [];
     const biggerOption = catalog.find((e) => e.fit_code === 'memory' && e.chat_choice && e.support === 'verified');
@@ -1053,7 +1512,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         <button type="button" className="setup-arrow" onClick={() => nextStep && stepTo(nextStep)} disabled={!nextStep} aria-label={t('setup.nav.next')}>
                             <ChevronRight size={16} aria-hidden="true" />
                         </button>
-                        <span><bdi>{t('setup.nav.stepOf', { n: String(shownAt + 1), total: String(trail.length) })}</bdi></span>
+                        <span>
+                            <bdi>{t('setup.nav.stepOf', { n: String(shownAt + 1), total: String(trail.length) })}</bdi>
+                            {subScreen && <><span aria-hidden="true"> · </span><bdi>{t(subScreen)}</bdi></>}
+                        </span>
                         {viewing != null && viewing !== liveStage && (
                             <button type="button" className="link-btn" onClick={() => setViewing(null)}>
                                 {t.compose((say) => say('setup.nav.toLive', { step: say(trail.find((s) => s.id === liveStage)?.key ?? 'setup.download.step') }))}
@@ -1085,12 +1547,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 </>
                             )}
                             {checksDone && plan && <DetectedSummary plan={plan} hardware={hardware} onChangeMemory={showGpu && viewing == null ? () => openGpu('check') : undefined} />}
-                            {checksDone && viewing == null && !(lemonadeFound && !lemonadeSettled) && (
+                            {checksDone && viewing == null && !choosingServer && (
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
                                 </SetupFooter>
                             )}
-                            {serverRun && runFailed && (
+                            {serverRun && runFailed && !leftOwnRun && (
                                 <>
                                     <RunError run={serverRun} />
                                     {serverRun.problem
@@ -1128,6 +1590,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     onChosen={(mode) => { setUsersServer(mode === 'external'); setLemonadeChoice(mode); setLemonadeSettled(true); loadHardware(); void loadPlan(); }}
                                 />
                             )}
+                            {/* Also while no server answers: a PC with no Lemonade, or GAIA's own still installing or failed. */}
+                            {statusRead && plan && viewing == null && plan.lemonade.mode !== 'external' && (checksDone || !plan.lemonade.reachable) && (
+                                <OtherServerForm onChosen={chooseOtherServer} />
+                            )}
+                            {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
+                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => void loadPlan()} />
+                            )}
                         </>
                     )}
 
@@ -1137,27 +1606,33 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             <p className="setup-lede">{t('setup.plan.lede')}</p>
                             <div className="setup-where">
                                 <section className={`setup-hero setup-where-card${where === 'local' ? ' is-active' : ''}`} aria-label={t('setup.plan.label')} onClick={() => !runGoing && setWhere('local')}>
-                                    <p className="setup-eyebrow">{selection.chatChosen ? t('setup.plan.yours') : t('setup.plan.recommended')}</p>
+                                    <p className="setup-eyebrow">{selection.chatChosen ? t('setup.plan.yours') : t(remoteServer ? 'setup.plan.recommendedRemote' : 'setup.plan.recommended')}</p>
                                     <p className="setup-hero-title">
                                         <input type="radio" name="setup-where" checked={where === 'local'} onChange={() => setWhere('local')} disabled={runGoing} aria-labelledby="setup-where-local" />
-                                        <bdi id="setup-where-local">{t('setup.plan.run', { name: chatEntry?.name ?? '' })}</bdi>
+                                        <bdi id="setup-where-local">{t(remoteServer ? 'setup.plan.runRemote' : 'setup.plan.run', { name: chatEntry?.name ?? '' })}</bdi>
                                     </p>
                                     <dl className="setup-facts">
-                                        <div><dt>{t('setup.summary.download')}</dt><dd><bdi dir="ltr">{formatSize(totals(plan, selection).downloadGb ?? 0)}</bdi></dd></div>
-                                        <div><dt>{t('setup.plan.runsOn')}</dt><dd><bdi>{chatEntry && isNpu(chatEntry) ? t('setup.checks.npu') : hardware?.gpu_name ?? t('setup.plan.cpu')}</bdi></dd></div>
+                                        <div><dt>{t('setup.summary.download')}</dt><dd><bdi dir="ltr">{formatSize(totals(plan, selection, agentGb).downloadGb ?? 0)}</bdi></dd></div>
+                                        <div><dt>{t('setup.plan.runsOn')}</dt><dd><bdi>{chatEntry && isNpu(chatEntry) ? t('setup.checks.npu') : plan.gpu_name ?? hardware?.gpu_name ?? t('setup.plan.cpu')}</bdi></dd></div>
                                         <div><dt>{t('setup.plan.diskAfter')}</dt><dd><bdi dir="ltr">{totals(plan, selection).afterGb != null ? formatSize(Math.max(0, totals(plan, selection).afterGb as number)) : '—'}</bdi></dd></div>
                                     </dl>
                                     <ul className="setup-reasons">
                                         {!selection.chatChosen && <li>{t('setup.plan.why.evaluated')}</li>}
-                                        {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && (
-                                            <li>{t('setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
+                                        {!selection.chatChosen && !remoteServer && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
+                                        {chatEntry && (chatEntry.fits === false || (chatEntry.fits === true && chatEntry.tight)) && (
+                                            <li role="note">{tooBigText(chatEntry, t)}</li>
                                         )}
-                                        <li>{t('setup.plan.why.private')}</li>
-                                        {chatEntry && isNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
-                                        {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && (
-                                            <li>{t('setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
+                                        {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && !chatEntry.tight && (
+                                            <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
+                                        )}
+                                        <li>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</li>
+                                        {visionOffOnNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
+                                        {/* A model already short of room is no place to pitch a bigger one. */}
+                                        {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
+                                            <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
                                         )}
                                     </ul>
+                                    {where === 'local' && agentLine}
                                     {pending.length > 0 && <p className="setup-hint">{t('setup.plan.cancelAnytime')}</p>}
                                 </section>
                                 <section className={`setup-hero setup-where-card${where === 'cloud' ? ' is-active' : ''}${cloudBlocked ? ' is-disabled' : ''}`} aria-label={t('setup.plan.cloudLabel')} onClick={() => !runGoing && !cloudBlocked && setWhere('cloud')}>
@@ -1174,6 +1649,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                                 <li>{t('setup.plan.cloudWhy.sent')}</li>
                                             </ul>
                                         )}
+                                    {where === 'cloud' && !cloudBlocked && agentLine}
                                 </section>
                             </div>
                             <SetupFooter>
@@ -1234,12 +1710,16 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         <>
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.models.title')}</h1>
                             {plan && selection && <BackendChoice plan={plan} selection={selection} onSelection={setSelection} disabled={busy || runGoing} onRecheck={() => void loadPlan()} />}
+                            {plan?.lemonade.reachable && (
+                                <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={() => void loadPlan()} disabled={busy || runGoing} />
+                            )}
                             {showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
                                 <p className="setup-hint setup-gpu-option">
                                     {t('setup.models.gpu', { gpu: formatSize(gpu.gpu_gb), total: formatSize(gpu.total_gb) })}{' '}
                                     <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
                                 </p>
                             )}
+                            <AgentChoice disabled={busy || runGoing} pending={agentPick?.id ?? null} onPending={setAgentPick} headingId={AGENT_HEADING} />
                             <ModelsStep
                                 plan={plan}
                                 planError={planError}
@@ -1253,8 +1733,20 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 onBack={backOne}
                                 onContinue={(ack) => void commit(ack)}
                                 busy={busy || runGoing}
+                                agentGb={agentGb}
                                 error={actionError ?? startError}
                             />
+                        </>
+                    )}
+
+                    {stage === 'agent' && (
+                        <>
+                            <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.agent.chooseTitle')}</h1>
+                            <AgentChoice disabled={busy || runGoing} pending={agentPick?.id ?? null} onPending={setAgentPick} />
+                            <SetupFooter>
+                                <button type="button" className="btn-secondary" onClick={backToPlan} disabled={busy}>{t('setup.back')}</button>
+                                <button type="button" className="btn-primary" onClick={useCloud} disabled={runGoing}>{t('setup.continue')}</button>
+                            </SetupFooter>
                         </>
                     )}
 
@@ -1306,6 +1798,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             {!cloudProviderBlocked(choice) && (
                                 <CloudPrices provider={choice} limit={3} picked={cloudPick} onPick={setCloudPick} onDefault={setCloudDefault} pickDisabled={keyState.busy || runGoing} />
                             )}
+                            {localSearchModels.length > 0 && !cloudProviderBlocked(choice) && (
+                                <ul className="mc-list setup-local-search">
+                                    <CheckRow
+                                        label={t('setup.key.localSearch')}
+                                        note={t(localSearch ? 'setup.key.localSearchOn' : 'setup.key.localSearchOff')}
+                                        size={localSearchSize != null ? formatSize(localSearchSize) : ''}
+                                        checked={localSearch}
+                                        disabled={keyState.busy || runGoing}
+                                        onChange={setLocalSearch}
+                                    />
+                                </ul>
+                            )}
                             {!usersServer && (
                                 <>
                                     <label className="setup-key-label" htmlFor="setup-key-input">
@@ -1350,7 +1854,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.download.title')}</h1>
                             <p className="setup-lede">{t('setup.download.lede')}</p>
                             {keyAccepted}
-                            <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('setup.download.starting')}</p>
+                            {agentWait ?? <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('setup.download.starting')}</p>}
                         </>
                     )}
 
@@ -1359,7 +1863,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.download.title')}</h1>
                             <p className="setup-lede">{t('setup.download.lede')}</p>
                             {keyAccepted}
-                            {plan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={plan} run={fullRun} onRetry={retryRun} retryDisabled={busy} /></section>}
+                            {contentsPlan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={contentsPlan} run={fullRun} onRetry={retryRun} retryDisabled={busy} /></section>}
                             {(fullRun.models?.length ?? 0) > 0 ? (
                                 <div className={lostContact ? 'is-stale' : undefined}>
                                     <DownloadProgress
@@ -1367,9 +1871,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         names={names}
                                         freeGb={plan?.disk?.free_gb ?? null}
                                         onCancel={() => void cancel()}
-                                        onRetry={(id, kind) => void retryModel(id, kind)}
+                                        onRetry={(id, kind, key) => void retryModel(id, kind, key)}
+                                        askKey={plan?.lemonade.mode === 'external'}
                                         onResume={(id) => void retryModel(id, null)}
                                         onResumeAll={retryRun}
+                                        onFinishWithout={extrasLeft.length > 0 && !componentFailed ? () => void finishWithoutExtras(extrasLeft) : undefined}
                                         onSkip={(id) => void skipModel(id)}
                                         onRestart={() => void restartDownloads()}
                                         busy={busy || !!lostContact}
@@ -1391,13 +1897,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     <p className="setup-hint">{t('setup.optional.lede')}</p>
                                     <ul className="setup-rows">
                                         {optional.map((e) => {
-                                            const added = queued.includes(e.id);
+                                            const added = queued.includes(e.id) || fetching.includes(e.id);
                                             return (
                                                 <li key={e.id} className="setup-result is-waiting">
                                                     <span className="setup-result-label">{t(`setup.purpose.${e.roles[0]}`)}</span>
                                                     <span className="setup-result-value">
                                                         <bdi dir="ltr">{e.size_gb != null ? formatSize(e.size_gb) : t('setup.contents.sizeOnDownload')}</bdi>
-                                                        <button type="button" className="btn-secondary" aria-pressed={added} onClick={() => setQueued((q) => (added ? q.filter((id) => id !== e.id) : [...q, e.id]))}>
+                                                        <button type="button" className="btn-secondary" aria-pressed={added} disabled={fetching.includes(e.id)} onClick={() => setQueued((q) => (added ? q.filter((id) => id !== e.id) : [...q, e.id]))}>
                                                             {added ? t('setup.optional.added') : t('setup.optional.add')}
                                                         </button>
                                                     </span>
@@ -1438,6 +1944,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </SetupFooter>
                                 </>
                             )}
+                            {extrasLeft.length > 0 && !componentFailed && (
+                                <p className="setup-hint">{t('setup.download.extrasLeftNote', { names: extrasLeft.map((id) => names[id] ?? id).join(', ') })}</p>
+                            )}
+                            {localLeft.length > 0 && (
+                                <>
+                                    <p className="setup-hint">{t('setup.download.localOptionalNote')}</p>
+                                    <SetupFooter>
+                                        <button type="button" className="btn-secondary" onClick={() => void finishWithoutExtras(localLeft)} disabled={busy}>{t('setup.download.finishWithoutLocal')}</button>
+                                    </SetupFooter>
+                                </>
+                            )}
                             {runFailed && !downloadDone && !componentFailed && !(fullRun.models ?? []).some((m) => m.state === 'failed' || m.state === 'cancelled') && (
                                 <>
                                     <RunError run={fullRun} />
@@ -1464,10 +1981,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 names={names}
                                 catalog={catalog}
                                 onRetry={retryRun}
-                                onChooseAnother={cloud ? undefined : customize}
+                                // Your setup, not Customize: only Your setup also offers the cloud model.
+                                onChooseAnother={cloud ? undefined : backToPlan}
                                 onCancel={() => void cancel()}
                                 // GAIA never deletes a model on the user's own server.
                                 onDownloadAgain={plan?.lemonade.mode === 'external' ? undefined : (id) => void retryModel(id, 'verify')}
+                                onAdminKey={plan?.lemonade.mode === 'external' ? useAdminKey : undefined}
                                 busy={busy}
                             />
                             {/* A failed test already shows this under its own row. */}
@@ -1505,9 +2024,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         {t('setup.ready.extraFailed', { job: t(`setup.test.job.${r.job}`) })}
                                     </p>
                                 ))}
-                                {notFetched.length > 0 && !confirm && (
+                                {stillFetching.length > 0 && (
+                                    <p className="setup-hint" role="status">
+                                        {t('setup.ready.extraDownloading', { names: stillFetching.map((id) => names[id] ?? id).join(', ') })}
+                                    </p>
+                                )}
+                                {localMissing && (
+                                    <p className="setup-hint" role="status">{t('setup.ready.localMissing')}</p>
+                                )}
+                                {extrasMissing.length > 0 && !confirm && (
                                     <p className="setup-failed-extra" role="alert">
-                                        {t('setup.ready.extraNotFetched', { names: notFetched.map((id) => names[id] ?? id).join(', ') })}
+                                        {t('setup.ready.extraNotFetched', { names: extrasMissing.map((id) => names[id] ?? id).join(', ') })}
                                     </p>
                                 )}
                                 {readyTasks.length > 0 && (
@@ -1540,10 +2067,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
             {confirm?.kind === 'no_fit' && (
                 <ConfirmSheet
-                    title={confirm.models.length === 1
-                        ? t('setup.confirm.noFitOne', { name: confirm.models[0].name })
-                        : t('setup.confirm.noFitMany')}
-                    confirmLabel={t('setup.confirm.downloadAnyway')}
+                    title={onlyTight(confirm.models) ? t('setup.confirm.tightOne', { name: confirm.models[0].name }) : confirm.models.length === 1 ? t('setup.confirm.noFitOne', { name: confirm.models[0].name }) : t('setup.confirm.noFitMany')}
+                    confirmLabel={onlyTight(confirm.models) ? t('setup.confirm.useAnyway') : t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.pickSmaller')}
                     onConfirm={() => { setConfirm(null); setNoFitAcked(true); void commit(ackDisk, true); }}
                     onCancel={() => setConfirm(null)}
@@ -1575,7 +2100,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             void commit(ackDisk, true);
                         } else if (c.then === 'retry') {
                             void api.downloadSetupModel(c.id, { keepTrying, acknowledgeLowDisk: true })
-                                .then(setRun)
+                                .then((s) => {
+                                    setRun(s);
+                                    setNotFetched((n) => n.filter((id) => id !== c.id));
+                                })
                                 .catch((err) => setActionError(errorText(err)));
                         } else {
                             const { gaiaLemonade, options } = lastRun.current;

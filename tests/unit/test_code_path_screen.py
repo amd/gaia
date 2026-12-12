@@ -160,6 +160,22 @@ def test_ordinary_code_is_not_named(home, code):
     assert _named(code, home) == []
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or not os.path.isfile("/etc/passwd"), reason="POSIX only"
+)
+def test_code_reading_etc_passwd_passes_but_writing_it_is_named(home):
+    assert _named("print(open('/etc/passwd').read())", home, may_write=False) == []
+    assert _named("open('/etc/passwd', 'a').write('x')", home, may_write=True)
+
+
+def test_code_naming_another_passwd_or_shadow_is_named(home):
+    assert _named("print(open('/etc/shadow').read())", home, may_write=False)
+    assert _named("print(open('project/passwd').read())", home, may_write=False)
+    assert _named(
+        f"print(open(r'{home / 'project' / 'passwd'}').read())", home, may_write=False
+    )
+
+
 def test_gaia_settings_are_named_only_by_code_that_may_write(home):
     code = f"print(open(r'{home / '.gaia' / 'config.json'}').read())"
 
@@ -360,8 +376,8 @@ def test_always_allow_does_not_cover_a_snippet_naming_a_protected_path(home):
 @pytest.fixture(scope="module")
 def flagship_tools(tmp_path_factory):
     """The flagship's tools, registered by one ChatAgent (building one takes ~10 s)."""
-    pytest.importorskip("gaia_agent")
-    from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+    pytest.importorskip("gaiapy")
+    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
@@ -371,8 +387,8 @@ def flagship_tools(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.chdir(project)
         with (
-            patch("gaia_agent.chat_agent.RAGSDK"),
-            patch("gaia_agent.chat_agent.RAGConfig"),
+            patch("gaiapy.chat_agent.RAGSDK"),
+            patch("gaiapy.chat_agent.RAGConfig"),
         ):
             ChatAgent(ChatAgentConfig(silent_mode=True, allowed_paths=[str(project)]))
         try:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/textutil"
 )
@@ -41,13 +42,14 @@ const (
 	noDetails       = "(nothing more to show)"
 	keepTryingLabel = "Keep trying if the connection drops (up to 2 minutes)"
 
-	statusOnPC      = "on PC"
-	statusUnknown   = "size unknown"
-	markRecommended = "* recommended"
-	markNPU         = "NPU"
-	fitUnknownChip  = "fit unknown"
-	fitUnknownLine  = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
-	mayBeSlow       = "It may be very slow or fail to load."
+	statusOnPC         = "on PC"
+	statusUnknown      = "size unknown"
+	markRecommended    = "* recommended"
+	markNPU            = "NPU"
+	fitUnknownChip     = "fit unknown"
+	fitUnknownLine     = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
+	fitNeedUnknownLine = "GAIA doesn't know how much memory this model needs, so it can't tell if it fits."
+	mayBeSlow          = "It may be very slow or fail to load."
 
 	installedGroup = "%d more already in Lemonade (press l)"
 	installedHide  = "Already in Lemonade (press l to hide)"
@@ -77,23 +79,26 @@ const (
 	checkingModels     = "Everything is downloaded. Checking that the models load…"
 
 	// The Agent UI's setup.label, setup.job and setup.get.
-	labelVerified    = "Verified"
-	labelUntested    = "Untested"
-	jobChatTitle     = "Chat"
-	jobVisionTitle   = "Reading images"
-	jobDocsTitle     = "Documents and memory"
-	jobExtrasTitle   = "Optional extras"
-	extrasOff        = "off by default"
-	extrasNote       = "Off by default. GAIA asks before downloading these the first time you need them."
-	untestedNote     = "Untested models are used at your own risk. They may run, but tools, documents or images might not work well."
-	untestedPicked   = "GAIA will use this model, but we haven't tested it. You can switch in Settings at any time."
-	nothingMore      = "Nothing more to download"
-	otherVision      = "Choose a different vision model"
-	hideVision       = "Hide other vision models"
-	useChatForVision = "Use the chat model"
-	skipVision       = "Skip for now"
-	skipVisionNote   = "Reading images needs a vision model. GAIA will ask before downloading one."
-	notWithThisChat  = "Not available with this chat model"
+	labelVerified = "Verified"
+	labelUntested = "Untested"
+	// labelUntestedBackend is setup.label.untestedBackend: a model on a Lemonade
+	// engine GAIA hasn't tested, beside its own Verified or Untested label.
+	labelUntestedBackend = "Untested backend"
+	jobChatTitle         = "Chat"
+	jobVisionTitle       = "Reading images"
+	jobDocsTitle         = "Documents and memory"
+	jobExtrasTitle       = "Optional extras"
+	extrasOff            = "off by default"
+	extrasNote           = "Off by default. GAIA asks before downloading these the first time you need them."
+	untestedNote         = "Untested models are used at your own risk. They may run, but tools, documents or images might not work well."
+	untestedPicked       = "GAIA will use this model, but we haven't tested it. You can switch in Settings at any time."
+	nothingMore          = "Nothing more to download"
+	otherVision          = "Choose a different vision model"
+	hideVision           = "Hide other vision models"
+	useChatForVision     = "Use the chat model"
+	skipVision           = "Skip for now"
+	skipVisionNote       = "Reading images needs a vision model. GAIA will ask before downloading one."
+	notWithThisChat      = "Not available with this chat model"
 
 	// The Agent UI's setup.contents, with the size kept in a sentence that fits a row.
 	contentsLede      = "Here's everything coming to this PC."
@@ -367,7 +372,7 @@ func failureLine(kind, name, drive string, doneGB, leftGB float64) string {
 		return fmt.Sprintf("Ran out of disk space on %s after %s of %s. Free %s and press r. Nothing was lost; the download continues from where it stopped.",
 			drive, textutil.FormatGB(doneGB), name, textutil.FormatGB(leftGB))
 	case "network":
-		return "The connection dropped while downloading " + name + ". Press r to continue from where it stopped."
+		return "GAIA couldn’t reach the download server for " + name + ". Check your internet connection or proxy, then press r. Anything already downloaded is kept."
 	case "verify":
 		return name + " downloaded but didn't load. Press r to delete it and download it again."
 	case "memory":
@@ -479,3 +484,16 @@ func plural(n int, word string) string {
 	}
 	return fmt.Sprintf("%d %ss", n, word)
 }
+
+// leftForAppsLine says how much memory other apps keep with the pick loaded;
+// the Agent UI says the same (setup.plan.why.headroom).
+func leftForAppsLine(gb float64) string {
+	return "Leaves " + formatGBShort(gb) + " of memory for your other apps, so your PC stays quick while GAIA runs."
+}
+
+// tightChip and tightLine mark a model that fits but leaves other apps little
+// memory (setup.models.warn.tight in the Agent UI).
+const (
+	tightChip = "tight"
+	tightLine = lemonade.TightNote
+)

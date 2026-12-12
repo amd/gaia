@@ -106,6 +106,13 @@ def test_an_attachment_link_is_named_by_its_file():
     )
 
 
+def test_a_bracketed_file_name_names_the_chat():
+    assert (
+        ch._title_from_question("[report[1].pdf](/api/files/uploads/report%5B1%5D.pdf)")
+        == "report[1].pdf"
+    )
+
+
 def test_attachments_are_left_out_of_a_question_title():
     """It read "hi !red.png notes.txt" with an image and a file attached."""
     sent = (
@@ -113,6 +120,14 @@ def test_attachments_are_left_out_of_a_question_title():
         "[notes.txt](/api/files/uploads/cd34_notes.txt)"
     )
     assert ch._title_from_question(sent) == "hi"
+
+
+def test_a_research_message_is_named_by_its_topic():
+    assert ch._title_from_question("/research the EU AI Act") == "the EU AI Act"
+    assert ch._title_from_question("  /RESEARCH\njwst") == "jwst"
+    assert ch._title_from_question("/researcher notes") == "/researcher notes"
+    assert ch._title_from_question("/research-report jwst") == "jwst"
+    assert ch._title_from_question("/research") is None
 
 
 def test_an_image_sent_alone_is_named_by_its_file():
@@ -524,6 +539,27 @@ def test_a_failed_title_request_is_a_warning(lemonade, caplog):
         )
     assert title is None
     assert f"Auto-title request to {CLOUD_MODEL} failed" in caplog.text
+
+
+def test_a_title_server_error_is_asked_once_and_announces_no_retry(lemonade):
+    """A Fireworks 500 on the title was retried five times under a turn that
+    had already answered, and the retries reached the chat as an error."""
+    from gaia.llm.retry import model_retry_notices
+
+    lemonade.add(
+        responses.POST,
+        f"{LEMONADE}/chat/completions",
+        status=500,
+        json={"error": "internal server error"},
+    )
+    notices = []
+    with model_retry_notices(notices.append):
+        title = asyncio.run(
+            ch._generate_session_title(LEMONADE, CLOUD_MODEL, ESSAY, "Tea")
+        )
+    assert title is None
+    assert len(lemonade.calls) == 1
+    assert notices == []
 
 
 # ── A relayed turn is titled on the model it ran on ──────────────────────

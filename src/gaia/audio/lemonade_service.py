@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
     lemonade_auth_headers,
     resolve_lemonade_api_key,
@@ -102,7 +103,8 @@ class LemonadeAudioService:
                 str(m.get("id")) for m in catalog if label in (m.get("labels") or [])
             )
             raise self.error_cls(
-                f"Lemonade at {self.base_url} has no model '{self.model}'. "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} "
+                f"has no model '{self.model}'. "
                 f"Its {label} models are: {', '.join(known) or 'none'}. Pick one "
                 "of those, or update Lemonade Server if the list is empty. "
                 f"See {DOCS_URL}"
@@ -183,7 +185,8 @@ class LemonadeAudioService:
 
         # The hint owns start/install advice; repeating it here doubled it.
         return ConnectionError(
-            f"Lemonade Server is not reachable at {self.base_url} ({error}). "
+            f"Lemonade Server is not reachable at "
+            f"{redact_url_userinfo(self.base_url)} ({error}). "
             f"{describe_start_hint().instruction} If it runs elsewhere, set "
             f"LEMONADE_BASE_URL to that server. See {DOCS_URL}"
         )

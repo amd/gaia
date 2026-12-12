@@ -19,7 +19,8 @@ import os
 import sys
 import tempfile
 import webbrowser
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -27,13 +28,19 @@ from gaia.credential_shapes import redact_file_content
 from gaia.logger import route_console_logging_to_stderr
 from gaia.mcp.ports import AGENT_UI_MCP_PORT
 from gaia.mcp.servers.agent_ui_control import (
+    LOCAL_TOKEN_FILE,
     REMOTE_TOKEN_ENV,
     RemoteBindError,
     TurnRegistry,
+    guarded_loopback_app,
+    is_loopback_host,
+    local_bearer_token,
+    print_token_hint,
     remote_app,
     remote_token,
-    transport_security_settings,
 )
+from gaia.ports import AGENT_UI_PORT
+from gaia.ui.api_token import UITokenError, auth_headers
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
     _THINK_TAG_SUB_RE,
@@ -48,13 +55,40 @@ if TYPE_CHECKING:  # import only for type checking; runtime import is lazy (#175
 logger = logging.getLogger(__name__)
 
 # Default GAIA Agent UI backend URL
-DEFAULT_BACKEND = "http://localhost:4200"
+DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
 
-# The backend refuses any mutating /api request that does not carry this
-# header — it is what stops a web page the user visits from driving the
-# Agent UI (see gaia/ui/security.py). Sent on reads too so no call site
-# has to decide.
-UI_HEADER = {"X-Gaia-UI": "1"}
+
+_screenshot_dir: Optional[str] = None
+
+
+def _private_screenshot_dir() -> str:
+    """This process's own owner-only folder for screenshots, made on first use.
+
+    A fixed folder in the shared temp directory could be made in advance by
+    another account on the PC, which could then read the captures.
+    """
+    global _screenshot_dir
+    if _screenshot_dir is None or not os.path.isdir(_screenshot_dir):
+        _screenshot_dir = tempfile.mkdtemp(prefix="gaia_screenshots_")
+    return _screenshot_dir
+
+
+def _screenshot_window_titles(backend_url: str) -> List[str]:
+    """Fallback browser window title substrings matching *backend_url*."""
+    parsed = urlsplit(backend_url)
+    host_port = parsed.netloc or f"localhost:{AGENT_UI_PORT}"
+    titles = ["GAIA", host_port]
+    if parsed.port is not None:
+        local_port = f"localhost:{parsed.port}"
+        if local_port not in titles:
+            titles.append(local_port)
+    titles.extend(["Chrome", "Edge", "Firefox"])
+    return titles
+
+
+# Every /api request carries the X-Gaia-UI CSRF header and the Agent UI API
+# token (see gaia/ui/security.py and gaia/ui/api_token.py). ``auth_headers``
+# reads the token per request, since the backend may create it after we start.
 MCP_DEFAULT_PORT = AGENT_UI_MCP_PORT
 MCP_DEFAULT_HOST = "localhost"
 
@@ -66,6 +100,9 @@ def _normalize_error(
 
     Returns {"status": "error", "detail": "<clean message>"}.
     """
+    if isinstance(e, UITokenError):
+        return {"status": "error", "detail": str(e)}
+
     if isinstance(e, requests.exceptions.ConnectionError):
         return {
             "status": "error",
@@ -91,13 +128,22 @@ def _normalize_error(
     return {"status": "error", "detail": msg}
 
 
+def _seg(value: str) -> str:
+    """Escape *value* as one URL path segment so it cannot reach another route."""
+    # The server unquotes %2F before routing, so a slash can't be escaped away.
+    if value in (".", "..") or "/" in value:
+        raise ValueError(f"{value!r} is not a valid id")
+    return quote(value, safe="")
+
+
 def _api(
     base_url: str, method: str, path: str, timeout: float = 120, **kwargs
 ) -> Dict[str, Any]:
     """Make an API request to the GAIA Agent UI backend."""
     url = f"{base_url}/api{path}"
-    headers = {**UI_HEADER, **kwargs.pop("headers", {})}
+    extra_headers = kwargs.pop("headers", {})
     try:
+        headers = {**auth_headers(), **extra_headers}
         r = getattr(requests, method)(url, timeout=timeout, headers=headers, **kwargs)
         r.raise_for_status()
         return r.json()
@@ -217,7 +263,7 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
 
     try:
         r = requests.post(
-            url, json=payload, stream=True, timeout=180, headers=UI_HEADER
+            url, json=payload, stream=True, timeout=180, headers=auth_headers()
         )
         r.raise_for_status()
     except requests.exceptions.ConnectionError as e:
@@ -429,16 +475,17 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     @mcp.tool()
     def get_session(session_id: str) -> Dict[str, Any]:
         """Get details of a specific chat session."""
-        return _api(backend_url, "get", f"/sessions/{session_id}")
+        return _api(backend_url, "get", f"/sessions/{_seg(session_id)}")
 
     @mcp.tool()
     def delete_session(session_id: str) -> Dict[str, Any]:
         """Delete a chat session and all its messages."""
+        url = f"{backend_url}/api/sessions/{_seg(session_id)}"
         try:
             r = requests.delete(
-                f"{backend_url}/api/sessions/{session_id}",
+                url,
                 timeout=30,
-                headers=UI_HEADER,
+                headers=auth_headers(),
             )
             r.raise_for_status()
             return {"deleted": True, "session_id": session_id}
@@ -462,7 +509,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             data = _api(
                 backend_url,
                 "get",
-                f"/sessions/{session_id}/messages",
+                f"/sessions/{_seg(session_id)}/messages",
                 params={"limit": limit, "offset": offset},
             )
             if data.get("status") == "error":
@@ -530,7 +577,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
     # ── Turn control (drive a turn without blocking) ───────────────
 
-    turns = TurnRegistry(backend_url, UI_HEADER)
+    turns = TurnRegistry(backend_url, auth_headers)
 
     @mcp.tool()
     def start_message(session_id: str, message: str) -> Dict[str, Any]:
@@ -644,8 +691,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
         steps, tool_calls and agent_elapsed_s come from the agent's answer
         event; tokens_in, tokens_out, tokens_per_second and
-        time_to_first_token_s from the done event (the final model call --
-        the numbers the UI footer shows); turn_output_tokens and
+        time_to_first_token_s from the done event (the numbers the UI footer
+        shows; time_to_first_token_s is the turn's first model call);
+        turn_output_tokens and
         turn_input_tokens sum the whole turn. wall_s is measured here. A
         value nobody reported is null, never a made-up zero.
         """
@@ -667,9 +715,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     @mcp.tool()
     def list_models(provider: str = "local") -> Dict[str, Any]:
         """Chat models a provider offers ("local", "fireworks" or "amd")."""
-        from urllib.parse import quote
-
-        return _api(backend_url, "get", f"/providers/{quote(provider, safe='')}/models")
+        return _api(backend_url, "get", f"/providers/{_seg(provider)}/models")
 
     @mcp.tool()
     def set_model(model: str) -> Dict[str, Any]:
@@ -732,7 +778,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 attach_result = _api(
                     backend_url,
                     "post",
-                    f"/sessions/{session_id}/documents",
+                    f"/sessions/{_seg(session_id)}/documents",
                     json={"document_id": doc_id},
                 )
                 if attach_result.get("status") != "error":
@@ -844,13 +890,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 hwnd = _find_browser_window("GAIA Agent UI")
                 if not hwnd:
                     # Fallback: try common browser titles
-                    for title in [
-                        "GAIA",
-                        "localhost:4200",
-                        "Chrome",
-                        "Edge",
-                        "Firefox",
-                    ]:
+                    for title in _screenshot_window_titles(backend_url):
                         hwnd = _find_browser_window(title)
                         if hwnd:
                             break
@@ -861,8 +901,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                     # Bring window to front so it's not occluded
                     try:
                         win32gui.SetForegroundWindow(hwnd)
-                    except Exception:
-                        pass  # May fail if window is minimized
+                    except Exception as e:
+                        # Fails when the window is minimized; the capture still runs.
+                        logger.debug("Could not bring browser window forward: %s", e)
 
                     rect = win32gui.GetWindowRect(hwnd)
                     # rect = (left, top, right, bottom)
@@ -882,9 +923,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             # Save as compressed JPEG
             if not output_path:
-                tmp_dir = os.path.join(tempfile.gettempdir(), "gaia_screenshots")
-                os.makedirs(tmp_dir, exist_ok=True)
-                output_path = os.path.join(tmp_dir, "screenshot.jpg")
+                output_path = os.path.join(_private_screenshot_dir(), "screenshot.jpg")
 
             img.save(output_path, format="JPEG", quality=quality, optimize=True)
             final_w, final_h = img.size
@@ -1009,7 +1048,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             Returns the full knowledge dict, or ``{"error": "..."}`` on 404.
             """
-            return _api(backend_url, "get", f"/memory/knowledge/{knowledge_id}")
+            return _api(backend_url, "get", f"/memory/knowledge/{_seg(knowledge_id)}")
 
         @mcp.tool()
         def memory_get_by_entity(entity: str, limit: int = 20) -> Dict[str, Any]:
@@ -1027,7 +1066,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             return _api(
                 backend_url,
                 "get",
-                f"/memory/entities/{entity}?limit={limit}",
+                f"/memory/entities/{_seg(entity)}?limit={limit}",
             )
 
         @mcp.tool()
@@ -1050,7 +1089,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             return _api(
                 backend_url,
                 "get",
-                f"/memory/conversations/{session_id}?limit={limit}",
+                f"/memory/conversations/{_seg(session_id)}?limit={limit}",
             )
 
     if _admin_enabled:
@@ -1130,8 +1169,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 if r.status_code == 200:
                     base = f"http://localhost:{port}"
                     break
-            except Exception:
-                continue
+            except requests.RequestException as e:
+                logger.debug("No dev server on port %d: %s", port, e)
 
         if not base:
             base = backend_url
@@ -1151,7 +1190,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         # Signal the frontend to switch to this session via the activate endpoint
         # (emits a set_active_session SSE event App.tsx consumes). Surface an
         # activate failure rather than swallowing it.
-        activate = _api(backend_url, "post", f"/sessions/{session_id}/activate")
+        activate = _api(backend_url, "post", f"/sessions/{_seg(session_id)}/activate")
         if isinstance(activate, dict) and activate.get("status") == "error":
             return {
                 "opened": False,
@@ -1160,8 +1199,21 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 "detail": activate.get("detail", "activate failed"),
             }
 
+        open_url = target_url
+        if base == backend_url:
+            # A browser without the token cookie signs in through a single-use link.
+            launch = _api(backend_url, "post", "/auth/launch-code")
+            if launch.get("status") == "error" or "path" not in launch:
+                return {
+                    "opened": False,
+                    "url": target_url,
+                    "status": "error",
+                    "detail": launch.get("detail", "could not mint a sign-in link"),
+                }
+            open_url = f"{base}{launch['path']}#{session_id}"
+
         try:
-            webbrowser.open(target_url)
+            webbrowser.open(open_url)
             _last_opened_url["url"] = target_url
             return {"opened": True, "url": target_url}
         except Exception as e:
@@ -1175,36 +1227,43 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     return mcp
 
 
-def http_bind_token(host: str, allow_remote: bool) -> Optional[str]:
-    """Check an HTTP bind up front; the bearer token a remote bind needs.
+def http_bind_token(host: str, allow_remote: bool) -> Tuple[str, str]:
+    """Check an HTTP bind up front; the bearer token it requires, and its source.
 
-    Raises :class:`RemoteBindError` for a non-loopback host without
-    ``--allow-remote`` and a token in ``GAIA_AGENT_UI_MCP_TOKEN``.
+    Every HTTP bind needs a token, since any local process can reach loopback.
+    A loopback bind uses ``GAIA_AGENT_UI_MCP_TOKEN`` when set, else a token
+    GAIA generates owner-only in its home folder. A non-loopback bind raises
+    :class:`RemoteBindError` unless ``--allow-remote`` is given and that
+    variable holds the token.
     """
-    return remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV))
+    if is_loopback_host(host):
+        return local_bearer_token(REMOTE_TOKEN_ENV, LOCAL_TOKEN_FILE)
+    return (
+        remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV)),
+        f"${REMOTE_TOKEN_ENV}",
+    )
 
 
-def run_http(
-    mcp: "MCPServer", host: str, port: int, token: Optional[str] = None
-) -> None:
-    """Serve over streamable HTTP, refusing any request a web page sends.
+def run_http(mcp: "MCPServer", host: str, port: int, token: str) -> None:
+    """Serve over streamable HTTP, token-guarded, refusing any web page.
 
     This server can answer permission prompts, so the SDK's default -- which
-    trusts any ``http://localhost:*`` origin -- is too loose, and a
-    non-loopback bind is served only with a bearer token.
+    trusts any ``http://localhost:*`` origin and any local caller -- is too
+    loose. A non-loopback bind additionally drops the Host pin, because LAN
+    clients address the machine by its own name.
     """
-    if token:
-        import uvicorn
+    import uvicorn
 
+    if not token:
+        raise RemoteBindError(
+            "Refusing to serve HTTP without a bearer token: any local process "
+            "could drive the Agent UI. Get one from http_bind_token()."
+        )
+    # Not mcp.run(): its own uvicorn can't arm the listener guard.
+    if is_loopback_host(host):
+        uvicorn.run(guarded_loopback_app(mcp, host, token), host=host, port=port)
+    else:
         uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
-        return
-    remote_token(host, False, None)  # loopback only without a token
-    mcp.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        transport_security=transport_security_settings(host),
-    )
 
 
 def main():
@@ -1240,10 +1299,10 @@ def main():
     )
     args = parser.parse_args()
 
-    token = None
+    token = source = None
     if not args.stdio:
         try:
-            token = http_bind_token(args.host, args.allow_remote)
+            token, source = http_bind_token(args.host, args.allow_remote)
         except RemoteBindError as e:
             print(f"Error: {e}", file=sys.stderr)
             raise SystemExit(2) from e
@@ -1259,6 +1318,7 @@ def main():
         print("\n🚀 GAIA Agent UI MCP Server")
         print(f"   Backend: {args.backend}")
         print(f"   MCP: http://{args.host}:{args.port}/mcp")
+        print_token_hint(source)
         try:
             tool_count = len(
                 mcp._tool_manager._tools

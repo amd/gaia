@@ -19,6 +19,8 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    SMALL_DEFAULT_MODEL_NAME,
+    TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
     LemonadeClientError,
 )
@@ -32,6 +34,8 @@ _REAL_LEMONADE = sp._lemonade
 UI = {"X-Gaia-UI": "1"}
 BIG_GPU = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=500)
 SMALL_GPU = MachineCapacity(memory_gb=12, memory_source="AMD iGPU", disk_free_gb=500)
+# A 16 GB laptop with a 4 GB carve-out: 10 GB for models, 16 GB of RAM in all.
+LAPTOP_16 = MachineCapacity(memory_gb=10, memory_source="AMD iGPU", disk_free_gb=500)
 
 
 @pytest.fixture(autouse=True)
@@ -50,19 +54,40 @@ def config_file(tmp_path, monkeypatch):
 class _FakeLemonade:
     """A running Lemonade on a PC with *capacity*; *downloaded* models are on disk."""
 
-    def __init__(self, capacity, downloaded=(), version="2026.44.1"):
+    def __init__(
+        self, capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None
+    ):
         self.capacity = capacity
         self.downloaded = set(downloaded)
         self.version = version
+        self.ram_gb = ram_gb if ram_gb is not None else capacity.memory_gb + 64
+        # An iGPU's split: its carve-out plus the shared RAM that makes the pool.
+        self.carve_out = carve_out
 
     def health_check(self):
         return {"status": "ok", "version": self.version}
 
+    def check_model_available(self, model_id):
+        return model_id in self.downloaded
+
     def get_system_info(self, timeout=None):
         return {
-            "Physical Memory": f"{self.capacity.memory_gb + 64:.2f} GB",
+            "Physical Memory": f"{self.ram_gb:.2f} GB",
+            "OS Version": "Windows 11 Pro",
             "devices": {
-                "amd_igpu": {"available": True, "vram_gb": self.capacity.memory_gb},
+                (
+                    "amd_dgpu"
+                    if self.capacity.memory_source == "AMD GPU"
+                    else "amd_igpu"
+                ): (
+                    {"available": True, "vram_gb": self.capacity.memory_gb}
+                    if self.carve_out is None
+                    else {
+                        "available": True,
+                        "vram_gb": self.carve_out,
+                        "virtual_mem_gb": self.capacity.memory_gb - self.carve_out,
+                    }
+                ),
                 "amd_npu": {"available": True},
             },
             "model_storage": {"free_bytes": self.capacity.disk_free_gb * 1e9},
@@ -75,6 +100,8 @@ class _FakeLemonade:
                 for m, size in (
                     (LARGE_DEFAULT_MODEL_NAME, 23.3),
                     (DEFAULT_MODEL_NAME, 5.6),
+                    (SMALL_DEFAULT_MODEL_NAME, 3.58),
+                    (TINY_DEFAULT_MODEL_NAME, 2.01),
                     (DEFAULT_EMBEDDING_MODEL.removeprefix("user."), 0.3),
                 )
             ]
@@ -85,8 +112,8 @@ class _FakeLemonade:
 def running(monkeypatch):
     """Point the plan at a fake running server on *capacity*."""
 
-    def use(capacity, downloaded=(), version="2026.44.1"):
-        fake = _FakeLemonade(capacity, downloaded, version)
+    def use(capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None):
+        fake = _FakeLemonade(capacity, downloaded, version, ram_gb, carve_out)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
         return fake
 
@@ -241,6 +268,13 @@ def test_use_mine_on_a_big_pc_names_the_large_model_and_its_real_size(running):
     assert plan["memory_gb"] == round(96 * GB_PER_GIB)
 
 
+def test_an_older_lemonade_on_a_big_pc_plans_gemma(running):
+    running(BIG_GPU, version="2026.44.1")
+    plan = sp.build_plan()
+    assert plan["chat_model"]["id"] == DEFAULT_MODEL_NAME
+    assert LARGE_DEFAULT_MODEL_NAME not in _plan_ids(plan)
+
+
 def test_chat_on_a_cloud_model_plans_no_local_chat_download(running, config_file):
     """Settings must not arm a 23 GB download nobody chose while chat runs in the cloud."""
     running(BIG_GPU)
@@ -273,10 +307,23 @@ def test_options_say_which_models_fit(running):
     assert options[DEFAULT_MODEL_NAME]["fits"] is True
 
 
-def test_options_show_the_catalog_size(running):
-    running(BIG_GPU)
+def test_options_show_the_size_settings_shows(running, monkeypatch):
+    """A server that lists GiB (5.56, 34.59) still reads 5.97 and 37.1 GB here."""
+    fake = running(BIG_GPU)
+    gib = {LARGE_DEFAULT_MODEL_NAME: 34.59, DEFAULT_MODEL_NAME: 5.56}
+    listed = fake.list_models
+    monkeypatch.setattr(
+        fake,
+        "list_models",
+        lambda show_all=False: {
+            "data": [
+                {**e, "size": gib.get(e["id"], e["size"])} for e in listed()["data"]
+            ]
+        },
+    )
     options = {o["id"]: o for o in sp.build_plan()["options"]}
-    assert options[DEFAULT_MODEL_NAME]["size_gb"] == 5.6
+    assert options[DEFAULT_MODEL_NAME]["size_gb"] == 5.97
+    assert options[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 37.1
 
 
 def test_picking_the_smaller_model_saves_it_and_drops_the_large_download(
@@ -289,6 +336,109 @@ def test_picking_the_smaller_model_saves_it_and_drops_the_large_download(
     assert plan["chat_model"]["id"] == DEFAULT_MODEL_NAME
     assert plan["chat_model"]["user_set"] is True
     assert LARGE_DEFAULT_MODEL_NAME not in _plan_ids(plan)
+
+
+def test_a_16gb_laptop_gets_the_2b_and_keeps_10gb_for_other_apps(running):
+    running(LAPTOP_16, ram_gb=16, carve_out=4)
+    plan = sp.build_plan()
+    by_id = {e["id"]: e for e in plan["catalog"]}
+    # Apps never get the GPU's 4 GB carve-out, which here outweighs the model.
+    held = max(by_id[TINY_DEFAULT_MODEL_NAME]["need_gb"], 4 * GB_PER_GIB)
+    left = 16 * GB_PER_GIB - held
+    assert plan["left_for_apps_gb"] == round(left, 1)
+    assert plan["left_for_apps_gb"] > 10 * GB_PER_GIB
+    assert plan["recommended_model"] == TINY_DEFAULT_MODEL_NAME
+    assert plan["chat_model"]["id"] == TINY_DEFAULT_MODEL_NAME
+    # It reads images itself, so the download is the model and the embedder.
+    assert set(_plan_ids(plan)) == {TINY_DEFAULT_MODEL_NAME, DEFAULT_EMBEDDING_MODEL}
+    assert plan["download_gb"] == round(2.01 + 0.3, 1)
+    by_id = {e["id"]: e for e in plan["catalog"]}
+    # Gemma and the 4B would load, but leave other apps too little: tight.
+    for model_id in (DEFAULT_MODEL_NAME, SMALL_DEFAULT_MODEL_NAME):
+        assert by_id[model_id]["fits"] is True and by_id[model_id]["tight"] is True
+    assert by_id[TINY_DEFAULT_MODEL_NAME]["tight"] is False
+
+
+def test_an_8gb_laptop_is_not_asked_to_confirm_its_own_pick(running):
+    """Nothing is left once other apps get 10 GB, but the floor is never tight:
+    there is no smaller model to offer instead."""
+    laptop = MachineCapacity(memory_gb=4.2, memory_source="AMD iGPU", disk_free_gb=500)
+    running(laptop, ram_gb=8)
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == TINY_DEFAULT_MODEL_NAME
+    pick = next(e for e in plan["catalog"] if e["id"] == TINY_DEFAULT_MODEL_NAME)
+    assert pick["fits"] is True and pick["tight"] is False
+
+
+def test_left_for_apps_never_counts_the_gpu_carve_out(running):
+    """A 128 GB Strix Halo with 96 GB reserved for its GPU: apps get the other
+    32 GB, not 128 GB less the model."""
+    halo = MachineCapacity(memory_gb=111.8, memory_source="AMD iGPU", disk_free_gb=900)
+    fake = running(halo, ram_gb=128)
+    real = fake.get_system_info
+
+    def with_carve_out(timeout=None):
+        info = real(timeout)
+        info["devices"] = {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "vram_gb": 96.0,
+                    "virtual_mem_gb": 15.8,
+                }
+            ]
+        }
+        return info
+
+    fake.get_system_info = with_carve_out
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    assert plan["left_for_apps_gb"] == round((128 - 96) * GB_PER_GIB, 1)
+
+
+def test_a_32gb_pc_gets_gemma_with_room_to_spare(running):
+    running(SMALL_GPU, ram_gb=32)
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == DEFAULT_MODEL_NAME
+    gemma = next(e for e in plan["catalog"] if e["id"] == DEFAULT_MODEL_NAME)
+    assert gemma["fits"] is True and gemma["tight"] is False
+
+
+def test_a_discrete_gpu_keeps_nothing_back(running):
+    """The model sits in the card's own memory, so no RAM is held back."""
+    dgpu = MachineCapacity(memory_gb=8, memory_source="AMD GPU", disk_free_gb=500)
+    running(dgpu, ram_gb=32)
+    plan = sp.build_plan()
+    assert plan["left_for_apps_gb"] is None
+
+
+def test_choosing_gemma_on_a_16gb_laptop_asks_then_saves_it(running, config_file):
+    running(LAPTOP_16, ram_gb=16, carve_out=4)
+    with pytest.raises(sp.NeedsAcknowledgement) as asked:
+        sp.choose_chat_model(DEFAULT_MODEL_NAME)
+    message = asked.value.detail["message"]
+    assert "would leave your other apps little memory" in message
+    assert "may not run" not in message
+    sp.choose_chat_model(DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    assert json.loads(config_file.read_text())["default_model"] == DEFAULT_MODEL_NAME
+    plan = sp.build_plan()
+    assert plan["chat_model"] == {
+        "id": DEFAULT_MODEL_NAME,
+        "user_set": True,
+        "size_gb": 5.6,
+        "downloaded": False,
+    }
+    assert TINY_DEFAULT_MODEL_NAME not in _plan_ids(plan)
+    # Choosing the small model again saves it rather than handing it back:
+    # with no default_model, every agent would fall back to the Gemma this PC
+    # never downloaded.
+    sp.choose_chat_model(TINY_DEFAULT_MODEL_NAME)
+    saved = json.loads(config_file.read_text())["default_model"]
+    assert saved == TINY_DEFAULT_MODEL_NAME
+    from gaia.llm.lemonade_client import resolve_default_chat_model
+
+    assert resolve_default_chat_model() == TINY_DEFAULT_MODEL_NAME
 
 
 def test_picking_the_recommendation_again_hands_the_choice_back_to_setup(
@@ -412,6 +562,25 @@ def lemonade_target(monkeypatch):
     return use
 
 
+@pytest.mark.parametrize(
+    "url, remote",
+    [
+        ("http://192.168.1.50:13305", True),
+        ("http://gpu-box.lan:13305", True),
+        ("http://127.0.0.1:13305", False),
+        ("http://localhost:13305", False),
+    ],
+)
+def test_the_plan_says_when_the_users_server_is_on_another_pc(
+    lemonade_target, url, remote
+):
+    """Setup's "this PC" lines are wrong for a server on another PC (#10107)."""
+    from gaia.llm import lemonade_choice
+
+    lemonade_target(lemonade_choice.MODE_EXTERNAL, base_url=url)
+    assert sp._lemonade()["remote"] is remote
+
+
 def test_gaias_own_not_running_never_asks_the_default_port(
     lemonade_target, monkeypatch
 ):
@@ -423,7 +592,13 @@ def test_gaias_own_not_running_never_asks_the_default_port(
         lambda self: pytest.fail(f"asked {self.base_url}, not GAIA's own server"),
     )
     plan = sp.build_plan()
-    assert plan["lemonade"] == {"mode": "gaia", "url": None, "reachable": False}
+    assert plan["lemonade"] == {
+        "mode": "gaia",
+        "url": None,
+        "reachable": False,
+        "remote": False,
+        "models_folder": None,
+    }
     assert plan["chat_model"]["downloaded"] is None
     assert plan["decided_after_server"] is True
     assert plan["download_gb"] and plan["download_gb"] > 5
@@ -477,6 +652,8 @@ def client():
     app = FastAPI()
     app.include_router(setup_router.router)
     app.state.db = ChatDatabase(":memory:")
+    # The test client is no real address; requests here stand for this PC's.
+    app.dependency_overrides[setup_router.require_local_pc] = lambda: None
     return TestClient(app)
 
 
@@ -580,6 +757,43 @@ def test_choices_on_the_setup_screen_return_its_local_plan(
     )
     assert r.status_code == 200
     assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_a_models_folder_is_used_and_the_new_plan_returned(
+    client, running, monkeypatch
+):
+    from gaia.llm import models_folder
+
+    running(BIG_GPU, downloaded=[DEFAULT_MODEL_NAME])
+    chosen = []
+    monkeypatch.setattr(models_folder, "use_models_folder", chosen.append)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI)
+    assert r.status_code == 200
+    assert chosen == ["D:/hf/hub"]
+    assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_choosing_a_models_folder_answers_only_this_pc(running):
+    app = FastAPI()
+    app.include_router(setup_router.router)
+    app.state.db = ChatDatabase(":memory:")
+    r = TestClient(app).post(
+        "/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI
+    )
+    assert r.status_code == 403
+
+
+def test_an_unusable_models_folder_is_422_saying_why(client, running, monkeypatch):
+    from gaia.llm import models_folder
+
+    def refuse(path):
+        raise models_folder.ModelsFolderError("No Lemonade models are in D:/x.")
+
+    running(BIG_GPU)
+    monkeypatch.setattr(models_folder, "use_models_folder", refuse)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/x"}, headers=UI)
+    assert r.status_code == 422
+    assert r.json()["detail"] == "No Lemonade models are in D:/x."
 
 
 def test_setup_screen_can_skip_the_local_chat_pick_while_chat_is_on_the_cloud(
@@ -768,8 +982,11 @@ def test_catalog_shows_settings_size_for_a_model_outside_setups_own(
     shown = sp.model_choice.download_size_gb(MUSE_GLIMMER_MODEL_NAME, 19.9)
     assert shown == 21.36
     assert _entry(plan, MUSE_GLIMMER_MODEL_NAME)["full_size_gb"] == shown
-    # Setup's own models keep the size the plan's fit checks run on.
-    assert _entry(plan, DEFAULT_MODEL_NAME)["full_size_gb"] == 5.6
+    # Setup's own models show Settings' size too; the download the plan's
+    # disk check sums stays the server's figure.
+    gemma = _entry(plan, DEFAULT_MODEL_NAME)
+    assert gemma["full_size_gb"] == 5.97
+    assert gemma["size_gb"] == 5.6
 
 
 def test_catalog_leaves_out_cloud_models_lemonade_lists_as_downloaded(
@@ -791,12 +1008,92 @@ def test_catalog_leaves_out_cloud_models_lemonade_lists_as_downloaded(
     assert cloud["id"] not in ids
 
 
+def _image_entry(model_id, downloaded, size):
+    return {
+        "id": model_id,
+        "downloaded": downloaded,
+        "size": size,
+        "recipe": "sd-cpp",
+        "labels": ["image"],
+        "image_defaults": {"width": 512, "height": 512, "steps": 4},
+    }
+
+
+@pytest.fixture
+def image_box(flm_box, monkeypatch):
+    """A Lemonade with two image models on disk, one only offered, one an upscaler."""
+    fake = flm_box()
+    listed = fake.list_models
+    images = [
+        _image_entry("SD-Turbo", True, 4.86),
+        _image_entry("SDXL-Base-1.0", True, 6.46),
+        _image_entry("SD-1.5", False, 7.7),
+        {**_image_entry("RealESRGAN", True, 0.1), "labels": ["image", "upscaling"]},
+    ]
+    monkeypatch.setattr(
+        fake, "list_models", lambda show_all=False: {"data": listed()["data"] + images}
+    )
+    return fake
+
+
+def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
+    """Settings > Image creation offers them, so Manage downloads must list them."""
+    catalog = sp.build_plan()["catalog"]
+    for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
+        row = next(e for e in catalog if e["id"] == model_id)
+        assert row["downloaded"] and row["gaia_model"]
+        assert row["roles"] == ["image_creation"] and row["support"] is None
+        assert not row["chat_choice"] and not row["planned"]
+    ids = [e["id"] for e in catalog]
+    # Not downloaded, or not a picture maker: nothing to free, nothing to list.
+    assert "SD-1.5" not in ids and "RealESRGAN" not in ids
+
+
+def test_setup_offers_the_image_models_on_the_server_and_the_saved_choice(
+    image_box, config_file
+):
+    """Setup offers them beside SDXL-Turbo, and starts on the one Settings saved."""
+    config_file.write_text(json.dumps({"image_model": "SD-Turbo"}))
+    plan = sp.build_plan()
+    assert plan["image_model"] == "SD-Turbo"
+    for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
+        assert _entry(plan, model_id)["image_choice"] is True
+    sdxl = next((e for e in plan["catalog"] if e["id"] == "SDXL-Turbo"), None)
+    assert sdxl is None or sdxl["image_choice"] is False
+    assert not any(e["image_choice"] for e in plan["catalog"] if not e["downloaded"])
+
+
+def test_a_listed_image_model_is_removed_like_any_other_model(
+    client, image_box, config_file
+):
+    r = client.post(
+        "/api/setup/models/remove", json={"model_id": "SDXL-Base-1.0"}, headers=UI
+    )
+    assert r.status_code == 200 and r.json()["freed_gb"] == 6.5
+    assert image_box.deleted == ["SDXL-Base-1.0"]
+    assert json.loads(config_file.read_text())["skipped_models"] == ["SDXL-Base-1.0"]
+
+
 @pytest.mark.parametrize(
     "entry, kept",
     [
         ({"id": "fireworks.glm-5p3-flash", "labels": ["chat"]}, False),
         ({"id": "openrouter.some-model", "labels": ["chat", "cloud"]}, False),
         ({"id": "user.My-Local-GGUF", "labels": ["chat"], "device": "none"}, True),
+        # Engines GAIA hasn't evaluated chat on are not offered (#10110).
+        (
+            {
+                "id": "Qwen4-35B-A3B-Loom",
+                "labels": ["chat", "vision"],
+                "recipe": "loom",
+            },
+            False,
+        ),
+        (
+            {"id": "Some-Model-Hybrid", "labels": ["chat"], "recipe": "ryzenai-llm"},
+            False,
+        ),
+        ({"id": "Some-Model-LLAMACPP", "labels": ["chat"], "recipe": "LlamaCpp"}, True),
     ],
 )
 def test_catalog_tells_a_local_model_from_a_cloud_one(
@@ -874,6 +1171,26 @@ def test_a_skipped_model_leaves_the_download_and_says_what_stops(flm_box):
     assert DEFAULT_MODEL_NAME not in [m["id"] for m in plan["models"]]
     assert _entry(plan, DEFAULT_MODEL_NAME)["skipped"]
     assert plan["download_gb"] == pytest.approx(0.3)
+
+
+def test_skip_for_now_records_gemma_on_disk_that_setup_no_longer_plans(
+    flm_box, config_file
+):
+    """The user's own chat model drops Gemma from the plan, but it is on disk and
+    setup would test it; Skip for now must be able to say no (#10110)."""
+    flm_box(downloaded=(FLM, DEFAULT_MODEL_NAME))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    assert not _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["planned"]
+    sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
+    assert json.loads(config_file.read_text())["skipped_models"] == [DEFAULT_MODEL_NAME]
+    assert _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["skipped"]
+
+
+def test_a_vision_model_not_on_disk_or_planned_is_not_skippable(flm_box, config_file):
+    flm_box(downloaded=(FLM,))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    with pytest.raises(sp.UnknownModel):
+        sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
 
 
 def test_picking_a_skipped_model_takes_it_off_the_skip_list(flm_box, config_file):
@@ -1375,6 +1692,28 @@ def test_a_model_too_big_for_memory_says_memory(flm_box):
     assert qwen["fits"] is False and qwen["fit_code"] == "memory"
 
 
+def test_setup_offers_only_chat_models_that_fit_and_never_flash(running):
+    from gaia.llm.lemonade_client import FLASH_OPTION_MODEL_NAME
+
+    running(SMALL_GPU)
+    plan = sp.build_plan()
+    assert _entry(plan, LARGE_DEFAULT_MODEL_NAME)["setup_offer"] is False
+    assert _entry(plan, DEFAULT_MODEL_NAME)["setup_offer"] is True
+    running(BIG_GPU)
+    plan = sp.build_plan()
+    assert _entry(plan, LARGE_DEFAULT_MODEL_NAME)["setup_offer"] is True
+    assert _entry(plan, FLASH_OPTION_MODEL_NAME)["setup_offer"] is False
+
+
+def test_setup_keeps_offering_the_users_own_chat_model_even_when_it_does_not_fit(
+    running,
+):
+    running(SMALL_GPU)
+    sp.choose_chat_model(LARGE_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    qwen = _entry(sp.build_plan(), LARGE_DEFAULT_MODEL_NAME)
+    assert qwen["fits"] is False and qwen["setup_offer"] is True
+
+
 def test_choosing_an_npu_model_that_cant_run_here_is_refused_not_confirmed(
     client, running
 ):
@@ -1471,3 +1810,127 @@ def test_a_release_candidates_plan_names_its_own_pre_release_for_the_agent(
     assert agent_source() == "hub.amd-gaia.ai"
     monkeypatch.setattr(prerelease, "CORE_VERSION", "0.26.0rc32")
     assert agent_source() == "github.com/amd/gaia/releases/tag/v0.26.0-rc32"
+
+
+def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
+    """A field the apps don't declare is dead on arrival: a rename must fail here."""
+    import re
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[4]
+    ts = (repo / "src/gaia/apps/webui/src/types/setup.ts").read_text(encoding="utf-8")
+    go = (repo / "tui/internal/setupapi/types.go").read_text(encoding="utf-8")
+    ts_keys = set(re.findall(r"^\s+(\w+)\??:", ts, re.M))
+    go_keys = set(re.findall(r'json:"(\w+)', go))
+    running(LAPTOP_16, ram_gb=16, carve_out=4)
+    plan = sp.build_plan()
+    for key in ("left_for_apps_gb", "recommended_model"):
+        assert key in plan and key in ts_keys and key in go_keys, key
+    entry = plan["catalog"][0]
+    for key in ("tight", "fits", "fit_code", "reads_images", "setup_offer"):
+        assert key in entry and key in ts_keys and key in go_keys, key
+
+
+def test_plan_names_the_gpu_whose_memory_it_counts(running):
+    """With an iGPU and a discrete card, llama.cpp loads on the card, so the plan
+    counts the card's memory and names the card (#9934, #10116)."""
+    fake = running(BIG_GPU, ram_gb=64)
+    real = fake.get_system_info
+
+    def mixed(timeout=None):
+        info = real(timeout)
+        info["devices"] = {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": "AMD Radeon 8060S Graphics",
+                    "vram_gb": 0.5,
+                    "virtual_mem_gb": 62.5,
+                },
+                {
+                    "available": True,
+                    "integrated": False,
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vram_gb": 24.0,
+                },
+            ]
+        }
+        return info
+
+    fake.get_system_info = mixed
+    plan = sp.build_plan()
+    assert plan["memory_source"] == "AMD GPU"
+    assert plan["gpu_name"] == "AMD Radeon RX 7900 XTX"
+
+
+def test_plan_on_system_ram_names_no_gpu(no_server):
+    assert sp.build_plan()["gpu_name"] is None
+
+
+def test_choosing_an_npu_model_on_a_pc_without_one_says_it_needs_an_npu(running):
+    """`gaia init --use-model <FLM>` on a GPU-only PC named no NPU before."""
+    from gaia.llm.lemonade_client import NPU_DEFAULT_MODEL_NAME
+
+    fake = running(SMALL_GPU)
+    report = fake.get_system_info
+
+    def no_npu(timeout=None):
+        out = report(timeout)
+        out["devices"]["amd_npu"] = {"available": False}
+        return out
+
+    fake.get_system_info = no_npu
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Ryzen AI NPU" in str(raised.value)
+    assert "not a chat model GAIA knows" not in str(raised.value)
+
+
+def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
+    running(SMALL_GPU)
+    warnings = sp.extra_model_fit_warnings(
+        [LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME]
+    )
+    assert len(warnings) == 1
+    assert "may not fit this PC" in warnings[0]
+    assert "asked for it by name" in warnings[0]
+    assert sp.extra_model_fit_warnings([]) == []
+
+
+def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
+    """A model Lemonade labels vision is described as such, never used for images."""
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    plan = sp.build_plan()
+    flm = _entry(plan, FLM)
+    assert flm["vision_label"] is True and flm["reads_images"] is False
+    assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_a_downloaded_large_model_needs_no_free_disk(running):
+    """Qwen4 already on disk stays the pick on a nearly full drive."""
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk, downloaded={LARGE_DEFAULT_MODEL_NAME})
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert options[LARGE_DEFAULT_MODEL_NAME]["fits"] is True
+
+
+def test_an_undownloaded_large_model_still_needs_free_disk(running):
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk)
+    plan = sp.build_plan()
+    assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]

@@ -14,17 +14,27 @@ Type a question, send it, and watch GAIA work through it. This page covers every
 ## The message box
 
 - **Message box:** **+** attaches files (or drag them in), the shield picks the
-  permission mode, the model chip picks the model, and Send turns into Stop
-  while GAIA is working. In a chat, the folder chip beside the model names the
+  permission mode, the run-mode chip picks where chat runs (Local or Cloud), and
+  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the
   folder GAIA works in; click it to see and manage the chat's folders in the
   session panel.
+- **Fast and light:** shown beside the run-mode chip while the Fast and
+  light agent (`gaiacpp`) answers, so you know which agent you're talking to.
+  Click it to open **Settings › Agent & model**. Full-featured shows no chip.
+- **Research:** the telescope chip next to the message box. While it is on,
+  each message in that chat is researched: GAIA searches the web, reads the
+  sources and writes a report that cites each page it read. Turned on before a
+  new chat's first message, it stays on in the chat that starts; other chats
+  are not affected. Typing `/research <topic>` does the same for one message. See [Deep research](/guides/gaia#deep-research).
 
 `Enter` sends and `Shift+Enter` starts a new line. The rest are under [Shortcuts](/guides/agent-ui/documents#shortcuts).
 
-Type `/` at the start of the box to list your installed skills. `↑`/`↓` move,
-`Tab` or `Enter` fills in the name, and `Esc` hides the list. Add your request
-after the name and send it, and GAIA follows that skill for it:
-`/pdf turn notes.md into a report`. See [Skills](/guides/gaia#skills).
+Type `/` at the start of the box or after a space, anywhere in your message,
+to list your installed skills. `↑`/`↓` move, `Tab` or `Enter` fills in the
+name, and `Esc` hides the list. Send it, and GAIA follows that skill for the
+message: `/pdf turn notes.md into a report`, or `turn notes.md into a report
+with /pdf`. The skill that will run is shown in color, in the box and in the
+sent message; hover it to read what the skill does. See [Skills](/guides/gaia#skills).
 
 ## While GAIA works
 
@@ -33,6 +43,34 @@ after the name and send it, and GAIA follows that skill for it:
   each step shows as one line with its own timer, and live reasoning scrolls
   by under **Thinking**. A line at the end says what the model is doing between
   steps. Picking up a skill gets its own highlighted line.
+- **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel
+  eyes that look around while GAIA thinks, scan while it reads, strain while a
+  tool runs, and look up at you when it needs an answer. When a step finishes,
+  its icon takes their place, all in the same blue, and a finished thought's
+  eyes turn into a small pixel brain. The spot never changes size, so the text
+  beside it never moves. They first react for a couple of
+  seconds to your message, as GAIA would: a small bow at a thank-you, sadness
+  when you share bad news, a glare if you insult her, a determined look when
+  you say you are confused, a wave at hello and goodbye. That first reaction
+  comes from matching words in your message on this PC, in English only;
+  nothing is sent anywhere. Once the reply is finished, the eyes react to it
+  the same way, from its words on this PC: concerned at an apology or an
+  error, happy at a greeting or thanks, curious when GAIA asks you something
+  back. They play it in the last step's icon spot before
+  it settles, or on a line of their own when the reply has no steps. Code in
+  the reply is ignored, and the model is never asked for a mood.
+- **The icon GAIA's eyes settle on** stays with the answer, even after you
+  reopen the chat. It is the brain unless something stands out: a tear after
+  an apology, a cloud after an error, a sun after a greeting or thanks, and a
+  question mark when GAIA ends by asking you something, so you know it is
+  your turn. Hover it, or listen with a
+  screen reader, for what it means ("GAIA is sad"). It sits on the
+  thought that led to the answer, or on the folded line of steps; a reply
+  with no steps gets it on a short line of its own, and only when it is not
+  the brain. Each state plays a
+  little differently every time. In Arabic the eyes are mirrored, so they read
+  and glance from right to left. With reduced motion turned on in your system
+  settings the eyes hold still.
 - **Once the answer is in**, the steps between two notes fold into one line
   ("Read web page, read file") you can open for the detail, and reasoning
   folds to "Thought for 8s".
@@ -41,6 +79,8 @@ after the name and send it, and GAIA follows that skill for it:
 
 - **The line under an answer** says how long it took and where it ran
   ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).
+  Time a permission prompt spent waiting for you is left out of that figure and
+  listed on its own ("Waited 1 min 20 s for you").
   Hover or click it for the rest: when the first word came, how many steps GAIA
   took, and the exact numbers, including the tokens the whole turn read and
   wrote across every model call. "Steps" is the agent's own count, the same
@@ -58,8 +98,9 @@ ends, in the order you typed. To add a detail to the work already running, press
 **Add to this reply** on a queued message: GAIA reads it at its next step
 without starting over, though it may not answer it separately. If the reply
 ends before reading it, it goes back in the queue. If the reply can't take it,
-the message says so and waits to go out when the reply ends. Press Stop and anything still
-queued goes back into the message box.
+the message says so and waits to go out when the reply ends. Press **Stop** and
+anything still queued goes back into that chat's message box, even if you switch
+chats before the reply finishes.
 
 A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh.
@@ -96,8 +137,12 @@ loading it. Your next message loads the chat's own model again.
 
 Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,
 a tip split or a loan payment, and the answer arrives as a card you can use
-rather than a wall of text. The **Try** row on a new chat fills in an example
-of each, and the first card you get carries a short tip on what it can do.
+rather than a wall of text. A new chat offers up to three starters under the
+message box: up to two tasks for what this PC is set up for, such as asking about
+your indexed documents or working on code in your folder, and an example that
+ends in a card. Picking one fills in the message box for you to edit and send;
+nothing is sent until you do. The first card you get carries a short tip on what
+it can do.
 
 | Card | What you can do with it |
 |------|------------------------|
@@ -121,14 +166,37 @@ can be printed.
 The model fills in the card and the app does the math, so amounts and payments
 are exact even on a small local model.
 
+## Ask GAIA about the app
+
+Ask how to do something in GAIA itself, such as "how do I turn on dark mode?",
+"where do I add an API key?" or "what does full access mean?". GAIA looks the
+answer up in this guide instead of guessing, and puts what you need in the
+chat:
+
+- **A control you can click**, for Appearance, Language, **Remember across
+  chats** and **Show resource usage in chats**. It shows the setting as it is
+  now, and changes it when you click. GAIA itself never changes a setting.
+- **An Open Settings button** that lands on the right tab, or on the setting
+  itself. Anything that widens what GAIA may do, such as full access, Local
+  only, API keys or the model server, always opens in Settings and never gets
+  a switch in the chat.
+- **A button for a page**: Memory, the Document library or Scheduled.
+
+The [terminal app](/guides/tui) answers the same questions from its own guide
+and names where to go; it shows no controls. The Fast and light agent
+(`gaiacpp`) doesn't look the guide up yet.
+
 ## Images and audio
 
 An image the agent generates shows in the answer; click it to see it full size.
 Images you attach show as small tiles in the message; click one to see it full
 size and use the arrows to step through the others in that message.
 Music and sound effects it generates show a player with the file name and
-length (see [Local Music and Sound Effects](/guides/audio-generation)). Both
-still show when you reopen the chat. Only files GAIA saved in its own
+length (see [Local Music and Sound Effects](/guides/audio-generation)). So does
+speech the agent records: text it reads aloud, and a document it
+[dictates](/guides/dictation) into an MP3. When you ask for a copy in a folder
+of your own, the card also shows **Saved to** and, for a dictation rewritten for
+listening, **Script saved to**. All of these still show when you reopen the chat. Only files GAIA saved in its own
 generation folders are shown this way. While a track is made, the step reads "Composing 30 s of
 music" or "Generating a 3 s sound effect". Ask GAIA to save it into a folder of
 yours and it puts a copy there too, never replacing a file that already exists;
@@ -140,6 +208,12 @@ Recordings and video links can be transcribed in a chat too; see [Transcription 
 
 ## Read aloud
 
+<Note>
+  Read aloud works on Windows and Linux. On macOS the speaker button isn't shown
+  and Settings → Read aloud says why: GAIA hasn't verified the voice there yet
+  ([#8831](https://github.com/amd/gaia/issues/8831)).
+</Note>
+
 The speaker button on a reply reads it in a voice that runs on
 this PC through Lemonade; press it again to stop. Code blocks and links are
 skipped, so you hear the words. **Settings → Read aloud** picks the voice
@@ -149,8 +223,11 @@ speak English, so a reply in another language is read with an English accent.
 The first reading after a restart takes longer while Lemonade loads the voice.
 On a PC without the voice model, the first press downloads it once (~350 MB)
 and says so under the reply; reading starts when it finishes. (The agent's own
-`text_to_speech` tool never downloads it in the middle of a chat.)
-The [terminal app](/guides/tui) uses the same voice and speed, and so does GAIA when you ask it to save speech to a file.
+`text_to_speech` and `dictate_document` tools never download it in the middle of
+a chat; using Read aloud once is what makes them work.)
+The [terminal app](/guides/tui) uses the same voice and speed, and so does GAIA
+when you ask it to save speech to a file or to
+[dictate a document](/guides/dictation) into an MP3.
 
 ## Private chat
 
@@ -195,13 +272,62 @@ If the current prompt leaves no history budget, GAIA warns and sends no older
 turns; saved evidence remains intact. Switching to a model without native tool
 calling replays recorded calls and results as text.
 
+### Long chats are summarized
+
+Once a chat nears the model's history budget, GAIA folds its oldest turns into one
+summary instead of dropping them: your questions quoted in your own words, then a
+short account of what was found, decided and changed. The chat says "Summarized N
+earlier turns so this conversation can keep going; the full messages are still
+saved." The summary stays the same until the next fold, many turns later, so the
+turns in between stay fast. If a summary can't be written, the summary the chat
+already has stays in view; only the turns after it that still don't fit drop out
+of view, and the chat says why.
+
+This is on by default. Turn it off under Settings › Memory (**Summarize long
+chats**). It runs in every mode, Light included, except when the history budget is
+under 4K tokens (a context window under about 8K), where the oldest turns drop as
+before.
+A smaller context window, including one you set, makes it fold sooner.
+
+### Change the context size from the chat
+
+**Context size** sits at the top of the session panel's **Context &
+performance** section, and the meter's breakdown links to it with **Change
+context size**. It lists the same sizes as Settings › Agent & model:
+**Automatic** and every size up to the largest that fits this PC, 1M tokens
+included where it fits. Under it, the panel says how many tokens this chat's
+history takes and how much of it the model keeps in view at the current size.
+A size you pick is kept for that model, and GAIA reloads the model to apply it;
+the panel says so until the model is back at the new size.
+
+A larger size, or a smaller one the history still fits, applies at once. A
+smaller size the history doesn't fit asks first, saying how much the chat uses
+and how much the new size holds:
+
+- **Summarize older turns, then switch** folds the oldest turns into the chat's
+  summary with the chat's own model, then changes the size. The panel says how
+  many turns it summarized. If the summary can't be written, the size stays as it
+  was and the panel says why; nothing leaves the model's view.
+- With summaries off, the panel says how many of the oldest turns the switch
+  hides from the model. **Turn on chat summaries** appears when the setting is
+  the reason; **Switch anyway** changes the size with that loss; the turns stay
+  saved in the chat either way.
+- The Fast and light agent summarizes older turns itself when the next message
+  needs the room, so the panel says so and **Switch anyway** changes the size
+  without hiding any.
+
+A cloud model's window is its provider's, so the section shows no size to pick.
+
 ### See how full the context is
 
-The meter beside the model chip shows how much of the model's context window the
-next message carries. Click it for the breakdown: system prompt, tools,
+Once the model's context window is more than half full, a meter beside the
+run-mode chip shows how much of it the next message carries. Until then, and with
+an agent that doesn't report it, the figure is only in the session panel's
+**Context & performance** section. Click the meter for the breakdown: system prompt, tools,
 documents, conversation, and the room kept free for the reply. As the window
 fills, a one-line note above the message box says the oldest turns will soon
-drop out of the model's view; **Details** names them by their question, and you
+be summarized, or, where summaries are off or can't run, that they will drop
+out of the model's view; **Details** names them by their question, and you
 can dismiss the note until another turn reaches the edge. They stay saved, and
 you can ask GAIA to recall them.
 
