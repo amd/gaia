@@ -608,8 +608,6 @@ for (const locale of ['en', 'ar']) {
         await expect(offer).toContainText(translateBare(locale, 'composer.pasteLines', { n: 205 }));
         await shot(page, `paste-offer-${locale}`);
         expect(await audit(page)).toEqual([]);
-        // Reduced motion keeps the box at its old height after any shrink, on main too; check the default.
-        await page.emulateMedia({ reducedMotion: 'no-preference' });
         await offer.getByRole('button', { name: translateBare(locale, 'composer.pasteAttach') }).click();
         await expect(offer).toHaveCount(0);
         await expect(box).toHaveValue(question);
@@ -650,6 +648,18 @@ for (const locale of ['en', 'ar']) {
         const after = (await box.boundingBox())!;
         expect(Math.abs(after.y - before.y), 'the box jumped on the first keystroke').toBeLessThan(2);
         await expect(page.locator('.new-chat-greeting')).toBeVisible();
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    // The scenes run with reduced motion, which once left the box at its old height.
+    test(`the message box shrinks back when a long message is cut down (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const box = page.locator('.new-chat textarea').first();
+        await box.fill(Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n'));
+        await expect.poll(async () => (await box.boundingBox())!.height).toBe(240);
+        await box.fill('short');
+        await expect.poll(async () => (await box.boundingBox())!.height, { message: 'the box kept its old height' }).toBeLessThan(80);
     });
 }
 
