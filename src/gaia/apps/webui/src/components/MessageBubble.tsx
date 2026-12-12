@@ -618,15 +618,21 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
-                            {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
-                                : say(cutOff.notice)))}
+                            {t.compose((say) => [
+                                cutOff.tools ? say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) }) : '',
+                                say(cutOff.notice),
+                                // It names the buttons, so only beside them.
+                                cutOff.ranCommands && onContinue ? say('msg.cutOff.ranCommands') : '',
+                            ].filter(Boolean).join(' '))}
                         </p>
                     )}
                     {endedBy && (
                         <p className="msg-cut-off" role="note" dir="auto">{endedBy}</p>
                     )}
-                    {onContinue && stopState && !isStreaming && cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT && (
+                    {onContinue && !isStreaming && (stopState
+                        ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
+                        // Cut off after it ran tools: picking up beats running them all again.
+                        : !!cutOff?.tools) && (
                         <button type="button" className="msg-try-again" onClick={onContinue}>
                             <Play size={12} aria-hidden="true" />
                             {t('msg.continue')}

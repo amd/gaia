@@ -540,6 +540,7 @@ const messages: Messages = {
     'msg.cutOff.scheduleDeleted': 'Esta ejecución se detuvo porque se eliminó su programación.',
     'msg.cutOff.schedulePaused': 'Esta ejecución se detuvo porque se pausó su programación.',
     'msg.cutOff.toolsRan': 'Antes de detenerse, había iniciado estas herramientas: {tools}.',
+    'msg.cutOff.ranCommands': 'Lo que iniciaron sus comandos puede seguir en ejecución. Continuar retoma lo que ya hizo, e Intentar de nuevo empieza otra vez.',
     'request.gaiaUnreachable': 'No se puede contactar a GAIA en este momento.',
     'turnChanges.loadError': 'No se pudieron revisar los cambios de archivos de este turno: {error}',
     'turnChanges.nativeNoUndo': 'Deshacer no está disponible en Rápido y ligero: todavía no registra los cambios de archivos. Completo sí lo hace.',
