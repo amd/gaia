@@ -165,6 +165,8 @@ async def add_folder(
         await asyncio.to_thread(env.add_folder, db, session_id, body.path)
     except env.EnvironmentChangeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except env.RelayedSwitchError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     audit_approval(http_request, f"folder {body.path} given to chat {session_id}")
     return await _describe(db, session)
 

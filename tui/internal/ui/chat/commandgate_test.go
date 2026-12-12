@@ -54,6 +54,8 @@ var worksOnGaiacpp = map[string]bool{
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true,
 	"/skills": false, "/context": false, "/image": false,
 	"/sessions": false, "/sessions all": false,
+	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
+	"/workspace": false,
 }
 
 func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {

@@ -932,6 +932,7 @@ unknown, and the shared fixture lists only the `event_inbox` field, so that
 | `tool_decision` | `decision`, `confirm_id?` | Answers the pending `needs_confirmation`. `decision` is `allow`, `deny`, `always` or `timeout`; `timeout` denies but tells the agent nobody answered, so it does not report a refusal. Any other value is treated as `deny`. |
 | `full_access` | `enabled` | Turns full access on or off for the session: gated tools run unasked and the shell guardrails come off. (`bypass`, the retired name, turns it off.) |
 | `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks, and so do `.py` and pytest config files while a loaded skill grants `python` or `pytest`. |
+| `workspace` | `enabled` | Turns workspace mode on or off: file edits inside the agent's starting folder run unasked as under `accept_edits`, and so do shell commands that start there, inside an OS sandbox (bubblewrap, Linux) with no network that can write only that folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). Everything else asks as in ask mode. `--workspace` starts the process in it. Offered only by an agent whose model ping lists it in `permission_modes`. |
 | `cancel` | — | Stops the running turn but keeps the process, so skills, grants and history survive. |
 | `clear_history` | — | Clears history and the session's "always" grants after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
 
@@ -953,6 +954,8 @@ does not list them. A plain progress `status` omits them.
 | `lemonade_base_url` | string | The Lemonade URL that was probed. |
 | `agent_version` | string | The running agent's own release version (`gaiapy.__version__`). The TUI header shows this and no other source, so an agent that omits it gets a header with no version. |
 | `gaia_version` | string | The GAIA core version the running agent has loaded. |
+| `permission_modes` | string[] | The permission modes the agent can be put in (`ask`, `accept_edits`, `workspace`, `full_access`). A receiver offers `workspace` only when it is listed; a missing field offers none of the newer modes. |
+| `commands_ask` | string? | Why workspace mode's shell commands still ask on this PC: `unsupported_os`, `not_installed` (no bubblewrap) or `blocked` (the sandbox can't start). Absent when they run in the sandbox. |
 
 A turn whose history no longer fits the model's context sends one more `status`
 before it starts: `history_cut` is `{"turns": N, "tokens": T}`, the completed

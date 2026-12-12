@@ -719,6 +719,10 @@ class SSEOutputHandler(OutputHandler):
     #: permission mode; ``None`` when no relayed run is doing so.
     active_relay_mode_session: Optional[str] = None
 
+    #: The sidecar session a relayed run keeps in step with the chat's
+    #: Workspace mode and folders; ``None`` when no relayed run is doing so.
+    active_relay_workspace_session: Optional[str] = None
+
     #: Set by a transport that knows no person can answer a confirmation on
     #: this run (an unattended sidecar query), so nothing offers to ask one.
     nobody_answers: bool = False
@@ -2433,13 +2437,14 @@ class SSEOutputHandler(OutputHandler):
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
-            logger.info("Accept-edits mode ran '%s' inside the workspace", tool_name)
+            mode = "Accept edits" if self.accept_edits else "Workspace access"
+            logger.info("%s ran '%s' inside the workspace", mode, tool_name)
             self._emit(
                 {
                     "type": "status",
                     "status": "info",
                     "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
+                        f"{mode} is on, so GAIA didn't ask first. "
                         f"{derive_narration(tool_name, tool_args)}"
                     ),
                 }

@@ -34,6 +34,11 @@ type ForAgentOptions struct {
 	// gated tool runs without asking. Off unless the launch explicitly asked
 	// for it, and the UI must say so on every frame while it is on.
 	FullAccess bool
+	// Workspace starts the agent in workspace mode (see WorkspaceSetter):
+	// set for a folder the user trusted with /workspace always. A subprocess
+	// agent gets --workspace; a daemon one carries it on its first /query.
+	// Never for a native agent, which has no such mode.
+	Workspace bool
 	// UseClaude routes the agent's inference to Anthropic's Claude API instead
 	// of the local Lemonade backend — the conversation leaves the machine.
 	// Subprocess transport only; the daemon transport refuses it.
@@ -78,6 +83,11 @@ const FullAccessFlag = "--full-access"
 // added on a respawn, to carry a mode the user picked with Shift+Tab over to
 // the replacement child; must match gaiapy.stdio's parser.
 const AcceptEditsFlag = "--accept-edits"
+
+// WorkspaceFlag starts a subprocess agent in workspace mode: at launch in a
+// folder the user trusted, and on a respawn to carry the mode over. Must match
+// gaiapy.stdio's parser; SubprocessClient.WorkspaceAtLaunch scans argv for it.
+const WorkspaceFlag = "--workspace"
 
 // UseClaudeFlag is the argument that points a subprocess agent at Anthropic's
 // Claude API instead of the local Lemonade backend. Must match the flag the
@@ -137,6 +147,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
+			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -161,6 +172,9 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		}
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
+		}
+		if opts.Workspace && !opts.FullAccess && !agent.Native {
+			args = append(append([]string{}, args...), WorkspaceFlag)
 		}
 		if opts.UseClaude && agent.Native {
 			return nil, errors.New(NativeClaudeUnavailable)
