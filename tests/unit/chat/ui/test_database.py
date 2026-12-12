@@ -377,6 +377,24 @@ class TestMessages:
         assert messages[0]["tokens_prompt"] == 100
         assert messages[0]["tokens_completion"] == 50
 
+    def test_a_failed_turn_keeps_whether_it_can_be_retried(self, db):
+        from gaia.ui.utils import message_to_response
+
+        session = db.create_session()
+        db.add_message(
+            session["id"],
+            "assistant",
+            "Trying again won't help.",
+            failed=True,
+            retryable=False,
+        )
+        db.add_message(session["id"], "assistant", "Busy.", failed=True, retryable=True)
+        db.add_message(session["id"], "assistant", "Hi there!")
+        messages = db.get_messages(session["id"])
+        assert [m["retryable"] for m in messages] == [0, 1, None]
+        responses = [message_to_response(m) for m in messages]
+        assert [r.retryable for r in responses] == [False, True, None]
+
     def test_add_message_system_role(self, db):
         session = db.create_session()
         msg_id = db.add_message(session["id"], "system", "You are helpful.")

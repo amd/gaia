@@ -302,6 +302,7 @@ def message_to_response(msg: dict) -> MessageResponse:
         failed=bool(msg.get("failed")),
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
+        retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
     )
 
 
