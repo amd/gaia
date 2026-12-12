@@ -128,6 +128,26 @@ struct Rig {
     std::string sized(double share) const { return sized(share, agent->history()); }
 };
 
+// The Agent UI's host: it keeps every turn as said and resends the whole chat,
+// so a fold or a drop in the agent never shortens what the next request holds.
+struct HostChat {
+    Rig& rig;
+    std::vector<Message> chat;
+
+    void turn(const std::string& text) {
+        rig.agent->setHistory(chat);
+        const size_t before = chat.size();
+        rig.turn(text);
+        const auto all = rig.agent->history();
+        const size_t from = before - std::min(before, rig.agent->messagesRemovedLastTurn());
+        for (size_t i = from; i < all.size(); ++i) {
+            Message m = all[i];
+            if (i == from) m.content = hs::withoutSummary(m.content);
+            chat.push_back(m);
+        }
+    }
+};
+
 }  // namespace
 
 // ---- The summary text ----
@@ -433,6 +453,57 @@ TEST(HistoryFolding, AHostThatResendsTheWholeChatGetsTheSameSummaryBack) {
     hostTurn("Once more.");
     EXPECT_EQ(summaryCalls(rig.mock), 2u);
     EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 1111.\""), std::string::npos);
+}
+
+TEST(HistoryFolding, ARepeatedWholeChatResendAfterAFailedSummaryDoesNotSummarizeAgain) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(R"({"error":{"message":"busy"}})", 500);
+    host.turn(rig.sized(1.3));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    ASSERT_EQ(rig.warnings.size(), 1u) << rig.warnings.front();
+
+    host.turn("And one more question.");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u) << "the same chat resent is not summarized again";
+    EXPECT_EQ(rig.warnings.size(), 1u) << "the failure was already told";
+    EXPECT_LE(rig.used(), rig.budget());
+    EXPECT_EQ(rig.agent->history().front().content.rfind(hs::kHiddenTurnsNote, 0), 0u)
+        << "the model is told turns are missing";
+
+    host.turn("One more.");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u) << "still inside the room left after the failed prefix";
+}
+
+TEST(HistoryFolding, AChangedChatRetriesAfterAFailedSummary) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(R"({"error":{"message":"busy"}})", 500);
+    host.turn(rig.sized(1.3));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+
+    host.chat.front().content = "My locker code is 1111.";
+    rig.mock.pushResponse(answer("- locker code 1111"));
+    host.turn("Once more.");
+    EXPECT_EQ(summaryCalls(rig.mock), 2u);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 1111.\""), std::string::npos);
+}
+
+TEST(HistoryFolding, AGrownChatRetriesAfterAFailedSummary) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(R"({"error":{"message":"busy"}})", 500);
+    host.turn(rig.sized(1.3));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+
+    rig.mock.pushResponse(answer("- later notes"));
+    for (int i = 1; i <= 12 && summaryCalls(rig.mock) == 1u; ++i) host.turn(filler(i, 9000));
+    EXPECT_EQ(summaryCalls(rig.mock), 2u) << "the turns after the failed prefix outgrew the room";
 }
 
 TEST(HistoryFolding, InjectedTextInOldTurnsStaysQuotedData) {
