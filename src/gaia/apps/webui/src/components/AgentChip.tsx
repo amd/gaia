@@ -10,14 +10,15 @@ import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
 import type { FlagshipAgent } from '../types';
 import { Popover } from './Popover';
-import { saveErrorParam } from './setup/AgentChoice';
+import { busyChats, saveErrorParam, type BusyChat } from './setup/AgentChoice';
+import { BusyChatLinks } from './BusyChatLinks';
 
 const AGENTS: { id: FlagshipAgent; label: MessageKey; note: MessageKey }[] = [
-    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
     { id: 'gaiacpp', label: 'setup.agent.gaiacpp', note: 'agentMenu.gaiacppNote' },
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
 ];
 
-/** Says so while the Fast and light agent answers, with a menu to switch back; the default agent shows nothing. */
+/** Says so while the Fast and light agent answers, with a menu to switch to Full-featured; Full-featured shows nothing. */
 export function AgentChip() {
     const t = useT();
     const current = useActiveAgentStore((s) => s.current);
@@ -29,6 +30,7 @@ export function AgentChip() {
     const [open, setOpen] = useState(false);
     const [switching, setSwitching] = useState<FlagshipAgent | null>(null);
     const [error, setError] = useState<Param | null>(null);
+    const [busy, setBusy] = useState<BusyChat[]>([]);
     const close = useCallback(() => setOpen(false), []);
 
     // Re-read on close: Settings is the other place the agent is switched.
@@ -40,6 +42,7 @@ export function AgentChip() {
         if (id === current) return setOpen(false);
         setSwitching(id);
         setError(null);
+        setBusy([]);
         try {
             const updated = await api.updateSettings({ flagship_agent: id });
             setCurrent(updated.flagship_agent);
@@ -47,6 +50,7 @@ export function AgentChip() {
         } catch (err) {
             // The menu stays open on a refusal, so the reason is read where the choice was made.
             setError(saveErrorParam(err));
+            setBusy(busyChats(err));
         } finally {
             setSwitching(null);
         }
@@ -69,7 +73,12 @@ export function AgentChip() {
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('agentMenu.label')} align="end" className="agent-menu">
-                {error && <div className="popover-message is-error" role="alert">{t('setup.agent.saveFailed', { error })}</div>}
+                {error && (
+                    <div className="popover-message is-error" role="alert">
+                        {t('setup.agent.saveFailed', { error })}
+                        <BusyChatLinks chats={busy} onOpened={close} />
+                    </div>
+                )}
                 <div role="radiogroup" aria-label={t('agentMenu.label')}>
                     {AGENTS.map((a) => (
                         <button

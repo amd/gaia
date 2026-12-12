@@ -17,6 +17,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.setup': { section: 'setup' },
     'settings.mode': { section: 'mode' },
     'settings.model': { section: 'model' },
+    'settings.features': { section: 'features' },
     'settings.images': { section: 'images' },
     'settings.permissions': { section: 'permissions' },
     'settings.skills': { section: 'skills' },

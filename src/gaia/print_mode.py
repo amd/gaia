@@ -156,6 +156,8 @@ def summarize(
     }
     if result.get("time_limit_reached"):
         record["time_limit_reached"] = True
+    if result.get("skipped_tools"):
+        record["skipped_tools"] = list(result["skipped_tools"])
     if record["is_error"]:
         # The agent words its errors for the TUI; this is a terminal command.
         record["error"] = _cli(_turn_error(result))
@@ -202,7 +204,11 @@ def with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, A
     answer = str(result.get("result") or "").rstrip()
     if answer and console.recovered_from_denial():
         note = cli_skipped_step_note(denial.tool)
-        return {**result, "result": f"{answer}\n\n{note}"}
+        denied_fn = getattr(console, "denied_tools", None)
+        skipped = list(denied_fn()) if callable(denied_fn) else []
+        if not skipped:
+            skipped = [denial.tool]
+        return {**result, "result": f"{answer}\n\n{note}", "skipped_tools": skipped}
 
     refusal = cli_refusal_message(denial.tool)
     return {**result, "status": "error", "result": refusal, "error": refusal}
@@ -275,6 +281,8 @@ def run(
         )
     route = settings = None
     try:
+        if not _agent_in_process():
+            require_service_runs_python()
         text = read_prompt(prompt)
         model, route, settings = _route(text, model, base_url, yes)
         if route is not None:
@@ -676,11 +684,21 @@ def _start_server(
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
     from gaia.cli import initialize_lemonade_for_agent
+    from gaia.llm.lemonade_client import LemonadeClientError
 
     # quiet: stdout is the answer alone, so start-up progress must not reach it.
-    success, detected_base_url = initialize_lemonade_for_agent(
-        "chat", quiet=True, base_url=base_url, model=model, preload=preload
-    )
+    try:
+        success, detected_base_url = initialize_lemonade_for_agent(
+            "chat",
+            quiet=True,
+            base_url=base_url,
+            model=model,
+            preload=preload,
+            raise_errors=True,
+        )
+    except LemonadeClientError as exc:
+        # It answered and refused (too old, bad key): not a server that is down.
+        raise PrintModeError(str(exc)) from exc
     if not success:
         raise PrintModeError(_server_down_message(base_url))
     return detected_base_url
@@ -702,6 +720,36 @@ def _server_down_message(base_url: Optional[str]) -> str:
         "The model server could not be started. Run `gaia daemon status` for "
         "its state and `gaia init` if Lemonade is not installed."
     )
+
+
+def _agent_in_process() -> bool:
+    """Whether the Python agent can run here, rather than through the service."""
+    import importlib.util
+
+    if "gaiapy.agent" in sys.modules:
+        return sys.modules["gaiapy.agent"] is not None
+    try:
+        return importlib.util.find_spec("gaiapy.agent") is not None
+    except ImportError:
+        return False
+
+
+def require_service_runs_python() -> None:
+    """Refuse a relayed turn the service would answer with another harness.
+
+    ``-p`` here is the Python agent; the service runs the one Settings chose.
+    """
+    from gaia.daemon.sidecars.fetch import PYTHON_FLAGSHIP, saved_flagship
+
+    flagship = saved_flagship()
+    if flagship != PYTHON_FLAGSHIP:
+        raise PrintModeError(
+            "This runs the Python agent, and here it runs through GAIA's "
+            f"background service, which is set to run {flagship}. Choose the "
+            "Python agent in Settings › Agent & model, or run `gaia config set "
+            f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
+            "runs gaiacpp."
+        )
 
 
 def _run_turn(
@@ -931,6 +979,7 @@ def _relay_turn(
 
     from gaia.daemon.agent_query import ConsoleRenderer, run_query
 
+    require_service_runs_python()
     if base_url:
         raise PrintModeError(
             "--base-url needs the GAIA agent in this process, and here it runs as "
@@ -988,6 +1037,9 @@ def _relay_turn(
     record = summarize(result, model, time.time() - started, verbose=verbose)
     if outcome.withheld_tools:
         record["withheld_tools"] = list(outcome.withheld_tools)
+    skipped = getattr(outcome, "skipped_tools", None)
+    if skipped:
+        record["skipped_tools"] = list(skipped)
     # Prefer the agent's own counts; a final without them keeps the conversation's.
     for src, dst in (
         ("tools_used", "num_tool_calls"),

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { commandAtCaret, findSkillCommand, namesASkill } from '../skillCommand';
+import { commandAtCaret, filterSkillCommands, findSkillCommand, matchSkillCommandRank, namesASkill } from '../skillCommand';
+import sharedCases from '../../../../../../../tests/fixtures/skill_command_cases.json';
 
 const INSTALLED = new Set(['pdf', 'humanizer', 'garden-kit:plant-care']);
 
@@ -76,5 +77,68 @@ describe('commandAtCaret', () => {
         expect(commandAtCaret('say /pdf', 4)).toBeNull();
         expect(commandAtCaret('say /pdf ', 9)).toBeNull();
         expect(commandAtCaret('plain words', 5)).toBeNull();
+    });
+});
+
+describe('filterSkillCommands', () => {
+    const names = (list: string[], typed: string) =>
+        filterSkillCommands(list.map((name) => ({ name })), typed).map((s) => s.name);
+
+    it('matches a plugin skill by its bare name, bare prefix, word boundary, or substring', () => {
+        const list = ['brand', 'research-report', 'pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode'];
+        expect(names(list, '/bro')).toEqual(['pstack:bro']);
+        expect(names(list, '/br')).toEqual(['brand', 'pstack:bro']);
+        expect(names(list, '/words')).toEqual(['pstack:in-your-own-words']);
+        expect(names(list, '/report')).toEqual(['research-report']);
+        expect(names(list, '/teto')).toEqual(['pstack:poteto-mode']);
+    });
+
+    it('ranks exact full names above bare plugin names, prefixes, word boundaries, and substrings', () => {
+        const list = [
+            'subbro',
+            'my-bro',
+            'pstack:bro-mode',
+            'bro-guide',
+            'pstack:bro',
+            'bro',
+        ];
+        expect(names(list, '/bro')).toEqual([
+            'bro',
+            'pstack:bro',
+            'bro-guide',
+            'pstack:bro-mode',
+            'my-bro',
+            'subbro',
+        ]);
+    });
+
+    it('supports narrowing by plugin prefix with a colon', () => {
+        const list = ['bro', 'other:bro', 'pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode'];
+        expect(names(list, '/pstack:words')).toEqual(['pstack:in-your-own-words']);
+        expect(names(list, '/ps:bro')).toEqual(['pstack:bro']);
+        expect(names(list, '/pstack:')).toEqual(['pstack:bro', 'pstack:in-your-own-words', 'pstack:poteto-mode']);
+        expect(matchSkillCommandRank('bro', '/pstack:bro')).toBeNull();
+    });
+
+    it('needs three letters before matching inside a name, so a short slash word still sends', () => {
+        const list = ['sketch-notes', 'pstack:poteto-mode'];
+        expect(names(list, '/et')).toEqual([]);
+        expect(names(list, '/pstack:to')).toEqual([]);
+        expect(names(list, '/etc')).toEqual(['sketch-notes']);
+        expect(names(list, '/pstack:tet')).toEqual(['pstack:poteto-mode']);
+    });
+
+    it('preserves original order when only / is typed', () => {
+        const list = ['zeta', 'alpha', 'pstack:bro'];
+        expect(names(list, '/')).toEqual(list);
+    });
+});
+
+describe('the cases shared with the agents and the TUI', () => {
+    // tests/fixtures/skill_command_cases.json; the Python agent's parser is the reference.
+    it.each(sharedCases.cases.map((c) => [c.id, c] as const))('%s', (_id, c) => {
+        const word = findSkillCommand(c.text, new Set(c.installed));
+        expect(word?.name ?? null).toBe(c.name);
+        if (word) expect(c.text.slice(word.start, word.end).toLowerCase()).toBe(`/${c.name}`);
     });
 });

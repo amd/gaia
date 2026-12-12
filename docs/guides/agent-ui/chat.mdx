@@ -18,10 +18,9 @@ Type a question, send it, and watch GAIA work through it. This page covers every
   Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the
   folder GAIA works in; click it to see and manage the chat's folders in the
   session panel.
-- **Fast and light · Beta:** shown beside the run-mode chip while the Fast and
+- **Fast and light:** shown beside the run-mode chip while the Fast and
   light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent & model**. The default Full-featured
-  agent shows no chip.
+  Click it to open **Settings › Agent & model**. Full-featured shows no chip.
 - **Research:** the telescope chip next to the message box. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -99,8 +98,9 @@ ends, in the order you typed. To add a detail to the work already running, press
 **Add to this reply** on a queued message: GAIA reads it at its next step
 without starting over, though it may not answer it separately. If the reply
 ends before reading it, it goes back in the queue. If the reply can't take it,
-the message says so and waits to go out when the reply ends. Press Stop and anything still
-queued goes back into the message box.
+the message says so and waits to go out when the reply ends. Press **Stop** and
+anything still queued goes back into that chat's message box, even if you switch
+chats before the reply finishes.
 
 A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh.
@@ -180,7 +180,7 @@ chat:
   itself. Anything that widens what GAIA may do, such as full access, Local
   only, API keys or the model server, always opens in Settings and never gets
   a switch in the chat.
-- **A button for a page**: Memory, the Document library or Scheduled tasks.
+- **A button for a page**: Memory, the Document library or Scheduled.
 
 The [terminal app](/guides/tui) answers the same questions from its own guide
 and names where to go; it shows no controls. The Fast and light agent
@@ -272,6 +272,52 @@ If the current prompt leaves no history budget, GAIA warns and sends no older
 turns; saved evidence remains intact. Switching to a model without native tool
 calling replays recorded calls and results as text.
 
+### Long chats are summarized
+
+Once a chat nears the model's history budget, GAIA folds its oldest turns into one
+summary instead of dropping them: your questions quoted in your own words, then a
+short account of what was found, decided and changed. The chat says "Summarized N
+earlier turns so this conversation can keep going; the full messages are still
+saved." The summary stays the same until the next fold, many turns later, so the
+turns in between stay fast. If a summary can't be written, the summary the chat
+already has stays in view; only the turns after it that still don't fit drop out
+of view, and the chat says why.
+
+This is on by default. Turn it off under Settings › Memory (**Summarize long
+chats**). It runs in every mode, Light included, except when the history budget is
+under 4K tokens (a context window under about 8K), where the oldest turns drop as
+before.
+A smaller context window, including one you set, makes it fold sooner.
+
+### Change the context size from the chat
+
+**Context size** sits at the top of the session panel's **Context &
+performance** section, and the meter's breakdown links to it with **Change
+context size**. It lists the same sizes as Settings › Agent & model:
+**Automatic** and every size up to the largest that fits this PC, 1M tokens
+included where it fits. Under it, the panel says how many tokens this chat's
+history takes and how much of it the model keeps in view at the current size.
+A size you pick is kept for that model, and GAIA reloads the model to apply it;
+the panel says so until the model is back at the new size.
+
+A larger size, or a smaller one the history still fits, applies at once. A
+smaller size the history doesn't fit asks first, saying how much the chat uses
+and how much the new size holds:
+
+- **Summarize older turns, then switch** folds the oldest turns into the chat's
+  summary with the chat's own model, then changes the size. The panel says how
+  many turns it summarized. If the summary can't be written, the size stays as it
+  was and the panel says why; nothing leaves the model's view.
+- With summaries off, the panel says how many of the oldest turns the switch
+  hides from the model. **Turn on chat summaries** appears when the setting is
+  the reason; **Switch anyway** changes the size with that loss; the turns stay
+  saved in the chat either way.
+- The Fast and light agent summarizes older turns itself when the next message
+  needs the room, so the panel says so and **Switch anyway** changes the size
+  without hiding any.
+
+A cloud model's window is its provider's, so the section shows no size to pick.
+
 ### See how full the context is
 
 Once the model's context window is more than half full, a meter beside the
@@ -280,7 +326,8 @@ an agent that doesn't report it, the figure is only in the session panel's
 **Context & performance** section. Click the meter for the breakdown: system prompt, tools,
 documents, conversation, and the room kept free for the reply. As the window
 fills, a one-line note above the message box says the oldest turns will soon
-drop out of the model's view; **Details** names them by their question, and you
+be summarized, or, where summaries are off or can't run, that they will drop
+out of the model's view; **Details** names them by their question, and you
 can dismiss the note until another turn reaches the edge. They stay saved, and
 you can ask GAIA to recall them.
 

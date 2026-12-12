@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -28,8 +29,8 @@ struct MediaServer {
     MediaServer() {
         srv.Post("/api/v1/audio/transcriptions", [this](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
-            lastModel = req.get_file_value("model").content;
-            const auto f = req.get_file_value("file");
+            lastModel = req.form.get_field("model");
+            const auto f = req.form.get_file("file");
             lastFileName = f.filename;
             lastFileType = f.content_type;
             lastFileSize = f.content.size();
@@ -42,7 +43,7 @@ struct MediaServer {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         t = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
     }
     ~MediaServer() {
         srv.stop();

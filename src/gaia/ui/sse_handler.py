@@ -21,9 +21,13 @@ import uuid
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterator, List, Optional
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
 
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
+from gaia.agents.base.call_risk import (
+    NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
+    call_risk,
+)
 from gaia.agents.base.console import (
     Denial,
     OutputHandler,
@@ -670,6 +674,8 @@ class SSEOutputHandler(OutputHandler):
     #: The arguments of the live prompt, so an "always" answer grants the scope
     #: the user was actually shown rather than the whole tool.
     _confirm_args: Optional[Dict[str, Any]] = None
+    #: The live prompt is a re-run of a declined call: no "always" answer.
+    _confirm_once_only: bool = False
 
     #: Set when the client denied the live prompt because nobody answered.
     _confirm_timed_out: bool = False
@@ -677,6 +683,15 @@ class SSEOutputHandler(OutputHandler):
     #: The arguments the model sent for the call about to be confirmed, when
     #: the prompt shows more than that (see :meth:`note_call_args`).
     _noted_call: Optional["tuple[str, Dict[str, Any]]"] = None
+
+    #: Auto mode is on for this chat (:mod:`gaia.ui.permissions`): GAIA decides
+    #: which gated calls need the person. Read per call, so switching applies
+    #: to the next one.
+    auto_mode: bool = False
+
+    #: Decides this turn's gated calls while Auto is on
+    #: (:class:`gaia.ui.auto_mode.AutoReviewer`); set when the turn starts.
+    auto_reviewer: Any = None
 
     #: The sidecar prompt a relayed run is parked on (see __init__).
     _relay_confirm_id: Optional[str] = None
@@ -686,6 +701,10 @@ class SSEOutputHandler(OutputHandler):
 
     #: The path that prompt asks to open, when it is a path-access prompt.
     _relay_path_access: Optional[str] = None
+
+    #: The sidecar's tool name on that prompt, and the wording of its "always".
+    _relay_tool: Optional[str] = None
+    _relay_always_label: Optional[str] = None
 
     #: Answers that prompt "timeout" when the confirm window runs out.
     _relay_confirm_timer: Optional[threading.Timer] = None
@@ -757,6 +776,7 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_id: Optional[str] = None
         self._confirm_tool = None
         self._confirm_args = None
+        self._confirm_once_only = False
         self._tool_start_time: Optional[float] = None
         self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
@@ -797,10 +817,17 @@ class SSEOutputHandler(OutputHandler):
         # is registered before it contacts the daemon, so counting every
         # handler would make the request that asks for a restart block itself.
         self.in_process_turn_active = False
+        # True from registration until the stream is cleaned up, covering the
+        # pre-query phases (agent construction, model load) where a turn can
+        # park before the query starts. The turn performing a daemon check
+        # excludes itself; every other starting turn counts (#6002).
+        self.turn_starting = False
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
         self._relay_path_access = None
+        self._relay_tool = None
+        self._relay_always_label = None
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -1386,6 +1413,9 @@ class SSEOutputHandler(OutputHandler):
         if target:
             event["target"] = target
         self._emit(event)
+
+    def report_speed(self, tokens: int, ms: int):
+        self._emit({"type": "speed", "tokens": tokens, "ms": ms})
 
     # === Structured-render map (#2109) ===
 
@@ -2353,6 +2383,15 @@ class SSEOutputHandler(OutputHandler):
                     unattended=True,
                 )
 
+        # A re-run of a call the user declined (#9855). What the card says is
+        # not an argument of the call, so it is lifted off ``args`` here and put
+        # on the request, where the front-end shows it as the card's own text.
+        # ``args`` is the caller's own dict: the agent builds it fresh for this
+        # call, as every other caller does, so taking the key off it is safe.
+        rerun_question: Optional[str] = None
+        if isinstance(tool_args, dict) and RERUN_QUESTION_ARG in tool_args:
+            rerun_question = str(tool_args.pop(RERUN_QUESTION_ARG) or "") or None
+
         # Before auto-approve: the eval runs with it on, and this is its only no.
         if scripted_user.declines(tool_name, tool_args):
             self._emit(
@@ -2407,7 +2446,12 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
-        if self.call_is_granted(tool_name, tool_args):
+        # A grant never answers a call only a person may approve.
+        if (
+            not needs_person
+            and rerun_question is None
+            and self.call_is_granted(tool_name, tool_args)
+        ):
             self._last_denial = None
             logger.info(
                 "Confirmation-gated call to '%s' pre-approved for this session "
@@ -2415,6 +2459,18 @@ class SSEOutputHandler(OutputHandler):
                 tool_name,
             )
             return True
+
+        # Auto: run what the check clears, and say why on the prompt otherwise.
+        auto_fields: Dict[str, str] = {}
+        if not needs_person and rerun_question is None:
+            verdict = self.auto_verdict(
+                tool_name, tool_args, call_risk(tool_name, tool_args)
+            )
+            if verdict is not None and verdict.allow:
+                self.note_auto_ran(tool_name, tool_args)
+                return True
+            if verdict is not None:
+                auto_fields = verdict.prompt_fields()
 
         # gaia -p: deny and let the agent go on, as the in-process console does.
         if self.nobody_answers and self.approval_surface == "cli":
@@ -2458,6 +2514,7 @@ class SSEOutputHandler(OutputHandler):
             self._confirm_id = confirm_id
             self._confirm_tool = tool_name
             self._confirm_args = tool_args if isinstance(tool_args, dict) else {}
+            self._confirm_once_only = rerun_question is not None
         self._last_denial = None
 
         request: Dict[str, Any] = {
@@ -2470,11 +2527,20 @@ class SSEOutputHandler(OutputHandler):
         }
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
+        if rerun_question is not None:
+            # The card says what was declined and what is stopped, and that the
+            # answer is a person's: a grant or Full access cannot give it.
+            request["rerun_question"] = rerun_question
+            request["needs_person"] = True
         # Present only when an "always" answer would create a grant, and it
         # names exactly what that grant covers. A front-end must not offer the
         # choice without it: an unqualified "always" is read as far broader
-        # than the invocation-scoped grant actually on offer.
-        scope = grant_scope(tool_name, tool_args)
+        # than the invocation-scoped grant actually on offer. A re-run of a
+        # call the user just declined is approved once or not at all, so it
+        # is never on offer there.
+        scope = (
+            None if rerun_question is not None else grant_scope(tool_name, tool_args)
+        )
         if scope is not None:
             request["always_scope"] = scope.label
             # ``always_scope`` is matched as-is by the MCP control; this is its wording.
@@ -2486,6 +2552,7 @@ class SSEOutputHandler(OutputHandler):
         risk = call_risk(tool_name, tool_args)
         if risk is not None:
             request["risk"] = risk
+        request.update(auto_fields)
         # Advertised only when it is real. A front-end told "60 s" that then
         # never expires runs a countdown to nothing; one told nothing correctly
         # renders a prompt that waits.
@@ -2558,6 +2625,54 @@ class SSEOutputHandler(OutputHandler):
                 f"Tool '{tool_name}' was denied by the user.",
             )
         return result
+
+    def auto_verdict(
+        self,
+        tool_name: str,
+        tool_args: Any,
+        risk: Optional[str] = None,
+        truncated: bool = False,
+    ) -> Any:
+        """Auto's :class:`~gaia.ui.auto_mode.Verdict` on a call; None when Auto is off.
+
+        *truncated* says the arguments were cut short before they arrived.
+        """
+        if not self.auto_mode:
+            return None
+        reviewer = self.auto_reviewer
+        if reviewer is None:
+            from gaia.ui.auto_mode import Verdict
+
+            return Verdict(
+                False, "Auto mode can't check actions in this run.", code="no_model"
+            )
+        return reviewer.review(
+            tool_name,
+            tool_args if isinstance(tool_args, dict) else {},
+            risk,
+            truncated=truncated,
+            on_check=lambda: self.report_phase(
+                "auto_check", "Checking whether this needs your OK…"
+            ),
+            stopped=self.cancelled.is_set,
+        )
+
+    def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
+        """Say in the activity that Auto ran a gated call without asking.
+
+        A warning, like Full access's line, so the turn's saved record keeps it.
+        """
+        self._last_denial = None
+        self._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    "Auto mode is on, so GAIA didn't ask first. "
+                    f"{derive_narration(tool_name, tool_args)}"
+                ),
+            }
+        )
 
     def waiting_on(self) -> Optional[str]:
         """``"permission"`` or ``"question"`` while the turn is paused on the user.
@@ -2654,6 +2769,7 @@ class SSEOutputHandler(OutputHandler):
             self._confirm_event = None
             self._confirm_tool = None
             self._confirm_args = None
+            self._confirm_once_only = False
 
     def print_policy_alert(
         self,
@@ -2920,6 +3036,7 @@ class SSEOutputHandler(OutputHandler):
                 return False
             self._user_input_results[request_id] = response
             evt.set()
+        self._heard_from_user(response)
         return True
 
     def resolve_relay_input(self, request_id: str, value: str) -> bool:
@@ -2940,7 +3057,14 @@ class SSEOutputHandler(OutputHandler):
             # A newer question may already be pending; only this one is answered.
             if self._relay_question_id == request_id:
                 self._relay_question_id = None
+        self._heard_from_user(value)
         return True
+
+    def _heard_from_user(self, text: Any) -> None:
+        # An answer mid-turn is the user's own words: Auto's check reads it too.
+        reviewer = self.auto_reviewer
+        if reviewer is not None and isinstance(text, str):
+            reviewer.heard(text)
 
     def set_relay_question(self, request_id: Optional[str]) -> None:
         """Record (or clear, with ``None``) the relayed question now pending."""
@@ -2952,16 +3076,22 @@ class SSEOutputHandler(OutputHandler):
         confirm_id: Optional[str],
         always_scope: Optional[str] = None,
         path_access: Optional[str] = None,
+        tool: Optional[str] = None,
+        always_label: Optional[str] = None,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
-        *always_scope* is what an "always" answer grants, when one is offered.
+        *always_scope* is what an "always" answer grants, when one is offered,
+        and *always_label* its wording. *tool* is the sidecar's own name for the
+        call, which a grant saved for every chat is matched on.
         *path_access* is the path a path-access prompt asks to open.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
             self._relay_path_access = path_access if confirm_id else None
+            self._relay_tool = tool if confirm_id else None
+            self._relay_always_label = always_label if confirm_id else None
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3002,12 +3132,42 @@ class SSEOutputHandler(OutputHandler):
                 return None
             return self._relay_always_scope
 
+    def relay_saved_grant(
+        self, confirm_id: Optional[str]
+    ) -> Optional[Tuple[str, str, str]]:
+        """``(tool, scope, label)`` a grant for every chat would keep, or None.
+
+        None unless *confirm_id* is the pending prompt and it offered "always".
+        """
+        with self._confirm_lock:
+            if not confirm_id or confirm_id != self._relay_confirm_id:
+                return None
+            tool, scope = self._relay_tool, self._relay_always_scope
+            if not tool or not scope:
+                return None
+            return tool, scope, self._relay_always_label or scope
+
     def relay_path_access(self, confirm_id: Optional[str]) -> Optional[str]:
         """The path the pending prompt *confirm_id* asks to open, or None."""
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
             return self._relay_path_access
+
+    def allow_relay_without_asking(self, confirm_id: str) -> bool:
+        """Allow a sidecar prompt a grant saved for every chat covers; no card shows.
+
+        False when no relayed run is live to answer. A sidecar rejection raises
+        ``SidecarError``.
+        """
+        with self._confirm_lock:
+            proxy = self.active_relay_proxy
+            run_id = self.active_relay_run_id
+        if not confirm_id or proxy is None or run_id is None:
+            return False
+        proxy.tool_decision(run_id, "allow", confirm_id)
+        logger.info("Relayed prompt %s allowed by a saved always-allow", confirm_id)
+        return True
 
     def resolve_relay_confirmation(
         self,
@@ -3038,6 +3198,8 @@ class SSEOutputHandler(OutputHandler):
             self._relay_confirm_id = None
             self._relay_always_scope = None
             self._relay_path_access = None
+            self._relay_tool = None
+            self._relay_always_label = None
         if timed_out:
             decision = "timeout"
         elif always:
@@ -3236,6 +3398,15 @@ def _truncate_summary(text: str, limit: int = 200) -> str:
     return f"{cut}…"
 
 
+def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
+    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    for key in ("answer", "description"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _truncate_summary(" ".join(value.split()), _SUMMARY_CHAR_CAP)
+    return None
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3345,7 +3516,7 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
             return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
-        return _count_summary(data) or str(status)
+        return _count_summary(data) or _seen_text_summary(data) or str(status)
 
     # Generic fallback - show more useful info
     keys = list(data.keys())[:6]

@@ -60,6 +60,59 @@ def test_the_cpp_thinking_table_matches_python():
     )
 
 
+def test_the_cpp_think_first_reply_table_matches_python():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[
+        text.index("kThinkFirstReply = {") : text.index(
+            "for (const auto& id : kThinkFirstReply)"
+        )
+    ]
+    cpp = set(re.findall(r'"([^"]+)"', body))
+    python = {r.model_id for r in MODELS.values() if r.think_first_reply}
+    assert python, "MODELS sets no think_first_reply; nothing to mirror"
+    assert cpp == python, (
+        "kThinkFirstReply in cpp/src/model_registry.cpp and MODELS' think_first_reply "
+        "flags differ; mirror the change in the same commit"
+    )
+
+
+def test_the_cpp_smallest_windows_match_python():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[
+        text.index("kMinContext = {") : text.index("for (const auto& [id, tokens]")
+    ]
+    cpp = {
+        m["id"]: int(m["tokens"])
+        for m in re.finditer(r'\{"(?P<id>[^"]+)",\s*(?P<tokens>\d+)\}', body)
+    }
+    python: dict[str, int] = {}
+    for r in MODELS.values():
+        python.setdefault(r.model_id, r.min_ctx_size)
+    assert cpp == python, (
+        "kMinContext in cpp/src/model_registry.cpp and MODELS' min_ctx_size "
+        "differ; mirror the change in the same commit"
+    )
+
+
+def test_the_cpp_thinking_levels_match_python():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[text.index("kThinkingLevels = {") : text.index("kNoChoice;")]
+    cpp = {
+        m["id"]: tuple(re.findall(r'"([^"]+)"', m["levels"]))
+        for m in re.finditer(r'\{"(?P<id>[^"]+)",\s*\{(?P<levels>[^}]*)\}\}', body)
+    }
+    python = {
+        r.model_id: r.thinking_levels for r in MODELS.values() if r.thinking_levels
+    }
+    assert (
+        python
+    ), "MODELS lists no thinking levels; the C++ table has nothing to mirror"
+    assert cpp == python, (
+        "kThinkingLevels in cpp/src/model_registry.cpp and MODELS' thinking_levels "
+        "differ; mirror the change in the same commit"
+    )
+
+
 THINKING_PROBES = REPO_ROOT / "cpp" / "tests" / "fixtures" / "thinking_probes.json"
 
 

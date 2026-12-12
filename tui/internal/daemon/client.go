@@ -60,6 +60,11 @@ type Options struct {
 	// Logf receives progress and best-effort-failure notes. It MUST never be
 	// given a raw token; pass Instance values (whose String redacts it).
 	Logf func(format string, args ...any)
+
+	// Noticef receives a user-facing note worth showing on screen, such as a
+	// deferred daemon restart while work is still running. It fires at most
+	// once per deferral window (see recentlyDeferred).
+	Noticef func(format string, args ...any)
 }
 
 // Client is a thin client for one machine's GAIA daemon.
@@ -99,6 +104,9 @@ func New(opts Options) *Client {
 	}
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
+	}
+	if opts.Noticef == nil {
+		opts.Noticef = func(string, ...any) {}
 	}
 	return &Client{
 		opts:    opts,
@@ -270,6 +278,17 @@ func markDeferred(inst *Instance) {
 	deferredAt[deferredKey(inst)] = time.Now()
 }
 
+// deferredNoticeLine lifts the CLI's deferred-restart sentence out of its
+// captured output, so the TUI can show it instead of only logging it (#6002).
+func deferredNoticeLine(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "GAIA's background service is out of date") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
 // restartOutdated replaces a daemon an update left on the previous release.
 // The GAIA CLI's start stops it and starts the installed one under the start
 // lock, or keeps it while it is busy; the TUI attaches to whichever runs.
@@ -301,6 +320,9 @@ func (c *Client) restartOutdated(ctx context.Context, inst *Instance, why string
 			// The CLI keeps a busy daemon running until its work is done.
 			c.opts.Logf("daemon: %s is out of date (%s) but busy; using it for now: %s",
 				fresh, again, strings.TrimSpace(out.String()))
+			if line := deferredNoticeLine(out.String()); line != "" {
+				c.opts.Noticef("%s", line)
+			}
 			markDeferred(fresh)
 			return fresh, nil
 		}
@@ -905,8 +927,8 @@ func callerDevSrcDir(agentID string) (string, error) {
 	return filepath.Join(root, "hub", "agents", agentID, "python"), nil
 }
 
-// SavedFlagshipHarness returns the saved flagship_agent, "" when none was
-// chosen. The CLI sets it: this package can't read config.json without an
+// SavedFlagshipHarness returns the flagship_agent that runs: the saved one,
+// else the default. The CLI sets it: this package can't read config.json without an
 // import cycle. Left nil, dev mode always resolves a checkout.
 var SavedFlagshipHarness func() (string, error)
 

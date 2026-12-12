@@ -186,6 +186,8 @@ _USER_DATA_NAMES = (
     "config.json.lock",
     "config.json.lock.d",
     "sessions",
+    # The agent browser's saved website sign-ins.
+    "browser",
     # Undo copies of files the agent changed — the user's own file contents.
     "snapshots",
     "agents",
@@ -230,6 +232,46 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "traces",
         # Data the removed email agent left behind; nothing reads it any more.
         gaia / "email",
+    ]
+
+
+#: Names the desktop app's Electron data folder has gone by: the packaged
+#: app's product name, and the one a source checkout runs under.
+_DESKTOP_APP_DATA_NAMES = ("GAIA", "GAIA Agent UI")
+
+#: What the desktop app's browser pane keeps there: the site cookies, storage
+#: and sign-ins of its persistent session, and the recent-pages list.
+_DESKTOP_BROWSER_DATA = (
+    Path("Partitions") / "gaia-browser-pane",
+    Path("browser-pane-recent.json"),
+)
+
+
+def _desktop_app_data_dirs(home: Optional[Path] = None) -> List[Path]:
+    """Where Electron keeps the desktop app's data (``app.getPath("userData")``)."""
+    base = home if home is not None else Path.home()
+    if _is_windows():
+        appdata = os.environ.get("APPDATA") if home is None else None
+        root = Path(appdata) if appdata else base / "AppData" / "Roaming"
+    elif sys.platform == "darwin":
+        root = base / "Library" / "Application Support"
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME") if home is None else None
+        root = Path(xdg) if xdg else base / ".config"
+    return [root / name for name in _DESKTOP_APP_DATA_NAMES]
+
+
+def _desktop_browser_data(home: Optional[Path] = None) -> List[Path]:
+    """The browser pane's saved sessions and history that exist on disk.
+
+    The desktop uninstaller keeps the app's data folder, so these would
+    otherwise survive a purge with the user's website sign-ins in them.
+    """
+    return [
+        folder / item
+        for folder in _desktop_app_data_dirs(home)
+        for item in _DESKTOP_BROWSER_DATA
+        if _exists(folder / item)
     ]
 
 
@@ -312,6 +354,7 @@ def _credential_deleters() -> List[tuple]:
     # pylint: disable=import-outside-toplevel
     # Registers the providers.
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.config import GaiaConfigError
     from gaia.connectors import accounts, store
     from gaia.connectors.registry import REGISTRY
     from gaia.llm import cloud_keys
@@ -335,7 +378,17 @@ def _credential_deleters() -> List[tuple]:
                 lambda p=provider: store.clear_provider_credentials(p),
             )
         )
-    for provider in cloud_keys.PROVIDERS:
+    try:
+        providers = cloud_keys.known_providers()
+    except GaiaConfigError as exc:
+        providers = cloud_keys.PROVIDERS
+
+        def _report(e: Exception = exc) -> None:
+            raise e
+
+        # Reported with the other failures; the built-in keys are still removed.
+        deleters.append(("API keys of cloud providers you added", _report))
+    for provider in providers:
         deleters.append(
             (f"{provider} API key", lambda p=provider: cloud_keys.forget_key(p))
         )
@@ -649,6 +702,11 @@ def _safe_roots(home: Optional[Path] = None) -> List[Path]:
         _gaia_home(home),
         _lemonade_models_dir(home),
         _huggingface_cache_dir(home),
+        *(
+            folder / item
+            for folder in _desktop_app_data_dirs(home)
+            for item in _DESKTOP_BROWSER_DATA
+        ),
     ]
 
 
@@ -853,6 +911,9 @@ def build_plan(
             )
         _plan_installer_leftovers(plan, home)
         _plan_desktop_shim(plan, home)
+        if plan.clear_credentials:
+            for path in _desktop_browser_data(home):
+                plan.tiered_paths.append(("--purge", path))
     elif venv:
         for path in _venv_paths(home):
             plan.tiered_paths.append(("--venv", path))

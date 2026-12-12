@@ -21,6 +21,7 @@ const {
   isSharedServer,
   parsePosixTable,
   parseWindowsTable,
+  taskkillExe,
 } = require("../../src/gaia/apps/webui/services/process-tree.cjs");
 const { killBackend } = require("../../src/gaia/apps/webui/services/port-manager.cjs");
 
@@ -390,5 +391,22 @@ describe("listProcesses on a loaded PC", () => {
     // slow PowerShell start on a busy machine, not just an idle one.
     expect(listTimeoutMs("win32")).toBeGreaterThanOrEqual(15000);
     expect(seen.timeout).toBe(listTimeoutMs("win32"));
+  });
+});
+
+describe("taskkillExe", () => {
+  const exists = () => true;
+
+  test("resolves under SystemRoot, never by bare name", () => {
+    expect(taskkillExe({ SystemRoot: "C:\\Windows" }, exists)).toBe("C:\\Windows\\System32\\taskkill.exe");
+    expect(taskkillExe({ SYSTEMROOT: "D:\\WINNT" }, exists)).toBe("D:\\WINNT\\System32\\taskkill.exe");
+  });
+
+  test.each([[{}], [{ SystemRoot: "" }]])("a missing SystemRoot fails loudly (%j)", (env) => {
+    expect(() => taskkillExe(env, exists)).toThrow("SystemRoot is not set");
+  });
+
+  test("a SystemRoot without taskkill.exe fails loudly", () => {
+    expect(() => taskkillExe({ SystemRoot: "C:\\Windows" }, () => false)).toThrow("taskkill.exe not found");
   });
 });

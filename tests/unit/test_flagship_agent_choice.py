@@ -18,6 +18,7 @@ import gaia.config as config_mod
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.daemon.sidecars import fetch
 from gaia.daemon.sidecars import manager as mgr
+from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     KIND_HARNESS_UNAVAILABLE,
     KIND_START_FAILED,
@@ -29,6 +30,8 @@ from gaia.harnesses import HarnessUnavailableError
 from gaia.ui import _chat_helpers
 from gaia.ui.models import ChatRequest
 from gaia.ui.server import create_app
+
+pytestmark = pytest.mark.real_default_flagship
 
 
 def _config_file() -> Path:
@@ -42,6 +45,11 @@ def _choose(value) -> None:
 @pytest.fixture(autouse=True)
 def _own_config_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+
+
+@pytest.fixture(autouse=True)
+def _a_pc_gaiacpp_is_built_for(monkeypatch):
+    monkeypatch.setattr(plat, "current_platform_key", lambda *a, **k: "win32-x64")
 
 
 @pytest.fixture
@@ -65,8 +73,19 @@ def no_gaiacpp(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- the setting
 
 
-def test_nobody_chose_means_the_python_agent():
+def test_nobody_chose_means_gaiacpp_where_a_release_builds_it():
     assert GaiaConfig.load().flagship_agent is None
+    assert fetch.chosen_flagship() == "gaiacpp"
+
+
+@pytest.mark.parametrize("key", ["linux-arm64", "darwin-x64"])
+def test_nobody_chose_means_gaiapy_where_no_gaiacpp_is_built(monkeypatch, key):
+    monkeypatch.setattr(plat, "current_platform_key", lambda *a, **k: key)
+    assert fetch.chosen_flagship() == "gaiapy"
+
+
+def test_a_saved_gaiapy_outranks_the_default():
+    _choose("gaiapy")
     assert fetch.chosen_flagship() == "gaiapy"
 
 
@@ -329,7 +348,7 @@ def stops(monkeypatch):
 
 def test_settings_report_the_agent_and_whether_gaiacpp_is_here(client, fake_gaiacpp):
     body = client.get("/api/settings").json()
-    assert body["flagship_agent"] == "gaiapy"
+    assert body["flagship_agent"] == "gaiacpp"
     assert body["gaiacpp_available"] is True
 
 
@@ -357,6 +376,7 @@ def test_settings_say_gaiacpp_is_not_installed(client, no_gaiacpp):
 def test_choosing_gaiacpp_saves_it_and_stops_the_running_agent(
     client, fake_gaiacpp, stops
 ):
+    _choose("gaiapy")
     r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 200, r.text
     assert r.json()["flagship_agent"] == "gaiacpp"
@@ -365,6 +385,7 @@ def test_choosing_gaiacpp_saves_it_and_stops_the_running_agent(
 
 
 def test_switching_back_stops_the_agent_again(client, fake_gaiacpp, stops):
+    _choose("gaiapy")
     client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     r = client.put("/api/settings", json={"flagship_agent": "gaiapy"})
     assert r.json()["flagship_agent"] == "gaiapy"
@@ -374,11 +395,15 @@ def test_switching_back_stops_the_agent_again(client, fake_gaiacpp, stops):
 def test_choosing_the_agent_already_in_use_restarts_nothing(
     client, fake_gaiacpp, stops
 ):
+    client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert stops == []
+    _choose("gaiapy")
     client.put("/api/settings", json={"flagship_agent": "gaiapy"})
     assert stops == []
 
 
 def test_gaiacpp_cannot_be_chosen_where_it_is_not_installed(client, no_gaiacpp, stops):
+    _choose("gaiapy")
     r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 422
     detail = r.json()["detail"]
@@ -412,6 +437,7 @@ def test_an_agent_that_will_not_stop_is_reported_with_what_was_saved(
         raise SidecarError("the daemon did not answer")
 
     monkeypatch.setattr(daemon_client, "stop_sidecar", _refuse)
+    _choose("gaiapy")
     r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 500
     detail = r.json()["detail"]
@@ -427,12 +453,22 @@ def test_an_agent_that_will_not_stop_is_reported_with_what_was_saved(
 # ---------------------------------------------------------------- review follow-ups
 
 
-def test_choosing_gaiapy_when_nothing_was_chosen_saves_it_for_both_apps(client, stops):
+def test_choosing_the_default_when_nothing_was_chosen_saves_it_for_both_apps(
+    client, fake_gaiacpp, stops
+):
+    assert GaiaConfig.load().flagship_agent is None
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert r.status_code == 200
+    assert GaiaConfig.load().flagship_agent == "gaiacpp"
+    assert stops == [], "gaiacpp was already the one running here"
+
+
+def test_choosing_gaiapy_when_nothing_was_chosen_stops_the_default(client, stops):
     assert GaiaConfig.load().flagship_agent is None
     r = client.put("/api/settings", json={"flagship_agent": "gaiapy"})
     assert r.status_code == 200
     assert GaiaConfig.load().flagship_agent == "gaiapy"
-    assert stops == [], "the Python agent was already the one running here"
+    assert stops == ["gaia"], "gaiacpp, the default, was the one running here"
 
 
 def test_a_switch_is_refused_while_a_chat_is_answering(
@@ -441,6 +477,7 @@ def test_a_switch_is_refused_while_a_chat_is_answering(
     from gaia.ui.run_manager import run_manager
 
     monkeypatch.setattr(run_manager, "active_sessions", lambda: ["chat-1"])
+    _choose("gaiapy")
     r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 409
     detail = r.json()["detail"]
@@ -450,8 +487,32 @@ def test_a_switch_is_refused_while_a_chat_is_answering(
     assert stops == []
 
 
+def test_a_refused_switch_names_the_chats_waiting_for_the_user(
+    client, fake_gaiacpp, stops, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from gaia.ui.run_manager import run_manager
+
+    sid = client.post("/api/sessions", json={"title": "Alder budget"}).json()["id"]
+    waiting = SimpleNamespace(handler=SimpleNamespace(waiting_on=lambda: "permission"))
+    monkeypatch.setattr(run_manager, "active_sessions", lambda: [sid])
+    monkeypatch.setattr(run_manager, "get", lambda _sid: waiting)
+    _choose("gaiapy")
+
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["status"] == "agent_switch_chat_busy"
+    assert detail["chats"] == [{"id": sid, "title": "Alder budget", "waiting": True}]
+    assert "waiting for your answer in \u201cAlder budget\u201d" in detail["message"]
+    assert stops == []
+
+
 def test_the_agent_cannot_be_switched_from_another_computer(fake_gaiacpp, stops):
     remote = TestClient(create_app(db_path=":memory:"), headers={"X-Gaia-UI": "1"})
+    _choose("gaiapy")
     r = remote.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 403
     assert fetch.chosen_flagship() == "gaiapy"
@@ -535,6 +596,7 @@ def test_a_switch_is_refused_while_setup_is_running_its_tests(
     from gaia.ui.setup_runner import runner
 
     monkeypatch.setattr(runner, "status", lambda: {"state": "verifying"})
+    _choose("gaiapy")
     r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert r.status_code == 409
     detail = r.json()["detail"]

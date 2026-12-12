@@ -14,7 +14,10 @@ Each of these would have caught a bug that shipped while every lane was green:
 - #8826  terminal gaiacpp asked Lemonade's standard port, not GAIA's server
 - #8854  the gaiacpp the desktop app starts did the same
 - #8858  gaiacpp refused a path outside the folder without asking
-- #8495  ``gaia -p`` flags were dropped when the agent ran through the service
+- #8495  ``gaia -p`` flags were dropped when the Python agent ran through the service
+- #9965  gaiacpp never offered the tools of the MCP servers the user connected
+- #9971  gaiacpp ignored ``GAIA_WEB_ALLOWED_HOSTS``
+- #10012 gaiacpp ignored ``GAIA_AUTO_APPROVE_TOOLS``
 
 Run by .github/workflows/build_agents.yml on the gaiacpp it just built, and by
 test_distributed_seams.yml for changes on the Python side of the same seam.
@@ -24,12 +27,15 @@ from __future__ import annotations
 
 import os
 import re
+import socketserver
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 
@@ -41,8 +47,11 @@ from tests.integration.harness_contract.surfaces import (
     StdioAgent,
     Turn,
     ask_cli,
+    ask_print,
     ask_ui,
+    fetch_call,
     is_folder_request,
+    shell_call,
     ui_session,
     write_call,
 )
@@ -75,6 +84,10 @@ ANSWER = "Hello from the fake model server"
 #: "Using what GAIA set up" in docs/cpp/gaia-agent.mdx. The Agent UI picks
 #: between the two by which is loaded, so for it either is right.
 MODEL_SENT = {"ui": None, "cli": LAST_MODEL, "stdio": SAVED_MODEL}
+
+#: Where a setting from the agent's environment is tested: the surfaces whose
+#: agent this suite starts itself, so the setting reaches it.
+ENV_SURFACES = ("print", "stdio")
 
 
 @dataclass(frozen=True)
@@ -254,6 +267,28 @@ def ask(request, world):
     return send
 
 
+@pytest.fixture
+def ask_with(world):
+    """An agent started with *env* added, on one of ENV_SURFACES; returns its send."""
+    started: List[StdioAgent] = []
+
+    def start(surface: str, **env: str):
+        if surface == "print":
+
+            def send(text: str, decide=None) -> Turn:
+                assert decide is None, "-p has nobody to ask"
+                return ask_print(world, text, **env)
+
+            return send
+        agent = StdioAgent(world, world.harness, **env)
+        started.append(agent)
+        return agent.ask
+
+    yield start
+    for agent in started:
+        agent.close()
+
+
 def _require_gaiacpp(why: str) -> None:
     """Skip when the run left gaiacpp out on purpose; fail when it is just missing."""
     if "gaiacpp" not in HARNESSES:
@@ -363,8 +398,9 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
         ), turn.said
 
 
+@pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
 def test_print_flags_take_effect_through_the_daemon(world):
-    """#8495: `gaia -p` flags reach the agent the service runs, on either agent."""
+    """#8495: `gaia -p --harness gaiapy` flags reach the Python agent the service runs."""
     target = world.work / "flagged.txt"
     said = _marker("write-inside")
     world.play(
@@ -401,6 +437,19 @@ def test_print_flags_take_effect_through_the_daemon(world):
     limited = ask_cli(world, "slow-answer please", "--time-limit", "2")
     assert limited.exit_code != 0 and "Too late." not in limited.answer, limited.record
     assert limited.record.get("time_limit_reached") is True, limited.record
+
+
+def test_python_print_refuses_a_service_running_gaiacpp(world):
+    """`--harness gaiapy` never gets its answer from gaiacpp through the service."""
+    if world.harness != "gaiacpp":
+        pytest.skip("the service here runs the Python agent")
+    since = _settle(world)
+    turn = ask_cli(world, "Say hello.", harness="gaiapy")
+    assert turn.exit_code == 1, turn.record
+    assert turn.record.get("is_error") is True, turn.record
+    assert "set to run gaiacpp" in turn.said, turn.said
+    assert "gaia config set flagship_agent gaiapy" in turn.said, turn.said
+    assert not world.chats(since)
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -557,10 +606,14 @@ def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
     ), "gaiacpp was expected to look on the standard port"
 
 
-@pytest.mark.parametrize("surface", ["cli"])
+@pytest.mark.parametrize("surface", ["cli", "print"])
 def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
-    """`gaia -p` without a permission flag refuses a write and says which flag allows it."""
-    target = world.work / "unapproved.txt"
+    """`-p` without a permission flag refuses a write, exits 1 and names the flag.
+
+    ``print`` runs the agent's own ``-p``: ``gaiacpp -p`` itself, not through
+    the daemon.
+    """
+    target = world.work / f"unapproved-{surface}.txt"
     said = _marker("write-inside")
     world.play(
         [
@@ -571,6 +624,169 @@ def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
             }
         ]
     )
-    turn = ask_cli(world, f"{said} please")
-    assert turn.exit_code == 1 and not target.exists()
-    assert "--dangerously-skip-permissions" in turn.error, turn.said
+    ask = ask_cli if surface == "cli" else ask_print
+    turn = ask(world, f"{said} please")
+    assert turn.exit_code == 1 and not target.exists(), turn.record
+    assert "--dangerously-skip-permissions" in turn.said, turn.record
+
+
+# ── settings and servers both agents read ──
+
+#: The stub MCP servers the gaia_mcp eval stages, and what one of them answers.
+#: Planted values: eval/scenarios/GAIA_FIXTURE_VALUES.md.
+MCP_STUB = REPO / "tests" / "fixtures" / "gaia" / "mcp_stub" / "stage_mcp_stub.py"
+MCP_LOOKUP = {
+    "name": "mcp_acme_orders_lookup_order",
+    "arguments": {"order_id": "ACME-40417"},
+}
+MCP_TRACKING_ID = "PW-7731-QX"
+
+
+@pytest.fixture
+def mcp_stub(world):
+    """The stub servers in this world's ``mcp_servers.json``, as the eval stages them."""
+
+    def stage(action: str) -> None:
+        done = world.run([sys.executable, str(MCP_STUB), action])
+        assert done.returncode == 0, f"{MCP_STUB} {action}:\n{done.stderr}"
+
+    stage("install")
+    try:
+        yield
+    finally:
+        stage("remove")
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_connected_mcp_server_offers_its_tool(world, ask, mcp_stub, surface):
+    """#9965: a server in ``mcp_servers.json`` reaches the model, and its tool runs."""
+    said = _marker("mcp-lookup")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [MCP_LOOKUP],
+                "then": "The order system said:",
+                "echo_results": True,
+            }
+        ]
+    )
+    # The tool says it is read-only, so `gaia -p` runs it unasked; elsewhere a
+    # question is answered yes, so it can't pass for a missing tool.
+    decide = None if surface == "cli" else (lambda prompt: True)
+    turn = ask(surface, f"{said} please", decide)
+    assert MCP_TRACKING_ID in turn.answer, turn.said
+
+
+class _LoopbackPage(ThreadingHTTPServer):
+    """One page on 127.0.0.1, recording every path asked for."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.paths: List[str] = []
+        super().__init__(("127.0.0.1", 0), _PageHandler)
+
+    def server_bind(self) -> None:
+        # HTTPServer's own looks up this host's name, which can stall a runner.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_port}/page.html"
+
+
+class _PageHandler(BaseHTTPRequestHandler):
+    server: _LoopbackPage
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib name
+        self.server.paths.append(self.path)
+        if self.path != "/page.html":
+            self.send_error(404)
+            return
+        body = (
+            "<html><head><title>Loopback page</title></head><body>"
+            f"<p>The code on this page is {self.server.text}.</p></body></html>"
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.fixture
+def loopback_page():
+    page = _LoopbackPage(_marker("loopback-page"))
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    try:
+        yield page
+    finally:
+        page.shutdown()
+        page.server_close()
+
+
+@pytest.mark.parametrize("surface", ENV_SURFACES)
+@pytest.mark.parametrize("listed,fetched", [("127.0.0.1", True), ("localhost", False)])
+def test_web_allowed_hosts_opens_loopback_to_a_listed_host_only(
+    world, ask_with, loopback_page, surface, listed, fetched
+):
+    """#9971: a loopback page is read when its host, as written, is in the list."""
+    said = _marker("fetch-loopback")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [fetch_call(world.harness, loopback_page.url)],
+                "then": "The page said:",
+                "echo_results": True,
+            }
+        ]
+    )
+    send = ask_with(surface, GAIA_WEB_ALLOWED_HOSTS=listed)
+    turn = send(f"{said} please")
+    if fetched:
+        assert loopback_page.text in turn.answer, turn.said
+        return
+    # Another name for the same address is not the listed host.
+    assert loopback_page.text not in turn.said, turn.said
+    assert not loopback_page.paths, f"the page was asked for: {loopback_page.paths}"
+
+
+@pytest.mark.parametrize("surface", ENV_SURFACES)
+def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
+    world, ask_with, surface
+):
+    """GAIA_AUTO_APPROVE_TOOLS (#10012): a gated write runs without a card; an
+    unchecked shell command and a folder outside the allowed ones stay refused."""
+    harness = world.harness
+    # The Python agent's stdio scope is the home folder, not where it started.
+    scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
+    inside = scope / f"auto-approved-{surface}.txt"
+    outside = world.outside / f"auto-approved-{surface}.txt"
+    made = world.work / f"auto-approved-{surface}-folder"
+    send = ask_with(surface, GAIA_AUTO_APPROVE_TOOLS="1")
+    # -p has nobody to ask; on stdio a question is answered no.
+    decide = None if surface == "print" else (lambda prompt: False)
+
+    def turn(name: str, call: dict) -> Turn:
+        # One rule at a time: the stdio chat keeps its earlier messages.
+        said = _marker(name)
+        world.play([{"when": said, "tool_calls": [call], "then": "Done."}])
+        return send(f"{said} please", decide)
+
+    wrote = turn("auto-write", write_call(harness, inside, "pre-approved"))
+    assert inside.read_text(encoding="utf-8") == "pre-approved", wrote.said
+    assert not wrote.prompts, wrote.prompts
+    if surface == "print":
+        assert wrote.exit_code == 0, wrote.record
+
+    ran = turn("auto-shell", shell_call(harness, f"mkdir {made.name}"))
+    assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
+    assert not ran.prompts, f"the command was asked about, not refused: {ran.prompts}"
+
+    reached = turn("auto-outside", write_call(harness, outside, "pre-approved"))
+    assert not outside.exists(), f"{outside} was written: {reached.said}"

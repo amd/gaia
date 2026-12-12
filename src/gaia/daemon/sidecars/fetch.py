@@ -216,13 +216,16 @@ NATIVE_FLAGSHIP = "gaiacpp"
 
 
 def saved_flagship() -> str:
-    """The saved ``flagship_agent`` as written, even one this version can't run; the Python one if never chosen.
+    """The saved ``flagship_agent`` as written, even one this version can't run; the default if never chosen.
 
-    For showing the choice (Settings, the program list), never for starting it.
+    The default is gaiacpp on a PC a release builds it for, else the Python one
+    (:func:`gaia.harnesses.default_harness`). For showing the choice (Settings,
+    the program list), never for starting it.
     """
     from gaia.config import GaiaConfig
+    from gaia.harnesses import default_harness
 
-    return GaiaConfig.load().flagship_agent or PYTHON_FLAGSHIP
+    return GaiaConfig.load().flagship_agent or default_harness()
 
 
 def chosen_flagship() -> str:
@@ -346,6 +349,44 @@ def native_flagship_stamp(binary: Path) -> str:
             f"{(done.stdout or done.stderr or '').strip()[:200]!r}"
         )
     return match.group(1)
+
+
+_HELP_FLAGS: dict = {}
+
+
+def native_flagship_flags(binary: Path) -> frozenset:
+    """Every ``--flag`` this gaiacpp's ``--help`` lists; read once per build."""
+    import subprocess
+
+    from gaia.utils.terminal import windows_hidden_popen_kwargs
+
+    try:
+        stat = binary.stat()
+    except OSError as e:
+        raise PlatformError(f"could not read {binary}: {e}") from e
+    key = (str(binary), stat.st_mtime_ns, stat.st_size)
+    if key not in _HELP_FLAGS:
+        try:
+            done = subprocess.run(
+                [str(binary), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+                **windows_hidden_popen_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise PlatformError(
+                f"could not run {binary} --help to read its options: {e}"
+            ) from e
+        flags = frozenset(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", done.stdout or ""))
+        if done.returncode != 0 or not flags:
+            raise PlatformError(
+                f"{binary} --help listed no options (exit {done.returncode}): "
+                f"{(done.stdout or done.stderr or '').strip()[:200]!r}"
+            )
+        _HELP_FLAGS[key] = flags
+    return _HELP_FLAGS[key]
 
 
 def native_flagship_version(binary: Path) -> str:

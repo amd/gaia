@@ -33,7 +33,8 @@ export type StreamEventType =
     | 'followup_returned' // The turn ended without taking these mid-turn messages
     | 'followup_unavailable' // The running turn can't take a message mid-turn
     | 'context_usage'     // What this turn's model call holds, by kind
-    | 'draft';            // A tool call's text so far, while the model writes it
+    | 'draft'             // A tool call's text so far, while the model writes it
+    | 'speed';            // How fast a local model is writing, while it writes
 
 /** One thing found in a recording section, before the whole recording is read. */
 export interface FoundItem {
@@ -68,6 +69,9 @@ export interface StreamEvent {
     phase?: string;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
+    /** On `speed`: tokens written after the first, and milliseconds since it. */
+    tokens?: number;
+    ms?: number;
     /** On a `model_queue` phase: where the turn stands in line for the model. */
     queue?: { event?: string; scope?: string; position?: number; queue_length?: number; holder?: string | null; waited_s?: number };
     /** On a `recording` phase: which stage, and how it stands. */
@@ -144,8 +148,16 @@ export interface StreamEvent {
     always_label?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
+    /** A re-run of a call the user declined: what the card asks (#9855). */
+    rerun_question?: string;
     /** What the call does: read, write, execute, or destructive (for permission_request events). */
     risk?: string;
+    /** Why Auto mode asked about this call instead of running it (for permission_request events). */
+    auto_reason?: string;
+    /** Which kind of reason: always_asked, too_long, no_model, check_failed, flagged or flagged_blank. */
+    auto_reason_code?: string;
+    /** For check_failed, what went wrong. */
+    auto_reason_detail?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */
     action?: string;
     /** Question id to echo back on POST /chat/user-input (for needs_input events). */

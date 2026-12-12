@@ -1,6 +1,6 @@
 id: gaia
 name: GAIA
-version: 0.3.7
+version: 0.3.13
 description: "The flagship GAIA agent — conversation, document Q&A, data analysis, and web research, with persistent memory and add-on skills"
 author: AMD
 license: MIT
@@ -40,14 +40,14 @@ language: python
 # them. (0.25.1 added reasoning_tools;
 # 0.25.0 added the allowed-folders check, #4656; 0.24.1 was the first whose
 # daemon can supervise this, #2932.)
-min_gaia_version: "0.27.1"
+min_gaia_version: "0.28.1"
 models: [Gemma-4-E4B-it-GGUF]
 
 python:
   entry_module: gaiapy
   entry_class: GaiaAgent
   dependencies:
-    - "amd-gaia>=0.27.1"
+    - "amd-gaia>=0.28.1"
 
 interfaces:
   tui: true
@@ -85,6 +85,7 @@ requirements:
 # so the concern that kept `default_skill_set` commented out, loading several
 # large skill bodies into every prompt, does not apply. Keep it that size: it is
 # paid on every LLM call of every turn. default_skill_set stays off.
+# gaiacpp compiles the same SKILL.md into its prompt (cpp/agents/gaiacpp/gaia_voice.cpp).
 skills:
   - gaia-voice
 

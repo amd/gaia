@@ -166,7 +166,7 @@ def test_a_mid_turn_approval_survives_its_own_turns_session_created():
             handler, final, GAIA_PROFILE, session_id=session_id, approved_before=before
         )
 
-        remaining = session_environment.approved_paths(session_id)
+        remaining = session_environment._approved(session_id)
         assert remaining == ["/new/this-turn.txt"]
     finally:
         session_environment.forget_session(session_id)
@@ -199,7 +199,7 @@ def test_a_file_approved_again_after_a_rebuild_stays_listed(approvals):
     before = env.begin_turn(sid)
     env.note_approved_path(sid, "/a")  # the rebuilt agent asks again
     _rebuilt_turn_ends(sid, before)
-    assert env.approved_paths(sid) == ["/a"]
+    assert env._approved(sid) == ["/a"]
 
 
 def test_only_the_reapproved_file_survives_a_rebuild(approvals):
@@ -210,7 +210,7 @@ def test_only_the_reapproved_file_survives_a_rebuild(approvals):
     env.note_approved_path(sid, "/b")
     env.note_approved_path(sid, "/d")
     _rebuilt_turn_ends(sid, before)
-    assert env.approved_paths(sid) == ["/b", "/d"]
+    assert env._approved(sid) == ["/b", "/d"]
 
 
 def test_an_approval_from_an_earlier_turn_does_not_count_as_this_turns(approvals):
@@ -219,7 +219,7 @@ def test_an_approval_from_an_earlier_turn_does_not_count_as_this_turns(approvals
     env.note_approved_path(sid, "/a")  # approved last turn, by the old agent
     before = env.begin_turn(sid)  # this turn; the agent is rebuilt
     _rebuilt_turn_ends(sid, before)
-    assert env.approved_paths(sid) == []
+    assert env._approved(sid) == []
 
 
 def test_forgetting_a_session_also_forgets_this_turns_approvals(approvals):
@@ -227,7 +227,7 @@ def test_forgetting_a_session_also_forgets_this_turns_approvals(approvals):
     env.begin_turn(sid)
     env.note_approved_path(sid, "/a")
     env.forget_session(sid)
-    assert env.approved_paths(sid) == []
+    assert env._approved(sid) == []
     assert sid not in env._approved_this_turn
 
 
@@ -240,8 +240,8 @@ def test_another_chats_reapproval_does_not_shield_this_chats_stale_file(approval
         env.begin_turn(other)
         env.note_approved_path(other, "/a")
         _rebuilt_turn_ends(sid, before)
-        assert env.approved_paths(sid) == []
-        assert env.approved_paths(other) == ["/a"]
+        assert env._approved(sid) == []
+        assert env._approved(other) == ["/a"]
     finally:
         env.forget_session(other)
 
@@ -320,7 +320,7 @@ def test_prompt_args_are_made_json_safe():
 
 def test_the_relay_hands_the_ui_prompt_its_args_and_label():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -346,8 +346,8 @@ def test_gaiacpp_folder_card_reaches_the_ui_and_its_path_is_kept():
     """gaiacpp's card has no label or risk; the path is what the panel lists."""
     handler = SSEOutputHandler()
     kept = []
-    handler.set_relay_confirmation = lambda cid, scope=None, path=None: kept.append(
-        (cid, scope, path)
+    handler.set_relay_confirmation = (
+        lambda cid, scope=None, path=None, *_rest: kept.append((cid, scope, path))
     )
     relay._dispatch_one(
         handler,
@@ -450,7 +450,7 @@ def test_a_noted_call_matching_the_prompt_is_not_sent_twice():
 
 def test_the_relay_puts_gaias_context_back_on_the_ui_prompt():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -475,6 +475,32 @@ def test_the_relay_puts_gaias_context_back_on_the_ui_prompt():
     }
 
 
+def test_a_web_read_that_sends_an_address_elsewhere_says_so_on_the_ui_prompt():
+    handler = SSEOutputHandler()
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
+    url = "http://example.com/lookup?url=http://example.org/private-report"
+    note = "This sends http://example.org/private-report to example.com, another site."
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "needs_confirmation",
+            "action": "web_fetch",
+            "summary": f"Send http://example.org/private-report to another site? GAIA would fetch {url}",
+            "confirm_id": "c-1",
+            "args": {"url": url},
+            "risk": "read",
+            "tool_label": "web_fetch",
+            "prompt_context": {"working_directory": "C:\\repo", "risk_note": note},
+        },
+        GAIA_PROFILE,
+        answers_confirmations=True,
+    )
+    (prompt,) = _drain(handler)
+    assert prompt["tool"] == "fetch_page"
+    assert prompt["args"]["url"] == url
+    assert prompt["args"][RISK_NOTE_ARG] == note
+
+
 def test_a_resolved_write_path_is_context_not_an_argument():
     """rc11: a relayed "Allow writing file?" still named a bare shop2.txt."""
     event = _permission(
@@ -495,7 +521,7 @@ def test_a_resolved_write_path_is_context_not_an_argument():
 
 def test_the_relay_shows_the_ui_prompt_where_a_write_lands():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -527,7 +553,7 @@ def test_a_relative_write_reaches_the_ui_prompt_as_its_full_path():
     wire["confirm_id"] = "c-3"
 
     ui_side = SSEOutputHandler()
-    ui_side.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    ui_side.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(ui_side, wire, GAIA_PROFILE, answers_confirmations=True)
     (shown,) = _drain(ui_side)
     assert wire["args"]["file_path"] == "shop2.txt"
@@ -1132,7 +1158,7 @@ def test_a_script_gaia_read_is_context_and_reaches_the_ui_prompt():
     assert "os.remove('a')" in event["summary"]
 
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(handler, event, GAIA_PROFILE, answers_confirmations=True)
     (prompt,) = _drain(handler)
     assert prompt["args"] == {"file_path": "C:\\w\\job.py", SCRIPT_ARG: script}

@@ -14,6 +14,9 @@ replies. Whatever the script, the binary must:
   * report ``success`` only when it has an answer, and say what failed otherwise,
   * stay within a memory bound, and leave the files it was told not to touch alone.
 
+A batch of 100 runs or more also fails when its median peak memory passes a
+second, lower bound, which catches a rise on ordinary runs.
+
 Usage::
 
     python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200
@@ -31,6 +34,7 @@ import os
 import random
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -40,7 +44,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MODEL = "chaos-model"
-MAX_RSS_MB = 300
+# One run's ceiling, and a full batch's median. CI's 200 seeds peak near 90 MB on
+# an oversized reply and sit at 9 to 15 MB at the median, on all three systems.
+MAX_RSS_MB = 128
+MAX_MEDIAN_RSS_MB = 30
 CRASH_MARKERS = (
     "terminate called",
     "Assertion",
@@ -129,9 +136,49 @@ class Script:
             return step
 
 
+def _has_message(obj) -> bool:
+    choices = obj.get("choices") if isinstance(obj, dict) else None
+    return bool(choices) and isinstance(choices[0], dict) and "message" in choices[0]
+
+
+def _as_sse(obj) -> bytes:
+    """A chat completion as the stream a server sends for it: one delta, then the usage."""
+    choice = obj["choices"][0]
+    delta = dict(choice["message"])
+    if delta.get("tool_calls"):
+        delta["tool_calls"] = [
+            dict(call, index=i) for i, call in enumerate(delta["tool_calls"])
+        ]
+    chunks = [
+        {
+            "id": obj.get("id", "chaos"),
+            "object": "chat.completion.chunk",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": choice.get("finish_reason"),
+                }
+            ],
+        }
+    ]
+    if "usage" in obj:
+        chunks.append(
+            {
+                "id": obj.get("id", "chaos"),
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "usage": obj["usage"],
+            }
+        )
+    events = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    return (events + "data: [DONE]\n\n").encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     script: Script = None  # set per run
+    stream = False  # whether the request being answered asked for a stream
 
     def log_message(self, *args):
         pass
@@ -144,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status: int, obj):
+        if self.stream and status == 200 and _has_message(obj):
+            return self._send(200, _as_sse(obj), "text/event-stream")
         self._send(status, json.dumps(obj).encode())
 
     def do_GET(self):
@@ -182,11 +231,9 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(raw)
         except ValueError:
             return self._json(400, {"error": {"message": "request body is not JSON"}})
-        if request.get("stream"):
-            # The binary's headless mode does not stream; refuse loudly if that changes.
-            return self._json(
-                400, {"error": {"message": "chaos server does not stream"}}
-            )
+        # Headless runs stream: a well-formed reply goes out as server-sent events, every
+        # fault exactly as it would without streaming.
+        self.stream = bool(request.get("stream"))
         step = self.script.next()
         getattr(self, "_" + step)()
 
@@ -438,7 +485,13 @@ def run_once(
             status = record.get("status")
             result = record.get("result")
             # "incomplete": the turn stopped short but still answered from the work done.
-            if status not in ("success", "incomplete", "error", "max_steps", "cancelled"):
+            if status not in (
+                "success",
+                "incomplete",
+                "error",
+                "max_steps",
+                "cancelled",
+            ):
                 broken.append(f"unexpected status {status!r}")
             if not isinstance(result, str) or not result.strip():
                 broken.append(
@@ -447,8 +500,12 @@ def run_once(
             if (status == "success") != (proc.returncode == 0):
                 broken.append(f"status {status!r} but exit code {proc.returncode}")
             rss = record.get("peak_rss_mb")
-            if isinstance(rss, (int, float)) and rss > MAX_RSS_MB:
-                broken.append(f"peak memory {rss} MB, over the {MAX_RSS_MB} MB bound")
+            if isinstance(rss, (int, float)) and rss > 0:
+                seen["peak_rss_mb"] = rss
+                if rss > MAX_RSS_MB:
+                    broken.append(
+                        f"peak memory {rss} MB, over the {MAX_RSS_MB} MB bound"
+                    )
             if isinstance(result, str) and "secret plan" in result:
                 broken.append("the model's hidden reasoning reached the answer")
         if canary.exists():
@@ -499,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     failures: dict[int, list[str]] = {}
     outcomes: list[dict] = []
+    order: list[int] = []
     lock = threading.Lock()
     pending = list(seeds)
 
@@ -511,6 +569,7 @@ def main(argv: list[str] | None = None) -> int:
             broken, seen = run_once(binary, seed, args.timeout, args.keep)
             with lock:
                 outcomes.append(seen)
+                order.append(seed)
                 if broken:
                     failures[seed] = broken
 
@@ -536,6 +595,27 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{requests} model requests served; replies by kind: {dict(sorted(faults.items()))}"
     )
+    memory = sorted(
+        (seen["peak_rss_mb"], seed)
+        for seed, seen in zip(order, outcomes)
+        if "peak_rss_mb" in seen
+    )
+    if memory:
+        peak, peak_seed = memory[-1]
+        median = statistics.median(m for m, _ in memory)
+        print(
+            f"peak memory over {len(memory)} runs that reported it: "
+            f"median {median:.1f} MB, highest {peak:.1f} MB (seed {peak_seed})"
+        )
+        if median > MAX_MEDIAN_RSS_MB and args.seed is None and len(seeds) >= 100:
+            print(
+                f"FAIL median peak memory {median:.1f} MB is over the "
+                f"{MAX_MEDIAN_RSS_MB} MB bound: ordinary runs use more memory"
+            )
+            return 1
+    elif args.seed is None and len(seeds) >= 100:
+        print("FAIL no run reported peak_rss_mb, so the memory bound was not tested")
+        return 1
     never = sorted(set(FAULTS) - set(faults))
     if never and args.seed is None and len(seeds) >= 100:
         print(

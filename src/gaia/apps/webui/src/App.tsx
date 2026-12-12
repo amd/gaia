@@ -21,6 +21,8 @@ import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
+import { HarnessNotice } from './components/HarnessNotice';
+import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
@@ -47,6 +49,7 @@ import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
+import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
@@ -55,10 +58,13 @@ import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
+import { MOBILE_MAX_PX } from './utils/constants';
+import { startAgentTerminal } from './terminal/terminalActions';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
 const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
+const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
 const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
 const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
@@ -153,6 +159,7 @@ function App() {
     const showDocLibrary = useChatStore((s) => s.showDocLibrary);
     const showFileBrowser = useChatStore((s) => s.showFileBrowser);
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
+    const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
     const sidebarOpen = useChatStore((s) => s.sidebarOpen);
     const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
@@ -163,7 +170,6 @@ function App() {
     const agents = useChatStore((s) => s.agents);
     const setPendingPrompt = useChatStore((s) => s.setPendingPrompt);
     const setDefaultPermissionMode = useChatStore((s) => s.setDefaultPermissionMode);
-    const setLocalOnly = useChatStore((s) => s.setLocalOnly);
     const openSettings = useChatStore((s) => s.openSettings);
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
@@ -173,6 +179,11 @@ function App() {
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
     const mainUiShownRef = useRef(false);
     const setShowNotificationPanel = useNotificationStore((s) => s.setShowPanel);
+
+    // Tells the desktop app whether GAIA may run its commands in the terminal (once per window).
+    useEffect(() => {
+        startAgentTerminal();
+    }, []);
 
     // A successful restore is news for a moment; a failed one waits for the user to pick a model.
     useEffect(() => {
@@ -339,10 +350,6 @@ function App() {
     const loadDefaultPermissionMode = useCallback(async () => {
         setDefaultPermissionMode((await api.listAllPermissions()).default_mode);
     }, [setDefaultPermissionMode]);
-    const loadNetworkPolicy = useCallback(async () => {
-        const settings = await api.getSettings();
-        if (settings?.network_policy) setLocalOnly(settings.network_policy === 'local_ai_only');
-    }, [setLocalOnly]);
 
     // The desktop window loads before the backend listens, so these retry until answered.
     const startupLoads = useRef<Retrier[]>([]);
@@ -356,13 +363,10 @@ function App() {
             retryUntilOk(loadDefaultPermissionMode, {
                 onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Default permission mode unavailable (attempt ${n}); retrying`, err); },
             }),
-            retryUntilOk(loadNetworkPolicy, {
-                onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Network policy unavailable (attempt ${n}); retrying`, err); },
-            }),
         ];
         startupLoads.current = loads;
         return () => loads.forEach((l) => l.stop());
-    }, [checkSetup, loadAgents, loadDefaultPermissionMode, loadNetworkPolicy]);
+    }, [checkSetup, loadAgents, loadDefaultPermissionMode]);
 
     // The backend answered after being unreachable: read now what startup could not.
     const onBackendBack = useCallback(() => {
@@ -648,14 +652,20 @@ function App() {
         }
         store.clearDraftDocuments();
         store.setDraftPrivate(false);
+        const offline = !store.draftInternet;
+        store.setDraftInternet(true);
         // Not a chat opened from elsewhere (the file browser, a connector).
         store.adoptDraftResearch(session.id, text);
         store.setDraftFolder(null);
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
+        let unset = 'permission mode';
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
+            // Off before the first turn, so not even that one goes online.
+            unset = 'internet setting';
+            if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
         }
@@ -670,7 +680,7 @@ function App() {
         setDraftText('');
         if (modeError) {
             setCreateError(
-                `The chat was created, but its permission mode could not be set, so your message was not sent${
+                `The chat was created, but its ${unset} could not be set, so your message was not sent${
                     session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
             );
             return false;
@@ -708,6 +718,7 @@ function App() {
         }
         if (outgoing && isAbandonedDraft(outgoing, useChatStore.getState())) void cleanupAbandonedDraft(outgoing);
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         choseNewChatRef.current = true;
         setHeldForAgent(false);
@@ -731,6 +742,7 @@ function App() {
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         setShowNotificationPanel(false);
         openChatFromTray(id);
@@ -739,7 +751,14 @@ function App() {
         useChatStore.getState().closeSettings();
         newChat();
     }, [newChat]);
-    useTrayBridge({ openChat: openChatFromTray, newChat: newChatFromTray, refreshStatus: () => void checkSystemStatus() });
+    // Settings would change what setup is choosing, so it waits with New chat.
+    const setupOnScreen = setup.state === 'needed' || setup.state === 'addingLocal' || setup.state === 'upgrading' || setupAgain;
+    useTrayBridge({
+        openChat: openChatFromTray,
+        newChat: newChatFromTray,
+        refreshStatus: () => void checkSystemStatus(),
+        setupRunning: setupOnScreen,
+    });
 
     // The prompt waits in the box, so the user sees what goes to the model and sends it.
     // Written to the saved draft, which the new-chat box reads over a suggested prefill.
@@ -807,9 +826,12 @@ function App() {
                 if (e.key === '/') { e.preventDefault(); setShowShortcuts(false); }
                 return;
             }
-            if (e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
-            else if (!e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
+            const key = e.key.toLowerCase();
+            // Mod+N only in the desktop app (browsers open a window), and only ⌘ on a Mac, where Ctrl+N moves the caret.
+            const modN = key === 'n' && !e.shiftKey && !e.altKey && isDesktopApp() && (isMacPlatform() ? e.metaKey : e.ctrlKey);
+            if ((e.shiftKey && key === 'o') || modN) { e.preventDefault(); newChat(); }
+            else if (!e.shiftKey && key === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
+            else if (!e.shiftKey && key === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
             else if (!e.shiftKey && e.key === ',') { e.preventDefault(); openSettings(); }
             else if (e.key === '/') { e.preventDefault(); setShowShortcuts((v) => !v); }
         };
@@ -820,7 +842,7 @@ function App() {
     // The sidebar is a drawer on narrow windows: closed on load and when a
     // window narrows, open again when it widens (collapse is separate there).
     useEffect(() => {
-        const mq = window.matchMedia?.('(max-width: 768px)');
+        const mq = window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`);
         if (!mq) return;
         const sync = () => setSidebarOpen(!mq.matches);
         sync();
@@ -896,7 +918,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
-    const isMobile = useMediaQuery('(max-width: 768px)');
+    const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
     const showStartup = shouldShowStartupScreen(
@@ -965,9 +987,11 @@ function App() {
     }
 
     // Beside a chat or a new chat, in the desktop app only.
-    const paneApi = !showMemoryDashboard && !showSchedules ? browserPaneApi() : undefined;
+    const paneApi = !showMemoryDashboard && !showUsageDashboard && !showSchedules ? browserPaneApi() : undefined;
     const main = showMemoryDashboard ? (
         <Suspense fallback={<Loading />}><MemoryDashboard /></Suspense>
+    ) : showUsageDashboard ? (
+        <Suspense fallback={<Loading />}><UsageDashboard /></Suspense>
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
@@ -1023,6 +1047,8 @@ function App() {
                 {/* Model downloads, here when the sidebar that usually shows them is closed or collapsed. */}
                 {(!sidebarOpen || sidebarCollapsed) && <DownloadChip placement="main" />}
                 {flagshipMissing && <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />}
+                <HarnessNotice ready={setup.state === 'ready'} />
+                <WhatsNew ready={setup.state === 'ready'} />
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
@@ -1040,7 +1066,7 @@ function App() {
                 )}
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
-                    resetKey={showMemoryDashboard ? 'memory' : (currentSessionId ?? `new-${newChatFocus}`)}
+                    resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
                     area="main"
                 >
                     {main}

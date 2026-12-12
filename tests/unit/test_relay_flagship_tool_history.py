@@ -275,7 +275,10 @@ def test_turns_are_fitted_to_the_window_and_the_cut_is_shown(
     base_url, agents, api_version = live_sidecar
     _point_ui_at(monkeypatch, base_url, api_version)
     import gaia.agents.base.history as history
+    from gaia.agents.base.history_compaction import COMPACTION_ENV_VAR
 
+    # The relay fits turns itself only with summaries off; on, the agent does.
+    monkeypatch.setenv(COMPACTION_ENV_VAR, "off")
     monkeypatch.setattr(history, "relayed_history_budget", lambda *a, **k: 300)
 
     events = [chat.send(f"q{i}") for i in range(5)]

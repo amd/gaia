@@ -160,7 +160,7 @@ def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
 
 
 def test_an_in_process_scheduled_run_uses_the_model_the_user_picked(monkeypatch, db):
-    db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
+    db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
     registry = SimpleNamespace(
         get=lambda _id: SimpleNamespace(is_sidecar=False),
         get_load_error=lambda _id: None,
@@ -187,7 +187,7 @@ def test_an_in_process_scheduled_run_uses_the_model_the_user_picked(monkeypatch,
     server._run_scheduled_prompt(db, "hi")
 
     [config] = built
-    assert config.model_id == "Qwen3.6-35B-A3B-GGUF"
+    assert config.model_id == "Qwen4-35B-A3B-GGUF"
 
 
 def test_a_relayed_scheduled_run_raises_the_agents_error(

@@ -62,6 +62,8 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from gaiapy.chat_agent import ChatAgent
 
@@ -99,7 +101,6 @@ FIXED_SUBSET_DEFAULT: Tuple[str, ...] = (
 # ones that are genuinely missing so a minimal CI env can still build the
 # skeleton, mirroring tests/unit/test_chat_system_prompt_budget.py.
 _OPTIONAL_DEPS = (
-    "faiss",
     "numpy",
     "sentence_transformers",
     "pdfplumber",
@@ -112,7 +113,7 @@ def _ensure_optional_deps_stubbed() -> List[str]:
     """Stub missing heavy optional deps so the chat agent can import.
 
     Returns the names this call newly stubbed, so the caller can remove them
-    again — a leaked ``MagicMock`` makes ``import faiss`` *succeed* for later
+    again — a leaked ``MagicMock`` makes ``import pypdf`` *succeed* for later
     tests that probe for the real dep, turning their graceful-skip into a hard
     failure. Modules already present (real or stubbed by someone else) are left
     untouched and not returned.
@@ -249,8 +250,8 @@ def build_doc_agent_skeleton(
     ``_instance_tools``; the global registry is restored on the way out.
 
     Cleans up after itself: any ``MagicMock`` dep stubs this call adds are
-    removed from ``sys.modules`` on exit. Without that, a leaked ``faiss``/
-    ``pypdf`` mock makes ``import faiss`` *succeed* for later tests that probe
+    removed from ``sys.modules`` on exit. Without that, a leaked ``pypdf``
+    mock makes ``import pypdf`` *succeed* for later tests that probe
     for the real dep — turning their graceful-skip into a hard failure. (Only
     the stubs are removed; gaia modules stay cached, since the consumers that
     matter import these deps lazily, so dropping the stub is enough.)
@@ -278,7 +279,7 @@ def build_doc_agent_skeleton(
                 agent = ChatAgent.__new__(ChatAgent)
                 agent.config = cfg
                 agent._instance_tools = None
-                agent.model_id = "Gemma-4-E4B-it-GGUF"
+                agent.model_id = DEFAULT_MODEL_NAME
                 # non-None -> memory tools register
                 agent._memory_store = MagicMock() if memory else None
                 agent._incognito = incognito
@@ -358,7 +359,7 @@ def build_full_agent_skeleton(
                 agent = GaiaAgent.__new__(GaiaAgent)
                 agent.config = cfg
                 agent._instance_tools = None
-                agent.model_id = "Gemma-4-E4B-it-GGUF"
+                agent.model_id = DEFAULT_MODEL_NAME
                 agent._memory_store = MagicMock()
                 agent.rag = MagicMock()
                 agent.console = MagicMock()
@@ -1133,7 +1134,7 @@ def parse_ttft_from_scorecard(path: str) -> Dict[str, Any]:
     }
 
 
-DEFAULT_TTFT_MODEL = "Gemma-4-E4B-it-GGUF"
+DEFAULT_TTFT_MODEL = DEFAULT_MODEL_NAME
 DEFAULT_TTFT_QUERY = (
     "What does the employee handbook say about remote work? Find and read it."
 )

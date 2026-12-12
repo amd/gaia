@@ -47,6 +47,7 @@ import os
 import sys
 from collections import deque
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set, Tuple
 
@@ -74,7 +75,7 @@ from gaiapy.research import (
     split_research_command,
 )
 
-from gaia import developer_mode
+from gaia import developer_mode, harness_modes
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
 from gaia.agents.base.model_features import tier_override
@@ -312,9 +313,9 @@ class GaiaAgentConfig(ChatAgentConfig):
     dynamic_skills: bool = True
     dynamic_skills_threshold: float = DEFAULT_SKILL_THRESHOLD
 
-    # Start on the core tools in short form and move to every tool at most once,
-    # so a first turn reads far less and the backend's prompt cache breaks at most
-    # once a session. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
+    # Start on the core tools in short form and add what each turn needs
+    # (GAIA_TOOL_LIST=jump: move to every tool at most once), so a first turn
+    # reads far less. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
     # via GAIA_DYNAMIC_TOOLS.
     dynamic_tools: bool = field(default_factory=lambda: GaiaConfig.load().dynamic_tools)
 
@@ -408,6 +409,23 @@ def _code_search_start(allowed: List[str]) -> str:
     repos = [p for p in folders if is_code_repository(p)]
     # Empty only when GAIA_ALLOWED_PATHS left nothing in scope; ceilings refuse all.
     return (repos or folders or allowed or [os.getcwd()])[0]
+
+
+def _apply_features_to_config(config: GaiaAgentConfig, setup) -> None:
+    """Switch off, before construction, the prompt text and setup of parts that are off."""
+    if not setup.on("web"):
+        config.enable_browser = False
+    if not setup.on("document_search"):
+        # Indexing them would load the search model for tools that are withheld.
+        config.rag_documents = []
+    if not setup.on("skills"):
+        config.dynamic_skills = False
+        config.skill_discovery = False
+        config.skill_suggestions = False
+        config.skill_autoload = False
+    if not setup.on("media"):
+        config.enable_sd_tools = False
+        config.enable_audio_generation_tools = False
 
 
 def _apply_fast_mode(config: GaiaAgentConfig) -> None:
@@ -513,6 +531,8 @@ class GaiaAgent(
                 "[gaia] fast mode: conversational profile only — no documents, "
                 "files, web or skills this session"
             )
+        features = harness_modes.current()
+        _apply_features_to_config(resolved, features)
         self._research_brief: Optional[str] = None
         self._web_calls: deque = deque(maxlen=WEB_CALLS_KEPT)
         self._turn_web_calls: List[Tuple[str, Any, Any]] = []
@@ -541,6 +561,9 @@ class GaiaAgent(
             # Built on the cheap model; each turn's route switches as needed.
             resolved.model_id = router.settings.cheap_model
         super().__init__(config=resolved)
+        #: The Settings › Features parts this agent was built with.
+        self.features = features
+        self.features_withheld: List[str] = self._withhold_features_off(features)
         #: Picks each turn's model when the session runs on ``hybrid``.
         self.hybrid_router: Optional[HybridRouter] = router
         self.last_route: Optional[RouteDecision] = None
@@ -677,6 +700,28 @@ class GaiaAgent(
         if not self._full_project_context():
             return ""
         return REPOSITORY_WORK_PROMPT
+
+    def _withhold_features_off(self, setup) -> List[str]:
+        """Withhold the tools of Settings › Features parts that are off; return their names.
+
+        Only patterns naming a tool this agent has: a compact model's tier may
+        already have left some out.
+        """
+        # The whole registry, as deny_tools checks: get_tools_info may list only the core set.
+        present = set(self._tools_registry)
+        patterns = [
+            p
+            for p in harness_modes.gaiapy_tool_patterns(setup)
+            if any(fnmatchcase(name, p) for name in present)
+        ]
+        if not setup.on("skills"):
+            self._learned_skills_enabled = False
+        if not patterns:
+            return []
+        withheld = self.deny_tools(patterns)
+        self.rebuild_system_prompt()
+        logger.info("[gaia] features off: withheld %d tools", len(withheld))
+        return withheld
 
     @property
     def _always_on_skill_names(self):

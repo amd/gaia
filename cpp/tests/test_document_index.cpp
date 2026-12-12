@@ -5,7 +5,6 @@
 
 #include <gaia/chunking.h>
 #include <gaia/document_index.h>
-#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
@@ -50,14 +49,6 @@ std::vector<std::vector<float>> letterEmbed(const std::vector<std::string>& text
         out.push_back(std::move(v));
     }
     return out;
-}
-
-bool havePdftotext() {
-#ifdef __APPLE__
-    return true;  // a Mac reads PDFs with or without it
-#else
-    return ProcessRunner::run("pdftotext -v", 5000).exitCode == 0;
-#endif
 }
 
 #ifndef _WIN32
@@ -232,7 +223,6 @@ TEST(DocumentIndexTest, HybridUsesTheEmbedderForQueriesToo) {
 }
 
 TEST(DocumentIndexTest, PdfChunksCarryPageNumbers) {
-    if (!havePdftotext()) GTEST_SKIP() << "pdftotext (poppler-utils) not installed";
     ASSERT_TRUE(fs::exists(kNorthwind)) << kNorthwind;
     DocumentIndex idx;
     EXPECT_GT(idx.indexFile(kNorthwind.string()), 50u);
@@ -243,10 +233,10 @@ TEST(DocumentIndexTest, PdfChunksCarryPageNumbers) {
 }
 
 #ifndef _WIN32
-TEST(DocumentIndexTest, APdfWithoutPdftotextIsReadOnAMacAndExplainedElsewhere) {
+// A clean PC: no pdftotext. A Mac reads the PDF with its own reader, other PCs with GAIA's.
+TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
     ASSERT_TRUE(fs::exists(kNorthwind)) << kNorthwind;
     NoPdftotextOnPath path;
-#ifdef __APPLE__
     const auto pages = DocumentIndex::extractPages(kNorthwind.string());
     ASSERT_GE(pages.size(), 7u);
     const auto seven = std::find_if(pages.begin(), pages.end(), [](const auto& p) { return p.first == 7; });
@@ -257,30 +247,16 @@ TEST(DocumentIndexTest, APdfWithoutPdftotextIsReadOnAMacAndExplainedElsewhere) {
         DocumentIndex::extractPages(d.write("broken.pdf", "not a pdf"));
         FAIL() << "a broken PDF was read";
     } catch (const MissingDocumentReader&) {
-        FAIL() << "a Mac needs no extra program";
+        FAIL() << "no extra program is needed";
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find("Can't read PDF"), std::string::npos) << e.what();
     }
-#else
-    try {
-        DocumentIndex::extractPages(kNorthwind.string());
-        FAIL() << "read a PDF with no reader";
-    } catch (const MissingDocumentReader& e) {
-        const std::string why = e.what();
-        EXPECT_EQ(e.program, "pdftotext");
-        for (const char* part : {"pdftotext", "not installed", "poppler", "Full-featured", "Agent & model"}) {
-            EXPECT_NE(why.find(part), std::string::npos) << part << " in: " << why;
-        }
-    }
-    // The tool's own error is the reason, not "see failed".
     DocumentIndex idx;
     ToolRegistry registry;
     idx.registerTools(registry);
     const json r = registry.executeTool("index_document", {{"path", kNorthwind.string()}});
-    EXPECT_EQ(r.value("status", ""), "error");
-    EXPECT_NE(r.value("error", "").find("Full-featured"), std::string::npos) << r.dump();
-    EXPECT_EQ(r["failed"][0].value("missing_program", ""), "pdftotext");
-#endif
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_FALSE(r.contains("failed")) << r.dump();
 }
 #endif
 
@@ -314,6 +290,10 @@ TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {
 
     json none = reg.executeTool("query_documents", json{{"query", "remote work"}});
     EXPECT_EQ(none["status"], "error");
+    EXPECT_EQ(none["error"], "No documents are attached to this chat.") << "the step row shows this";
+    const std::string note = none["note"].get<std::string>();
+    EXPECT_EQ(note.find("Call index_document"), std::string::npos) << "a removed document must not be re-indexed";
+    EXPECT_NE(note.find("isn't attached"), std::string::npos) << note;
 
     json refused = reg.executeTool("index_document", json{{"path", "/etc"}});
     EXPECT_EQ(refused["status"], "error");

@@ -37,23 +37,31 @@ Design notes / gotchas baked in (mirrors the email sidecar's freeze):
 - The agent's import graph reaches ``gaia.chat.sdk``, whose static graph reaches
   the ML stack (torch, transformers, ...). All inference is Lemonade over HTTP
   and never runs in-process, so the ML stack is EXCLUDED to keep the binary lean.
-  ``faiss`` stays collected: the memory/RAG working-context index needs it.
+  Vector search is plain numpy (``gaia.utils.vector_index``), so it needs no
+  collect target.
 - tiktoken finds ``cl100k_base`` through a plugin it discovers at runtime and
   downloads the encoding's data on first use -> hidden-import the plugin and
   bundle the data (``gaia.utils.tiktoken_bundle``), or every token count in the
   binary is an estimate.
+- sherpa-onnx's Linux wheel vendors ALSA (LGPL). On Linux the build relinks its
+  extension to the host's ``libasound.so.2`` and collects no ALSA at all
+  (``system_alsa_only``), so speaker labelling needs the system library.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from typing import Iterator
 
 from gaia.utils import tiktoken_bundle
 
@@ -103,8 +111,6 @@ COLLECT_SUBMODULES = [
     # pydantic v2 ships a compiled core; collect data to be safe.
     "pydantic",
 ]
-# FAISS backs the memory / RAG working-context index. faiss-cpu ships compiled
-# libs + swig submodules the static analyzer misses.
 # sherpa-onnx must be BUNDLED, not installed at runtime. The lazy
 # pip-install path cannot work inside a frozen app: sys.executable is the
 # .exe itself, not an interpreter, and a frozen app does not import from the
@@ -113,7 +119,9 @@ COLLECT_SUBMODULES = [
 # 46-minute meeting that produced zero speaker spans from the frozen build.
 # collect-all because the wheel carries native .dll/.pyd payloads that static
 # analysis cannot see. ~29 MB, Apache-2.0 (its vendored onnxruntime is MIT).
-COLLECT_ALL = ["faiss", "sherpa_onnx"]
+# Its Linux wheel also vendors ALSA (LGPL), which the binary does not ship:
+# see system_alsa_only().
+COLLECT_ALL = ["sherpa_onnx"]
 # Package data the analyzer can't see and no PyInstaller hook collects. pypdfium2
 # needs none: pyinstaller-hooks-contrib collects its pdfium library and data.
 COLLECT_DATA: list[str] = []
@@ -216,13 +224,171 @@ def is_excluded(name: str) -> bool:
     return any(name == ex or name.startswith(ex + ".") for ex in EXCLUDES)
 
 
+#: The ALSA copy auditwheel vendors into sherpa-onnx's Linux wheel, renamed.
+VENDORED_ALSA = re.compile(r"^libasound-[0-9a-f]+\.so\.2(?:\.\d+)*$")
+#: The soname every distro's alsa-lib / libasound2 package provides.
+SYSTEM_ALSA = "libasound.so.2"
+#: ALSA under any name, as PyInstaller's dependency scan would find it.
+_ANY_ALSA = re.compile(r"^libasound[^/\\]*$")
+_SHARED = re.compile(r"\.so(?:\.\d+)*$")
+#: Packages whose native code links ALSA.
+ALSA_LINKED_PACKAGES = ["sherpa_onnx"]
+
+
+def _find_patchelf() -> str:
+    """patchelf from PATH or beside this interpreter (an unactivated venv)."""
+    beside = Path(sys.executable).parent / "patchelf"
+    found = shutil.which("patchelf") or (str(beside) if beside.is_file() else None)
+    if not found:
+        raise SystemExit(
+            "freeze: patchelf is required on Linux to keep the LGPL ALSA "
+            "library sherpa-onnx vendors out of the binary, and it is not "
+            "installed. Run `pip install patchelf` in the freeze environment "
+            "(the build_gaiapy.yml deps step does) and re-run."
+        )
+    return found
+
+
+def _alsa_linked_libraries() -> list[Path]:
+    """Every shared object inside :data:`ALSA_LINKED_PACKAGES`."""
+    import importlib.util
+
+    libraries: list[Path] = []
+    for package in ALSA_LINKED_PACKAGES:
+        spec = importlib.util.find_spec(package)
+        for root in (spec.submodule_search_locations or []) if spec else []:
+            libraries += sorted(
+                p
+                for p in Path(root).rglob("*")
+                if p.is_file() and _SHARED.search(p.name)
+            )
+    return libraries
+
+
+PATCHELF_TIMEOUT_S = 60
+
+
+def _needed(patchelf: str, library: Path) -> list[str]:
+    try:
+        result = subprocess.run(
+            [patchelf, "--print-needed", str(library)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PATCHELF_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"freeze: patchelf timed out reading {library}.") from exc
+    if result.returncode != 0:
+        raise SystemExit(
+            f"freeze: patchelf could not read {library}: "
+            f"{(result.stderr or result.stdout).strip()}"
+        )
+    return result.stdout.split()
+
+
+def point_at_system_alsa(patchelf: str, libraries: list[Path]) -> list[Path]:
+    """Rewrite each library's vendored-ALSA dependency to :data:`SYSTEM_ALSA`.
+
+    Returns the libraries it changed. Only the soname changes: the symbols
+    sherpa-onnx calls (12 basic PCM functions, ALSA_0.9) exist in every alsa-lib.
+    """
+    changed = []
+    for library in libraries:
+        for name in _needed(patchelf, library):
+            if not VENDORED_ALSA.match(name):
+                continue
+            try:
+                subprocess.run(
+                    [patchelf, "--replace-needed", name, SYSTEM_ALSA, str(library)],
+                    check=True,
+                    timeout=PATCHELF_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise SystemExit(
+                    f"freeze: patchelf timed out relinking {library}."
+                ) from exc
+            if name in _needed(patchelf, library):
+                raise SystemExit(
+                    f"freeze: patchelf left {name} in {library}'s dependencies."
+                )
+            changed.append(library)
+    return changed
+
+
+@contextlib.contextmanager
+def alsa_never_collected() -> Iterator[None]:
+    """Keep PyInstaller from collecting any ALSA, e.g. the build host's own."""
+    from PyInstaller.depend import dylib
+
+    original = dylib.exclude_list
+
+    class _WithAlsa:
+        def check_library(self, libname: str):
+            return _ANY_ALSA.match(os.path.basename(libname)) or (
+                original.check_library(libname)
+            )
+
+    dylib.exclude_list = _WithAlsa()
+    try:
+        yield
+    finally:
+        dylib.exclude_list = original
+
+
+def _replace_file(source: Path, library: Path) -> None:
+    """Put *source*'s bytes at *library* as a new file, never through a hardlink.
+
+    uv hardlinks installed files to its cache, so editing one in place would
+    edit every environment sharing it.
+    """
+    staged = library.with_name(library.name + ".gaia-freeze")
+    shutil.copy2(source, staged)
+    os.replace(staged, library)
+
+
+@contextlib.contextmanager
+def system_alsa_only() -> Iterator[None]:
+    """For one build, link sherpa-onnx to the host's ALSA and bundle none.
+
+    ALSA is LGPL and only reached through sherpa-onnx, which GAIA uses for
+    speaker labelling. The installed wheel is patched in place and restored
+    afterwards, because PyInstaller collects files from where they are installed.
+    """
+    patchelf = _find_patchelf()
+    targets = [
+        library
+        for library in _alsa_linked_libraries()
+        if any(VENDORED_ALSA.match(name) for name in _needed(patchelf, library))
+    ]
+    with tempfile.TemporaryDirectory(prefix="gaia-freeze-alsa-") as backup_dir:
+        backups = []
+        for i, library in enumerate(targets):
+            backup = Path(backup_dir) / f"{i}-{library.name}"
+            shutil.copy2(library, backup)
+            backups.append((backup, library))
+            _replace_file(backup, library)
+        try:
+            point_at_system_alsa(patchelf, targets)
+            print(
+                f"freeze: {len(targets)} sherpa-onnx librar(y/ies) now load the "
+                f"system {SYSTEM_ALSA} instead of the vendored copy",
+                flush=True,
+            )
+            with alsa_never_collected():
+                yield
+        finally:
+            for backup, library in backups:
+                _replace_file(backup, library)
+
+
 def _verify_collect_targets() -> None:
     """Fail the build if a collect target is not importable in this env.
 
     PyInstaller downgrades an uncollectable ``--collect-all`` target to a
     WARNING and keeps going, so a missing dependency does not fail the freeze --
-    it ships a binary silently missing that capability. ``faiss`` is the live
-    example: the release workflow installs only ``.[api]``, which carries no RAG
+    it ships a binary silently missing that capability. ``faiss`` was the live
+    example: the release workflow installed only ``.[api]``, which carries no RAG
     deps, so the binary booted and passed the smoke test with vector search and
     document Q&A absent. A frozen binary has no interpreter for the
     "pip install" remedy those code paths advise, so the gap is unrecoverable on
@@ -489,6 +655,8 @@ def build(onefile: bool = False, clean: bool = True) -> Path:
                 shutil.rmtree(d, ignore_errors=True)
     tiktoken_cache = tiktoken_bundle.stage_cache(work / tiktoken_bundle.BUNDLE_DIR)
     add_data.append((tiktoken_cache, tiktoken_bundle.BUNDLE_DIR))
+    # gaia.harness_modes reads its table from beside the module.
+    add_data.append((REPO_ROOT / "src" / "gaia" / "harness_modes.json", "gaia"))
 
     args = [
         str(ENTRY),
@@ -532,7 +700,9 @@ def build(onefile: bool = False, clean: bool = True) -> Path:
     args.append("--onefile" if onefile else "--onedir")
 
     t0 = time.time()
-    PyInstaller.__main__.run(args)
+    on_linux = sys.platform.startswith("linux")
+    with system_alsa_only() if on_linux else contextlib.nullcontext():
+        PyInstaller.__main__.run(args)
     elapsed = time.time() - t0
 
     suffix = ".exe" if sys.platform == "win32" else ""

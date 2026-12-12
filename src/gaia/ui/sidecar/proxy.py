@@ -143,6 +143,11 @@ class SidecarProxy:
     def version(self) -> dict:
         return self._get("/version")
 
+    def capabilities(self) -> dict:
+        """What the agent can do beyond its contract version (``GET /v1/<agent>/version``)."""
+        found = self._get(f"{self.prefix}/version").get("capabilities")
+        return found if isinstance(found, dict) else {}
+
     def init(self) -> tuple:
         """Readiness preflight — returns ``(status_code, body)``, never raises on 503.
 

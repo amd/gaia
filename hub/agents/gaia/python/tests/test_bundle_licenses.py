@@ -11,6 +11,7 @@ build if any of it is there anyway.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -108,6 +109,7 @@ def test_the_build_drops_hidden_imports_of_excluded_modules(tmp_path, monkeypatc
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(
         freeze, "script_hidden_imports", lambda: ["readline", "dbm.gnu", "nis", "csv"]
     )
@@ -165,6 +167,8 @@ def test_pymupdf_is_not_a_script_library():
         "pymupdf\\mupdfcpp64.dll",
         "PyMuPDF/_mupdf.pyd",
         "libmupdf.so.26",
+        "sherpa_onnx.libs/libasound-fb5348bf.so.2.0.0",
+        "libasound.so.2",
         "libkeyutils.so.1",
         "libkeyutils.so.1.10",
     ],
@@ -246,24 +250,67 @@ def test_the_release_build_runs_the_check_on_the_frozen_binary():
 @pytest.mark.parametrize(
     "name",
     [
-        "libquadmath-2284e583-a9307bba.so.0.0.0",
-        "numpy.libs/libquadmath-2284e583.so.0.0.0",
         "libasound-fb5348bf.so.2.0.0",
+        "libkeyutils.so.1",
+        "numpy.libs/libquadmath-2284e583.so.0.0.0",
+        "numpy.libs/libgfortran-040039e1-0352e75f.so.5.0.0",
     ],
 )
-def test_reviewed_lgpl_libraries_are_reported(name):
-    found = check.reviewed_lgpl_entries([name])
+def test_no_lgpl_library_is_an_accepted_exception_any_more(name):
+    """Every library once on the reviewed list now fails the build instead."""
+    assert check.REVIEWED_LGPL == ()
+    assert check.reviewed_lgpl_entries([name]) == []
+    assert [n for n, _ in check.forbidden_entries([name])] == [name]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "libquadmath-2284e583-a9307bba.so.0.0.0",
+        "numpy.libs/libquadmath-2284e583.so.0.0.0",
+        "faiss_cpu.libs/libgfortran-040039e1.so.5.0.0",
+        "numpy.libs\\libgfortran-040039e1-0352e75f.so.5.0.0",
+    ],
+)
+def test_the_fortran_runtime_fails_the_build(name):
+    found = check.forbidden_entries([name])
     assert [n for n, _ in found] == [name]
-    assert "LGPL" in found[0][1]
+    assert "numpy>=2.5.5" in found[0][1]  # names the pin that keeps it out
+    assert check.reviewed_lgpl_entries([name]) == []
 
 
-def test_reviewed_lgpl_list_never_shadows_a_forbidden_library():
-    names = ["libreadline.so.8", "libgdbm.so.6", "libquadmath.so.0"]
-    assert [n for n, _ in check.forbidden_entries(names)] == [
-        "libgdbm.so.6",
-        "libreadline.so.8",
+@pytest.mark.parametrize(
+    "workflow, lock",
+    [
+        ("build_gaiapy.yml", "hub/agents/gaia/python/packaging/requirements-freeze"),
+        ("build_core.yml", "installer/core/requirements-freeze"),
+    ],
+)
+def test_every_freeze_lane_pins_a_numpy_without_the_fortran_runtime(workflow, lock):
+    """numpy 2.5.4 and older vendor libgfortran/libquadmath on Linux."""
+    repo = WORKFLOW.parents[2]
+    text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
+    assert "--require-hashes -r" in text, f"{workflow} does not install its lock"
+    lines = (repo / f"{lock}.in").read_text(encoding="utf-8").splitlines()
+    assert "numpy>=2.5.5" in lines, f"{lock}.in lacks the pin"
+    pinned = [
+        line.split("==")[1].split()[0]
+        for line in (repo / f"{lock}.txt").read_text(encoding="utf-8").splitlines()
+        if line.startswith("numpy==")
     ]
-    assert [n for n, _ in check.reviewed_lgpl_entries(names)] == ["libquadmath.so.0"]
+    assert pinned
+    for version in pinned:
+        assert tuple(int(p) for p in version.split(".")[:3]) >= (2, 5, 5)
+
+
+def test_a_bundled_fortran_runtime_fails_main(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        check,
+        "bundle_entry_names",
+        lambda _path: ["numpy.libs/libquadmath-2284e583.so.0.0.0"],
+    )
+    assert check.main([str(tmp_path / "gaia-agent")]) == 1
+    assert "libquadmath" in capsys.readouterr().err
 
 
 def test_libkeyutils_fails_the_build_rather_than_being_reported():

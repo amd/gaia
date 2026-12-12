@@ -180,6 +180,8 @@ OS_MODULE_PREFIXES = PLATFORM_MODULE_PREFIXES + (
     "gaia.messaging.slack.credentials",
     "gaia.schedule.lock",
     "gaia.skills.lock",
+    "gaia.ui.resource_monitor",
+    "gaia.ui.models",
     "gaia.skills.binaries",
     "gaia.skills.binary_setup",
     "gaia.utils.paths",

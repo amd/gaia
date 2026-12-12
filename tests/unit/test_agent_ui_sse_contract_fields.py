@@ -83,10 +83,11 @@ def test_openapi_and_human_contract_document_emitted_final_fields():
         assert field in contract, field
 
 
-def test_contract_declares_eleven_canonical_types():
+def test_contract_declares_twelve_canonical_types():
     contract = CONTRACT.read_text(encoding="utf-8")
-    assert "The eleven canonical event types" in contract
+    assert "The twelve canonical event types" in contract
     assert '"const": "reasoning"' in contract
     assert '"const": "context_usage"' in contract
     assert '"const": "draft"' in contract
+    assert '"const": "speed"' in contract
     assert '"const": "final"' in contract

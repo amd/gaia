@@ -183,6 +183,17 @@ def test_an_allowlisted_member_reaches_the_agent(adapter):
     assert channel.turns[0].context.reply_ts == web.posted[0]["ts"]
 
 
+def test_every_post_turns_link_and_media_previews_off(adapter):
+    """Slack fetching a URL the reply holds would send it out of the chat."""
+    a, web, _channel = adapter
+    a._handle_event(dm_event())
+    a._post("D1", "see https://example.com/x.png", thread_ts="1.0")
+    assert web.posted
+    for post in web.posted:
+        assert post["unfurl_links"] is False
+        assert post["unfurl_media"] is False
+
+
 def test_a_failed_thinking_post_reports_the_error_and_runs_no_turn(adapter):
     a, web, channel = adapter
     post = web.chat_postMessage

@@ -31,7 +31,7 @@ import idna
 # Anywhere else it shows nothing, so it is a code. A one-line name (a path,
 # URL, id, a command's program or an "always allow" label) keeps none of
 # these: there they can only make one name read as another (strict_hidden).
-# CalendarApproval.tsx and gaiacpp's stdio_server.cpp mirror these lists;
+# CalendarApproval.tsx and gaiacpp's visible_text.cpp mirror these lists;
 # tests keep them equal.
 HIDDEN_CATEGORIES = frozenset({"Cf", "Cc", "Zl", "Zp"})
 KEPT_AS_WRITTEN = frozenset(
@@ -238,7 +238,7 @@ CJK_IDEOGRAPHS = (
 _KEYCAP_BASES = frozenset("0123456789#*")
 
 HIDDEN_NOTE = (
-    "This text holds characters that don't show. Those that hide or reorder text "
+    "This text holds characters that don't show. Those "
     "appear as [U+XXXX]; ideograph variant marks are kept as written."
 )
 

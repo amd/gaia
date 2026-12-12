@@ -33,6 +33,7 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
+from gaia.harnesses import PYTHON_HARNESS, Harness, harness
 from gaia.llm.failure_record import RECORD_ID_RE, record_note
 
 #: The last output the agent left before it died: the log tail a daemon start
@@ -67,6 +68,21 @@ def start_failure_cause(detail: str) -> str:
     lines = [_ANSI_RE.sub("", line).strip() for line in output.splitlines()]
     last = next((line for line in reversed(lines) if line), "")
     return last[:_CAUSE_MAX_CHARS]
+
+
+def _agent_ran(detail: str) -> bool:
+    """Whether a start failure's *detail* carries output the agent printed."""
+    return bool(_LOG_TAIL_RE.search(detail) or _VERSION_OUTPUT_RE.search(detail))
+
+
+def _chosen_program(agent_id: str) -> Optional[Harness]:
+    """The flagship's program when it isn't the full-featured Python one; else ``None``."""
+    from gaia.daemon.sidecars import fetch
+
+    if agent_id != fetch.FLAGSHIP_AGENT_ID:
+        return None
+    name = fetch.saved_flagship()
+    return None if name == PYTHON_HARNESS else harness(name)
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
@@ -227,6 +243,9 @@ class RelayProfile:
     #: with their tool calls) and a ``final`` carries ``model_messages``.
     #: ``None`` means the relay sends text ``context`` only.
     min_turns_api_version: Optional[Tuple[int, int]] = None
+    #: Contract version from which ``/query`` takes ``turns_complete``: the
+    #: relay sends the whole chat so the agent can summarize older turns.
+    min_complete_turns_api_version: Optional[Tuple[int, int]] = None
     #: Contract version from which ``/query`` takes ``reasoning`` and streams the
     #: model's reasoning as ``reasoning`` events. ``None`` means the relay never asks.
     min_reasoning_api_version: Optional[Tuple[int, int]] = None
@@ -241,6 +260,9 @@ class RelayProfile:
     #: Shown when the agent itself fails to start (it crashed or never got
     #: healthy). Shown through :meth:`start_failed_text`, which adds the log folder.
     start_failed_message: str = ""
+    #: :attr:`start_failed_message` when the agent program is not the Python
+    #: one; ``{program}`` is its name, ``{alternative}`` the Python agent's.
+    program_start_failed_message: str = ""
 
     def stream_ended_text(self) -> str:
         """:attr:`stream_ended_message`, plus the agent's log folder once it exists."""
@@ -267,14 +289,30 @@ class RelayProfile:
         return f"{message} The details are in this log: {log_path}"
 
     def _start_failed_with_detail(self, detail: str) -> str:
-        message = self.start_failed_message
+        message = self._start_failed_message()
         cause = start_failure_cause(detail)
         if cause:
             message = f'{message} The agent said: "{cause}".'
-        # An agent that never ran has no log folder yet, but the button needs its name.
-        text = self._with_log_folder(message, always=bool(detail))
+        if detail and not _agent_ran(detail):
+            # Never launched, so its log folder holds nothing on this failure.
+            text = message
+        else:
+            # A first run's folder may not exist yet, but the button needs its name.
+            text = self._with_log_folder(message, always=bool(detail))
         record = RECORD_ID_RE.search(detail)
         return f"{text}\n\n{record_note(record.group())}" if record else text
+
+    def _start_failed_message(self) -> str:
+        """:attr:`start_failed_message`, naming the agent program the user chose."""
+        program = _chosen_program(self.agent_id)
+        if program is None or not self.program_start_failed_message:
+            return self.start_failed_message
+        python = harness(PYTHON_HARNESS)
+        if python is None:
+            raise RuntimeError(f"{PYTHON_HARNESS!r} is missing from gaia.harnesses")
+        return self.program_start_failed_message.format(
+            program=program.label, alternative=python.label
+        )
 
     def _with_log_folder(self, message: str, always: bool = False) -> str:
         # Resolved per call so it names the real folder under the current GAIA home.
@@ -295,6 +333,7 @@ class RelayProfile:
 _GAIA_MUTATING_TOOLS = frozenset(
     {
         "run_shell_command",
+        "wait_for_condition",
         "write_file",
         "edit_file",
         "remember",
@@ -305,6 +344,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "run_python",
         "download_file",
         "install_skill",
+        "install_cli",
         "remove_skill",
         "capture_skill",
         "remember_skill_lesson",
@@ -470,6 +510,10 @@ GAIA_PROFILE = RelayProfile(
         "happening, restart GAIA. If it still fails, update GAIA to the latest "
         "version or reinstall it."
     ),
+    program_start_failed_message=(
+        "GAIA couldn't start its {program} agent. Send your message again. If "
+        "it still fails, switch to {alternative} in Settings › Agent & model."
+    ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "
         "latest version, then try again."
@@ -535,6 +579,8 @@ GAIA_PROFILE = RelayProfile(
     ),
     # 2.25 added /query's turns field and final.model_messages.
     min_turns_api_version=(2, 25),
+    # 2.34 added /query's turns_complete.
+    min_complete_turns_api_version=(2, 34),
     # 2.26 added /sessions/{id}/grants.
     min_grants_api_version=(2, 26),
     # 2.27 added GET /sessions/{id}/tools.
@@ -733,6 +779,15 @@ def session_id_supported(profile: RelayProfile, api_version: Optional[str]) -> b
     Same evidence rule as :func:`api_version_supported`: no version, no claim.
     """
     floor = profile.min_session_id_api_version
+    return floor is not None and _meets(api_version, floor)
+
+
+def complete_turns_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
+    """True when *api_version* takes ``/query``'s ``turns_complete`` field.
+
+    Same evidence rule as :func:`api_version_supported`: no version, no claim.
+    """
+    floor = profile.min_complete_turns_api_version
     return floor is not None and _meets(api_version, floor)
 
 

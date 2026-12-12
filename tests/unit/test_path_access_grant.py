@@ -10,6 +10,8 @@ unreadable to the RAG SDK, which kept its own copy of the scope.
 
 import threading
 import time
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +20,7 @@ from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool
 from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.security import PathValidator
+from gaia.ui._chat_helpers import _compute_allowed_paths, _extend_cached_scope
 
 
 @pytest.fixture(autouse=True)
@@ -252,10 +255,6 @@ def test_chat_agent_hands_its_validator_to_the_rag_sdk(layout):
 
 
 def test_a_document_attached_to_a_running_chat_joins_its_scope(layout):
-    from types import SimpleNamespace
-
-    from gaia.ui._chat_helpers import _compute_allowed_paths, _extend_cached_scope
-
     agent = SimpleNamespace(
         path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
     )
@@ -266,6 +265,107 @@ def test_a_document_attached_to_a_running_chat_joins_its_scope(layout):
     assert not agent.path_validator.is_path_allowed(
         str(layout["notes"]), prompt_user=False
     )
+
+
+# ── A removed attachment leaves the chat's scope on the next turn (#9391) ──
+# Mirrors the gaiacpp sidecar rule from #9374: folders only grow within a chat,
+# files follow the current list, so detaching one revokes access to it.
+
+
+def test_a_detached_file_leaves_a_cached_agents_scope_on_the_next_turn(layout):
+    agent = SimpleNamespace(
+        path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
+    )
+    attached = _compute_allowed_paths([str(layout["pdf"])])
+    _extend_cached_scope(agent, attached)
+    assert agent.path_validator.is_path_allowed(str(layout["pdf"]), prompt_user=False)
+
+    # The user removes the PDF; this turn's scope no longer lists it.
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+
+    assert not agent.path_validator.is_path_allowed(
+        str(layout["pdf"]), prompt_user=False
+    ), "a removed attachment stayed readable for the rest of the chat"
+
+
+def test_a_folder_granted_to_the_chat_stays_granted_after_a_detach(layout):
+    granted = layout["scope"]
+    agent = SimpleNamespace(path_validator=PathValidator(allowed_paths=[]))
+    _extend_cached_scope(agent, _compute_allowed_paths([str(layout["pdf"])]))
+    _extend_cached_scope(agent, sorted({str(granted)}))
+
+    # A later turn with no attachment still finds the granted folder in scope.
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+
+    assert agent.path_validator.is_path_allowed(
+        str(granted / "anything.txt"), prompt_user=False
+    ), "a folder granted for the chat was revoked by a later turn"
+
+
+def test_detaching_the_only_attachment_never_widens_access(layout):
+    agent = SimpleNamespace(
+        path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
+    )
+    _extend_cached_scope(agent, _compute_allowed_paths([str(layout["pdf"])]))
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+
+    # The chat is back to its granted folder only: not home, not Documents.
+    assert not agent.path_validator.is_path_allowed(
+        str(layout["notes"]), prompt_user=False
+    )
+    assert not agent.path_validator.is_path_allowed(str(Path.home()), prompt_user=False)
+
+
+def test_a_detached_image_is_revoked_but_a_later_attachment_is_granted(layout):
+    shot = layout["pdf"].parent / "shot.png"
+    shot.write_bytes(b"\x89PNG placeholder")
+    agent = SimpleNamespace(
+        path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
+    )
+    _extend_cached_scope(agent, [str(shot)])
+    assert agent.path_validator.is_path_allowed(str(shot), prompt_user=False)
+
+    recording = layout["pdf"].parent / "clip.wav"
+    recording.write_bytes(b"RIFF placeholder")
+    _extend_cached_scope(agent, [str(recording)])
+
+    assert not agent.path_validator.is_path_allowed(str(shot), prompt_user=False)
+    assert agent.path_validator.is_path_allowed(str(recording), prompt_user=False)
+
+
+def test_an_attached_folder_outlives_a_detached_file(layout):
+    folder = layout["scope"]
+    agent = SimpleNamespace(path_validator=PathValidator(allowed_paths=[]))
+    _extend_cached_scope(agent, [str(layout["pdf"]), str(folder)])
+
+    # The PDF is removed but the folder stays attached: only files follow the list.
+    _extend_cached_scope(agent, [str(folder)])
+
+    assert not agent.path_validator.is_path_allowed(
+        str(layout["pdf"]), prompt_user=False
+    )
+    assert agent.path_validator.is_path_allowed(
+        str(folder / "anything.txt"), prompt_user=False
+    ), "an attached folder was treated as a file and revoked"
+
+
+def test_a_file_the_user_approved_mid_chat_stays_readable_on_later_turns(layout):
+    # The user approves an outside path at the access card: PathValidator
+    # grants it for the session by adding it to allowed_paths directly.
+    approved = layout["notes"]
+    agent = SimpleNamespace(
+        path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
+    )
+    agent.path_validator.allowed_paths.add(approved.resolve())
+    _extend_cached_scope(agent, _compute_allowed_paths([str(layout["pdf"])]))
+
+    # A later turn with the attachment removed must not revoke the approval.
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+
+    assert agent.path_validator.is_path_allowed(
+        str(approved), prompt_user=False
+    ), "a user-approved file was revoked, so the user is asked again every turn"
 
 
 # ── D: one unanswered prompt per path per turn ────────────────────────────

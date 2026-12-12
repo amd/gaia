@@ -227,7 +227,7 @@ describe('DownloadProgress', () => {
     });
 
     it.each([
-        ['network', 'The connection dropped while downloading Qwen3.6-35B-A3B. Press Retry to continue from where it stopped.'],
+        ['network', 'GAIA couldn’t reach the download server for Qwen3.6-35B-A3B. Check your internet connection or proxy, then press Retry. Anything already downloaded is kept.'],
         ['disk_full', 'Ran out of disk space after 14.2 GB of Qwen3.6-35B-A3B. Free 7.1 GB and press Retry. Nothing was lost; the download continues from where it stopped.'],
         ['lemonade', 'GAIA couldn’t download Qwen3.6-35B-A3B. Details has the reason.'],
         ['path_too_long', "Windows couldn't save Qwen3.6-35B-A3B: the path to the models folder is too long. Turn on long file paths in Windows, or use a models folder with a shorter path, then press Retry."],
@@ -458,5 +458,62 @@ describe('speed after a resume', () => {
         const detail = within(rowOf('Qwen3.6-35B-A3B')).getByText(/MB\/s/);
         expect(detail).toHaveTextContent('150 MB/s');
         expect(detail.textContent).not.toMatch(/\d{4} MB\/s/);
+    });
+
+    it('does not call setup 100% done while the GAIA assistant is still downloading', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'active' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('Waiting for GAIA assistant');
+        expect(line).not.toHaveTextContent(/100%|Estimating/);
+        expect(screen.getByRole('progressbar', { name: /overall/i })).toHaveAttribute('aria-valuenow', '99');
+    });
+
+    it('estimates no time left once every byte is in and only the load checks remain', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('100%');
+        expect(line).not.toHaveTextContent(/Estimating|left/);
+    });
+
+    it('says 100% once the GAIA assistant is in too', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'done' } })} names={NAMES} />);
+        expect(screen.getByText(/Overall/)).toHaveTextContent('100%');
+    });
+});
+
+describe("a model the server refused to start with GAIA's key (#10220)", () => {
+    it('takes the admin key on its row and retries with it, deleting nothing', () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({ id: QWEN.id, state: 'failed', bytes_done: 23.3e9, bytes_total: 23.3e9, error: 'x', error_kind: 'refused', can_retry: true })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+            askKey
+        />);
+        expect(screen.getByText(/refused GAIA's key/)).toBeInTheDocument();
+        const retry = screen.getByRole('button', { name: 'Retry' });
+        expect(retry).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("The server's admin key"), { target: { value: 'admin-123' } });
+        fireEvent.click(retry);
+        expect(onRetry).toHaveBeenCalledWith(QWEN.id, 'refused', 'admin-123');
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it("asks no key on GAIA's own server, where a typed key would switch servers", () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({ id: QWEN.id, state: 'failed', bytes_done: 23.3e9, bytes_total: 23.3e9, error: 'x', error_kind: 'refused', can_retry: true })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+        />);
+        expect(screen.queryByLabelText("The server's admin key")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(onRetry).toHaveBeenCalledWith(QWEN.id, 'refused');
     });
 });

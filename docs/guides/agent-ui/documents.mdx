@@ -92,6 +92,11 @@ The agent searches your common folders first, then offers a deep search across a
   opens your computer's own folder picker; in a browser GAIA shows its own,
   where hidden folders (names starting with a dot) stay out of the list until
   you tick **Show hidden**.
+- **A chat with no folder of its own** works in `GAIA_WORKING_DIR` (or
+  `gaia chat --ui --working-dir <path>`), else the folder GAIA started in,
+  unless that is your home folder. A missing folder, a drive root, the home
+  folder or a protected folder in `GAIA_WORKING_DIR` stops GAIA at startup with
+  a message saying what to change.
 
 In a chat, the folder chip beside the model names the folder GAIA works in; click it to see and manage the chat's folders in the session panel.
 
@@ -177,7 +182,7 @@ GAIA's own folders, the same in every chat, wait behind one line.
     in it, but a command or code that spells out a path inside it is not
     checked. A document attached to the chat is removed from the
     document bar instead, which also takes it out of the chat's search.
-  - **Permissions:** Ask or Full access, the same setting as the shield in
+  - **Permissions:** Ask, Auto or Full access, the same setting as the shield in
     the message box. It covers this chat only; new chats follow **Settings →
     Permissions**.
   - **Internet:** this is a filter, not a firewall. Turn it off and GAIA
@@ -206,7 +211,10 @@ GAIA's own folders, the same in every chat, wait behind one line.
   turning the internet off while an older one is working ends that turn.
 - **Session** gives the chat ID with a copy button, when the chat started, its
   agent, and the GAIA and Lemonade versions, for a bug report or a log search.
-- **Context & performance** is the breakdown described in
+- **Context & performance** shows the model's window beside its title once the chat is measured. It opens
+  with **Context size**, described in
+  [Change the context size from the chat](/guides/agent-ui/chat#change-the-context-size-from-the-chat),
+  then the breakdown described in
   [See how full the context is](/guides/agent-ui/chat#see-how-full-the-context-is).
 - **Outputs** appears once the chat has produced something. It lists
   everything, newest first: files created
@@ -292,7 +300,7 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-Undo needs Full-featured. Fast and light (`gaiacpp`, beta) doesn't record file
+Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
 changes yet, so under an answer whose turn wrote a file or ran a command it
 shows one line, "Undo isn't available on Fast and light", in place of the two
 buttons. For the same kind of reason, **Context & performance** says that Fast
@@ -339,9 +347,9 @@ much they use now.
 
 ## Your chats
 
-- **Sidebar:** search, New chat, **Memory**, **Scheduled tasks**, **Connectors**,
+- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,
   **Documents** and **Skills**, then your chats. Memory opens as a page;
-  Scheduled tasks and Documents open as dialogs over your chat; Connectors and
+  Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
   **Needs you** at the top holds chats waiting on a permission or a question;
   **Pinned** comes next, then Today, Yesterday, Previous 7 days
@@ -349,9 +357,11 @@ much they use now.
   or failed; a finished chat keeps its dot until you open it. Eval and
   scheduled runs are hidden behind **Show background runs** at the end of
   the list. To rename a chat, double-click it or click the pencil on its row;
-  Enter saves, Escape cancels. On a phone, each chat has one **⋯** button instead
-  of the pencil, pin and delete icons; it opens **Rename**, **Pin** and **Delete**,
-  and Delete asks for a second tap. At the bottom: where answers are generated
+  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its
+  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and
+  **Delete** (Delete asks for a second click). On a phone, each chat has one
+  **⋯** button instead of the pencil, pin and delete icons; it opens the same
+  menu, and Delete asks for a second tap. At the bottom: where answers are generated
   right now (the place, such as Local or Fireworks AI, above the model's name;
   hover for the full text),
   notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).
@@ -386,11 +396,12 @@ you from it stays under **About you** in Memory; the delete confirmation says so
 | `↑` (empty message box) | Edit your last message |
 | `Escape` (editing a message) | Put the message back as it was |
 | `Ctrl+K` | Search chats |
-| `Ctrl+Shift+O` | New chat |
+| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+,` | Settings |
 | `Ctrl+/` | List these shortcuts |
 | `Ctrl+Shift+B` | Show or hide the [browser pane](/guides/agent-ui/desktop#browser-pane) (desktop app) |
 | `Ctrl+Shift+S` | [Select an element](/guides/agent-ui/desktop#send-page-elements-to-the-chat) in the browser pane |
+| `` Ctrl+` `` | Show or hide the [terminal](/guides/agent-ui/desktop#terminal) (desktop app) |
 
 On macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there.

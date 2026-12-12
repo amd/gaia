@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/media_tools.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,6 +24,7 @@
 #include "gaia/process.h"
 #include "gaia/security.h"
 #include "gaia/types.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -160,12 +162,12 @@ bool isImageCatalogEntry(const json& entry) {
 std::string formatImageHttpError(const std::string& model, const MediaEndpoint& ep, const HttpError& e,
                                  const std::string& serverMsg) {
     if (e.status() == 0) {
-        return "Image generation with " + model + " failed: could not reach Lemonade at " + ep.baseUrl + " (" +
+        return "Image generation with " + model + " failed: could not reach Lemonade at " + redactUrlCredentials(ep.baseUrl) + " (" +
                e.what() + "). Check that Lemonade is running.";
     }
     if (e.status() == 401 || e.status() == 403) {
         return "Image generation with " + model + " failed (HTTP " + std::to_string(e.status()) +
-               "): authentication rejected by " + ep.baseUrl + ". Check LEMONADE_API_KEY.";
+               "): authentication rejected by " + redactUrlCredentials(ep.baseUrl) + ". Check LEMONADE_API_KEY.";
     }
     if (e.status() == 404) {
         return "Image generation with " + model + " failed (HTTP 404): " + serverMsg +
@@ -177,8 +179,7 @@ std::string formatImageHttpError(const std::string& model, const MediaEndpoint& 
 
 std::string lowerExt(const std::string& p) {
     std::string e = fs::u8path(p).extension().u8string();
-    std::transform(e.begin(), e.end(), e.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    e = gaia::detail::lowerAscii(std::move(e));
     return e;
 }
 
@@ -196,13 +197,14 @@ HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
     HttpClientConfig cfg;
     cfg.baseUrl = ep.baseUrl;
     cfg.timeoutSec = timeoutSec;
-    if (!ep.apiKey.empty()) cfg.defaultHeaders["Authorization"] = "Bearer " + ep.apiKey;
+    if (!ep.apiKey.empty()) cfg.defaultHeaders.insert(apiKeyHeaderFor(ep.apiKey, ep.apiKeyHeader));
+    cfg.urlSignIn = ep.apiKey.empty() || ep.apiKeyHeader.empty();
     return HttpClient(cfg);
 }
 
 std::string serverMessage(const HttpError& e) {
     try {
-        const json body = json::parse(e.body());
+        const json body = parseBoundedJson(e.body());
         if (body.contains("error")) {
             const json& err = body["error"];
             return err.is_object() ? err.value("message", err.dump()) : err.dump();
@@ -402,13 +404,13 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
                 HttpClient http = clientFor(ep, 600);
-                const json r = json::parse(http.postMultipart("/audio/transcriptions", parts).body);
+                const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.value("text", "")}};
             } catch (const HttpError& e) {
                 return {{"status", "error"},
-                        {"error", "Transcription with " + opts->transcribeModel + " at " + ep.baseUrl +
-                                  " failed: " + serverMessage(e)}};
+                        {"error", "Transcription with " + opts->transcribeModel + " at " +
+                                      redactUrlCredentials(ep.baseUrl) + " failed: " + serverMessage(e)}};
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", std::string("Transcription failed: ") + e.what()}};
             }
@@ -441,10 +443,10 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             const MediaEndpoint ep = opts->chatEndpoint();
             try {
                 HttpClient http = clientFor(ep, 30);
-                const json catalog = json::parse(http.get("/models").body);
+                const json catalog = parseBoundedJson(http.get("/models").body);
                 if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
                     return {{"status", "error"},
-                            {"error", "Lemonade at " + ep.baseUrl + " returned an unexpected /models response."}};
+                            {"error", "Lemonade at " + redactUrlCredentials(ep.baseUrl) + " returned an unexpected /models response."}};
                 }
                 json models = json::array();
                 for (const auto& entry : catalog["data"]) {
@@ -493,6 +495,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
              "Optional .png path to save to; omit to save into GAIA's generated images folder for inline preview."},
         };
         g.policy = ToolPolicy::CONFIRM;
+        // Each image is its own prompt and file, so one yes never stands for the next.
+        g.allowAlways = false;
         // Saving into GAIA's own generated-images cache needs no approval; an explicit workspace path does.
         g.needsConfirm = [](const json& a) {
             return a.contains("output_path") && a["output_path"].is_string() &&
@@ -617,7 +621,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             if (!isLegacySd) {
                 try {
                     HttpClient probe = clientFor(ep, 30);
-                    const json catalog = json::parse(probe.get("/models").body);
+                    const json catalog = parseBoundedJson(probe.get("/models").body);
                     bool found = false;
                     if (catalog.is_object() && catalog.contains("data") && catalog["data"].is_array()) {
                         for (const auto& entry : catalog["data"]) {
@@ -664,7 +668,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             const auto start = std::chrono::steady_clock::now();
             try {
                 HttpClient http = clientFor(ep, 900);
-                const json r = json::parse(http.post("/images/generations", body.dump()).body);
+                const json r = parseBoundedJson(http.post("/images/generations", body.dump()).body);
                 if (!r.is_object() || !r.contains("data") || !r["data"].is_array() || r["data"].empty() ||
                     !r["data"][0].is_object()) {
                     return {{"status", "error"}, {"error", "The server reply had no image data."}};

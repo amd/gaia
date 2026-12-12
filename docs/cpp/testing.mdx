@@ -19,7 +19,7 @@ Both suites use [Google Test](https://github.com/google/googletest) (fetched aut
 
 ## Unit Tests
 
-Unit tests are built by default and run without an LLM server. They cover all twenty core modules:
+Unit tests are built by default and run without an LLM server. `tests_mock` is built from 64 test files under `cpp/tests/`; these are the main ones:
 
 | Module | Test file | What it covers |
 |--------|-----------|----------------|
@@ -29,7 +29,7 @@ Unit tests are built by default and run without an LLM server. They cover all tw
 | Tool drafts | `test_tool_draft.cpp` | Text read from a tool call still being written, how often it is reported, and the file it names |
 | Tool integration | `test_tool_integration.cpp` | End-to-end tool calling with mocked LLM |
 | JSON utilities | `test_json_utils.cpp` | Multi-strategy JSON extraction, fallback parsing |
-| JSON event handler | `test_json_event_handler.cpp` | Structured JSONL event emission (thought/goal/answer) |
+| JSON event handler | `test_json_event_handler.cpp` | Structured JSONL event emission (thought/goal/answer); the stdio schema against `gaia_stdio_wire.json` and against `gaiacpp --stdio` for the same turn; approval answers that are forged, late, repeated, raced, cancelled or timed out; an embedder's approval policy and event sink; fuzzed input |
 | MCP client | `test_mcp_client.cpp` | JSON-RPC protocol, stdio transport, tool discovery, MCP confirmation gate |
 | Console | `test_console.cpp` | TerminalConsole and SilentConsole output |
 | Clean console | `test_clean_console.cpp` | CleanConsole TUI, word-wrap, ANSI colors |
@@ -46,6 +46,8 @@ Unit tests are built by default and run without an LLM server. They cover all tw
 | Git tools | `test_git_tools.cpp` | `git_status`/`git_diff`/`git_log`/`git_show` |
 | Session store | `test_session.cpp` | Session persistence (save/list/resume) |
 | REPL | `test_repl.cpp` | Interactive REPL loop and slash-command parsing |
+| Installed test double | `test_testing_lib.cpp` | `gaia::testing::MockLlmServer`, the mock LLM server installed for your own tests ([how to use it](/cpp/integration#testing-your-agent-without-a-model)) |
+| Plan-review example | `test_plan_review_example.cpp` | The two-agent orchestration in `examples/plan_review.h`: typed decisions, feedback rounds, malformed and missing decisions |
 
 <Note>
   Three additional modules — `test_tui_markdown.cpp` (markdown renderer), `test_tui_transcript.cpp` (transcript model), and `test_tui_app.cpp` (event loop, streaming, confirmation modal) — are compiled into `tests_mock` only when `GAIA_BUILD_TUI=ON` (the default). They assert against real rendered frames via `ftxui::Screen::Create()` + `Render()` + `ToString()`, so a change that stops output reaching the screen fails the suite.
@@ -165,7 +167,7 @@ This produces the `tests_integration` binary alongside the unit test binary.
 
 ### Running Integration Tests
 
-1. Start an LLM server with a model loaded. `gaia daemon` starts and supervises it in the background, so the same terminal stays free for the test run:
+1. Start an LLM server with the Qwen model loaded. Gemma must also be downloaded for the native tool-calling tests; those tests load it as needed. `gaia daemon` starts and supervises the server in the background, so the same terminal stays free for the test run:
    ```bat
    gaia daemon start
    ```
@@ -177,6 +179,9 @@ This produces the `tests_integration` binary alongside the unit test binary.
    ```bat
    set GAIA_CPP_TEST_MODEL=Qwen3-4B-Instruct-2507-GGUF
    ```
+    ```bat
+    set GAIA_CPP_TOOL_MODEL=Gemma-4-E4B-it-GGUF
+    ```
 
 3. Run the tests:
    ```bat
@@ -206,7 +211,7 @@ The integration test job runs on AMD STX hardware with a real Lemonade Server an
 
 ### Chaos test
 
-`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools and slow replies, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer, stay within its memory bound, and write nothing outside its working folder.
+`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools and slow replies, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer, use no more than 128 MB of memory, and write nothing outside its working folder. A batch of 100 runs or more also fails when the median run passes 30 MB, so a rise on ordinary runs is caught as well as a runaway. Each batch prints its median and highest peak with the seed that reproduces it; CI's 200 seeds sit at 9 to 15 MB at the median and under 90 MB at worst.
 
 ```bash
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200

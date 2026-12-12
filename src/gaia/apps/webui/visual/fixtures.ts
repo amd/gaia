@@ -136,13 +136,102 @@ export const RESOURCES = {
     networks: [
         { id: 'net_0006008007000000', name: 'Ethernet 3', description: 'Realtek Gaming 2.5GbE Family Controller', kind: 'ethernet', send_bps: 0, recv_bps: 8000, send_history: noisy(20e3, 20e3, 5), recv_history: noisy(60e3, 55e3, 9) },
     ],
+    // Read on a Ryzen AI Max+ 395 through the same counters.
+    power: { watts: 33.5, source: 'chip', history: noisy(34, 6, 13) },
+    temperature: { celsius: 64.1, level: null, throttled: false, speed_percent: 100, source: 'board', history: noisy(63, 2, 17) },
+    on_battery: null,
+};
+
+/** Thirty days of answers for the Usage panel: mostly on this PC, a few in the cloud. */
+export const USAGE_REPORT = (() => {
+    const day = (i: number) => new Date(NOW.getTime() - (29 - i) * 86_400_000).toISOString().slice(0, 10);
+    const local = noisy(14, 10, 21).slice(0, 30).map((n) => Math.round(n));
+    const cloud = noisy(1.5, 2, 23).slice(0, 30).map((n) => Math.round(n));
+    const tokens = (answers: number, perIn: number, perOut: number) => ({
+        answers, tokens_in: answers * perIn, tokens_cached: Math.round(answers * perIn * 0.7), tokens_reuse_unknown: 0, tokens_out: answers * perOut, uncounted: 0,
+    });
+    const sum = (rows: Array<ReturnType<typeof tokens>>) => rows.reduce((a, r) => ({
+        answers: a.answers + r.answers, tokens_in: a.tokens_in + r.tokens_in, tokens_cached: a.tokens_cached + r.tokens_cached,
+        tokens_reuse_unknown: 0, tokens_out: a.tokens_out + r.tokens_out, uncounted: 0,
+    }), tokens(0, 0, 0));
+    const byDay = local.map((n, i) => ({ date: day(i), local: tokens(n, 18000, 700), cloud: tokens(cloud[i], 16000, 800) }));
+    const localTotal = sum(byDay.map((d) => d.local));
+    const cloudTotal = sum(byDay.map((d) => d.cloud));
+    const speeds = noisy(49, 3, 29).slice(0, 30);
+    return {
+        days: 30,
+        since: day(0),
+        by_day: byDay,
+        totals: { local: localTotal, cloud: { ...cloudTotal, usd: 1.38, unpriced: 1 } },
+        models: [
+            { model: 'Gemma-4-E4B-it-GGUF', local: true, place: 'on your GPU', ...localTotal, tokens_per_second: 48.9, first_token_seconds: 1.3, usd: null, unpriced: 0, time: { answers: localTotal.answers, loading: 0.4, model: 9.8, tools: 3.1, other: 0.9 } },
+            { model: 'glm-5p3-flash', local: false, place: 'via Fireworks AI', ...cloudTotal, tokens_per_second: 128.4, first_token_seconds: 0.8, usd: 1.38, unpriced: 1, time: { answers: cloudTotal.answers, loading: 0, model: 4.1, tools: 2.9, other: 0.7 } },
+        ],
+        speed_by_day: [{
+            model: 'Gemma-4-E4B-it-GGUF',
+            prompt_band: 'medium',
+            days: byDay.filter((d) => d.local.answers > 0).map((d, i) => ({
+                date: d.date,
+                tokens_per_second: i >= 18 && i <= 20 ? 38.2 : speeds[i],
+                answers: d.local.answers,
+                slower: i >= 18 && i <= 20,
+            })),
+        }],
+        rate_cards: [
+            { model: 'glm-5p3-flash', input: 0.15, cached: 0.03, output: 0.5 },
+            { model: 'minimax-m3', input: 0.3, cached: 0.06, output: 1.2 },
+            { model: 'glm-5p3', input: 1.4, cached: 0.26, output: 4.4 },
+            { model: 'kimi-k3', input: 3.0, cached: 0.3, output: 15.0 },
+        ],
+        price_source: 'Fireworks AI list price, checked 2026-09-19',
+    };
+})();
+
+/** One answered turn as /api/chat/performance records it, on this PC's GPU. */
+const turnPerformance = (id: number, minutesAgo: number, rate: number, first: number, prefill: number) => ({
+    message_id: id,
+    created_at: iso(minutesAgo),
+    model: 'Gemma-4-E4B-it-GGUF',
+    time: { wall_seconds: 6.4, model_seconds: 4.7, gaia_seconds: 1.7, tool_seconds: 1.5, waiting_seconds: 0, own_seconds: 0.2 },
+    first_token_seconds: first,
+    first_token_source: 'server',
+    prefill_tokens_per_second: prefill,
+    prefill_source: 'server',
+    generation_tokens_per_second: rate,
+    generation_source: 'server',
+    model_calls: 3,
+    tokens_in: 8430,
+    tokens_new: 2810,
+    tokens_cached: 5620,
+    tokens_out: 142,
+    last_prompt_tokens: 2950,
+    tool_calls: 3,
+    tool_seconds_total: 1.5,
+    tools: [],
+    loads: [],
+    cost: { kind: 'local', usd: 0 },
+});
+
+/** The answer chat's earlier turns and its answer, oldest first. */
+export const CHAT_PERFORMANCE = {
+    latest_message_id: 2,
+    turns: [
+        turnPerformance(-6, 30, 39.8, 1.3, 742),
+        turnPerformance(-5, 25, 41.0, 0.8, 801),
+        turnPerformance(-4, 20, 40.2, 1.1, 768),
+        turnPerformance(-3, 15, 42.5, 0.7, 822),
+        turnPerformance(-2, 10, 38.9, 1.6, 715),
+        turnPerformance(2, 2, 41.2, 0.9, 790.4),
+    ],
+    totals: { turns: 6, wall_seconds: 38.4, model_seconds: 28.2, gaia_seconds: 10.2, tokens_in: 50580, tokens_cached: 33720, tokens_out: 852, tool_calls: 18, loads: 0, load_seconds: null, usd: 0, unpriced_turns: 0 },
+    now: { model: 'Gemma-4-E4B-it-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'vulkan', ctx_size: 65536, weights_gb: 4.9, kv_cache_gb: 1.2, free_gb: 38.5, error: null },
 };
 
 export const SYSTEM_STATUS = {
     lemonade_running: true, lemonade_error: null, model_loaded: 'Gemma-4-E4B-it-GGUF', embedding_model_loaded: true,
     disk_space_gb: 1293.2, memory_available_gb: 38.5, initialized: true, version: '0.25.0',
     start_instruction: null, start_command: null, lemonade_version: '10.9.1', model_size_gb: 4.9, model_device: 'gpu',
-    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon 8060S', gpu_vram_gb: 96,
+    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24, gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 8060S'],
     tokens_per_second: 41.2, time_to_first_token: 0.9, processor_name: 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S',
     context_size_sufficient: true, model_downloaded: true, default_model_name: 'Gemma-4-E4B-it-GGUF',
     default_model_is_cloud: false, default_model_size_gb: 4.9, lemonade_url: 'http://127.0.0.1:13305',
@@ -160,6 +249,7 @@ export const SYSTEM_STATUS = {
 /** Settings on a PC where both agents are installed and the Python one runs. */
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
+    history_compaction: true, history_compaction_locked: false,
     network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
     developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash', developer_coder_models: ['fireworks.deepseek-v4p1-flash'], developer_coder_claude_code_installed: true,
 };
@@ -192,16 +282,19 @@ export interface AgentProgramsAnswers {
     poll?: object;
     /** The agent in use. */
     current?: 'gaiapy' | 'gaiacpp';
+    /** gaiapy missing is a fresh PC, where setup's run installs it. */
+    gaiapy?: 'installed' | 'missing';
 }
 
 /** The agent programs as this PC would report them, and the gaiacpp download's answers. */
-export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy' }: AgentProgramsAnswers = {}): Promise<void> {
+export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
     const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[1]
         : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
             : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
             : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.', unavailable_code: 'no_release' };
-    const listing = { ...AGENT_PROGRAMS, current, programs: [AGENT_PROGRAMS.programs[0], cpp], download };
+    const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
+    const listing = { ...AGENT_PROGRAMS, current, programs: [py, cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
         const { pathname } = new URL(route.request().url());
         if (pathname === '/api/agent-programs') await route.fulfill({ json: listing });
@@ -215,7 +308,82 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
     await withAgentPrograms(page, { gaiacpp: 'unavailable' });
 }
 
+type HarnessMode = 'light' | 'balanced' | 'full';
+
+const HARNESS_MODES: Record<HarnessMode, Record<string, boolean>> = {
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+};
+
+/**
+ * GET /api/harness: *mode* chosen by the user, with *overrides*, on the Full-featured
+ * agent and a 64 GB PC running Qwen3.5 4B (which has a text-only build) unless *over* says otherwise.
+ * Pass `{ auto: true, auto_reason, recommended: mode }` for a mode GAIA picked.
+ */
+export function harness(mode: HarnessMode, overrides: Record<string, boolean> = {}, over: Record<string, unknown> = {}): Record<string, unknown> {
+    // The backend's figures: the text-only build is what saves memory when image reading is off.
+    const textBuild = over.image_reading_available ?? true;
+    const modeSaved = { light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 };
+    return {
+        mode, overrides,
+        auto: false, auto_reason: null, recommended: 'full', recommended_reason: 'ram', ram_gb: 64,
+        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
+        parts: { ...HARNESS_MODES[mode], ...overrides },
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        modes: HARNESS_MODES,
+        applies_to: {
+            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
+            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
+            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+        },
+        harness: 'gaiapy',
+        saved_mb: modeSaved[mode],
+        mode_saved_mb: modeSaved,
+        busy: false,
+        notice: false,
+        not_freed: [],
+        chat_model_changed: null,
+        ...over,
+    };
+}
+
+/** A 16 GB PC that GAIA put on Light by itself, running Qwen3.5 4B, which has a text-only build. */
+export const AUTO_LIGHT_16GB = harness('light', {}, {
+    auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 15.6, chat_model: 'Qwen3.5 4B', image_reading_available: true,
+});
+
+/** Settings > Features answering *view*; PUT answers *put* (a status and body). */
+export async function withHarness(page: Page, view: Record<string, unknown>, put: { status: number; json: unknown } = { status: 200, json: view }): Promise<void> {
+    await page.route((url) => url.pathname === '/api/harness', (route) =>
+        route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
+}
+
+export const MODEL_CONTEXT = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
+    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
+};
+
+/** The answered chat's history against its local model's window, which holds it. */
+export const CHAT_CONTEXT_FIT = {
+    model: 'Gemma-4-E4B-it-GGUF', local: true, window: 131072, turns: 1, history_tokens: 2800, history_budget: 65536,
+    overhead_measured: true, summaries: { available: true, blocker: null },
+};
+
+/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+const VISION_PLAN = {
+    profile: 'gaia',
+    lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
+    chat_model: { id: 'Gemma-4-E4B-it-GGUF', user_set: false, size_gb: 5.97, downloaded: true },
+    vision_model: 'Qwen3-VL-4B-Instruct-GGUF',
+    catalog: [
+        { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
+        { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
+    ],
+};
+
 const ROUTES: Record<string, unknown> = {
+    'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
@@ -251,6 +419,9 @@ const ROUTES: Record<string, unknown> = {
         error: null, base_url: 'http://127.0.0.1:13305', owner: 'gaia', busy: false, restarting: false, restart_error: null,
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
+    [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
+    [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
+    'GET /providers/local/context': MODEL_CONTEXT,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -274,12 +445,17 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
+    'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
     'GET /documents': DOCUMENTS,
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
     'GET /memory/settings': { memory_enabled: true },
+    // Nobody has chosen, as on a fresh install.
+    'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
+    // No update since the last start, so no What's new list.
+    'GET /whats-new': { due: false, version: '0.28.0', releases: null, earlier: 0, releases_url: 'https://amd-gaia.ai/docs/releases' },
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [
@@ -290,6 +466,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /skills': { skills: [] },
     'GET /skills/featured': { libraries: [{ id: 'pstack', name: 'pstack', url: 'https://github.com/michael-denyer/pstack-claude', description: 'Engineering workflows: design, review, CI fixes, TDD, PR hygiene (MIT)' }] },
     'GET /system/resources': RESOURCES,
+    'GET /usage': USAGE_REPORT,
     'GET /system/model-server': { reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia' },
     'GET /images/settings': {
         model: 'Z-Image-Turbo', size: '1280x720', steps: null, max_steps: 100,
@@ -408,9 +585,13 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
 
-export const MODEL_CONTEXT = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
-    max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
 };
 
 export const FAILED_LINK_CHECK = {
@@ -465,6 +646,8 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
     const answers: Record<string, unknown> = {
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
+        'GET /providers/local/thinking': MODEL_THINKING,
+        'GET /providers/context-cap': CONTEXT_CAP,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,
@@ -478,7 +661,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/fireworks/models': localOnly
             ? { provider: 'fireworks', models: [], blocked: true, blocked_reason: 'Local only is on; turn it off in Settings to use cloud models.' }
             : { provider: 'fireworks', models: FIREWORKS_MODELS },
-        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());
@@ -531,6 +714,8 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         },
         'GET /mcp/status': { servers: [{ name: 'github', connected: true, tool_count: 12, error: null }, { name: 'calendar', connected: false, tool_count: 0, error: 'Connection refused' }] },
         'GET /settings/undo': { retention_days: 30, max_mb: 500, used_bytes: 12_400_000, turns: 8, path: 'C:\\Users\\you\\.gaia\\undo' },
+        'GET /settings/chat-retention': { days: 30 },
+        'PUT /settings/chat-retention': { days: 90, deleted: 4 },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());
@@ -665,7 +850,7 @@ export async function withDesktopBridges(
         const tray = { minimizeToTray: true, startOnLogin: false, startMinimized: false };
         const status = {
             status: 'idle', version: null, progress: 0, releaseNotes: null, error: null, currentVersion: '0.25.4',
-            pinnedVersion: null, autoUpdate: false, includePrereleases: false, configError: null, ...state,
+            pinnedVersion: null, updateMode: 'ask', skippedVersion: null, includePrereleases: false, configError: null, ...state,
         };
         const same = async () => status;
         // The app also subscribes to tray and window events; those stay silent here.
@@ -678,7 +863,7 @@ export async function withDesktopBridges(
             }),
             gaiaUpdater: {
                 getStatus: readError ? async () => { throw new Error(readError); } : same, check: same, onStatusChange: () => () => {}, listReleases: async () => [], installVersion: same,
-                resumeUpdates: same, setAutoUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
+                resumeUpdates: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
             },
         });
     }, { state: update, host, running: BACKEND_RUNNING, readError: statusReadError ?? null });
@@ -786,31 +971,18 @@ export interface MemoryState {
     failed?: boolean;
     /** More memories than the first page holds. */
     more?: boolean;
-    /** Whose memory the page shows; gaiacpp's store keeps the text and little else. */
+    /** The chosen agent; both share one memory, and only Full-featured runs goals. */
     agent?: 'gaiapy' | 'gaiacpp';
-    /** The other agent has a memory of its own, so the page says which one this is. */
-    otherAvailable?: boolean;
     /** The backend cannot say whose memory this is. */
     storeFailed?: boolean;
 }
 
-/** What gaiacpp's store serves: the text of each memory, null where it keeps nothing. */
-const NATIVE_MEMORY_ITEMS = [
-    { ...memoryItem('n1', 'fact', 'Sister Odalys lives in Trondheim'), source: null, confidence: null, use_count: null },
-    { ...memoryItem('n2', 'preference', 'Prefers short answers with the numbers first'), source: null, confidence: null, use_count: null },
-    { ...memoryItem('n3', 'note', 'يفضّل الاجتماعات الصباحية'), source: null, confidence: null, use_count: null },
-];
-
 /** The Memory dashboard's endpoints: a few memories, goals and tools, or empty, off or failing. */
-export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, agent = 'gaiapy', otherAvailable = agent === 'gaiacpp', storeFailed = false }: MemoryState = {}): Promise<void> {
+export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, agent = 'gaiapy', storeFailed = false }: MemoryState = {}): Promise<void> {
     const native = agent === 'gaiacpp';
-    const items = empty ? [] : native ? NATIVE_MEMORY_ITEMS : MEMORY_ITEMS;
-    const can = !native;
+    const items = empty ? [] : MEMORY_ITEMS;
     const answers: Record<string, unknown> = {
-        'GET /memory/store': {
-            agent, other_available: otherAvailable,
-            supports: { due_dates: can, sources: can, sensitive_toggle: can, recategorize: can, goals: can, profile: can, advanced: can },
-        },
+        'GET /memory/store': { agent, supports: { goals: !native } },
         'GET /memory/settings': { memory_enabled: enabled, mcp_memory_enabled: false, system_discovery_consent: false },
         'GET /memory/stats': {
             knowledge: {
@@ -857,8 +1029,8 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
             await route.fulfill({ status: 503, json: { detail: 'gaiacpp is not running, so its memory cannot be read.' } });
         } else if (failed && key.startsWith('GET /memory/') && key !== 'GET /memory/settings' && key !== 'GET /memory/store') {
             await route.fulfill({ status: 500, json: { detail: 'Memory store is locked by another process' } });
-        } else if (native && (['GET /goals', 'GET /goals/stats'].includes(key) || (key.startsWith('GET /memory/') && !['GET /memory/store', 'GET /memory/settings', 'GET /memory/knowledge', 'GET /memory/stats'].includes(key)))) {
-            // gaiacpp's store has none of these; a page that asks anyway shows this.
+        } else if (native && ['GET /goals', 'GET /goals/stats'].includes(key)) {
+            // Goals run on Full-featured only; the page must not ask for them on gaiacpp.
             await route.fulfill({ status: 409, json: { detail: 'Not available while gaiacpp is the agent.' } });
         } else if (key in answers) {
             await route.fulfill({ json: answers[key] });
