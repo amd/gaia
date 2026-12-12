@@ -6748,53 +6748,6 @@ class LemonadeClient:
         # Convert to minutes and round up
         return int(seconds / 60) + 1
 
-    def cancel_download(self, model_name: str) -> bool:
-        """
-        Stop waiting for an ongoing model download.
-
-        **IMPORTANT:** This only stops the client from waiting for the download.
-        The server will continue downloading the model in the background.
-        This limitation exists because the server's `/api/v1/pull` endpoint does not
-        support cancellation.
-
-        To truly cancel a download, you would need to:
-        1. Stop the Lemonade server process, or
-        2. Wait for server API to support download cancellation
-
-        Args:
-            model_name: Name of the model being downloaded
-
-        Returns:
-            True if waiting was stopped, False if download not found
-
-        Example:
-            # User initiates download
-            client.load_model("large-model", auto_download=True)
-
-            # In another thread, user wants to "cancel"
-            client.cancel_download("large-model")
-            # Client stops waiting, but server keeps downloading
-
-        See Also:
-            - get_active_downloads(): List downloads client is waiting for
-            - Future: Server will support DELETE /api/v1/downloads/{id}
-        """
-        with self._downloads_lock:
-            if model_name in self.active_downloads:
-                task = self.active_downloads[model_name]
-                task.cancel()
-                self.log.warning(
-                    f"Stopped waiting for {model_name} download. "
-                    f"Note: Server continues downloading in background."
-                )
-                return True
-        return False
-
-    def get_active_downloads(self) -> List[DownloadTask]:
-        """Get list of active download tasks."""
-        with self._downloads_lock:
-            return list(self.active_downloads.values())
-
     def _extract_error_info(self, error: Union[str, Dict, Exception]) -> Dict[str, Any]:
         """
         Extract structured error information from various error formats.
@@ -9515,41 +9468,6 @@ class LemonadeClient:
             )
         return not known_locally
 
-    def get_model_details(self, model_id: str) -> Dict[str, Any]:
-        """
-        Get detailed information about a specific model.
-
-        Args:
-            model_id: The model identifier (e.g., "Gemma-4-E4B-it-GGUF")
-
-        Returns:
-            Dict containing model metadata:
-            - id: Model identifier
-            - created: Unix timestamp
-            - object: Always "model"
-            - owned_by: Attribution field
-            - checkpoint: HuggingFace checkpoint reference
-            - recipe: Framework/device specification (e.g., "oga-cpu", "oga-hybrid")
-
-        Raises:
-            LemonadeClientError: If model not found (404 error)
-
-        Examples:
-            # Get model checkpoint and recipe
-            model = client.get_model_details("Gemma-4-E4B-it-GGUF")
-            print(f"Checkpoint: {model['checkpoint']}")
-            print(f"Recipe: {model['recipe']}")
-
-            # Verify model exists before loading
-            try:
-                details = client.get_model_details(model_name)
-                client.load_model(model_name)
-            except LemonadeClientError as e:
-                print(f"Model not found: {e}")
-        """
-        url = f"{self.base_url}/models/{model_id}"
-        return self._send_request("get", url)
-
     def get_model_max_context_window(
         self,
         model_id: str,
@@ -11905,82 +11823,6 @@ class LemonadeClient:
                 type(exc).__name__,
             )
         return False
-
-    def download_agent_models(
-        self,
-        agent: str = "all",
-    ) -> Dict[str, Any]:
-        """
-        Download all models required for an agent with streaming progress.
-
-        This method downloads all models needed by an agent (or all agents)
-        and provides real-time progress updates via SSE streaming.
-
-        Args:
-            agent: Agent name (gaia, chat, email, etc.) or "all" for all models
-
-        Returns:
-            Dict with download results:
-            - success: bool - True if all models downloaded
-            - models: List[Dict] - Status for each model
-            - errors: List[str] - Any error messages
-
-        Example:
-            result = client.download_agent_models("chat")
-            for event in client.pull_model_stream("model-id"):
-                print(f"{event.get('percent', 0)}%")
-        """
-        model_ids = self.get_required_models(agent)
-
-        if not model_ids:
-            return {
-                "success": True,
-                "models": [],
-                "errors": [],
-                "message": f"No models required for agent '{agent}'",
-            }
-
-        results = {"success": True, "models": [], "errors": []}
-
-        for model_id in model_ids:
-            model_result = {"model_id": model_id, "status": "pending", "skipped": False}
-
-            # Check if already available
-            if self.check_model_available(model_id):
-                model_result["status"] = "already_available"
-                model_result["skipped"] = True
-                results["models"].append(model_result)
-                self.log.info(f"Model {model_id} already available, skipping download")
-                continue
-
-            # Download with streaming
-            try:
-                self.log.info(f"Downloading model: {model_id}")
-                completed = False
-
-                for event in self.pull_model_stream(model_name=model_id):
-                    event_type = event.get("event")
-                    if event_type == "complete":
-                        completed = True
-                        model_result["status"] = "completed"
-                    elif event_type == "error":
-                        model_result["status"] = "error"
-                        model_result["error"] = event.get("error", "Unknown error")
-                        results["errors"].append(f"{model_id}: {model_result['error']}")
-                        results["success"] = False
-
-                if not completed and model_result["status"] == "pending":
-                    model_result["status"] = "completed"  # No explicit complete event
-
-            except LemonadeClientError as e:
-                model_result["status"] = "error"
-                model_result["error"] = str(e)
-                results["errors"].append(f"{model_id}: {e}")
-                results["success"] = False
-
-            results["models"].append(model_result)
-
-        return results
 
     def check_model_loaded(self, model_id: str) -> bool:
         """

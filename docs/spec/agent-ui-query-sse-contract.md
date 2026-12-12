@@ -782,7 +782,7 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 | `context_usage` | `_restore_model_history` (`_chat_helpers.py`) | **map** | `context_usage` | Already the canonical shape, streamed at turn start; passed through unchanged. A caller that sends `turns` gets the same event from the sidecar before its answer (contract ≥ 2.28). |
 | `draft` | `report_draft` (`sse_handler.py`) | **map** | `draft` | Already the canonical shape: `tool`, `text`, and `target` when the call names a file. The Agent UI shows it as a live preview; the TUI ignores it, since the `tool_call` that follows reports the call. |
 | `speed` | `report_speed` (`sse_handler.py`) | **map** | `speed` | Already the canonical shape; passed through with whole `tokens` and `ms`, and a malformed one raises. The Agent UI never replays it to a client that re-attaches: the next reading follows within a second (contract ≥ 2.33). |
-| `agent_created` | `print_agent_created` | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
+| `agent_created` | none (no in-process emitter remains) | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
 | `None` (queue sentinel) | `signal_done` | **n/a** | *stream close* | Not a wire event. The canonical stream ends after the terminal `final`/`error`; the sentinel maps to closing the `text/event-stream` response. |
 
 ### 6.3 `tool_start` + `tool_args` → one `tool_call`

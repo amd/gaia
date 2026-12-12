@@ -183,8 +183,7 @@ public:
     /// Mirrors Python list_models().
     json listModels(bool showAll = false);
 
-    /// Get details for a specific model by ID.
-    /// Mirrors Python get_model_details().
+    /// Get details for a specific model by ID (GET /models/{id}).
     json getModelDetails(const std::string& modelId);
 
     /// Unload a specific model (when modelName is non-empty) or all loaded models.

@@ -146,7 +146,6 @@ def test_final_answer_rich_console_keeps_its_own_styling():
     [
         ("print_thought", (HOSTILE,)),
         ("print_goal", (HOSTILE,)),
-        ("print_command_executing", (HOSTILE,)),
         ("print_error", (HOSTILE,)),
         ("print_info", (HOSTILE,)),
         ("print_warning", (HOSTILE,)),

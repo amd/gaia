@@ -119,15 +119,11 @@ class SSEOutputHandler(OutputHandler):
             "step_header",
             "state",
             "tool_usage",
-            "file_preview_start",
-            "file_preview_complete",
             "final_answer",
             "warning",  # Keep warnings for important user feedback
             "success",  # Success messages for completed operations
             "diff",  # Code diff notifications
             "completion",
-            "checklist",  # Checklist progress from orchestrator
-            "checklist_reasoning",  # Checklist reasoning (debug info)
             "message",  # Generic messages from print() calls
             "tool_confirm_denied",  # Gated tool refused — caller must see why
         }
@@ -251,37 +247,6 @@ class SSEOutputHandler(OutputHandler):
             {"steps_taken": steps_taken, "steps_limit": steps_limit, "status": status},
         )
 
-    # === File Preview Methods ===
-
-    def start_file_preview(
-        self, filename: str, max_lines: int = None, title_prefix: str = ""
-    ):
-        """Start file preview display."""
-        self._add_event(
-            "file_preview_start",
-            {
-                "filename": filename,
-                "max_lines": max_lines,
-                "title_prefix": title_prefix,
-            },
-        )
-
-    def update_file_preview(self, content_chunk: str):
-        """Update file preview with content."""
-        self._add_event("file_preview_update", {"content": content_chunk})
-
-    def stop_file_preview(self):
-        """Stop file preview display."""
-        self._add_event("file_preview_complete", {})
-
-    def print_step_paused(self, description: str):
-        """Print step paused message."""
-        self._add_event("step_paused", {"description": description})
-
-    def print_command_executing(self, command: str):
-        """Print command executing message."""
-        self._add_event("command_executing", {"command": command})
-
     def print(self, *args, **_kwargs):
         """
         Handle generic print() calls - queue as message event.
@@ -297,22 +262,6 @@ class SSEOutputHandler(OutputHandler):
         message = " ".join(str(arg) for arg in args)
         if message.strip():
             self._add_event("message", {"text": message})
-
-    # === Checklist Methods ===
-
-    def print_checklist(self, items: List[Any], current_idx: int) -> None:
-        """Print checklist items with current progress."""
-        self._add_event(
-            "checklist",
-            {
-                "items": [str(item) for item in items],
-                "current_index": current_idx,
-            },
-        )
-
-    def print_checklist_reasoning(self, reasoning: str) -> None:
-        """Print checklist reasoning/planning."""
-        self._add_event("checklist_reasoning", {"reasoning": reasoning})
 
     # === Tool Confirmation (fail closed) ===
 
@@ -416,17 +365,6 @@ class SSEOutputHandler(OutputHandler):
             tool_name = data.get("tool_name", "unknown")
             return f"Using tool: {tool_name}\n"
 
-        elif event_type == "file_preview_start":
-            filename = data.get("filename", "unknown")
-            return f"Previewing file: {filename}\n"
-
-        elif event_type == "file_preview_update":
-            # Skip content chunks to avoid clutter
-            return ""
-
-        elif event_type == "file_preview_complete":
-            return "File preview complete\n"
-
         elif event_type == "final_answer":
             # Final answer is the actual response - send as-is
             answer = data.get("answer", "")
@@ -455,15 +393,6 @@ class SSEOutputHandler(OutputHandler):
         elif event_type == "completion":
             steps_taken = data.get("steps_taken", 0)
             return f"Completed in {steps_taken} steps\n"
-
-        elif event_type == "checklist":
-            items = data.get("items", [])
-            current_idx = data.get("current_index", 0)
-            return f"Progress: step {current_idx + 1} of {len(items)}\n"
-
-        elif event_type == "checklist_reasoning":
-            # Skip reasoning in non-debug mode (too verbose)
-            return ""
 
         elif event_type == "message":
             text = data.get("text", "")
