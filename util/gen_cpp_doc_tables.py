@@ -140,6 +140,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_DAEMON_HOME": EnvVar(
+        "`$GAIA_HOME/host`",
+        "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
+        "model server",
+    ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
         "`3`",

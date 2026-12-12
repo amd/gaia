@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <cctype>
 #include <fstream>
+#include <atomic>
 #include <functional>
 #include <future>
 #include <map>
@@ -314,6 +315,7 @@ protected:
                 {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
+                {"GAIA_DAEMON_HOME", std::nullopt},
                 {"HOME", home},
                 {"USERPROFILE", home},
                 {"GAIACPP_CONFIG", (root_ / "no-config.json").string()}};
@@ -3241,6 +3243,90 @@ TEST_F(GaiacppSidecar, GaiasModelServerStoppedSaysHowToStartIt) {
         << inApp;
     EXPECT_EQ(inApp.find("gaia daemon start"), std::string::npos) << inApp;
     EXPECT_EQ(inApp.find("Open GAIA"), std::string::npos) << inApp;
+}
+
+// GAIA's server stopped (the daemon stops it when idle) and the daemon still runs.
+class StoppedServerDaemon {
+public:
+    // On 200 the daemon does what it does: GAIA's server runs again, on `onStart`.
+    StoppedServerDaemon(const fs::path& home, int status, std::string body, std::function<void()> onStart) {
+        fs::create_directories(home / "lemonade" / "dist" / "10.0.0");
+        std::ofstream(home / "lemonade" / "dist" / "10.0.0" / "lemond") << "";
+        {
+            bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+            std::ofstream(home / "lemonade" / "last_port.json") << json{{"port", gone.port()}}.dump();
+        }
+        srv_.Post("/daemon/v1/lemonade/ensure", [=](const httplib::Request& req, httplib::Response& res) {
+            ++calls;
+            if (req.get_header_value("Authorization") != "Bearer daemon-token") {
+                res.status = 401;
+                return;
+            }
+            if (status == 200) onStart();
+            res.status = status;
+            res.set_content(body, "application/json");
+        });
+        const int port = srv_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { srv_.listen_after_bind(); });
+        EXPECT_TRUE(testsupport::waitListening(srv_));
+#ifdef _WIN32
+        const long long pid = _getpid();
+#else
+        const long long pid = getpid();
+#endif
+        fs::create_directories(home / "host");
+        std::ofstream(home / "host" / "instance.json")
+            << json{{"pid", pid}, {"port", port}, {"token", "daemon-token"}, {"host", "127.0.0.1"},
+                    {"api_version", "1.4"}, {"service", "gaia-daemon"}}
+                   .dump();
+    }
+    ~StoppedServerDaemon() {
+        srv_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    std::atomic<int> calls{0};
+
+private:
+    httplib::Server srv_;
+    std::thread thread_;
+};
+
+TEST_F(GaiacppSidecar, AMessageToAStoppedServerHasTheDaemonStartItFirst) {
+    StoppedServerDaemon daemon(root_ / "home", 200, R"({"started": true})",
+                               [this] { writeGaiaServer(mock().port(), "restarted-key"); });
+    mock().pushResponse(answerReply("Back again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    // Asking whether GAIA is ready never starts the server: only a message waiting on it does.
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    EXPECT_EQ(daemon.calls, 0);
+
+    Turn t(port_, queryBody("run-restarted", "hello?", {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Back again.") << t.describe();
+    EXPECT_EQ(daemon.calls, 1);
+    ASSERT_EQ(mock().requestCount(), 1);
+    EXPECT_EQ(mock().receivedAuthorization()[0], "Bearer restarted-key");
+}
+
+TEST_F(GaiacppSidecar, ADaemonThatCantStartTheServerLetsTheAppOfferItsStart) {
+    StoppedServerDaemon daemon(root_ / "home", 503, R"({"detail": "lemond exited with code 3"})", [] {});
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-start-fails", "hello?", {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_NE(answer.find("lemond exited with code 3"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << "the daemon is running: " << answer;
+    EXPECT_EQ(daemon.calls, 1);
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 // The server answers when the turn starts and is gone by the time the model is called again.

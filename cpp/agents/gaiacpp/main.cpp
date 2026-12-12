@@ -1129,7 +1129,7 @@ Settings buildSettings(const Cli& cli) {
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
     if (!reachesModel && !merged.contains("baseUrl")) merged["baseUrl"] = gaia::defaultBaseUrl();
     if (!merged.contains("baseUrl")) {
-        gaiaServer = resolvedServer ? *resolvedServer : gaia::resolveGaiaServer();
+        gaiaServer = gaia::startStoppedGaiaServer(resolvedServer ? *resolvedServer : gaia::resolveGaiaServer());
         merged["baseUrl"] = gaiaServer.baseUrl;
         server = gaiaServer.origin;
     }
