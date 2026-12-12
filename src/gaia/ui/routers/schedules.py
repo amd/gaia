@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..scheduler import DuplicateScheduleName, Scheduler
-from ..security import require_local_pc
+from ..security import audit_approval, require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +211,7 @@ async def parse_schedule(request: ParseScheduleRequest):
 )
 async def create_schedule(
     request: CreateScheduleRequest,
+    http_request: Request,
     scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Create a new scheduled task."""
@@ -221,6 +222,7 @@ async def create_schedule(
             prompt=request.prompt,
             tz=request.timezone,
         )
+        audit_approval(http_request, f"schedule {request.name!r} created")
         return task
     except DuplicateScheduleName as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -285,7 +287,9 @@ async def update_schedule(
         if request.status == "paused":
             return await scheduler.pause_task(name)
         elif request.status == "active":
-            return await scheduler.resume_task(name)
+            resumed = await scheduler.resume_task(name)
+            audit_approval(http_request, f"schedule {name!r} resumed")
+            return resumed
         elif request.status == "cancelled":
             return await scheduler.cancel_task(name)
         else:
@@ -327,11 +331,14 @@ async def edit_schedule(
 )
 async def run_schedule_now(
     name: str,
+    http_request: Request,
     scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Run a scheduled task once now; its next scheduled time stays as it was."""
     try:
-        return await scheduler.run_task_now(name)
+        started = await scheduler.run_task_now(name)
+        audit_approval(http_request, f"schedule {name!r} run now")
+        return started
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Schedule '{name}' not found")
     except ValueError as e:

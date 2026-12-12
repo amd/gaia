@@ -49,6 +49,13 @@ interface ComposerProps {
 }
 
 const MAX_INPUT_HEIGHT = 240;
+const LARGE_PASTE_LINES = 30;
+
+interface LargePaste {
+    text: string;
+    start: number;
+    lines: number;
+}
 
 /** The most a message may carry; the backend refuses more (`ChatRequest.message` in ui/models.py). */
 export const MAX_MESSAGE_CHARS = 100_000;
@@ -61,6 +68,7 @@ export function Composer({
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
     const textareaRef = inputRef ?? ownRef;
     const fileRef = useRef<HTMLInputElement>(null);
+    const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
     // What is sent: the text plus a link for each attached file.
@@ -71,6 +79,33 @@ export function Composer({
     const refused = attachments.attachments.filter((a) => a.error);
     const refusedNames = refused.map((a) => a.name).join(', ');
     const canSend = !disabled && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
+    const offerPaste = largePaste !== null
+        && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
+
+    const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        if (attachments.handlePaste(e)) { setLargePaste(null); return; }
+        // The textarea normalizes pasted Windows line endings to LF.
+        const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+        const lines = text ? text.split('\n').length : 0;
+        // Let the browser paste normally; the user can choose to turn it into a file.
+        setLargePaste(lines >= LARGE_PASTE_LINES
+            ? { text, start: e.currentTarget.selectionStart, lines }
+            : null);
+    };
+
+    const attachPaste = () => {
+        if (!largePaste || !offerPaste) return;
+        const { text, start, lines } = largePaste;
+        attachments.addFiles([new File([text], `pasted-text-${lines}-lines.txt`, { type: 'text/plain' })]);
+        let before = value.slice(0, start);
+        let after = value.slice(start + text.length);
+        // Drop the line break that set the paste apart, so no blank line is left behind.
+        if (after.startsWith('\n') && (before === '' || before.endsWith('\n'))) after = after.slice(1);
+        else if (after === '' && before.endsWith('\n')) before = before.slice(0, -1);
+        onChange(before + after);
+        setLargePaste(null);
+        textareaRef.current?.focus();
+    };
 
     const shownPlaceholder = disabledReason || placeholder || t('composer.placeholder');
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
@@ -227,6 +262,13 @@ export function Composer({
                     })}
                 </ul>
             )}
+            {offerPaste && (
+                <div className="composer-paste-offer">
+                    <span>{t('composer.pasteLines', { n: largePaste.lines })}</span>
+                    <button type="button" onClick={attachPaste}>{t('composer.pasteAttach')}</button>
+                    <button type="button" onClick={() => setLargePaste(null)}>{t('composer.pasteKeep')}</button>
+                </div>
+            )}
             <SkillCommandMenu menu={skillMenu} onPick={pickSkill} />
             <div className="composer-field">
                 {command && (
@@ -248,7 +290,7 @@ export function Composer({
                     onMouseMove={command ? hoverWord : undefined}
                     onMouseLeave={hideTip}
                     onKeyDown={handleKeyDown}
-                    onPaste={(e) => { attachments.handlePaste(e); }}
+                    onPaste={handlePaste}
                     placeholder={shownPlaceholder}
                     rows={1}
                     disabled={disabled}

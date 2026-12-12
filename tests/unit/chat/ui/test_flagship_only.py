@@ -25,7 +25,7 @@ OTHER_CLIENT = {"X-Gaia-UI": "1"}
 
 
 def _request(headers):
-    return SimpleNamespace(headers={k.lower(): v for k, v in headers.items()})
+    return SimpleNamespace(headers={k.lower(): v for k, v in headers.items()}, scope={})
 
 
 class TestFlagshipOnly:
