@@ -324,26 +324,110 @@ TEST(LemonadeClientPull, CheckpointOrRecipeNeedsUserPrefix) {
     EXPECT_THROW(c.pullModel(""), std::invalid_argument);
 }
 
-TEST(LemonadeClientPull, BuiltInPullSendsNameOnly) {
-    httplib::Server srv;
-    std::string seen;
-    srv.Post("/api/v1/pull", [&seen](const httplib::Request& req, httplib::Response& res) {
-        seen = req.body;
-        res.set_content(R"({"status":"success"})", "application/json");
-    });
-    const int port = srv.bind_to_any_port("127.0.0.1");
-    std::thread t([&srv] { srv.listen_after_bind(); });
-    EXPECT_TRUE(testsupport::waitListening(srv));
-    LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
+TEST(LemonadeClientPull, BuiltInPullSendsNameOnlyAndAsksForAStream) {
+    bench::MockLlmServer mock;
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
     c.pullModel("Gemma-4-E4B-it-GGUF");
-    const json built = json::parse(seen);
-    EXPECT_EQ(built, json({{"model_name", "Gemma-4-E4B-it-GGUF"}})) << "no recipe for a built-in (#1655)";
     c.pullModel("user.My-Model", "org/repo:Q4_K_M", "llamacpp");
-    const json reg = json::parse(seen);
-    EXPECT_EQ(reg["recipe"], "llamacpp");
-    EXPECT_EQ(reg["checkpoint"], "org/repo:Q4_K_M");
-    srv.stop();
-    t.join();
+    const auto sent = mock.receivedPullBodies();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(json::parse(sent[0]), json({{"model_name", "Gemma-4-E4B-it-GGUF"}, {"stream", true}}))
+        << "no recipe for a built-in (#1655)";
+    EXPECT_EQ(json::parse(sent[1]), json({{"model_name", "user.My-Model"},
+                                          {"stream", true},
+                                          {"checkpoint", "org/repo:Q4_K_M"},
+                                          {"recipe", "llamacpp"}}));
+}
+
+namespace {
+std::string pullEvent(const std::string& kind, const json& data) {
+    return "event: " + kind + "\ndata: " + data.dump() + "\n\n";
+}
+
+json pullProgress(const std::string& file, int index, uint64_t done, uint64_t total) {
+    return {{"file", file},           {"file_index", index},     {"total_files", 2},
+            {"bytes_downloaded", done}, {"bytes_total", total}, {"percent", done * 100 / total}};
+}
+}  // namespace
+
+TEST(LemonadeClientPull, EachProgressEventReachesTheCallerAndCompleteIsReturned) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 500, 1000)) +
+                       pullEvent("progress", pullProgress("a.gguf", 1, 1000, 1000)) +
+                       "event: progress\r\ndata: " + pullProgress("b.gguf", 2, 250, 1000).dump() + "\r\n\r\n" +
+                       pullEvent("complete", {{"file_index", 2}, {"total_files", 2}, {"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    std::vector<PullProgress> seen;
+    const json done = c.pullModel("Big-GGUF", "", "", [&seen](const PullProgress& p) { seen.push_back(p); });
+    ASSERT_EQ(seen.size(), 3u) << "a CRLF stream is read the same";
+    EXPECT_EQ(seen[0].file, "a.gguf");
+    EXPECT_EQ(seen[0].bytesDownloaded, 500u);
+    EXPECT_EQ(seen[2].file, "b.gguf");
+    EXPECT_EQ(seen[2].fileIndex, 2);
+    EXPECT_EQ(seen[2].totalFiles, 2);
+    EXPECT_EQ(seen[2].bytesTotal, 1000u);
+    EXPECT_EQ(done.value("percent", 0), 100);
+}
+
+TEST(LemonadeClientPull, AnErrorEventFailsWithTheServersReason) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)) +
+                       pullEvent("error", {{"error", "disk full"}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "an error event must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("Downloading Big-GGUF"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("disk full"), std::string::npos) << msg;
+    }
+}
+
+TEST(LemonadeClientPull, AStreamThatEndsWithoutCompleteFails) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "a cut-off stream must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("without saying it was complete"), std::string::npos) << e.what();
+    }
+}
+
+TEST(LemonadeClientPull, AnErrorBodyInsteadOfAStreamIsTheServersReason) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(R"({"error":"model not found"})");
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Nope-GGUF");
+        FAIL() << "a refusal must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("model not found"), std::string::npos) << e.what();
+    }
+}
+
+TEST(LemonadeClientPull, AnEventThatIsNotJsonFails) {
+    bench::MockLlmServer mock;
+    mock.setPullStream("event: progress\ndata: {not json\n\n" +
+                       pullEvent("complete", {{"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    EXPECT_THROW(c.pullModel("Big-GGUF"), std::runtime_error);
+}
+
+TEST(LemonadeClientPull, TheAbortCheckStopsTheDownload) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)) +
+                       pullEvent("complete", {{"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    c.setAbortCheck([] { return true; });
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "a stopped download must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("was stopped"), std::string::npos) << e.what();
+    }
 }
 
 TEST(LemonadeClientRequests, InvalidUtf8InAMessageIsSentNotThrown) {

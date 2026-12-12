@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -82,6 +83,20 @@ struct GAIA_API LemonadeStatus {
     json healthData;
     std::string error;
 };
+
+// ---- Model download ----
+
+/// One `progress` event of a streamed POST /pull. Lemonade counts bytes per file.
+struct GAIA_API PullProgress {
+    std::string file;
+    int fileIndex = 0;               // 1-based
+    int totalFiles = 0;
+    uint64_t bytesDownloaded = 0;    // of this file
+    uint64_t bytesTotal = 0;         // of this file; 0 until the server knows
+    uint64_t totalDownloadSize = 0;  // of the whole model when the server says, else 0
+};
+
+using PullProgressCallback = std::function<void(const PullProgress&)>;
 
 // ---- Client ----
 
@@ -189,12 +204,18 @@ public:
     /// Set server-side parameters.
     json setParams(const json& params);
 
-    /// Download a model with POST /pull. A built-in model is pulled by name
-    /// alone; `checkpoint` / `recipe` register a new one and are only valid for
-    /// a `user.` model (Lemonade rejects them for built-ins). Throws
-    /// std::invalid_argument on that misuse, HttpError on a server refusal.
+    /// Download a model with a streamed POST /pull, calling `onProgress` for each
+    /// progress event. A built-in model is pulled by name alone; `checkpoint` /
+    /// `recipe` register a new one and are only valid for a `user.` model
+    /// (Lemonade rejects them for built-ins). Returns the `complete` event's data.
+    /// Ending the stream (the abort check, or the process exiting) cancels the pull.
+    /// @param timeoutSec  Max seconds to wait for the next byte of the stream.
+    /// @throws std::invalid_argument on that misuse; HttpError on a server refusal;
+    ///         std::runtime_error on an `error` event, a stream that ends without
+    ///         `complete`, or a stop through the abort check.
     json pullModel(const std::string& modelName, const std::string& checkpoint = "",
-                   const std::string& recipe = "", int timeoutSec = 3600);
+                   const std::string& recipe = "", const PullProgressCallback& onProgress = {},
+                   int timeoutSec = 3600);
 
     /// Embed `inputs` with `model` via POST /embeddings (OpenAI shape), in
     /// batches. One vector per input, in order. Throws on any failure or a

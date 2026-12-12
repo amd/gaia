@@ -183,6 +183,19 @@ public:
         modelsList_ = body;
     }
 
+    /// Body every later POST /api/v1/pull answers with, as an event stream (one
+    /// `complete` event by default).
+    void setPullStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        pullStream_ = rawSse;
+    }
+
+    /// All captured request bodies posted to /api/v1/pull, in order.
+    std::vector<std::string> receivedPullBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedPullBodies_;
+    }
+
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
@@ -281,6 +294,12 @@ private:
             reportModelLoaded_ = false;
             health_.clear();
             res.set_content(R"({"status":"ok"})", "application/json");
+        });
+
+        server_->Post("/api/v1/pull", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            receivedPullBodies_.push_back(req.body);
+            res.set_content(pullStream_, "text/event-stream");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -503,6 +522,8 @@ private:
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
+    std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
+    std::vector<std::string> receivedPullBodies_;
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;

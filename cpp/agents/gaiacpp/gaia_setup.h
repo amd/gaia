@@ -157,9 +157,9 @@ std::string serverDownReason(LemonadeClient& client, const ServerOrigin& origin,
 /// Which key `cfg` sends, recorded in `origin` for an error that has to name it.
 void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey);
 
-/// The terminal a download question is asked at.
+/// The terminal a download question is asked at, and its progress drawn on.
 struct DownloadPrompt {
-    bool interactive = false;  // stdin and stderr are both a terminal
+    bool interactive = false;  // stdin and stderr are both a terminal: a redrawn bar, else a line per 10%
     std::istream* in = nullptr;
     std::ostream* err = nullptr;
 };
@@ -175,6 +175,12 @@ DownloadPrompt terminalPrompt();
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
+
+/// `gaiacpp models pull`: the same question a run asks, with the size the catalog
+/// gives, then the download with its progress. A model already on disk is not asked
+/// about. Throws when nobody agreed, and nothing is downloaded.
+void pullModelAsked(LemonadeClient& client, const std::string& model, const std::string& checkpoint,
+                    const std::string& recipe, bool yes, const DownloadPrompt& prompt);
 
 /// Minimum Lemonade Server version required by GAIA (pinned from src/gaia/version.py).
 const char* minLemonadeVersion();
