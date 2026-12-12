@@ -62,11 +62,7 @@ bool isValidImageSize(const std::string& size) {
     return std::regex_match(size, kPattern);
 }
 
-std::string trim(const std::string& s) {
-    const size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
-}
+using detail::trim;
 
 fs::path expandUserPath(const std::string& raw) {
     if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
