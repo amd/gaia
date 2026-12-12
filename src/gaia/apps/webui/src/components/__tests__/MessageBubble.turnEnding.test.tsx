@@ -65,12 +65,52 @@ describe('MessageBubble footer', () => {
     });
 });
 
+describe('a cut-off turn that ran commands', () => {
+    const COMMANDS = 'Before it stopped, it ran these commands, and what they started may still be running:\n\n'
+        + '````text\n$ armada code start .\nStarted run u2sr\n```\n````';
+    const TOOLS = 'Before it stopped, it had started these tools: run_shell_command.';
+    const content = `Starting the hunt.\n\n${COMMANDS}\n\n${TOOLS}\n\n${INTERRUPTED}`;
+
+    it('keeps the commands record out of the answer: its steps show the commands', () => {
+        expect(splitCutOff(content)).toEqual({
+            body: 'Starting the hunt.', notice: 'msg.cutOff.interrupted', tools: 'run_shell_command', ranCommands: true,
+        });
+    });
+
+    it('says what the commands started may still be running, and what each button does', () => {
+        render(<MessageBubble message={{ ...base, content }} onTryAgain={vi.fn()} onContinue={vi.fn()} />);
+        expect(screen.getByRole('note')).toHaveTextContent(
+            'What its commands started may still be running. Continue picks up from what it already did, and Try again starts over.',
+        );
+        expect(document.body).not.toHaveTextContent('armada code start');
+    });
+
+    it('leaves out what the buttons do on an older reply that has none', () => {
+        render(<MessageBubble message={{ ...base, content }} />);
+        expect(screen.getByRole('note')).not.toHaveTextContent('Continue picks up');
+        expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    });
+
+    it('offers Continue beside Try again', () => {
+        const onContinue = vi.fn();
+        render(<MessageBubble message={{ ...base, content }} onTryAgain={vi.fn()} onContinue={onContinue} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        expect(onContinue).toHaveBeenCalledOnce();
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    });
+
+    it('offers no Continue to a turn cut off before it started a tool', () => {
+        render(<MessageBubble message={{ ...base, content: `Partial.\n\n${INTERRUPTED}` }} onTryAgain={vi.fn()} onContinue={vi.fn()} />);
+        expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    });
+});
+
 describe('the server\'s cut-off notice (#6588)', () => {
     const TOOLS = 'Before it stopped, it had started these tools: web_search, write_file.';
 
     it('splits off the notice and the tools line above it', () => {
         expect(splitCutOff(`Partial.\n\n${TOOLS}\n\n${INTERRUPTED}`)).toEqual({
-            body: 'Partial.', notice: 'msg.cutOff.interrupted', tools: 'web_search, write_file',
+            body: 'Partial.', notice: 'msg.cutOff.interrupted', tools: 'web_search, write_file', ranCommands: false,
         });
         expect(splitCutOff('A whole answer.')).toBeNull();
     });

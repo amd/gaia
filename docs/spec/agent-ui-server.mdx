@@ -152,9 +152,11 @@ by its question and is only ever updated or closed by its owner, or by another
 server once that owner has exited; saving the reply deletes it in the same
 transaction. On startup, and every 30 s after, the server turns what an ended
 process left unfinished into something visible (`restart_recovery.py`): each
-row becomes a reply holding the cleaned text streamed so far, which tools the
-turn had started, and "This answer was interrupted when GAIA closed. Send again
-to retry."; each document still `pending` or `indexing` becomes `failed` with a
+row becomes a reply holding the cleaned text streamed so far, the steps the
+turn had shown (kept as `agent_steps`), the commands it ran with the end of what
+each printed (so the next turn's model knows what is already under way), which
+tools the turn had started, and "This answer was interrupted when GAIA closed.
+Send again to retry."; each document still `pending` or `indexing` becomes `failed` with a
 Retry message. Work owned by a live process, including another server on the
 same database, is left alone.
 
