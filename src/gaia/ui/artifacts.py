@@ -38,8 +38,6 @@ logger = get_logger(__name__)
 
 MARKDOWN_SUFFIXES = frozenset({".md", ".markdown", ".mdx"})
 TEXT_SUFFIXES = frozenset({".txt"})
-#: The document types the pane shows and saves. Never a script or a config file.
-ARTIFACT_SUFFIXES = MARKDOWN_SUFFIXES | TEXT_SUFFIXES
 
 #: Past this a document is opened in its own app, not held in the page.
 MAX_BYTES = 1_000_000

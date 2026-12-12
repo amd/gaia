@@ -47,14 +47,6 @@ def _lemonade_down() -> LemonadeClientError:
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.fixture(autouse=True)
 def _start_hint(monkeypatch):
     hint = MagicMock()
     hint.instruction = "Start Lemonade Server from the tray icon."

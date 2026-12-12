@@ -25,14 +25,6 @@ from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
     """A fake home, and a GAIA_HOME inside it as ``~/.gaia`` normally is."""

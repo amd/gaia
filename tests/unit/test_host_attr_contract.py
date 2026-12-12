@@ -31,15 +31,6 @@ from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    """Save/restore the global tool registry around each test."""
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _make_agent(cls, **kwargs):
     """Construct a real Agent subclass without touching Lemonade or the network."""
     with patch("gaia.agents.base.agent.AgentSDK"):

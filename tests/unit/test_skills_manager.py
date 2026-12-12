@@ -39,15 +39,6 @@ from tests.unit.skills_helpers import copy_fixture, isolated_manager, write_skil
 pytestmark = pytest.mark.usefixtures("user_terminal")
 
 
-@pytest.fixture(autouse=True)
-def _clean_tool_registry():
-    """Restore ``_TOOL_REGISTRY`` after any test that registers skill tools."""
-    before = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(before)
-
-
 @pytest.fixture
 def roots(tmp_path):
     """Three empty, isolated discovery roots."""

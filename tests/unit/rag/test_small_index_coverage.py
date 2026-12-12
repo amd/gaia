@@ -8,20 +8,10 @@ revenue across all eight" was summed over five.
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.rag_tools import RAGToolsMixin, top_or_whole_index
 
 _REGIONS = ["West", "East", "North", "South", "Central", "Pacific", "Gulf", "Mountain"]
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _RagHost(RAGToolsMixin):
