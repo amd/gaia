@@ -59,8 +59,10 @@ GAIA_API bool globMatch(const std::string& pattern,
 /// Two deliberate deviations, both in the direction of showing more rather
 /// than fewer files — a search that hides a file the user asked for is worse
 /// than one that shows an extra:
-///   - `.git/info/exclude`, the global core.excludesFile, and skip-worktree
-///     bits are not consulted; they live outside the working tree.
+///   - The global core.excludesFile and skip-worktree bits are not
+///     consulted; they live outside the repository. `.git/info/exclude`
+///     (or `<commondir>/info/exclude` in a linked worktree) is read at
+///     lowest precedence, anchored at the repository root.
 ///   - git refuses to re-include a file whose parent directory is excluded.
 ///     Here the last matching rule simply wins, so `!keep.log` re-includes
 ///     even under an ignored directory.
@@ -68,10 +70,15 @@ class GAIA_API GitignoreMatcher {
 public:
     GitignoreMatcher() = default;
 
-    /// Build a matcher governing `directory`: collects every `.gitignore`
-    /// from the enclosing git repository root down to `directory` itself, so
-    /// searching `repo/src` still honours `repo/.gitignore`. When `directory`
-    /// is not inside a git repository, only its own `.gitignore` is read.
+    /// Build a matcher governing `directory`: loads the repository's
+    /// `info/exclude` (anchored at the repository root, supporting both
+    /// regular checkouts and linked git worktrees) and then collects every
+    /// `.gitignore` from the enclosing git repository root down to `directory`
+    /// itself, so searching `repo/src` still honours repository-level rules.
+    /// When `directory` is not inside a git repository, only its own
+    /// `.gitignore` is read.
+    /// The same holds when the repository ignores `directory` itself (a
+    /// project under `build/`): naming an ignored folder still searches it.
     ///
     /// This covers everything *above* the starting directory. A caller that
     /// walks downward must fold in each subdirectory's own `.gitignore` with

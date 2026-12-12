@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import spending
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import WireModel
+from ..security import from_local_pc, require_local_pc
 
 router = APIRouter(tags=["spending"])
 
@@ -52,6 +53,7 @@ class SpendingReport(WireModel):
     state: Literal["no_limit", "allowed_over", "reached", "near", "ok"]
     by_model: List[SpendingModelRow]
     price_source: str
+    may_raise: bool
 
 
 class ChatSpendItem(WireModel):
@@ -114,19 +116,24 @@ class PriceListResponse(WireModel):
     note: Optional[str]
 
 
-def _report(db: ChatDatabase) -> Dict[str, Any]:
+def _report(db: ChatDatabase, request: Request) -> Dict[str, Any]:
     try:
-        return spending.month_report(db)
+        report = spending.month_report(db)
     except ValueError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+    # A paired phone may only lower the limit; raising it is the desktop's call.
+    report["may_raise"] = from_local_pc(request)
+    return report
 
 
 @router.get(
     "/api/spending", response_model=SpendingReport, response_model_exclude_unset=True
 )
-def get_spending(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
+def get_spending(
+    request: Request, db: ChatDatabase = Depends(get_db)
+) -> Dict[str, Any]:
     """This month's cloud spending at list price, the limit, and where it stands."""
-    return _report(db)
+    return _report(db, request)
 
 
 @router.get(
@@ -163,25 +170,42 @@ class LimitRequest(BaseModel):
     response_model_exclude_unset=True,
 )
 def set_spending_limit(
-    body: LimitRequest, db: ChatDatabase = Depends(get_db)
+    body: LimitRequest, request: Request, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
-    """Set or clear the monthly limit for cloud chats."""
+    """Set or clear the monthly limit for cloud chats.
+
+    Off the desktop (a paired phone), only a lower limit is accepted.
+    """
+    if not from_local_pc(request):
+        try:
+            current = spending.get_limit(db)
+        except ValueError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        if not spending.lowers_limit(current, body.limit_usd):
+            raise HTTPException(
+                status_code=403,
+                detail="Raise or remove the spending limit on the PC running "
+                "GAIA. Over mobile access it can only be lowered.",
+            )
     try:
         spending.set_limit(db, body.limit_usd)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    return _report(db)
+    return _report(db, request)
 
 
 @router.post(
     "/api/spending/allow-month",
+    dependencies=[Depends(require_local_pc)],
     response_model=SpendingReport,
     response_model_exclude_unset=True,
 )
-def allow_spending_this_month(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
-    """Let cloud chats go on past the limit until the month ends."""
+def allow_spending_this_month(
+    request: Request, db: ChatDatabase = Depends(get_db)
+) -> Dict[str, Any]:
+    """Let cloud chats go on past the limit until the month ends (desktop only)."""
     spending.allow_this_month(db)
-    return _report(db)
+    return _report(db, request)
 
 
 @router.get(

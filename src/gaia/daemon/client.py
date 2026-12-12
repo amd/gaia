@@ -420,6 +420,24 @@ def remove_local_work(check: Callable[[], Optional[str]]) -> None:
         _LOCAL_WORK.remove(check)
 
 
+def deferred_notice_still_current() -> bool:
+    """Whether the remembered deferral still describes the running daemon.
+
+    Clears it when the daemon has since been replaced (by another process,
+    or by the restart the notice itself suggests), so a long-lived backend
+    does not keep announcing an update that is no longer pending (#6002).
+    """
+    try:
+        inst = attach()
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
+        inst = None
+    if inst is None or runs_replaced_install(inst) is None:
+        _set_deferred_notice(None)
+        return False
+    return True
+
+
 def deferred_restart_notice() -> Optional[str]:
     """Why the daemon still runs the previous release, or None.
 
@@ -460,7 +478,7 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
     except requests.exceptions.RequestException as e:
         return f"GAIA could not check whether it is busy ({e})"
     if status.status_code != 200:
-        return f"GAIA could not check whether it is busy ({_error_detail(status)})"
+        return f"GAIA could not check whether it is busy ({error_detail(status)})"
     relayed = status.json().get("relayed_turns") or 0
     if relayed:
         return f"{relayed} agent turn(s) are still running on it"
@@ -475,7 +493,7 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
     owned_sidecars = set()
     if agents.status_code != 404:
         if agents.status_code != 200:
-            return f"GAIA could not check whether it is busy ({_error_detail(agents)})"
+            return f"GAIA could not check whether it is busy ({error_detail(agents)})"
         import psutil
 
         for agent in agents.json().get("agents") or []:
@@ -502,7 +520,7 @@ def outdated_daemon_busy(inst: DaemonInstance) -> Optional[str]:
     if clients.status_code == 404:
         return None
     if clients.status_code != 200:
-        return f"GAIA could not check whether it is busy ({_error_detail(clients)})"
+        return f"GAIA could not check whether it is busy ({error_detail(clients)})"
     snapshot = clients.json()
     ours = {os.getpid(), os.getppid()}
     users = [
@@ -583,11 +601,14 @@ def _daemon_env(drop: tuple = ()) -> dict:
     a stale ``GAIA_HOST_CUSTODY_URL`` would reach its sidecars without a secret.
     ``GAIA_CHILD_ENV_DENY`` is not applied: the daemon is GAIA itself.
     """
+    from gaia.skills.human_only import AGENT_CHILD_ENV
+
+    # A daemon an agent's shell auto-started serves the user, not that agent.
     env = {
         name: value
         for name, value in os.environ.items()
         if not is_internal_secret(name)
-        and name != CUSTODY_URL_ENV_VAR
+        and name not in (CUSTODY_URL_ENV_VAR, AGENT_CHILD_ENV)
         and name not in drop
     }
     # The daemon runs from its host dir, so a relative path must not follow it.
@@ -693,6 +714,21 @@ def _spawn_and_wait(
                 on_progress(elapsed)
         rc = proc.poll()
         if rc is not None:
+            # Code 0 is a clean bow-out: another daemon came up for this home
+            # first, e.g. one a killed launcher spawned just before releasing the lock.
+            other = read_instance() if rc == 0 else None
+            if (
+                other is not None
+                and not _is_spawned_daemon(other.pid, proc.pid)
+                and is_live(other)
+            ):
+                _check_version(other)
+                logger.info(
+                    "daemon: pid=%s port=%s already serves this home; using it",
+                    other.pid,
+                    other.port,
+                )
+                return other
             raise DaemonStartError(
                 f"the daemon process exited early (code {rc}) before registering. "
                 f"See the daemon log at {paths.log_path()}."
@@ -740,7 +776,7 @@ def _check_agents_floor(inst: DaemonInstance) -> None:
         )
 
 
-def _error_detail(response) -> str:
+def error_detail(response) -> str:
     """The actionable ``detail`` from a daemon error response (or raw status)."""
     try:
         body = response.json()
@@ -793,7 +829,7 @@ def ensure_agent(
     if r.status_code != 200:
         raise DaemonError(
             f"the daemon refused to ensure the '{agent_id}' sidecar: "
-            f"{_error_detail(r)}"
+            f"{error_detail(r)}"
         )
     # Deliberately DO NOT read/return the response body — it carries the sidecar
     # bearer token, which a thin client must never learn or hold.
@@ -820,7 +856,7 @@ def stop_running_agent(agent_id: str, timeout: float = 30.0) -> bool:
         if r.status_code != 200:
             raise DaemonError(
                 f"the daemon at {inst.base_url} could not list its agents: "
-                f"{_error_detail(r)}"
+                f"{error_detail(r)}"
             )
         running = any(
             a.get("agent_id") == agent_id and a.get("state") == "running"
@@ -842,7 +878,7 @@ def stop_running_agent(agent_id: str, timeout: float = 30.0) -> bool:
     if r.status_code != 200:
         raise DaemonError(
             f"the daemon could not stop the '{agent_id}' agent, so it is still "
-            f"running its previous version: {_error_detail(r)}. Run `gaia daemon "
+            f"running its previous version: {error_detail(r)}. Run `gaia daemon "
             f"stop-agent {agent_id}`; the next chat starts the new version."
         )
     return True
@@ -900,14 +936,14 @@ def ensure_lemonade(
             f"{paths.log_path()}."
         ) from e
     if r.status_code == 503 and r.headers.get("Retry-After"):
-        raise LemonadeNotAnsweringError(_error_detail(r))
+        raise LemonadeNotAnsweringError(error_detail(r))
     if r.status_code == 409:
         raise DaemonError(
             f"the daemon has no Lemonade Server of its own to start: "
-            f"{_error_detail(r)}"
+            f"{error_detail(r)}"
         )
     if r.status_code != 200:
-        reason = _error_detail(r)
+        reason = error_detail(r)
         raise LemonadeStartFailedError(
             f"the daemon could not start Lemonade Server: {reason}", reason=reason
         )
@@ -931,7 +967,7 @@ def _post_reconfigure(inst: DaemonInstance, timeout) -> dict:
         ) from e
     if r.status_code != 200:
         raise DaemonError(
-            f"the daemon could not switch Lemonade Server: {_error_detail(r)}"
+            f"the daemon could not switch Lemonade Server: {error_detail(r)}"
         )
     return r.json()
 
@@ -1017,7 +1053,7 @@ def _daemon_lemonade_target(inst: DaemonInstance) -> Optional[dict]:
     if r.status_code != 200:
         raise DaemonError(
             "the daemon could not say which Lemonade Server it uses: "
-            f"{_error_detail(r)}"
+            f"{error_detail(r)}"
         )
     return r.json()
 
@@ -1037,6 +1073,7 @@ def match_launch_lemonade() -> Optional[str]:
         DaemonError: It differs and is busy, could not be read, or did not
             restart onto this process's server.
     """
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_choice import describe
 
     inst = attach()
@@ -1053,7 +1090,10 @@ def match_launch_lemonade() -> Optional[str]:
         if theirs is None
         else theirs.get("base_url") or own
     )
-    why = f"it uses Lemonade at {used}, and this launch uses {mine['base_url'] or own}"
+    why = (
+        f"it uses Lemonade at {redact_url_userinfo(used)}, and this launch uses "
+        f"{redact_url_userinfo(mine['base_url']) or own}"
+    )
     busy = outdated_daemon_busy(inst)
     if busy is not None:
         raise DaemonError(
@@ -1086,6 +1126,7 @@ def register_lemonade_client(
     name: str = "",
     client_id: Optional[str] = None,
     host_dir: Optional[Path] = None,
+    hidden: Optional[bool] = None,
 ) -> str:
     """Tell the running daemon this process is using GAIA's Lemonade.
 
@@ -1100,6 +1141,8 @@ def register_lemonade_client(
         client_id: Repeat an earlier registration, so a daemon that restarted
             since learns of this client too. A no-op on the daemon that has it.
         host_dir: Register with another GAIA home's daemon (see :func:`attach`).
+        hidden: An app's window is in the tray or minimised. Sent only when
+            given; a daemon that predates it ignores the field.
 
     Returns:
         The client id to release with.
@@ -1124,16 +1167,14 @@ def register_lemonade_client(
             "over."
         )
     url = f"{inst.base_url}{API_PREFIX}/lemonade/clients"
+    body = {"kind": kind, "pids": list(pids), "name": name, "client_id": client_id}
+    if hidden is not None:
+        body["hidden"] = hidden
     try:
         r = requests.post(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
-            json={
-                "kind": kind,
-                "pids": list(pids),
-                "name": name,
-                "client_id": client_id,
-            },
+            json=body,
             timeout=_CLIENTS_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
@@ -1143,7 +1184,7 @@ def register_lemonade_client(
         ) from e
     if r.status_code != 200:
         raise DaemonError(
-            f"the daemon refused to register this {kind}: {_error_detail(r)}"
+            f"the daemon refused to register this {kind}: {error_detail(r)}"
         )
     return r.json()["client_id"]
 
@@ -1182,7 +1223,7 @@ def release_lemonade_client(
     if r.status_code == 404:
         return None
     if r.status_code != 200:
-        raise DaemonError(f"the daemon refused the release: {_error_detail(r)}")
+        raise DaemonError(f"the daemon refused the release: {error_detail(r)}")
     return r.json()
 
 

@@ -4,7 +4,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronRight, Pause, RotateCw } from 'lucide-react';
 import { useT } from '../../i18n/useT';
-import type { SetupModelProgress, SetupModelState, SetupRunStatus } from '../../types';
+import type { SetupComponent, SetupModelProgress, SetupModelState, SetupRunStatus } from '../../types';
 import { ConfirmSheet } from './ConfirmSheet';
 import { FollowLog } from './FollowLog';
 import { SetupFooter } from './SetupFooter';
@@ -22,7 +22,7 @@ interface RowProps {
     estimate: Estimate | undefined;
     now: number;
     freeGb: number | null;
-    onRetry?: (id: string, kind: SetupModelProgress['error_kind']) => void;
+    onRetry?: (id: string, kind: SetupModelProgress['error_kind'], key?: string) => void;
     onResume?: (id: string) => void;
     onSkip?: (id: string) => void;
     onRestart?: () => void;
@@ -33,15 +33,20 @@ interface RowProps {
     checking: boolean;
     /** Seconds this row has been checked, once past 10. */
     checkingFor: number;
+    /** The user's own server: a refused row asks for its admin key. */
+    askKey: boolean;
 }
 
-function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume, onSkip, onRestart, busy, retryLater, checking, checkingFor }: RowProps) {
+function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume, onSkip, onRestart, busy, retryLater, checking, checkingFor, askKey }: RowProps) {
     const t = useT();
     const errId = useId();
     const logId = useId();
     const [showLog, setShowLog] = useState(false);
+    const [key, setKey] = useState('');
+    const refused = askKey && m.error_kind === 'refused';
     const lines = m.log ?? [];
-    const pct = m.bytes_total > 0 ? Math.min(100, (m.bytes_done / m.bytes_total) * 100) : m.state === 'ready' ? 100 : 0;
+    const onDisk = m.state === 'ready' || m.state === 'unchecked';
+    const pct = onDisk ? 100 : m.bytes_total > 0 ? Math.min(100, (m.bytes_done / m.bytes_total) * 100) : 0;
     const state = t(STATE_KEY[m.state]);
     const retryingFor = retryingSeconds(m, now);
     const stalled = stalledSeconds(m, estimate, retryingFor);
@@ -107,8 +112,22 @@ function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume,
                     )}
                     {retryLater ? <p className="dl-detail">{t('setup.progress.retryLater')}</p> : (
                     <div className="setup-row">
+                        {refused && onRetry && (
+                            <input
+                                type="password"
+                                className="model-input"
+                                autoComplete="off"
+                                spellCheck={false}
+                                dir="ltr"
+                                value={key}
+                                onChange={(e) => setKey(e.target.value)}
+                                placeholder={t.bare('setup.fail.adminKey')}
+                                aria-label={t.bare('setup.fail.adminKey')}
+                                disabled={busy}
+                            />
+                        )}
                         {onRetry && (
-                            <button type="button" className="btn-primary" disabled={busy} onClick={() => onRetry(m.id, m.error_kind)} aria-describedby={errId}>
+                            <button type="button" className="btn-primary" disabled={busy || (refused && !key.trim())} onClick={() => (refused ? onRetry(m.id, m.error_kind, key.trim()) : onRetry(m.id, m.error_kind))} aria-describedby={errId}>
                                 <RotateCw size={13} aria-hidden="true" /> {t('setup.progress.retry')}
                             </button>
                         )}
@@ -145,9 +164,11 @@ export interface DownloadProgressProps {
     /** Free space on the model drive, re-read after a disk-full failure. */
     freeGb?: number | null;
     onCancel?: () => void;
-    onRetry?: (id: string, kind: SetupModelProgress['error_kind']) => void;
+    onRetry?: (id: string, kind: SetupModelProgress['error_kind'], key?: string) => void;
     onResume?: (id: string) => void;
     onResumeAll?: () => void;
+    /** Stopped with only optional extras left: finish setup without them, beside Resume all. */
+    onFinishWithout?: () => void;
     onSkip?: (id: string) => void;
     /** Cancel and start again, offered when a download has had no data for a minute. */
     onRestart?: () => void;
@@ -156,6 +177,8 @@ export interface DownloadProgressProps {
     retryLater?: boolean;
     /** Labels the region; the step or section heading. */
     labelledBy?: string;
+    /** The user's own server: a row its key refused asks for the admin key. */
+    askKey?: boolean;
 }
 
 /**
@@ -164,7 +187,7 @@ export interface DownloadProgressProps {
  * word; colour and motion only repeat it. The live region speaks milestones,
  * never the per-second percent.
  */
-export function DownloadProgress({ status, names, freeGb = null, onCancel, onRetry, onResume, onResumeAll, onSkip, onRestart, busy = false, retryLater = false, labelledBy }: DownloadProgressProps) {
+export function DownloadProgress({ status, names, freeGb = null, onCancel, onRetry, onResume, onResumeAll, onFinishWithout, onSkip, onRestart, busy = false, retryLater = false, labelledBy, askKey = false }: DownloadProgressProps) {
     const t = useT();
     const visible = usePageVisible();
     const models = useMemo(() => sortedModels(status.models ?? []), [status.models]);
@@ -176,9 +199,10 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
     const [confirmCancel, setConfirmCancel] = useState(false);
     // A model that failed its load check is deleted before it downloads again: ask first.
     const [redownload, setRedownload] = useState<SetupModelProgress | null>(null);
-    const retry = onRetry && ((id: string, kind: SetupModelProgress['error_kind']) => {
+    const retry = onRetry && ((id: string, kind: SetupModelProgress['error_kind'], key?: string) => {
         const m = models.find((x) => x.id === id);
         if (kind === 'verify' && m) setRedownload(m);
+        else if (key) onRetry(id, kind, key);
         else onRetry(id, kind);
     });
     const [announce, setAnnounce] = useState('');
@@ -259,7 +283,15 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
     const active = downloadsActive(status);
     const cancelled = models.filter((m) => m.state === 'cancelled');
     const failed = overall?.failed ?? models.filter((m) => m.state === 'failed').length;
-    const pct = overall?.percent ?? 0;
+    // The GAIA assistant and other components report no bytes, so the models
+    // can reach 100% while one of them is still downloading.
+    const running = status.state === 'running' || status.state === 'verifying';
+    // Setup installs one component at a time.
+    const comingPart = running
+        ? (Object.keys(status.components ?? {}) as SetupComponent['id'][]).find((id) => status.components?.[id] === 'active')
+        : undefined;
+    const waitingOnPart = comingPart != null && (overall?.percent ?? 0) >= 100;
+    const pct = waitingOnPart ? 99 : overall?.percent ?? 0;
     const cancel = () => {
         if ((overall?.bytes_done ?? 0) > CONFIRM_CANCEL_BYTES) setConfirmCancel(true);
         else onCancel?.();
@@ -269,7 +301,9 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
         say('setup.progress.overallPct', { n: String(pct) }),
         overall && overall.bytes_total > 0 ? say('setup.progress.of', { done: formatBytes(overall.bytes_done), total: formatBytes(overall.bytes_total) }) : null,
         active && overallEstimate?.speed ? ltrIn(t.locale, formatSpeed(overallEstimate.speed)) : null,
-        active ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
+        waitingOnPart
+            ? say('setup.progress.waitingFor', { name: say(`setup.component.${comingPart}`) })
+            : active && pct < 100 ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
         failed > 0 ? say('setup.progress.failedCount', { n: String(failed) }) : null,
     ].filter(Boolean).join(' · '));
 
@@ -302,6 +336,7 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
                         onResume={active ? undefined : onResume}
                         onSkip={onSkip}
                         onRestart={onRestart}
+                        askKey={askKey}
                         busy={busy}
                         retryLater={retryLater}
                         checking={checking}
@@ -311,10 +346,13 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
             </ul>
             {active && <p className="setup-hint dl-controls">{t('setup.progress.keepsGoing')}</p>}
             {/* In setup, the screen's actions sit in its bottom bar like every other step's. */}
-            {((active && onCancel) || (!active && cancelled.length > 0 && onResumeAll)) && (
+            {((active && onCancel) || (!active && ((cancelled.length > 0 && onResumeAll) || onFinishWithout))) && (
                 <SetupFooter>
                     {active && onCancel && (
                         <button type="button" className="btn-secondary" onClick={cancel} disabled={busy}>{t('setup.progress.cancel')}</button>
+                    )}
+                    {!active && onFinishWithout && (
+                        <button type="button" className="btn-secondary" onClick={onFinishWithout} disabled={busy}>{t('setup.download.finishWithoutExtras')}</button>
                     )}
                     {!active && cancelled.length > 0 && onResumeAll && (
                         <button type="button" className="btn-primary" onClick={onResumeAll} disabled={busy}>{t('setup.progress.resumeAll')}</button>

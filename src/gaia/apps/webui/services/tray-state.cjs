@@ -45,7 +45,7 @@ function checkChatList(list, field, { withReason = false } = {}) {
  * @returns {{backendConnected: boolean, modelServerRunning: boolean|null,
  *   model: {name: string, where: string|null}|null, waitingOnModel: string|null,
  *   running: Array<{id, title}>, needsYou: Array<{id, title, reason}>,
- *   recent: Array<{id, title}>}}
+ *   recent: Array<{id, title}>, setupRunning: boolean}}
  */
 function validateActivity(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) fail("expects an object payload");
@@ -64,6 +64,7 @@ function validateActivity(raw) {
   if (raw.waitingOnModel !== null && typeof raw.waitingOnModel !== "string") {
     fail("waitingOnModel must be a string or null");
   }
+  if (typeof raw.setupRunning !== "boolean") fail("setupRunning must be a boolean");
   return {
     backendConnected: raw.backendConnected,
     modelServerRunning: raw.modelServerRunning,
@@ -72,6 +73,7 @@ function validateActivity(raw) {
     running: checkChatList(raw.running, "running"),
     needsYou: checkChatList(raw.needsYou, "needsYou", { withReason: true }),
     recent: checkChatList(raw.recent, "recent"),
+    setupRunning: raw.setupRunning,
   };
 }
 
@@ -114,6 +116,8 @@ function deriveTrayView(activity, { backendAlive, unread, attention = 0 }) {
     // Until the window reports a loaded local model, there is nothing to free.
     freeMemoryHint: "GAIA isn't ready",
     modelName: null,
+    // The window shows setup, so chats and Settings can't open yet.
+    setupRunning: false,
   };
 
   const finish = () => {
@@ -150,6 +154,7 @@ function deriveTrayView(activity, { backendAlive, unread, attention = 0 }) {
     .slice(0, MAX_RECENT)
     .map((c) => ({ id: c.id, title: shortTitle(c.title), running: running.has(c.id) }));
   view.modelName = activity.model ? activity.model.name : null;
+  view.setupRunning = activity.setupRunning;
 
   if (needsYou.length > 0) {
     view.state = "needs-you";
@@ -168,6 +173,8 @@ function deriveTrayView(activity, { backendAlive, unread, attention = 0 }) {
       activity.running.length === 1
         ? `answering in '${shortTitle(activity.running[0].title)}'`
         : `answering in ${activity.running.length} chats`;
+  } else if (activity.setupRunning) {
+    view.activityText = "setting up";
   }
 
   view.statusLine = `${modelLabel(activity.model)} · ${view.activityText}`;
@@ -197,22 +204,24 @@ function menuText(text) {
  */
 function buildMenuTemplate(view, actions) {
   const items = [{ label: menuText(view.statusLine), enabled: false }, { type: "separator" }];
+  const ready = !view.setupRunning;
+  const untilReady = (label) => (ready ? label : `${label} — finish setup first`);
 
   if (view.needsYou.length > 0) {
     items.push({ label: "Needs you", enabled: false });
     for (const chat of view.needsYou) {
       const verb = chat.reason === "approval" ? "approve" : "answer";
-      items.push({ label: menuText(`${chat.title} — ${verb}`), click: () => actions.openChat(chat.id) });
+      items.push({ label: menuText(`${chat.title} — ${verb}`), enabled: ready, click: () => actions.openChat(chat.id) });
     }
     items.push({ type: "separator" });
   }
 
-  items.push({ label: "New chat", click: () => actions.newChat() });
+  items.push({ label: untilReady("New chat"), enabled: ready, click: () => actions.newChat() });
   if (view.recent.length > 0) {
     items.push({ label: "Recent", enabled: false });
     for (const chat of view.recent) {
       const label = chat.running ? `${chat.title} — answering` : chat.title;
-      items.push({ label: menuText(label), click: () => actions.openChat(chat.id) });
+      items.push({ label: menuText(label), enabled: ready, click: () => actions.openChat(chat.id) });
     }
   }
   items.push({ type: "separator" });
@@ -222,7 +231,7 @@ function buildMenuTemplate(view, actions) {
     enabled: view.canFreeMemory,
     click: () => actions.freeMemory(),
   });
-  items.push({ label: "Settings…", click: () => actions.openSettings() });
+  items.push({ label: ready ? "Settings…" : untilReady("Settings"), enabled: ready, click: () => actions.openSettings() });
   items.push({ type: "separator" });
   items.push({ label: "Quit GAIA", click: () => actions.quit() });
   return items;

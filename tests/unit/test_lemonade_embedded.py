@@ -430,9 +430,14 @@ class TestPaths:
         monkeypatch.setenv("GAIA_HOME", str(tmp_path))
         assert gaia_home() == tmp_path.resolve()
 
-    def test_gaia_home_defaults_under_the_user_profile(self, monkeypatch):
+    def test_gaia_home_follows_the_shared_default(self, monkeypatch, tmp_path):
+        """The fallback is gaia.home's, so relocating it moves this lookup (#8914)."""
+        from gaia import home
+
+        relocated = tmp_path / "relocated"
         monkeypatch.delenv("GAIA_HOME", raising=False)
-        assert gaia_home() == Path.home() / ".gaia"
+        monkeypatch.setattr(home, "default_gaia_home", lambda: relocated)
+        assert gaia_home() == relocated
 
     def test_daemon_filename_is_platform_correct(self, monkeypatch, tmp_path):
         _fake_platform(monkeypatch, "Windows", "AMD64")
@@ -645,6 +650,9 @@ class TestStatus:
         monkeypatch.setattr(
             "gaia.llm.lemonade_tls.ca_store_problem", lambda **_: "no CA file"
         )
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_tls.plan_ca_overlay", lambda *a, **k: None
+        )
         monkeypatch.setattr(manager, "is_installed", lambda: True)
         monkeypatch.setattr(manager, "write_config", lambda: None)
         monkeypatch.setattr(manager, "_health", lambda *a, **k: {"status": "ok"})
@@ -661,6 +669,98 @@ class TestStatus:
 
         assert spawned
         assert "no CA file" in caplog.text
+        assert manager.ca_problem() == "no CA file"
+
+    def _start_with_overlay(self, manager, monkeypatch, *, refuse):
+        """Start on a Linux host lacking lemond's CA file; returns each spawn."""
+        from gaia.llm.lemonade_tls import CaOverlay, CaOverlayError
+
+        overlay = CaOverlay("/etc/ssl/certs", "/m", (), "/etc/pki/bundle.pem")
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "gaia.llm.npu_linux.raise_memlock_soft_limit", lambda *a, **k: None
+        )
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_tls.ca_store_problem", lambda **_: "no CA file"
+        )
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_tls.plan_ca_overlay", lambda root, **_: overlay
+        )
+
+        def enter(o):
+            if refuse == "libc":
+                raise CaOverlayError("this system's C library has no unshare")
+            return ("enter", o)
+
+        monkeypatch.setattr("gaia.llm.lemonade_tls.enter_ca_overlay", enter)
+        monkeypatch.setattr(manager, "is_installed", lambda: True)
+        monkeypatch.setattr(manager, "write_config", lambda: None)
+        monkeypatch.setattr(manager, "_health", lambda *a, **k: {"status": "ok"})
+        spawned = []
+
+        def fake_popen(argv, **kwargs):
+            spawned.append(kwargs)
+            if refuse == "kernel" and "preexec_fn" in kwargs:
+                raise lemonade_embedded.subprocess.SubprocessError(
+                    "Exception occurred in preexec_fn."
+                )
+            return SimpleNamespace(pid=4321, poll=lambda: None, returncode=None)
+
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.subprocess.Popen", fake_popen)
+        manager.start(port=65530)
+        return spawned, overlay
+
+    def test_start_on_linux_shows_lemond_the_system_bundle(
+        self, manager, monkeypatch, caplog
+    ):
+        """#7226: lemond starts in a namespace with the CA file, so cloud models
+        and downloads work and nothing blames the store."""
+        with caplog.at_level("WARNING"):
+            spawned, overlay = self._start_with_overlay(
+                manager, monkeypatch, refuse=False
+            )
+
+        assert len(spawned) == 1
+        assert spawned[0]["preexec_fn"] == ("enter", overlay)
+        assert "no CA file" not in caplog.text
+        assert manager._read_state()["ca_supplied"] is True
+        assert manager.ca_problem() is None
+
+    def test_a_kernel_that_refuses_the_namespace_still_starts_and_says_why(
+        self, manager, monkeypatch, caplog
+    ):
+        with caplog.at_level("WARNING"):
+            spawned, _ = self._start_with_overlay(manager, monkeypatch, refuse="kernel")
+
+        assert len(spawned) == 2
+        assert "preexec_fn" not in spawned[1]
+        assert "no CA file" in caplog.text
+        assert str(manager.log_path) in caplog.text
+        assert manager._read_state()["ca_supplied"] is False
+        assert manager.ca_problem() == "no CA file"
+
+    def test_a_c_library_without_unshare_still_starts_and_says_why(
+        self, manager, monkeypatch, caplog
+    ):
+        with caplog.at_level("WARNING"):
+            spawned, _ = self._start_with_overlay(manager, monkeypatch, refuse="libc")
+
+        assert len(spawned) == 1
+        assert "preexec_fn" not in spawned[0]
+        assert "no unshare" in caplog.text and "no CA file" in caplog.text
+        assert manager._read_state()["ca_supplied"] is False
+        assert manager.ca_problem() == "no CA file"
+
+    def test_a_state_from_an_older_build_is_judged_by_the_host(
+        self, manager, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_tls.ca_store_problem", lambda **_: "no CA file"
+        )
+        manager._write_state({"pid": 1, "port": 2, "api_key": "k"})
+        assert manager.ca_problem() == "no CA file"
+        manager._clear_state()
+        assert manager.ca_problem() == "no CA file"
 
     def test_start_refuses_to_spawn_a_second_daemon(self, manager, monkeypatch):
         manager._write_state(
@@ -943,6 +1043,9 @@ class TestFailureMessages:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr("gaia.llm.lemonade_embedded.subprocess.run", fake_run)
+        monkeypatch.setattr(
+            manager, "_backend_entry", lambda *a: {"state": "installed"}
+        )
 
         manager.install_backend("llamacpp:cpu", timeout=37.0)
 
@@ -961,6 +1064,58 @@ class TestFailureMessages:
         assert kwargs["capture_output"] is True
         assert kwargs["text"] is True
         assert kwargs["check"] is False
+
+    def _stale_server(self, manager, monkeypatch, after_force):
+        manager._write_state(
+            {"pid": 4321, "port": 13305, "api_key": "k", "version": manager.version}
+        )
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": True})
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.subprocess.run", fake_run)
+        stale = {"state": "update_required", "version": "b11393"}
+        monkeypatch.setattr(
+            manager,
+            "_backend_entry",
+            lambda *a: after_force if any("--force" in c for c in calls) else stale,
+        )
+        return calls
+
+    def test_a_backend_lemonade_kept_stale_is_forced_once(self, manager, monkeypatch):
+        calls = self._stale_server(
+            manager, monkeypatch, {"state": "installed", "version": "b12973"}
+        )
+        entry = manager.install_backend("llamacpp:cpu")
+        assert entry["version"] == "b12973"
+        assert [c[-2:] for c in calls] == [
+            ["install", "llamacpp:cpu"],
+            ["--force", "llamacpp:cpu"],
+        ]
+
+    def test_a_backend_still_stale_after_forcing_is_reported_not_looped(
+        self, manager, monkeypatch
+    ):
+        stuck = {"state": "update_required", "version": "b11393"}
+        calls = self._stale_server(manager, monkeypatch, stuck)
+        assert manager.install_backend("llamacpp:cpu") == stuck
+        assert len(calls) == 2
+
+    def test_a_server_that_wont_report_the_backend_says_so(self, manager, monkeypatch):
+        manager._write_state(
+            {"pid": 4321, "port": 1, "api_key": "k", "version": manager.version}
+        )
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": True})
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_embedded.subprocess.run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        with pytest.raises(EmbeddedLemonadeError) as exc:
+            manager.install_backend("llamacpp:cpu")
+        assert "didn't report it afterwards" in str(exc.value)
 
 
 def test_checking_a_live_pid_never_kills_it_when_the_os_is_faked():
@@ -1089,10 +1244,12 @@ class TestOrphanedBackends:
     class _Proc:
         def __init__(self, pid, ppid, exe, kill_denied=False):
             self.pid = pid
-            self.info = {"pid": pid, "name": Path(exe).name}
             self._ppid, self._exe = ppid, exe
             self._kill_denied = kill_denied
             self.killed = False
+
+        def name(self):
+            return Path(self._exe).name
 
         def exe(self):
             return self._exe
@@ -1119,14 +1276,24 @@ class TestOrphanedBackends:
         (manager.cache_dir / "bin" / "llamacpp").mkdir(parents=True)
         for name in ("llama-server", "llama-bench"):
             (manager.cache_dir / "bin" / "llamacpp" / name).touch()
-        monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter(procs))
+        table = {proc.pid: proc for proc in procs}
+        monkeypatch.setattr(psutil, "pids", lambda: sorted({*table, *alive, *hidden}))
         monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: (procs, []))
 
         class Anchor:
+            def __new__(cls, pid):
+                # A backend in the table is returned as itself; __init__ is skipped.
+                return table.get(pid) or super().__new__(cls)
+
             def __init__(self, pid):
                 if pid not in alive and pid not in hidden:
                     raise psutil.NoSuchProcess(pid)
                 self.pid = pid
+
+            def name(self):
+                if self.pid in hidden:
+                    raise psutil.AccessDenied(self.pid)
+                return "other.exe"
 
             def create_time(self):
                 if self.pid in hidden:
@@ -1216,9 +1383,7 @@ class TestOrphanedBackends:
     def test_nothing_is_scanned_without_backends_installed(self, manager, monkeypatch):
         import psutil
 
-        monkeypatch.setattr(
-            psutil, "process_iter", lambda attrs: pytest.fail("scanned for nothing")
-        )
+        monkeypatch.setattr(psutil, "pids", lambda: pytest.fail("scanned for nothing"))
         assert manager._reap_orphaned_backends() == []
 
     def test_a_healthy_status_never_scans(self, manager, monkeypatch):
@@ -1271,3 +1436,27 @@ class TestOrphanedBackends:
 
         manager.status()
         assert manager._read_state()["pid"] == 9999
+
+
+class TestPortProbeOnAFullBacklog:
+    """A listener with a full backlog holds the port. Linux leaves the connect
+    hanging (a timeout); macOS resets it. Both must read as taken (#8789)."""
+
+    @pytest.mark.parametrize("error", [TimeoutError, ConnectionResetError])
+    def test_the_port_answers(self, monkeypatch, error):
+        def full_backlog(*args, **kwargs):
+            raise error()
+
+        monkeypatch.setattr(lemonade_embedded.socket, "create_connection", full_backlog)
+        assert lemonade_embedded._answers(
+            lemonade_embedded.socket.AF_INET, "127.0.0.1", 65000
+        )
+
+    @pytest.mark.parametrize("error", [TimeoutError, ConnectionResetError])
+    def test_the_port_is_not_free(self, monkeypatch, error):
+        def full_backlog(*args, **kwargs):
+            raise error()
+
+        monkeypatch.setattr(lemonade_embedded.sys, "platform", "darwin")
+        monkeypatch.setattr(lemonade_embedded.socket, "create_connection", full_backlog)
+        assert lemonade_embedded._port_free(65000) is False

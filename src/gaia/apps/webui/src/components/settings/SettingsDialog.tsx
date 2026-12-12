@@ -1,14 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore, type SettingsSection } from '../../stores/chatStore';
-import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import { useChatStore } from '../../stores/chatStore';
+import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
+import { ImageSettings } from './ImageSettings';
+import { RunModeSettings } from './RunModeSettings';
+import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
@@ -22,6 +25,7 @@ import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useDeviceStore } from '../../stores/deviceStore';
+import { searchSettings, SETTINGS_SECTIONS as SECTIONS, type SearchEntry } from './settingsSearch';
 
 // The heaviest panes, and ones most people never open, load on first open.
 const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ default: m.ConnectorsPane })));
@@ -29,10 +33,7 @@ const MessagingPane = lazy(() => import('./MessagingSettings').then((m) => ({ de
 const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => ({ default: m.AutomationsSettings })));
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
 const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings })));
-
-const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'model', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'about',
-];
+const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 /** One settings window with a section list on the left. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
@@ -44,10 +45,14 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     // Paired devices stay out of sight unless device_pairing is on and this is the PC.
     const devicesAvailable = useDeviceStore((s) => s.available === true);
     const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
+    const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
 
     const isOpen = section !== null;
+    // The next open starts with the section list, not the last search.
+    useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
     useFocusTrap(panel, isOpen);
     // Focus starts on the active section's nav item and returns on close.
@@ -108,17 +113,26 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     if (!section) return null;
     const backTo = jump && jump.section === section ? jump.from : undefined;
 
+    const searching = query.trim() !== '';
+    const hits = searching ? searchSettings(query, t.locale) : [];
+    const pick = (hit: SearchEntry) => {
+        setQuery('');
+        jumpToSetting({ section: hit.section, target: hit.target ?? '.settings-pane-title' }, hit.provider);
+    };
+
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
-        const at = SECTIONS.indexOf(section);
-        const to = e.key === 'ArrowDown' ? (at + 1) % SECTIONS.length
-            : e.key === 'ArrowUp' ? (at - 1 + SECTIONS.length) % SECTIONS.length
+        // The arrow keys belong to the search field and its results while they are in use.
+        if (searching || e.target instanceof HTMLInputElement) return;
+        const at = sections.indexOf(section);
+        const to = e.key === 'ArrowDown' ? (at + 1) % sections.length
+            : e.key === 'ArrowUp' ? (at - 1 + sections.length) % sections.length
                 : e.key === 'Home' ? 0
-                    : e.key === 'End' ? SECTIONS.length - 1
+                    : e.key === 'End' ? sections.length - 1
                         : null;
         if (to === null) return;
         e.preventDefault();
-        open(SECTIONS[to]);
-        panel.current?.querySelector<HTMLElement>(`[data-section="${SECTIONS[to]}"]`)?.focus();
+        open(sections[to]);
+        panel.current?.querySelector<HTMLElement>(`[data-section="${sections[to]}"]`)?.focus();
     };
 
     const pane = (() => {
@@ -126,6 +140,9 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'general': return <GeneralSettings />;
             case 'setup': return <SetupSettings />;
             case 'model': return <ModelSettings />;
+            case 'mode': return <RunModeSettings />;
+            case 'features': return <FeatureSettings />;
+            case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
             case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'connectors': return <ConnectorsPane />;
@@ -137,6 +154,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'voice': return <ReadAloudSettings />;
             case 'privacy': return <PrivacySettings />;
             case 'advanced': return <AdvancedPane />;
+            case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
         }
     })();
@@ -146,7 +164,33 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             <div ref={panel} className="settings-dialog" role="dialog" aria-modal="true" aria-label={t('settings.title')}>
                 <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
                     <h1 className="settings-nav-title">{t('settings.title')}</h1>
-                    {sections.map((id) => (
+                    <input
+                        className="settings-input settings-nav-search"
+                        type="search"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+                        {...CLAIMS_ESCAPE}
+                        placeholder={t('settings.search.placeholder')}
+                        aria-label={t('settings.search')}
+                    />
+                    {searching && hits.map((hit) => (
+                        <button
+                            key={`${hit.section}:${hit.label}`}
+                            type="button"
+                            className="settings-nav-item settings-nav-hit"
+                            onClick={() => pick(hit)}
+                        >
+                            {t(hit.label, hit.params)}
+                            {hit.label !== `settings.section.${hit.section}` && (
+                                <span className="settings-nav-hit-section">{t(`settings.section.${hit.section}`)}</span>
+                            )}
+                        </button>
+                    ))}
+                    {searching && hits.length === 0 && (
+                        <p className="settings-hint settings-nav-empty" role="status">{t('settings.search.none', { query: query.trim() })}</p>
+                    )}
+                    {!searching && sections.map((id) => (
                         <button
                             key={id}
                             type="button"

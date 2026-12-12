@@ -4,7 +4,7 @@
 /** Permission-prompt wording and consent rules, with no store, so the phone app can import them. */
 
 import type { GaiaNotification } from '../types/agent';
-import { isMessageKey, ref, type MessageKey, type Say } from '../i18n/registry';
+import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
 
 /** These decisions apply to one displayed snapshot or code scope, never a tool name. */
@@ -14,9 +14,9 @@ export const PATH_ACCESS_TOOL = 'allow_path_access';
 /** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
 export const PROJECT_TRUST_TOOL = 'trust_project_folder';
 
-function pathAccessArgs(args: unknown): { target: string | null; kind: unknown } {
-  const { path, kind } = (args ?? {}) as { path?: unknown; kind?: unknown };
-  return { target: typeof path === 'string' && path.trim() ? path : null, kind };
+function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
+  const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
+  return { target: typeof path === 'string' && path.trim() ? path : null, kind, removed: removed === true };
 }
 
 /**
@@ -30,7 +30,11 @@ export function pathAccessQuestion(
   t: Translate = tEn,
   mark: (path: string) => string = (p) => p,
 ): string {
-  const { target, kind } = pathAccessArgs(args);
+  const { target, kind, removed } = pathAccessArgs(args);
+  // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
+  if (target && removed && !followUp) {
+    return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
+  }
   const what = !target
     ? ref('prompt.path.what.unknown')
     : ref(kind === 'folder' ? 'prompt.path.what.folder' : kind === 'file' ? 'prompt.path.what.file' : 'prompt.path.what.new', {
@@ -72,32 +76,108 @@ export function permissionPromptText(
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
-  // The action fills each half of the sentence in its own language, so Arabic never lands in the English gloss.
-  const tool = (say: Say) => toolAction(n, say) ?? mark(n.toolLabel ?? n.tool ?? '');
   const plain = PLAIN_TITLES[n.tool ?? ''];
+  const actionKey = toolActionKey(n);
+  if (actionKey) {
+    if (actionKey.isAction) {
+      const tool = ref(actionKey.key);
+      return {
+        heading: plain ? t(plain) : t('prompt.title.tool', { tool }),
+        question: t('prompt.needsOk', { tool }),
+      };
+    }
+    const lowerActive = (say: Say) => {
+      const label = say(actionKey.key);
+      return label.charAt(0).toLowerCase() + label.slice(1);
+    };
+    return {
+      heading: plain ? t(plain) : t.compose((say) => say('prompt.title.tool', { tool: lowerActive(say) })),
+      question: t.compose((say) => say('prompt.needsOk', { tool: lowerActive(say) })),
+    };
+  }
+  const tool = mark(n.toolLabel ?? n.tool ?? '');
   return {
-    heading: plain
-      ? t(plain)
-      : t.compose((say) => say(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool: tool(say) })),
-    question: t.compose((say) => say('prompt.needsOk', { tool: tool(say) })),
+    heading: plain ? t(plain) : t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
+    question: t('prompt.needsOk', { tool }),
   };
 }
 
-/** The call in the UI language ("writing file"), for a tool whose activity label is translated; the backend's own label is English. */
+function toolActionKey(n: GaiaNotification): { key: MessageKey; isAction: boolean } | null {
+  if (!n.toolLabel || !n.tool) return null;
+  const actionKey = `tool.${n.tool}.action`;
+  if (isMessageKey(actionKey)) return { key: actionKey, isAction: true };
+  const activeKey = `tool.${n.tool}.active`;
+  if (isMessageKey(activeKey)) return { key: activeKey, isAction: false };
+  return null;
+}
+
+/** The call in the language `say` writes ("writing file"), preferring infinitive `.action` over `.active`. */
 function toolAction(n: GaiaNotification, say: Say): string | null {
-  const key = `tool.${n.tool}.active`;
-  if (!n.toolLabel || !isMessageKey(key)) return null;
-  const label = say(key as MessageKey);
-  return label.charAt(0).toLowerCase() + label.slice(1);
+  const found = toolActionKey(n);
+  if (!found) return null;
+  const label = say(found.key);
+  return found.isAction ? label : label.charAt(0).toLowerCase() + label.slice(1);
 }
 
 /** The scope of a folder grant shared by writes, edits and renames. */
 const FILE_CHANGE_SCOPE = 'changes to files in ';
+const BASH_EXACT_SCOPE = 'bash_execute:exact:';
+const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+
+/**
+ * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
+ * so both the UI language and any bracketed English gloss translate without raw backticks.
+ */
+export function alwaysCommandScopeRef(
+  alwaysScope: string | undefined,
+  formatCommand: (cmd: string) => string = (s) => s,
+): MessageRef | null {
+  if (alwaysScope?.startsWith(BASH_EXACT_SCOPE)) {
+    const command = alwaysScope.slice(BASH_EXACT_SCOPE.length);
+    if (command) return ref('prompt.always.command', { command: formatCommand(command) });
+  }
+  if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
+    const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
+    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+  }
+  return null;
+}
+
+/**
+ * Localized message ref for a translated "always allow" scope (`changes to files in ...`,
+ * `<tool> on ...`, `bash_execute:exact:...`, `bash_execute:cmd:...`), so both the UI
+ * language and any bracketed English gloss translate without leaking UI words into English.
+ */
+export function alwaysScopeRef(
+  n: GaiaNotification,
+  formatName: (value: string) => string = (s) => s,
+): MessageRef | null {
+  const bashRef = alwaysCommandScopeRef(n.alwaysScope, formatName);
+  if (bashRef) return bashRef;
+  if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
+    return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
+  }
+  const found = toolActionKey(n);
+  const prefix = `${n.tool} `;
+  if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
+  const rest = n.alwaysScope.slice(prefix.length);
+  if (rest.startsWith('on files in ')) {
+    return ref('prompt.always.folder', {
+      action: ref(found.key),
+      folder: formatName(rest.slice('on files in '.length)),
+    });
+  }
+  return ref('prompt.always.file', {
+    action: ref(found.key),
+    name: formatName(rest.startsWith('on ') ? rest.slice(3) : rest),
+  });
+}
 
 /**
  * What an "always allow" answer covers, in the UI language. The backend words
- * its scope in English (`write_file on notes.txt`, `changes to files in /x`);
- * null when the scope isn't one of those, and the caller keeps the backend's text.
+ * its scope in English (`write_file on notes.txt`, `changes to files in /x`,
+ * `bash_execute:exact:...`, `bash_execute:cmd:...`); null when the scope isn't
+ * one of those, and the caller keeps the backend's text.
  */
 export function alwaysScopeText(n: GaiaNotification, t: Translate): string | null {
   return alwaysScopeWith(n, (key, params) => t.bare(key, params));
@@ -105,9 +185,8 @@ export function alwaysScopeText(n: GaiaNotification, t: Translate): string | nul
 
 /** `alwaysScopeText` in the language `say` writes, for a line built inside `t.compose`. */
 export function alwaysScopeWith(n: GaiaNotification, say: Say, wrapName: (name: string) => string = (name) => name): string | null {
-  if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
-    return say('prompt.always.changes', { folder: wrapName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
-  }
+  const scopeRef = alwaysScopeRef(n, wrapName);
+  if (scopeRef) return say(scopeRef.ref, scopeRef.params);
   const action = toolAction(n, say);
   const prefix = `${n.tool} `;
   if (!action || !n.alwaysScope?.startsWith(prefix)) return null;
@@ -188,14 +267,13 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
   ).length;
 }
 
-/** One-line description of a tool call, e.g. `run_shell_command · git status`. */
-export function summarize(n: GaiaNotification): string {
+/** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
+export function summarize(n: GaiaNotification): { key: string; text: string } {
   const args = n.toolArgs ?? {};
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
-  const primary = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
-    .map((k) => args[k])
-    .find((v) => typeof v === 'string' && v.trim());
-  return typeof primary === 'string' ? primary : '';
+  const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
+    .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());
+  return key ? { key, text: args[key] as string } : { key: '', text: '' };
 }
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
@@ -229,8 +307,18 @@ export function splitCommandSummary(summary: string): { command: string; folder:
   };
 }
 
+/** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
+export const SCOPE_COMMAND_CHARS = 64;
+
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
 export function shortScope(scope: string): string {
+  // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
+  // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
+  // or cut where the cut shows.
+  if (scope.includes('`')) {
+    if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
+    return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
+  }
   // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
   return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
     const name = path.split(/[\\/]/).filter(Boolean).pop();

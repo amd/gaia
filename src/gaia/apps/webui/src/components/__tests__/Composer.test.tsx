@@ -151,6 +151,16 @@ describe('Composer with a recording', () => {
 });
 
 describe('Composer', () => {
+    it('follows the page direction while empty, so an Arabic placeholder starts at the right, and the text once typed', () => {
+        render(<Harness />);
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        expect(box).not.toHaveAttribute('dir');
+        fireEvent.change(box, { target: { value: 'hello' } });
+        expect(box).toHaveAttribute('dir', 'auto');
+        fireEvent.change(box, { target: { value: '' } });
+        expect(box).not.toHaveAttribute('dir');
+    });
+
     it('sends on Enter', () => {
         const onSubmit = vi.fn();
         render(<Harness initial="hello" onSubmit={onSubmit} />);
@@ -242,8 +252,9 @@ describe('Composer', () => {
 type ClipItem = { kind: 'file'; file: File } | { kind: 'string'; type: string };
 
 /** Pastes into the message box; returns false when the paste was prevented. */
-function paste(items: ClipItem[]): boolean {
+function paste(items: ClipItem[], text = ''): boolean {
     const clipboardData = {
+        getData: (type: string) => type === 'text/plain' ? text : '',
         items: items.map((i) => (i.kind === 'file'
             ? { kind: 'file', type: i.file.type, getAsFile: () => i.file }
             : { kind: 'string', type: i.type, getAsFile: () => null })),
@@ -288,6 +299,56 @@ describe('Composer paste', () => {
         expect(paste([{ kind: 'string', type: 'text/plain' }, { kind: 'string', type: 'text/html' }])).toBe(true);
         expect(mockedApi.uploadFile).not.toHaveBeenCalled();
         expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument();
+    });
+
+    it('offers to attach a large paste while leaving the pasted text editable', async () => {
+        render(<Harness initial={'Question: compare these\n'} />);
+        const text = Array.from({ length: 205 }, (_, i) => `line ${i + 1}`).join('\n');
+        const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
+        box.setSelectionRange(box.value.length, box.value.length);
+        expect(paste([{ kind: 'string', type: 'text/plain' }], text)).toBe(true);
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: `Question: compare these\n${text}\nThanks` } });
+        expect(screen.getByText('Pasted text · 205 lines')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('Question: compare these\nThanks');
+        const file = mockedApi.uploadFile.mock.calls[0][0];
+        expect(file.name).toBe('pasted-text-205-lines.txt');
+        expect(await file.text()).toBe(text);
+        expect(screen.getByRole('list', { name: 'Attached files' })).toHaveTextContent(file.name);
+    });
+
+    it('offers an attachment for a Windows CRLF paste', async () => {
+        render(<Harness initial="Question: " />);
+        const windowsText = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\r\n');
+        const normalizedText = windowsText.replace(/\r\n/g, '\n');
+        const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
+        box.setSelectionRange(box.value.length, box.value.length);
+        expect(paste([{ kind: 'string', type: 'text/plain' }], windowsText)).toBe(true);
+        fireEvent.change(box, { target: { value: `Question: ${normalizedText}` } });
+
+        expect(screen.getByText('Pasted text · 40 lines')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
+        expect(box).toHaveValue('Question: ');
+        expect(await mockedApi.uploadFile.mock.calls[0][0].text()).toBe(normalizedText);
+    });
+
+    it('leaves no blank line where an attached paste was', () => {
+        render(<Harness />);
+        const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+        paste([{ kind: 'string', type: 'text/plain' }], text);
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: `${text}\nWhat changed?` } });
+        fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
+        expect(screen.getByLabelText('Message')).toHaveValue('What changed?');
+    });
+
+    it('keeps a large paste in the message when requested', () => {
+        render(<Harness />);
+        const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+        paste([{ kind: 'string', type: 'text/plain' }], text);
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } });
+        fireEvent.click(screen.getByRole('button', { name: 'Keep in message' }));
+        expect(screen.getByLabelText('Message')).toHaveValue(text);
+        expect(mockedApi.uploadFile).not.toHaveBeenCalled();
     });
 
     it('shows the upload error for an unsupported or oversized file', async () => {
@@ -366,12 +427,22 @@ describe('Composer with a refused file', () => {
         render(<Harness initial="Compare them" onSubmit={onSubmit} />);
         fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['x'], 'thing.exe')] } });
 
-        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent('Remove thing.exe before sending');
+        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent("Remove thing.exe before sending: GAIA can't read it, so it would be left out.");
         expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
         fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' });
         expect(onSubmit).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Remove thing.exe' }));
         expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    });
+
+    it('says "them" when several files are refused', async () => {
+        mockedApi.uploadFile.mockRejectedValue(new Error('GAIA can\'t read .exe files.'));
+        render(<Harness initial="Compare them" onSubmit={vi.fn()} />);
+        fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+            target: { files: [new File(['x'], 'a.exe'), new File(['x'], 'b.exe')] },
+        });
+
+        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent("Remove a.exe, b.exe before sending: GAIA can't read them, so they would be left out.");
     });
 });

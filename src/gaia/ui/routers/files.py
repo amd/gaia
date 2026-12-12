@@ -34,7 +34,7 @@ from starlette.requests import ClientDisconnect
 
 from gaia.audio.media import MEDIA_EXTENSIONS, prune_older_than
 from gaia.env import child_env
-from gaia.security import AllowedPathsEnvError, secret_read_refusal
+from gaia.security import AllowedPathsEnvError, read_block, secret_read_refusal
 from gaia.upload_names import (
     place_copy,
     reserve_copy_path,
@@ -45,6 +45,8 @@ from gaia.utils.text_decoding import file_encoding
 from gaia.utils.user_folders import documents_dir
 
 from .. import generated_media, session_environment
+from ..database import ChatDatabase
+from ..dependencies import get_db
 from ..models import (
     BrowseResponse,
     FileEntry,
@@ -55,6 +57,7 @@ from ..models import (
     FileStatusRequest,
     FileStatusResponse,
     FileUploadResponse,
+    FolderRefusal,
     OpenFileRequest,
     QuickLink,
     WireModel,
@@ -182,6 +185,16 @@ class OpenFileResponse(WireModel):
 
     status: Literal["ok"]
     path: str
+
+
+def _refuse_secret(resolved: Path) -> None:
+    """403 when *resolved* holds credentials or keys, before it is opened."""
+    blocked, _ = read_block(str(resolved))
+    if blocked:
+        raise HTTPException(
+            status_code=403,
+            detail="This file holds credentials, so GAIA won't preview it.",
+        )
 
 
 # ── Upload ───────────────────────────────────────────────────────────────────
@@ -436,7 +449,10 @@ async def browse_files(
 
     # Security: reject null bytes
     if "\x00" in path:
-        raise HTTPException(status_code=400, detail="Invalid path")
+        raise HTTPException(
+            status_code=400,
+            detail={"status": "invalid_path", "message": "Invalid path"},
+        )
 
     raw_path = Path(path)
 
@@ -452,7 +468,11 @@ async def browse_files(
     try:
         if raw_path.is_symlink():
             raise HTTPException(
-                status_code=400, detail="Symbolic links are not supported"
+                status_code=400,
+                detail={
+                    "status": "symlink_not_supported",
+                    "message": "Symbolic links are not supported",
+                },
             )
     except PermissionError:
         raise HTTPException(
@@ -461,7 +481,10 @@ async def browse_files(
         )
 
     if not resolved.is_dir():
-        raise HTTPException(status_code=404, detail="Directory not found")
+        raise HTTPException(
+            status_code=404,
+            detail={"status": "directory_not_found", "message": "Directory not found"},
+        )
 
     # Determine parent path (clamped to home directory)
     home = Path.home()
@@ -543,8 +566,18 @@ async def browse_files(
     try:
         session_environment.check_folder(str(resolved))
         folder_refusal = None
+        folder_refusal_detail = None
     except session_environment.EnvironmentChangeError as e:
         folder_refusal = str(e)
+        folder_refusal_detail = (
+            FolderRefusal(
+                code=e.code,
+                target=e.target,
+                protected_path=e.protected_path,
+            )
+            if e.code and e.target
+            else None
+        )
 
     return BrowseResponse(
         current_path=str(resolved),
@@ -552,6 +585,7 @@ async def browse_files(
         entries=entries,
         quick_links=quick_links,
         folder_refusal=folder_refusal,
+        folder_refusal_detail=folder_refusal_detail,
     )
 
 
@@ -564,7 +598,9 @@ async def browse_files(
     response_model=OpenFileResponse,
     response_model_exclude_unset=True,
 )
-async def open_file_or_folder(request: OpenFileRequest):
+async def open_file_or_folder(
+    request: OpenFileRequest, db: ChatDatabase = Depends(get_db)
+):
     """Open a file or its containing folder in the system file explorer.
 
     Args:
@@ -573,6 +609,8 @@ async def open_file_or_folder(request: OpenFileRequest):
                        (default: true for files, ignored for folders).
         request.launch: If true, open the file itself in its default app.
                        Refused for anything but documents, data and images.
+        request.session_id: The chat asking; paths inside the folders it was
+                       granted open even when they sit outside the home folder.
     """
     import subprocess
 
@@ -598,10 +636,11 @@ async def open_file_or_folder(request: OpenFileRequest):
     try:
         resolved.relative_to(home)
     except ValueError:
-        raise HTTPException(
-            status_code=403,
-            detail="Access restricted to files under user home directory",
-        )
+        if not await _within_chat_scope(db, request.session_id, resolved):
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted to files under user home directory",
+            )
 
     # Check symlink after home restriction
     try:
@@ -638,7 +677,9 @@ async def open_file_or_folder(request: OpenFileRequest):
                 subprocess.Popen(["open", "-R", str(resolved)])
             else:
                 target = resolved if resolved.is_dir() else resolved.parent
-                subprocess.Popen(["open", str(target)])
+                # `open` launches a bundle (an .app is a folder), so show it instead.
+                flag = ["-R"] if _may_be_macos_bundle(target) else []
+                subprocess.Popen(["open", *flag, str(target)])
         else:
             target = resolved if resolved.is_dir() else resolved.parent
             subprocess.Popen(["xdg-open", str(target)], env=child_env())
@@ -650,6 +691,70 @@ async def open_file_or_folder(request: OpenFileRequest):
             status_code=500,
             detail="Failed to open file or folder. Check server logs for details.",
         )
+
+
+#: Bundle extensions macOS runs or loads code from when one is opened.
+_MACOS_CODE_BUNDLES = frozenset(
+    {
+        ".app",
+        ".action",
+        ".appex",
+        ".bundle",
+        ".component",
+        ".framework",
+        ".kext",
+        ".mdimporter",
+        ".osax",
+        ".plugin",
+        ".prefpane",
+        ".qlgenerator",
+        ".saver",
+        ".scptd",
+        ".service",
+        ".vst",
+        ".vst3",
+        ".wdgt",
+        ".workflow",
+        ".xpc",
+    }
+)
+
+
+def _may_be_macos_bundle(folder: Path) -> bool:
+    """Whether ``open`` could launch *folder* rather than show it in Finder.
+
+    A bundle is known by its extension or by the ``Contents`` / ``Info.plist``
+    every app carries; any one of them is enough to only reveal it.
+    """
+    if folder.suffix.lower() in _MACOS_CODE_BUNDLES:
+        return True
+    return (folder / "Contents").exists() or (folder / "Info.plist").exists()
+
+
+async def _within_chat_scope(
+    db: ChatDatabase, session_id: Optional[str], resolved: Path
+) -> bool:
+    """Whether *resolved* sits inside a folder or file this chat was granted.
+
+    ``resolved`` has already followed symlinks, so a link out of a granted
+    folder lands outside it and is refused.
+    """
+    if not session_id:
+        return False
+    session = db.get_session(session_id)
+    if session is None:
+        return False
+    try:
+        scope = await asyncio.to_thread(session_environment.describe, db, session)
+    except AllowedPathsEnvError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    try:
+        return any(
+            session_environment.within(str(resolved), entry["path"])
+            for entry in scope["folders"]
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _launch_file(resolved: Path) -> dict:
@@ -1010,6 +1115,7 @@ async def preview_file(
 
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file")
+    _refuse_secret(resolved)
 
     lines = min(max(lines, 1), 200 if roots is None else DEVICE_PREVIEW_MAX_LINES)
     stat = resolved.stat()
@@ -1128,6 +1234,7 @@ async def serve_local_image(
 
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(status_code=404, detail="Image file not found")
+    _refuse_secret(resolved)
 
     ext = resolved.suffix.lower()
     if ext not in PREVIEWABLE_IMAGE_EXTENSIONS:
@@ -1146,7 +1253,9 @@ async def serve_local_image(
         ".svg": "image/svg+xml",
     }
     media_type = media_types.get(ext, "application/octet-stream")
-    return FileResponse(path=str(resolved), media_type=media_type)
+    return harden_served_file(
+        FileResponse(path=str(resolved), media_type=media_type), resolved.name
+    )
 
 
 # ── Serve Generated Media ────────────────────────────────────────────────────

@@ -25,7 +25,6 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.browser.errors import (
-    BrowserError,
     BrowserLaunchFailed,
     BrowserNotInstalled,
     BrowserNotStarted,
@@ -34,6 +33,7 @@ from gaia.browser.errors import (
     LoginTimedOut,
     NavigationBlocked,
     NavigationFailed,
+    NavigationGuardFailed,
 )
 from gaia.browser.snapshot import (
     _FIND_JS,
@@ -120,6 +120,10 @@ class PlaywrightDriver:
         #: URL the guard most recently refused. Read when a navigation fails so
         #: the caller is told it was blocked, not that the site was slow.
         self._last_blocked: Optional[str] = None
+        #: Why the guard itself failed on the last navigation; it then aborts.
+        self._guard_failure: Optional[str] = None
+        #: Why the site itself could not be fetched on the last navigation.
+        self._fetch_failure: Optional[str] = None
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
         #: ref -> frame that issued it, for refs inside an iframe.
@@ -282,13 +286,19 @@ class PlaywrightDriver:
 
         def _go() -> Dict[str, Any]:
             self._last_blocked = None
+            self._guard_failure = None
+            self._fetch_failure = None
             try:
                 self._page.goto(url, wait_until="domcontentloaded")
             except Exception as e:  # noqa: BLE001 — re-raised with the URL
                 # A blocked hop surfaces as an abort or a timeout, neither of
                 # which says why. Report the refusal instead of the symptom.
+                if self._guard_failure:
+                    raise NavigationGuardFailed(url, self._guard_failure) from e
                 if self._last_blocked:
                     raise NavigationBlocked(url, self._last_blocked) from e
+                if self._fetch_failure:
+                    raise NavigationFailed(url, self._fetch_failure) from e
                 raise NavigationFailed(url, str(e).split("\n")[0]) from e
             self._await_script_redirect()
             self._assert_landed_somewhere_allowed(url)
@@ -592,9 +602,21 @@ class PlaywrightDriver:
                 # already be made before anything could object.
                 self._fetch_screened(route, request)
                 return
-            except Exception as e:  # noqa: BLE001 — never wedge the page on a guard bug
-                logger.error("Navigation guard error for %s: %s", request.url, e)
-            route.continue_()
+            except Exception as e:  # noqa: BLE001 — a check that fails refuses
+                logger.error(
+                    "Navigation guard failed for %s (%s); refusing the request.",
+                    request.url,
+                    e,
+                )
+                self._guard_failure = f"{type(e).__name__}: {e}"
+                try:
+                    route.abort("blockedbyclient")
+                except Exception as abort_error:  # noqa: BLE001 — already handled
+                    logger.debug(
+                        "Could not abort %s after a guard failure: %s",
+                        request.url,
+                        abort_error,
+                    )
 
         self._context.route("**/*", _guard)
 
@@ -604,7 +626,14 @@ class PlaywrightDriver:
 
         url = request.url
         for _ in range(MAX_REDIRECT_HOPS):
-            response = route.fetch(url=url, max_redirects=0)
+            try:
+                response = route.fetch(url=url, max_redirects=0)
+            except Exception as e:  # noqa: BLE001 — the site, not the check, failed
+                self._fetch_failure = (
+                    str(e).splitlines()[0] if str(e) else type(e).__name__
+                )
+                route.abort("failed")
+                return
             if response.status not in (301, 302, 303, 307, 308):
                 route.fulfill(response=response)
                 return
@@ -618,7 +647,8 @@ class PlaywrightDriver:
                 self._last_blocked = url
                 route.abort("blockedbyclient")
                 return
-        raise BrowserError(f"Too many redirects from {request.url}")
+        self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
+        route.abort("failed")
 
     def _assert_landed_somewhere_allowed(self, requested: str) -> None:
         """Refuse to hand back a page that ended up off the public internet.
@@ -759,8 +789,8 @@ class PlaywrightDriver:
             try:
                 if self._page.url != prev_url:
                     break
-            except Exception:  # noqa: BLE001 — mid-swap; try again
-                pass
+            except Exception as e:  # noqa: BLE001 — mid-swap; try again
+                logger.debug("Page URL unreadable mid-navigation: %s", e)
             try:
                 self._page.wait_for_timeout(50)
             except Exception:  # noqa: BLE001 — page swapped under us
@@ -768,8 +798,8 @@ class PlaywrightDriver:
 
         try:
             self._page.wait_for_load_state("domcontentloaded", timeout=10_000)
-        except Exception:  # noqa: BLE001 — already loaded, or never navigated
-            pass
+        except Exception as e:  # noqa: BLE001 — already loaded, or never navigated
+            logger.debug("Load-state wait after navigation: %s", e)
         self._await_script_redirect()
         self._settle()
 
@@ -799,8 +829,8 @@ class PlaywrightDriver:
         """
         try:
             self._page.wait_for_load_state("networkidle", timeout=3000)
-        except Exception:  # noqa: BLE001 — see docstring; this is not a failure
-            pass
+        except Exception as e:  # noqa: BLE001 — see docstring; this is not a failure
+            logger.debug("Page did not reach network idle: %s", e)
 
     def _snapshot(self) -> Dict[str, Any]:
         """Describe the page, including anything inside same-origin iframes.

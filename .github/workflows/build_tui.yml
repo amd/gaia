@@ -22,12 +22,36 @@ on:
     branches: [ main ]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      # Other repo files the Go tests read to stay in step with their Python, C++ and doc twins.
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
+      # Fetches the real gaiacpp the agent-program tests run.
+      - 'util/fetch_ci_gaiacpp.py'
+      # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
+      - 'util/gaiacpp_release_assets.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
@@ -39,12 +63,14 @@ on:
       - 'src/gaia/apps/webui/**'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       # The installer jobs it calls read the flagship's pins and version.
       - 'hub/agents/gaia/npm/binaries.lock.json'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/packaging/gen_binaries_lock.py'
-      - 'util/flagship_rc_assets.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'util/release_tag.py'
       - 'src/gaia/version.py'
       - 'LICENSE.md'
@@ -63,12 +89,35 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/skill_command_cases.json'
+      - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
+      # Fetches the real gaiacpp the agent-program tests run.
+      - 'util/fetch_ci_gaiacpp.py'
+      # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
+      - 'util/gaiacpp_release_assets.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
@@ -80,12 +129,14 @@ on:
       - 'src/gaia/apps/webui/**'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       # The installer jobs it calls read the flagship's pins and version.
       - 'hub/agents/gaia/npm/binaries.lock.json'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/packaging/gen_binaries_lock.py'
-      - 'util/flagship_rc_assets.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'util/release_tag.py'
       - 'src/gaia/version.py'
       - 'LICENSE.md'
@@ -100,6 +151,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The test job fetches main's gaiacpp from build_agents.yml's artifacts.
+  actions: read
 
 # What runs where:
 #   pull request whose only files in the filter above are under
@@ -194,6 +247,23 @@ jobs:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
 
+      # The agent-program tests used to run a copy of the mock agent under
+      # gaiacpp's name, so nothing here ever started the real one. This is the
+      # gaiacpp main's last green build_agents.yml run produced for this
+      # platform; a pull request's own cpp/ changes are tested there.
+      - name: Fetch main's gaiacpp
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          py=python
+          command -v python > /dev/null 2>&1 || py=python3
+          binary="$("${py}" util/fetch_ci_gaiacpp.py --out "${RUNNER_TEMP}/gaiacpp")"
+          echo "GAIA_TEST_GAIACPP=${binary}" >> "${GITHUB_ENV}"
+          # A test that needs the real gaiacpp fails without it, never skips.
+          echo "GAIA_TEST_REQUIRE_GAIACPP=1" >> "${GITHUB_ENV}"
+
       # -race is the point of this job. The TUI is concurrent throughout — SSE
       # streaming, the loopback control API, daemon polling — so this is where
       # its real bugs are.
@@ -220,7 +290,7 @@ jobs:
       # Config and enabled set live in tui/.golangci.yml. The set was chosen by
       # measuring: every linter in it reports zero findings on the tree today, so
       # this lands green and only fires on new code.
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9
         with:
           version: v2.12.2
           working-directory: tui
@@ -241,11 +311,10 @@ jobs:
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    # Genuinely non-blocking, not just labelled that way. `make cover` runs the
-    # whole suite to produce a profile, so without this a test failure would
-    # paint this job red too — a second, duplicate X for something the `test`
-    # job already reports. Nothing `needs:` this job.
-    continue-on-error: true
+    # Non-blocking on a PR: `make cover` runs the whole suite, so a test failure
+    # would paint this job red too — a duplicate X for what the `test` job
+    # reports. On main it holds the coverage baseline, so a failure must show.
+    continue-on-error: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -254,11 +323,10 @@ jobs:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
 
-      # Informational, NOT a gate. A threshold that blocks PRs needs buy-in that
-      # a printed number does not, and the naive per-package figure is actively
-      # misleading here — code exercised by the test/ integration suite reads
-      # as uncovered in its own package. `make cover` uses -coverpkg=./... to
-      # attribute coverage back to the package that owns the code.
+      # The naive per-package figure is misleading here — code exercised by the
+      # test/ integration suite reads as uncovered in its own package. `make
+      # cover` uses -coverpkg=./... to attribute coverage back to the package
+      # that owns the code.
       #
       # pipefail is set explicitly: a bare `make cover | tee` reports TEE's exit
       # status, so a failing test run would read as a pass. Piping (rather than
@@ -295,6 +363,42 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Main pushes hold each area at its baseline; a dispatch only reports.
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py go tui/coverage.out --lang go --out coverage-areas-go.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-go.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-go
+          path: coverage-areas-go.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
+
+  # Opens or updates a bot PR when an area rose past the baseline.
+  coverage-raise:
+    name: Raise the Go coverage baseline
+    needs: coverage
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: go
+
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: test
@@ -328,7 +432,7 @@ jobs:
       - uses: actions/setup-python@v7
         if: matrix.goos == 'windows'
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # Go links no Windows resource unless a .syso sits beside the main
       # package, so without this every gaia-win-*.exe draws with the generic
@@ -436,6 +540,8 @@ jobs:
     with:
       version: ${{ needs.installer-version.outputs.version }}
       sidecar: stub
+      # A PR builds no gaiacpp; the stand-in keeps its packaging under test.
+      gaiacpp: stub
 
   # The one Windows setup, on a clean runner, the same workflow the release
   # calls. The desktop app it embeds comes from a named, published release --
@@ -452,6 +558,7 @@ jobs:
     with:
       version: ${{ needs.installer-version.outputs.version }}
       sidecar: stub
+      gaiacpp: stub
       agent_ui_release: v0.24.1
       agent_ui_release_sha256: 9aa26f8622a22a0df771e201d754823586d52b6a4dca8b754fb6fc6bb7973428
 

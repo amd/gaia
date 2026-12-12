@@ -11,7 +11,7 @@ model passes its evals.
 
 import os
 from dataclasses import dataclass, fields
-from typing import Dict, FrozenSet, Optional
+from typing import Dict, FrozenSet, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -88,18 +88,44 @@ TIERS: Dict[str, ModelFeatures] = {"full": FULL, "compact": COMPACT}
 
 #: Forces one tier for every model, e.g. to compare the two on one model.
 TIER_ENV = "GAIA_FEATURE_TIER"
+#: The same choice saved in ``~/.gaia/config.json`` by the Developer screens.
+TIER_CONFIG_KEY = "feature_tier"
+
+
+def tier_override() -> Tuple[str, bool]:
+    """``(forced tier or "", locked)``; locked means ``GAIA_FEATURE_TIER`` set it.
+
+    The saved tier counts only while developer mode is asked for.
+    """
+    tier = os.environ.get(TIER_ENV, "").strip().lower()
+    if tier:
+        if tier not in TIERS:
+            raise ValueError(
+                f"{TIER_ENV}={os.environ[TIER_ENV]!r} is not a feature tier; set it "
+                f"to one of {sorted(TIERS)}, or unset it to follow the model."
+            )
+        return tier, True
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    saved = GaiaConfig.load().feature_tier
+    # A saved tier is a developer's experiment: it applies only in developer mode.
+    if saved is None or not developer_mode.is_requested():
+        return "", False
+    if saved not in TIERS:
+        raise ValueError(
+            f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
+            f"tier; set it to one of {sorted(TIERS)} in Settings › Developer, or "
+            "remove it to follow the model."
+        )
+    return saved, False
 
 
 def features_for_model(model_id: Optional[str]) -> ModelFeatures:
     """The features *model_id* gets; a model GAIA does not list gets them all."""
     from gaia.llm.lemonade_client import find_model_requirement
 
-    tier = os.environ.get(TIER_ENV, "").strip().lower()
-    if tier and tier not in TIERS:
-        raise ValueError(
-            f"{TIER_ENV}={os.environ[TIER_ENV]!r} is not a feature tier; set it to "
-            f"one of {sorted(TIERS)}, or unset it to follow the model."
-        )
+    tier, _locked = tier_override()
     if not tier:
         requirement = find_model_requirement(model_id) if model_id else None
         tier = requirement.feature_tier if requirement else "full"
@@ -110,6 +136,35 @@ def features_for_model(model_id: Optional[str]) -> ModelFeatures:
             f"Model {model_id!r} names feature tier {tier!r}; "
             f"expected one of {sorted(TIERS)} (gaia/agents/base/model_features.py)"
         ) from e
+
+
+#: Tools that speak with GAIA's local voice, withheld wherever it isn't proven.
+SPEECH_OUTPUT_TOOLS: FrozenSet[str] = frozenset({"dictate_document", "text_to_speech"})
+
+
+def platform_withheld_tools() -> Dict[str, str]:
+    """Tools withheld on this PC whatever the model, each with the reason why."""
+    from gaia.config import speech_output_unproven_reason
+
+    reason = speech_output_unproven_reason()
+    return dict.fromkeys(sorted(SPEECH_OUTPUT_TOOLS), reason) if reason else {}
+
+
+def platform_withheld_prompt() -> str:
+    """The system-prompt block naming what this PC withholds; empty when nothing is.
+
+    A request with no matching tool and no stated reason gets improvised from
+    the shell, so the model is told the capability is off and to say so.
+    """
+    reason = platform_withheld_tools().get("text_to_speech")
+    if not reason:
+        return ""
+    return (
+        f"\n**NO SPEECH OUTPUT ON THIS PC:** {reason} Asked to read aloud, dictate, "
+        "or turn text into spoken audio (MP3/WAV) → reply with that and stop. Never "
+        "make speech another way: no shell commands (`say`, ffmpeg), scripts, other "
+        "tools, installs or downloads.\n"
+    )
 
 
 def withheld_tools(features: ModelFeatures) -> FrozenSet[str]:

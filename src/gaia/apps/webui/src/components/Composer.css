@@ -36,6 +36,45 @@
     font-family: var(--font-sans);
     font-size: var(--fs-prose);
     line-height: 1.5;
+    /* It sizes itself by reading scrollHeight; a height transition would read the old height. */
+    transition: none;
+}
+
+/* The text box and, behind it, a copy that marks the skill command it holds. */
+.composer-field { position: relative; }
+
+/* Block, as it was as the composer's own flex item: an inline box leaves a gap under it. */
+.composer-field .composer-input {
+    position: relative;
+    display: block;
+}
+
+/* Typeset exactly as the text box, so each glyph lands under its caret position. */
+.composer-mirror {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    scrollbar-color: transparent transparent;
+    padding: 4px 0;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--fs-prose);
+    font-weight: normal;
+    line-height: 1.5;
+    letter-spacing: normal;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    unicode-bidi: plaintext;
+    text-align: start;
+    pointer-events: none;
+}
+
+/* The copy draws the text; the box keeps the caret and the selection. */
+.composer-input.has-skill-word { color: transparent; caret-color: var(--text-primary); }
+
+.composer-input.has-skill-word::selection {
+    color: transparent;
+    background: var(--accent-selection);
 }
 
 .composer-input::placeholder {
@@ -60,10 +99,19 @@
     container: composer-row / inline-size;
 }
 
-/* A narrow row gives way in this order before the model name is cut: the day's spend, then the
-   chat's spend, then the context bar (its % stays), then the folder's name (its icon stays). */
+/* A narrow row gives way in this order before the run mode is cut: the Research
+   label, the folder's name (its icon stays), the day's spend, then the chat's
+   spend, then the context bar (its % stays). The Fast and light chip's label fades
+   first of all, then goes; the feather icon and its title stay to name the agent. */
+@container composer-row (max-width: 640px) {
+    .composer-row .folder-chip { flex-shrink: 0; }
+    .folder-chip .composer-chip-label { display: none; }
+}
+
 @container composer-row (max-width: 600px) {
     .spend-meter-today { display: none; }
+    .composer-chip-agent .composer-chip-label { display: none; }
+    .composer-chip.composer-chip-agent { min-width: 0; }
 }
 
 @container composer-row (max-width: 580px) {
@@ -72,7 +120,40 @@
 
 @container composer-row (max-width: 540px) {
     .context-meter .context-meter-bar { display: none; }
-    .folder-chip .composer-chip-label { display: none; }
+}
+
+/* The Research chip goes first: its telescope and tooltip still say what it is.
+   Narrower still, it shows only while it is on (typing /research still works). */
+@container composer-row (max-width: 720px) {
+    .composer-chip-research .composer-chip-label { display: none; }
+}
+
+@container composer-row (max-width: 600px) {
+    .composer-chip-research:not(.is-on) { display: none; }
+}
+
+/* The Internet chip's label goes next; its globe or no-signal icon and aria-label still carry the state.
+   Narrower still, like Research, it shows only while it is on: here, while the internet is off. */
+@container composer-row (max-width: 680px) {
+    .composer-chip-internet .composer-chip-label { display: none; }
+}
+
+@container composer-row (max-width: 600px) {
+    .composer-chip-internet:not(.is-on) { display: none; }
+}
+
+/* The run mode is one short word, so it is the last chip to be cut: only a
+   phone-width row, with nothing else left to give, fades it. */
+.composer-row .run-mode-chip-wrap { flex-shrink: 0; }
+
+@container composer-row (max-width: 480px) {
+    .composer-row .run-mode-chip-wrap,
+    .composer-row .run-mode-chip-wrap > .composer-chip { flex-shrink: 1; min-width: 0; }
+}
+
+/* In a narrow row the run mode's customize button gives way: its menu still ends in Customize. */
+@container composer-row (max-width: 540px) {
+    .composer-chip.run-mode-customize { display: none; }
 }
 
 .composer-row-left,
@@ -120,14 +201,14 @@
     width: 32px;
     height: 32px;
     border-radius: var(--radius-full);
-    background: var(--accent-fill);
-    color: var(--accent-fill-text);
+    background: var(--action-fill);
+    color: var(--action-fill-text);
     flex-shrink: 0;
     transition: background var(--duration-fast) var(--ease), transform var(--duration) var(--ease-spring);
 }
 
 .composer-send:hover:not(:disabled) {
-    background: var(--accent-fill-hover);
+    background: var(--action-fill-hover);
     transform: translateY(-1px);
 }
 
@@ -155,9 +236,23 @@
 .composer-attachments {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     gap: 6px;
     list-style: none;
+}
+
+.composer-paste-offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.composer-paste-offer button {
+    color: var(--text-primary);
+    text-decoration: underline;
 }
 
 .composer-attachment {
@@ -251,7 +346,7 @@
 }
 
 .composer-attachment-state {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     white-space: nowrap;
 }
 
@@ -320,10 +415,27 @@
 }
 
 .composer-chip-label {
+    /* A crowded row cuts a label inside its chip instead of spilling it out. */
+    min-width: 0;
     overflow: hidden;
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
+}
+
+/* Compact status chips omit the bracketed English gloss so RTL overflow never slices its opening words. */
+:is(.composer-chip-agent, .composer-chip-memory) .composer-chip-label .i18n-gloss.i18n-gloss {
+    display: none;
+}
+
+/* Gives up its label's width before the model name does, but never fades to a speck. */
+.composer-chip-agent {
+    flex-shrink: 100;
+    min-width: 74px;
+}
+
+.composer-chip-agent .composer-chip-label {
+    min-width: 40px;
 }
 
 /* A long memory-switch label is cut before it squeezes the model name; its eye icon carries the state. */
@@ -331,9 +443,26 @@
     max-width: 14rem;
 }
 
+/* In a narrow row the label goes before the model name is cut; the eye icon and the button's aria-label still carry the state. */
+@container composer-row (max-width: 560px) {
+    .composer-chip-memory .composer-chip-label { display: none; }
+}
+
+/* On a phone the permission and memory chips drop their arrows, so the run mode stays whole; a click still opens each. */
+@container composer-row (max-width: 400px) {
+    .composer-chip-permission > .lucide-chevron-down,
+    .composer-chip-memory > .lucide-chevron-down { display: none; }
+}
+
+/* Beside the Research chip it gives up that chip's width, so the model name keeps its room. */
+.composer-row-left:has(.composer-chip-research) .composer-chip-memory .composer-chip-label {
+    max-width: 11.75rem;
+}
+
 /* Too long to sit beside the other chips on a phone; the eye icon carries the state. */
 @media (max-width: 480px) {
     .composer-chip-memory .composer-chip-label { display: none; }
+    .composer-chip-research .composer-chip-label { display: none; }
 }
 
 .composer-chip.is-warning {
@@ -349,6 +478,7 @@
     color: var(--accent);
 }
 
+.composer-chip:disabled,
 .composer-chip.is-unavailable {
     opacity: 0.5;
     cursor: default;
@@ -366,6 +496,12 @@
     background: var(--bg-card);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-md);
+}
+
+/* No room above the composer: SkillCommandMenu opens it downward and caps its height. */
+.skill-menu.is-below {
+    top: calc(100% + 6px);
+    bottom: auto;
 }
 
 .skill-menu ul { list-style: none; margin: 0; padding: 0; }

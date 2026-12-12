@@ -31,7 +31,7 @@ import { useDeviceStore } from '../stores/deviceStore';
 import { useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
 import './NotificationCenter.css';
-import { visibleText } from './CalendarApproval';
+import { visibleStrict, visibleText } from './CalendarApproval';
 
 interface NotificationCenterProps {
   onClose: () => void;
@@ -224,7 +224,7 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
           notifications.map((n) => {
             const meta = NOTIFICATION_META[n.type];
             // A prompt reads as its card does, not as its stored English text.
-            const prompt = n.type === 'permission_request' && n.tool ? permissionPromptText(n, t, (s) => markLtr(visibleText(s, true))) : null;
+            const prompt = n.type === 'permission_request' && n.tool ? permissionPromptText(n, t, (s) => markLtr(visibleStrict(s))) : null;
             return (
               <div
                 className={`notification-item ${!n.read ? 'unread' : ''} ${meta.colorClass}`}
@@ -344,6 +344,20 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                       >
                         <X size={14} />
                         {t('notifications.deny')}
+                      </button>
+                    </div>
+                  )}
+                  {n.sessionId && n.actions?.includes('open_chat') && (
+                    <div className="notification-actions">
+                      <button
+                        className="notification-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleClick(n);
+                          onClose();
+                        }}
+                      >
+                        {t('notifications.devices.openChat')}
                       </button>
                     </div>
                   )}

@@ -7,7 +7,7 @@ import { create } from 'zustand';
 import { ApiError } from '../services/api';
 import { getDeviceStatus, listDevices, type DeviceAccessStatus, type PairedDevice } from '../services/devicesApi';
 import { log } from '../utils/logger';
-import { getT } from '../i18n/useT';
+import { getT, type Translate } from '../i18n/useT';
 import { useNotificationStore } from './notificationStore';
 
 interface DeviceState {
@@ -45,11 +45,23 @@ export const useDeviceStore = create<DeviceState>((set) => ({
 /** What `/api/sessions/events` sends the PC about devices. */
 export type DeviceEvent =
     | { type: 'device_paired'; device: PairedDevice | null; actions?: string[] }
-    | { type: 'security_alert'; kind: string; address: string; at: string };
+    | { type: 'security_alert'; kind: string; address: string; at: string }
+    | { type: 'device_granted'; device_id: string; session_id: string; title: string | null; folders: string[]; documents: number };
+
+const DEVICE_EVENTS = new Set(['device_paired', 'security_alert', 'device_granted']);
+
+/** What a paired device gave a new chat, in one line for its notice. */
+function grantedText(event: Extract<DeviceEvent, { type: 'device_granted' }>, t: Translate): string {
+    const parts: string[] = [];
+    if (event.title) parts.push(t('notifications.devices.grantedChat', { title: event.title }));
+    if (event.folders.length > 0) parts.push(t.plural('notifications.devices.grantedFolders', event.folders.length, { folders: event.folders.join(', ') }));
+    if (event.documents > 0) parts.push(t.plural('notifications.devices.grantedDocuments', event.documents));
+    return parts.join(' ');
+}
 
 /** A device event from the PC's event stream: a Security notice, and fresh state. False for any other event. */
 export function handleDeviceEvent(data: { type?: string }): boolean {
-    if (data.type !== 'device_paired' && data.type !== 'security_alert') return false;
+    if (!DEVICE_EVENTS.has(data.type ?? '')) return false;
     const event = data as DeviceEvent;
     const store = useDeviceStore.getState();
     const notify = useNotificationStore.getState().addNotification;
@@ -70,6 +82,22 @@ export function handleDeviceEvent(data: { type?: string }): boolean {
             message: t('notifications.devices.pairedBody', { name: device.name, platform }),
             deviceId: device.id,
             actions: event.actions ?? ['review', 'deny'],
+        });
+        return true;
+    }
+    if (event.type === 'device_granted') {
+        // A fresh list names a phone paired since the last read.
+        void store.refresh().then(() => {
+            const name = useDeviceStore.getState().devices.find((d) => d.id === event.device_id)?.name;
+            notify({
+                ...base,
+                priority: 'medium',
+                id: `device-granted-${event.session_id}`,
+                title: name ? t('notifications.devices.grantedTitle', { name }) : t('notifications.devices.grantedTitleUnknown'),
+                message: grantedText(event, t),
+                sessionId: event.session_id,
+                actions: ['open_chat'],
+            });
         });
         return true;
     }

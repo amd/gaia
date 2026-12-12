@@ -28,7 +28,7 @@ export type SendOutcome =
     | { kind: 'accepted' }
     | { kind: 'busy' }
     | { kind: 'gone' }
-    | { kind: 'failed'; error: string };
+    | { kind: 'failed'; error: messageQueue.QueueError };
 
 /** Starts `text` as the chat's next turn; resolves once the server took it, or didn't. */
 export type QueuedSend = (sessionId: string, text: string) => Promise<SendOutcome>;
@@ -82,7 +82,9 @@ export function isBusyError(err: unknown): boolean {
 /** The server no longer has this chat (deleted), so its queue can never be sent. */
 function dropGone(sessionId: string): void {
     log.chat.warn(`Chat ${sessionId} no longer exists; dropping its queued messages`);
-    useChatStore.getState().updateQueue(sessionId, () => []);
+    const store = useChatStore.getState();
+    store.updateQueue(sessionId, () => []);
+    store.setQueueReturningToDraft(sessionId, false);
 }
 
 function hold(sessionId: string): void {
@@ -115,7 +117,7 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
     const items = store().messageQueues[sessionId] ?? [];
     if (items.some((m) => m.state === 'sending')) return;
     const mustAsk = messageQueue.needsOutcome(items);
-    if (!mustAsk && !messageQueue.nextToSend(items)) return;
+    if (!mustAsk && (store().queuesReturningToDraft.includes(sessionId) || !messageQueue.nextToSend(items))) return;
 
     inFlight.add(sessionId);
     try {
@@ -126,6 +128,7 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
             } catch (err) {
                 if (httpStatus(err) === 409) {
                     log.chat.info(`Chat ${sessionId} is answering again; its queue waits for that turn to end`);
+                    if (store().queuesReturningToDraft.includes(sessionId)) hold(sessionId);
                     return;
                 }
                 if (httpStatus(err) === 404) {
@@ -142,7 +145,8 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
         }
 
         const next = messageQueue.nextToSend(store().messageQueues[sessionId] ?? []);
-        if (!next || !canSend()) return;
+        // Stop can arrive while the follow-up outcome request is in flight.
+        if (!next || store().queuesReturningToDraft.includes(sessionId) || !canSend()) return;
         store().updateQueue(sessionId, (q) => messageQueue.promote(q, next.id, 'queued', 'starting'));
         let result: SendOutcome;
         try {
@@ -166,7 +170,7 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
             dropGone(sessionId);
             return;
         }
-        log.chat.error(`Queued message for chat ${sessionId} was not sent: ${result.error}`);
+        log.chat.error(`Queued message for chat ${sessionId} was not sent: ${typeof result.error === 'string' ? result.error : result.error.key}`);
         store().updateQueue(sessionId, (q) => messageQueue.notStarted(q, next.id, result.error));
     } finally {
         inFlight.delete(sessionId);

@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -45,8 +46,8 @@ MODES = (MODE_GAIA, MODE_EXTERNAL)
 #: Credential-store slot for the user's Lemonade API key.
 API_KEY_SECRET_NAME = "lemonade_api_key"
 
-#: Ports a locally installed Lemonade listens on. Same list the TUI's
-#: preflight probes.
+#: Ports a locally installed Lemonade listens on. Same list as the TUI's
+#: lemonade.LocalPorts, pinned by tests/unit/test_default_model_drift.py.
 DETECT_PORTS = (13305,)
 
 # A busy server accepts the connection at once but can take seconds to answer.
@@ -69,7 +70,7 @@ def unreachable_server_message(url: str) -> str:
         else SWITCH_BACK_HINT
     )
     return (
-        f"Lemonade Server at {url} not reachable. "
+        f"Lemonade Server at {redact_url_userinfo(url)} not reachable. "
         f"Start Lemonade on that host, or {switch_back}."
     )
 
@@ -340,7 +341,7 @@ class ProbeResult:
 
     def to_dict(self) -> dict:
         return {
-            "url": self.url,
+            "url": redact_url_userinfo(self.url),
             "status": self.status,
             "version": self.version,
             "minimum": self.minimum,
@@ -354,20 +355,20 @@ class ProbeResult:
         own is a next step. Before a switch GAIA still runs its own, so it isn't.
         """
         if self.status == OK:
-            return f"Lemonade Server v{self.version} is running at {self.url}."
+            return f"Lemonade Server v{self.version} is running at {redact_url_userinfo(self.url)}."
         if self.status == NEEDS_KEY:
             return (
-                f"The Lemonade Server at {self.url} needs an API key. Enter the "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} needs an API key. Enter the "
                 "key it was started with (its LEMONADE_API_KEY)."
             )
         if self.status == BAD_KEY:
             return (
-                f"The Lemonade Server at {self.url} rejected the API key. Check "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} rejected the API key. Check "
                 "the key it was started with (its LEMONADE_API_KEY)."
             )
         if self.status == TOO_OLD:
             return (
-                f"The Lemonade Server at {self.url} is v{self.version}; GAIA needs "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} is v{self.version}; GAIA needs "
                 f"v{self.minimum} or newer. Upgrade it from "
                 "https://lemonade-server.ai"
                 + (", or " + SWITCH_BACK_HINT if in_use else "")
@@ -375,12 +376,12 @@ class ProbeResult:
             )
         if self.status == NOT_LEMONADE:
             return (
-                f"Something answers at {self.url}, but it is not a Lemonade "
+                f"Something answers at {redact_url_userinfo(self.url)}, but it is not a Lemonade "
                 f"Server ({self.detail}). Check the address and port."
             )
         next_step = SWITCH_BACK_HINT if in_use else "check the address and port"
         return (
-            f"No Lemonade Server is answering at {self.url}: {self.detail}. "
+            f"No Lemonade Server is answering at {redact_url_userinfo(self.url)}: {self.detail}. "
             f"Start it, or {next_step}."
         )
 
@@ -415,7 +416,9 @@ def probe(
             f"{base}/health", headers=headers, timeout=timeout, allow_redirects=False
         )
     except requests.exceptions.RequestException as e:
-        log.debug("Lemonade probe of %s/health failed: %r", base, e)
+        log.debug(
+            "Lemonade probe of %s/health failed: %r", redact_url_userinfo(base), e
+        )
         return ProbeResult(
             base,
             UNREACHABLE,
@@ -702,7 +705,7 @@ def users_server_route(url: str) -> Optional[Tuple[str, str]]:
 def users_server_unchanged_message(saved_url: str, action: str) -> str:
     """The refusal: GAIA won't change the user's server, and what to do."""
     return (
-        f"GAIA is set to use your Lemonade Server at {saved_url}, and it does not "
+        f"GAIA is set to use your Lemonade Server at {redact_url_userinfo(saved_url)}, and it does not "
         f"change that server's setup, so it did not {action}. Do it on your server "
         f"yourself, or {SWITCH_BACK_HINT}."
     )
@@ -758,7 +761,7 @@ def external_down_message(url: str) -> str:
     from gaia.llm.lemonade_launcher import describe_start_hint
 
     return (
-        f"Your Lemonade Server at {url} is not answering, and GAIA does not "
+        f"Your Lemonade Server at {redact_url_userinfo(url)} is not answering, and GAIA does not "
         "start it or its own while set to use yours. Start it "
         f"({describe_start_hint().instruction}), or {SWITCH_BACK_HINT}."
     )

@@ -19,6 +19,10 @@ updates:
       - "dependencies"
       - "python"
     open-pull-requests-limit: 5
+    # A release must be a week old before an update PR opens, so a broken or
+    # compromised version is usually yanked first. Security updates are not delayed.
+    cooldown:
+      default-days: 7
     # Group all Python dependency updates together to reduce PR noise
     groups:
       python-dependencies:
@@ -29,24 +33,6 @@ updates:
     ignore:
       - dependency-name: "cryptography"
         versions: [">=49"]
-
-  # JavaScript dependencies - main package.json (if exists)
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    labels:
-      - "dependencies"
-      - "javascript"
-    open-pull-requests-limit: 5
-    # Group all root-workspace dependency updates into one PR per cycle to reduce noise.
-    # Without this stanza, removing the prior `ignore:` block would open one PR per outdated
-    # dependency and hit `open-pull-requests-limit` immediately. See #1157.
-    groups:
-      root-npm-dependencies:
-        patterns:
-          - "*"
 
   # JavaScript - Agent UI (flagship Electron + React + Vite app, published as @amd-gaia/agent-ui).
   - package-ecosystem: "npm"
@@ -59,15 +45,17 @@ updates:
       - "javascript"
       - "electron"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       agent-ui-dependencies:
         patterns:
           - "*"
 
-  # JavaScript - standalone npm packages outside the root workspace: the
   # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers,
   # the VS Code extension and the mobile app. util/check_dependabot.py fails lint if a tracked
-  # lockfile is missing here (#3525). One grouped PR per directory.
+  # lockfile is missing here (#3525). One grouped PR per directory for minor and
+  # patch bumps; each major bump gets its own PR so one migration can't block the rest.
   - package-ecosystem: "npm"
     directories:
       - "/hub/agents/gaia/npm"
@@ -86,10 +74,19 @@ updates:
       - "dependencies"
       - "javascript"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       standalone-npm-dependencies:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    # @types/vscode must not pass the extension's engines.vscode, or vsce
+    # refuses to package it; raise both together by hand.
+    ignore:
+      - dependency-name: "@types/vscode"
 
   # Go - the TUI module behind the published gaia-* binaries. Its
   # tui/third_party/* forks are wired in by `replace` and stay unwatched.
@@ -102,6 +99,8 @@ updates:
       - "dependencies"
       - "tui"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       go-dependencies:
         patterns:
@@ -117,6 +116,8 @@ updates:
       - "dependencies"
       - "github-actions"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:

@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/sse_parser.h"
+#include "gaia/json_utils.h"
 
 namespace gaia {
+
+namespace {
+// Tool-call arguments that can be neither kept as sent nor joined to what came before.
+struct UnusableArguments {};
+}  // namespace
 
 SseParser::SseParser(TokenCallback cb) : callback_(std::move(cb)) {}
 
@@ -62,19 +68,41 @@ void SseParser::processData(const std::string& payload) {
     // [DONE] sentinel signals end of stream
     if (data == "[DONE]") {
         done_ = true;
+        ++progress_;
         return;
     }
 
     // An empty data: field is legal SSE (keep-alive shims send one).
     if (data.empty()) return;
 
+    struct Progress {
+        size_t& count;
+        bool made = false;
+        ~Progress() { count += made ? 1 : 0; }
+    } progress{progress_};
+
     std::string token;
     try {
-        const json j = json::parse(data);
+        const json j = parseBoundedJson(data);
 
         if (j.is_object() && j.contains("error") && !j["error"].is_null()) {
             if (errorEvent_.is_null()) errorEvent_ = j;
             return;
+        }
+
+        // Only a count above any seen before is progress; resent, reordered or falling counts are not.
+        if (j.contains("usage") && j["usage"].is_object()) {
+            const auto& usage = j["usage"];
+            const char* const keys[] = {"prompt_tokens", "completion_tokens", "total_tokens"};
+            for (size_t i = 0; i < 3; ++i) {
+                const auto it = usage.find(keys[i]);
+                if (it == usage.end() || !it->is_number()) continue;
+                const double n = it->get<double>();
+                if (n >= 0 && n > highestUsage_[i]) {
+                    highestUsage_[i] = n;
+                    progress.made = true;
+                }
+            }
         }
 
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) {
@@ -87,24 +115,40 @@ void SseParser::processData(const std::string& payload) {
         const auto& delta = choice["delta"];
 
         if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
-            accumulateToolCalls(delta["tool_calls"]);
+            if (accumulateToolCalls(delta["tool_calls"])) progress.made = true;
+        }
+
+        for (const char* key : {"reasoning_content", "reasoning"}) {
+            if (delta.contains(key) && delta[key].is_string() && !delta[key].get_ref<const std::string&>().empty()) {
+                progress.made = true;
+                if (reasoning_) reasoning_(delta[key].get<std::string>());
+                break;
+            }
         }
 
         if (!delta.contains("content") || delta["content"].is_null()) return;
 
         token = delta["content"].get<std::string>();
     } catch (const json::exception&) {
-        if (malformedEvents_++ == 0) {
-            constexpr size_t kMaxSnippet = 200;
-            firstMalformed_ = data.size() > kMaxSnippet ? data.substr(0, kMaxSnippet) + "..."
-                                                        : data;
-        }
+        recordMalformed(data);
+        return;
+    } catch (const UnusableArguments&) {
+        recordMalformed(data);
         return;
     }
 
     if (!token.empty()) {
         hasTokens_ = true;
+        progress.made = true;
         callback_(token);
+    }
+}
+
+void SseParser::recordMalformed(const std::string& data) {
+    if (malformedEvents_++ == 0) {
+        constexpr size_t kMaxSnippet = 200;
+        firstMalformed_ = data.size() > kMaxSnippet ? data.substr(0, kMaxSnippet) + "..."
+                                                    : data;
     }
 }
 
@@ -116,10 +160,18 @@ void SseParser::finish() {
     processLine(line);
 }
 
-void SseParser::accumulateToolCalls(const json& deltaToolCalls) {
+bool SseParser::accumulateToolCalls(const json& deltaToolCalls) {
     int positional = 0;
+    bool grew = false;
     for (const auto& entry : deltaToolCalls) {
         if (!entry.is_object()) continue;
+
+        // A delta carrying an `id` is a first-or-restated call; one without is a
+        // continuation fragment. That distinction is what keeps a repeated
+        // `{"id":..,"name":"echo"}` from accumulating into "echoecho" while
+        // still reassembling a genuinely split name.
+        const bool hasId = entry.contains("id") && entry["id"].is_string() &&
+                           !entry["id"].get<std::string>().empty();
 
         // `index` is how parallel calls stay apart across deltas. When a server
         // omits it, fall back to the entry's position within THIS delta —
@@ -128,18 +180,25 @@ void SseParser::accumulateToolCalls(const json& deltaToolCalls) {
         int index = positional;
         if (entry.contains("index") && entry["index"].is_number_integer()) {
             index = entry["index"].get<int>();
+        } else if (hasId) {
+            // Without `index`, a new id is a new call even when it arrives in a later delta.
+            const std::string id = entry["id"].get<std::string>();
+            const auto held = toolCallsByIndex_.find(index);
+            if (held != toolCallsByIndex_.end() && !held->second.id.empty() && held->second.id != id) {
+                index = toolCallsByIndex_.rbegin()->first + 1;
+                for (const auto& [slot, call] : toolCallsByIndex_) {
+                    if (call.id == id) index = slot;
+                }
+            }
+            if (positional == 0) unindexedSlot_ = index;
+        } else if (positional == 0 && unindexedSlot_ >= 0) {
+            index = unindexedSlot_;
         }
         ++positional;
         ToolCall& tc = toolCallsByIndex_[index];
-
-        // A delta carrying an `id` is a first-or-restated call; one without is a
-        // continuation fragment. That distinction is what keeps a repeated
-        // `{"id":..,"name":"echo"}` from accumulating into "echoecho" while
-        // still reassembling a genuinely split name.
-        const bool hasId = entry.contains("id") && entry["id"].is_string() &&
-                           !entry["id"].get<std::string>().empty();
         if (tc.id.empty() && hasId) {
             tc.id = entry["id"].get<std::string>();
+            grew = true;
         }
 
         if (!entry.contains("function") || !entry["function"].is_object()) continue;
@@ -151,11 +210,34 @@ void SseParser::accumulateToolCalls(const json& deltaToolCalls) {
             } else {
                 tc.name += fn["name"].get<std::string>();  // continuation
             }
+            grew = grew || !fn["name"].get_ref<const std::string&>().empty();
         }
-        if (fn.contains("arguments") && fn["arguments"].is_string()) {
-            tc.arguments += fn["arguments"].get<std::string>();
+        if (fn.contains("arguments") && !fn["arguments"].is_null()) {
+            const json& args = fn["arguments"];
+            const bool decoded = decodedSlots_.count(index) > 0;
+            if (args.is_string()) {
+                const std::string& piece = args.get_ref<const std::string&>();
+                // Text cannot continue an object that already arrived whole.
+                if (decoded && !piece.empty()) throw UnusableArguments{};
+                tc.arguments += piece;
+                grew = grew || !piece.empty();
+            } else if (args.is_object()) {
+                // Some OpenAI-compatible servers send arguments pre-decoded.
+                std::string whole = args.dump();
+                if (tc.arguments.empty()) {
+                    tc.arguments = std::move(whole);
+                    decodedSlots_.insert(index);
+                    grew = true;
+                } else if (!decoded || tc.arguments != whole) {
+                    throw UnusableArguments{};
+                }
+            } else {
+                throw UnusableArguments{};
+            }
         }
+        if (toolCallProgress_) toolCallProgress_(tc);
     }
+    return grew;
 }
 
 std::vector<ToolCall> SseParser::toolCalls() const {

@@ -8,10 +8,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryDashboard } from '../MemoryDashboard';
 import { dueLabel, MemoryDashboardAboutYou } from '../MemoryDashboardAboutYou';
 import * as memoryApi from '../../services/memoryApi';
+import { PYTHON_MEMORY_STORE } from '../../test/memoryStore';
 
 vi.mock('../../services/memoryApi');
 
@@ -58,6 +59,7 @@ beforeEach(() => {
     mockedApi.getEntities.mockResolvedValue([]);
     mockedApi.listGoals.mockResolvedValue({ goals: [], total: 0 });
     mockedApi.getGoalStats.mockResolvedValue({ goals: {}, tasks: {} });
+    mockedApi.getMemoryStore.mockResolvedValue(PYTHON_MEMORY_STORE);
     mockedApi.getMemorySettings.mockImplementation(async () => ({
         memory_enabled: memoryEnabled, mcp_memory_enabled: false, system_discovery_consent: false,
     }));
@@ -125,7 +127,7 @@ describe('What GAIA knows about you', () => {
 
     it('keeps a forgotten item gone when an older load lands afterwards', async () => {
         // The first About load answers at once; the second (from the page's
-        // own reload) is held until after the forget, then returns the old list.
+        // Refresh) is held until after the forget, then returns the old list.
         let release: (v: unknown) => void = () => {};
         const held = new Promise(r => { release = r; });
         let aboutLoads = 0;
@@ -135,6 +137,7 @@ describe('What GAIA knows about you', () => {
             return stale;
         });
         await renderAbout();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh dashboard' }));
         await waitFor(() => expect(aboutLoads).toBe(2));
 
         fireEvent.click(within(itemRow('Lives in Calgary')).getByRole('button', { name: /Forget/ }));
@@ -179,6 +182,25 @@ describe('What GAIA knows about you', () => {
         await waitFor(() => expect(mockedApi.createKnowledge).toHaveBeenCalledWith({
             content: 'I prefer short answers', category: 'preference',
         }));
+    });
+
+    it("clears a toast's timer when the page closes, so it can't fire after", async () => {
+        const set = vi.spyOn(globalThis, 'setTimeout');
+        const clear = vi.spyOn(globalThis, 'clearTimeout');
+        render(<MemoryDashboard />);
+        await screen.findByText('Lives in Calgary');
+        fireEvent.change(screen.getByRole('textbox', { name: /Something GAIA should know/ }), {
+            target: { value: 'I prefer short answers' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Add/ }));
+        await waitFor(() => expect(set.mock.calls.some(([, ms]) => ms === 4000)).toBe(true));
+        const toastTimer = set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === 4000)].value;
+
+        cleanup();
+
+        expect(clear).toHaveBeenCalledWith(toastTimer);
+        set.mockRestore();
+        clear.mockRestore();
     });
 
     it('uses a placeholder short enough to read in the add box', async () => {

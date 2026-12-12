@@ -66,10 +66,30 @@ export function isEchoOfFailedTool(event: StreamEvent, steps: AgentStep[]): bool
     return last.success === false || (!!last.active && last.success == null);
 }
 
+/** A saved step's command output is stored under the stream's names (`return_code`). */
+function stepFromApi(step: any): AgentStep {
+    const saved = step?.commandOutput;
+    if (!saved || 'returnCode' in saved) return step;
+    return {
+        ...step,
+        commandOutput: {
+            command: saved.command,
+            stdout: saved.stdout,
+            stderr: saved.stderr,
+            returnCode: saved.return_code,
+            expectedExit: saved.expected_exit,
+            cwd: saved.cwd,
+            durationSeconds: saved.duration_seconds,
+            truncated: saved.truncated,
+        },
+    };
+}
+
 /** Messages as the API sends them, with steps and stats under the names the view reads. */
 export function fromApiMessages(raw: unknown[] | undefined): Message[] {
     return (raw || []).map((m: any) => {
-        const agentSteps = m.agentSteps || m.agent_steps || undefined;
+        const steps = m.agentSteps || m.agent_steps || undefined;
+        const agentSteps = Array.isArray(steps) ? steps.map(stepFromApi) : steps;
         return {
             ...m,
             agentSteps,
@@ -78,6 +98,7 @@ export function fromApiMessages(raw: unknown[] | undefined): Message[] {
             turnSummary: m.turnSummary || m.turn_summary || undefined,
             libraryNotices: m.libraryNotices || m.library_notices || undefined,
             stopState: m.stopState ?? (m.stopped ? 'stopped' : undefined),
+            agentProgram: m.agentProgram || m.agent_program || undefined,
         };
     });
 }

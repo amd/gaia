@@ -265,9 +265,11 @@ def _pc(served, method, path, **kwargs):
         async with httpx.AsyncClient(
             transport=transport, base_url="http://127.0.0.1:4200"
         ) as client:
-            return await client.request(
-                method, path, headers={"X-Gaia-UI": "1"}, **kwargs
-            )
+            headers = {
+                "X-Gaia-UI": "1",
+                "Authorization": f"Bearer {served.app.state.ui_api_token}",
+            }
+            return await client.request(method, path, headers=headers, **kwargs)
 
     return served.run(go())
 

@@ -6,14 +6,18 @@
 //   - src/gaia/mcp/client/mcp_client.py (MCPClient, MCPTool)
 //   - src/gaia/mcp/client/transports/base.py (MCPTransport)
 //   - src/gaia/mcp/client/transports/stdio.py (StdioTransport)
+//   - src/gaia/mcp/client/transports/http.py  (HttpTransport)
 //
-// The MCP client manages a subprocess-based MCP server, sends JSON-RPC 2.0
-// requests via stdin, and reads responses from stdout.
+// The MCP client speaks JSON-RPC 2.0 over a pluggable transport: a subprocess
+// on stdin/stdout (StdioTransport) or MCP Streamable HTTP (HttpTransport).
 
 #pragma once
 
+#include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,6 +25,7 @@
 #include <nlohmann/json.hpp>
 
 #include "types.h"
+#include "gaia/http_client.h"
 #include "gaia/export.h"
 
 namespace gaia {
@@ -51,6 +56,27 @@ using json = nlohmann::json;
 /// verbs both as whole words and — for verbs of 4+ characters — as prefixes,
 /// so `WRITEfile`, `write2file` and `deletes` are all caught.
 GAIA_API bool mcpToolRequiresConfirmation(const std::string& toolName, const json& annotations);
+
+/// The server's own `"timeout"` (seconds) from its mcp_servers.json entry, rounded up
+/// to whole seconds, else `fallback`. Mirrors Python server_timeout().
+/// @throws std::invalid_argument naming the server when `timeout` is set but is not a
+///         number in (0, 600]: a string, a boolean, 0, a negative number, NaN or more.
+GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int fallback);
+
+/// The server's own `"alwaysAllow"` from its mcp_servers.json entry: globs over that
+/// server's tool names, to pre-approve for the session. Empty when the entry has none.
+/// @throws std::invalid_argument naming the server and the entry when it is not an
+///         array of non-empty strings no longer than a tool-name glob may be.
+GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config);
+
+/// A request the caller stopped waiting for (its cancel check returned true). The
+/// message names the method and the JSON-RPC request id. A stdio server was stopped;
+/// an HTTP server was sent `notifications/cancelled` for that id (never for
+/// `initialize`, which the spec forbids cancelling).
+class GAIA_API MCPCancelledError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
@@ -84,6 +110,36 @@ public:
     virtual void disconnect() = 0;
     virtual json sendRequest(const std::string& method, const json& params = json::object()) = 0;
     virtual bool isConnected() const = 0;
+
+    /// Send a JSON-RPC notification (no id, no reply expected).
+    /// The default throws std::logic_error: a transport that cannot notify must
+    /// not let MCPClient::connect() believe the handshake completed.
+    virtual void sendNotification(const std::string& method, const json& params = json::object());
+
+    /// Polled while a request waits for its reply. When it returns true the wait
+    /// ends with MCPCancelledError (see it for what the server is told). Unset (the default), a request waits out its timeout.
+    virtual void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
+
+    /// Receives the `params` of each `notifications/progress` for the tools/call
+    /// in flight. Setting one makes tools/call carry `_meta.progressToken`; on
+    /// stdio each matching progress also restarts the call's timeout. Over HTTP
+    /// the callback runs on the request's helper thread when a cancel check is set.
+    virtual void setProgressCallback(std::function<void(const json&)> onProgress) {
+        onProgress_ = std::move(onProgress);
+    }
+
+    /// For tests only: the most one call may take, in place of 10x the timeout
+    /// (which is at least 10 s), so a test of that limit needn't wait it out.
+    void setTotalCallLimitForTest(std::chrono::milliseconds limit) { totalLimitForTest_ = limit; }
+
+protected:
+    bool cancelRequested() const { return cancelCheck_ && cancelCheck_(); }
+    /// The most one call may take with a `timeoutSec` timeout: 10x it, at most an hour.
+    std::chrono::milliseconds totalCallLimit(int timeoutSec) const;
+
+    std::function<bool()> cancelCheck_;
+    std::function<void(const json&)> onProgress_;
+    std::chrono::milliseconds totalLimitForTest_{0};  // 0 = not set
 };
 
 /// Stdio-based transport using subprocess.
@@ -95,6 +151,10 @@ class GAIA_API StdioTransport : public MCPTransport {
 public:
     /// Construct with a shell command string (legacy mode).
     explicit StdioTransport(const std::string& command, int timeout = 30, bool debug = false);
+
+    /// One argument as it must be written on the server's command line so the
+    /// server receives exactly `arg`: for /bin/sh, or for a Windows command line.
+    static std::string quoteArgument(const std::string& arg, bool windows);
 
     /// Construct with command + args (modern mode, matches Anthropic config format).
     StdioTransport(const std::string& command, const std::vector<std::string>& args,
@@ -118,6 +178,7 @@ public:
     bool connect() override;
     void disconnect() override;
     json sendRequest(const std::string& method, const json& params = json::object()) override;
+    void sendNotification(const std::string& method, const json& params = json::object()) override;
     bool isConnected() const override;
 
 private:
@@ -133,6 +194,74 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// MCP Streamable HTTP transport (MCP spec 2025-03-26 and later).
+/// Mirrors Python HTTPTransport.
+///
+/// Every JSON-RPC message is a POST to one endpoint URL with
+/// `Accept: application/json, text/event-stream`. The server answers with a
+/// JSON body or an SSE stream; the event whose `id` matches the request is the
+/// reply, and server messages sent ahead of it are skipped. The
+/// `Mcp-Session-Id` returned by `initialize` and the negotiated
+/// `MCP-Protocol-Version` are sent on every later request.
+///
+/// Every failure throws (HttpError or std::runtime_error) naming the URL, the
+/// HTTP status when there is one, and what to check.
+class GAIA_API HttpTransport : public MCPTransport {
+public:
+    /// @param url      The server's MCP endpoint, http:// or https://.
+    /// @param headers  Sent on every request (e.g. Authorization). Values are
+    ///                 used verbatim; `${VAR}` expansion is fromConfig()'s job.
+    /// @throws std::invalid_argument if the URL is not http(s) or timeout <= 0.
+    HttpTransport(std::string url, HttpHeaders headers = {}, int timeout = 30,
+                  bool debug = false);
+    ~HttpTransport() override;
+
+    HttpTransport(const HttpTransport&) = delete;
+    HttpTransport& operator=(const HttpTransport&) = delete;
+
+    /// Marks the transport ready; HTTP has nothing to open until `initialize`.
+    bool connect() override;
+    void disconnect() override;
+    json sendRequest(const std::string& method, const json& params = json::object()) override;
+    /// POSTs the notification; the server must accept it with a 2xx (spec: 202).
+    void sendNotification(const std::string& method, const json& params = json::object()) override;
+    bool isConnected() const override;
+
+    const std::string& url() const { return url_; }
+    /// Session id the server assigned on `initialize` (empty if it assigned none).
+    const std::string& sessionId() const { return sessionId_; }
+    /// Protocol version the server answered `initialize` with (empty before).
+    const std::string& protocolVersion() const { return protocolVersion_; }
+
+    void setCancelCheck(std::function<bool()> check) override;
+
+private:
+    HttpHeaders requestHeaders() const;
+    [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method,
+                                       const std::string& note = "");
+    /// Best-effort `notifications/cancelled` for `id`; returns what went wrong, or "".
+    std::string cancelOnServer(int id, const std::string& reason);
+
+    std::string url_;
+    std::string displayUrl_;  // url_ with its sign-in part and secret query values redacted
+    int timeout_;
+    int connectTimeout_;
+    bool debug_;
+    int requestId_ = 0;
+    bool connected_ = false;
+    std::string sessionId_;
+    std::string protocolVersion_;
+    std::unique_ptr<HttpClient> http_;
+};
+
+/// Expand `${VAR}` references in an MCP config value from the environment.
+/// A referenced variable that is unset is an error naming it, never an empty
+/// substitution (which would send `Authorization: Bearer ` and surface later
+/// as a confusing 401). A `$` not followed by `{` is kept literally.
+/// @param context  Where the value came from, for the error message.
+/// @throws std::invalid_argument on an unset variable or an unterminated `${`.
+GAIA_API std::string expandMcpEnvVars(const std::string& value, const std::string& context);
+
 /// MCP client for interacting with an MCP server.
 /// Mirrors Python MCPClient.
 class GAIA_API MCPClient {
@@ -145,8 +274,19 @@ public:
     static MCPClient fromCommand(const std::string& name, const std::string& command,
                                  int timeout = 30, bool debug = false);
 
-    /// Create client from config dict (Anthropic format).
-    /// Config must have "command" key, optionally "args" and "env".
+    /// Create client from config dict (Anthropic / Claude Code format).
+    ///
+    /// stdio: `{"command": "...", "args": [...], "env": {...}}`, optionally
+    ///        with `"type": "stdio"`.
+    /// HTTP:  `{"type": "http" | "streamable-http", "url": "...",
+    ///          "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"}}`;
+    ///        `type` may be omitted when the entry has a `url` and no
+    ///        `command`. Header values expand `${VAR}` (see expandMcpEnvVars()).
+    /// Either may set `"timeout"` (seconds, at most 600); `timeout` is used only
+    /// when it does not (see mcpServerTimeout()).
+    /// @throws std::invalid_argument on an unknown `type`, a missing `command`
+    ///         or `url`, an entry carrying both without a `type`, non-string
+    ///         headers, an unset `${VAR}`, or a bad `"timeout"`.
     static MCPClient fromConfig(const std::string& name, const json& config,
                                 int timeout = 30, bool debug = false);
 
@@ -173,6 +313,34 @@ public:
     /// @throws std::runtime_error if not connected.
     json callTool(const std::string& toolName, const json& arguments);
 
+    /// What the server declared in `initialize` (tools, resources, prompts…).
+    const json& capabilities() const { return capabilities_; }
+
+    /// resources/list — every entry ({uri, name, description, mimeType}),
+    /// following pagination. Throws on a JSON-RPC error or when not connected.
+    json listResources();
+
+    /// resources/read — the `contents` array for `uri`. Throws on error.
+    json readResource(const std::string& uri);
+
+    /// prompts/list — every prompt ({name, description, arguments}). Throws on error.
+    json listPrompts();
+
+    /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
+    json getPrompt(const std::string& name, const json& arguments = json::object());
+
+    /// See MCPTransport::setCancelCheck(): a call in flight ends with MCPCancelledError.
+    void setCancelCheck(std::function<bool()> check);
+
+    /// See MCPTransport::setProgressCallback().
+    void setProgressCallback(std::function<void(const json&)> onProgress);
+
+    /// setProgressCallback() for a console: each report becomes one line,
+    /// "server: message (3/10)", with the server's text clipped and its hidden or
+    /// control characters written as [U+XXXX]. At most one line every 250 ms, since a
+    /// server may report thousands of times a second.
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
+
     /// Get the server name.
     const std::string& name() const { return name_; }
 
@@ -184,6 +352,11 @@ private:
     std::unique_ptr<MCPTransport> transport_;
     bool debug_;
     json serverInfo_;
+    json capabilities_ = json::object();
+
+    /// Send a request and return its `result`; throws naming the server and
+    /// method when not connected or the server answers with an error.
+    json request(const std::string& method, const json& params);
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
     std::string lastError_;
 };

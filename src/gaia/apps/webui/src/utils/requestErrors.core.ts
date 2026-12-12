@@ -7,6 +7,9 @@ import type { Translate } from '../i18n/translator';
 
 const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed/i;
 
+/** The backend's refusal to add a document while Document search is off under Settings › Features. */
+export const DOCUMENTS_OFF = 'features_documents_off';
+
 /** fetch() could not reach GAIA at all: its process is gone or not listening. */
 export function isNetworkError(err: unknown): boolean {
     return err instanceof TypeError && NETWORK_ERROR_RE.test(err.message);
@@ -20,6 +23,7 @@ export function requestErrorParam(err: unknown): Param {
         // remedy is correct. The Agent UI has its own Local only switch, so do
         // not reflect that CLI-only instruction back into this surface.
         if (/\blocal only is on\b/i.test(err.detail)) return ref('settings.privacy.localOnlyBlocked');
+        if (err.reason === DOCUMENTS_OFF) return ref('docs.offInFeatures');
         return err.detail || err.message;
     }
     return err instanceof Error ? err.message : String(err);

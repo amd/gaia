@@ -6,6 +6,8 @@
 /** Longest text one `/speech` request takes; mirrors MAX_SPEECH_CHARS in routers/speech.py. */
 export const MAX_SPEECH_CHARS = 1000;
 
+import { stripInlineLinks } from './inlineLinks';
+
 /** The first piece is short so speech starts quickly; the rest are longer. */
 export const FIRST_PIECE_CHARS = 180;
 export const PIECE_CHARS = 600;
@@ -17,10 +19,8 @@ export const PIECE_CHARS = 600;
  * their text; list, heading and emphasis marks are dropped.
  */
 export function speakableText(markdown: string): string {
-    return markdown
-        .replace(/```[\s\S]*?(```|$)/g, '\n')
-        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    const noCode = markdown.replace(/```[\s\S]*?(```|$)/g, '\n');
+    return stripInlineLinks(noCode, { image: 'drop', link: 'label', allowEmptyLink: false })
         .replace(/<\/?[a-z][^>]*>/gi, '')
         .replace(/https?:\/\/\S+/g, '')
         .replace(/`([^`]*)`/g, '$1')
@@ -30,9 +30,9 @@ export function speakableText(markdown: string): string {
         .replace(/^[ \t]*([-*+]|\d+[.)])[ \t]+/gm, '')
         .replace(/^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/gm, '')
         .replace(/^[ \t]*\|(.*?)\|?[ \t]*$/gm, (_, cells: string) => cells.split('|').map((c) => c.trim()).filter(Boolean).join(', '))
-        .replace(/(\*\*|\*|~~)(\S(?:[\s\S]*?\S)?)\1/g, '$2')
+        .replace(/(\*\*|\*|~~)(\S(?:[\s\S]*?\S)??)\1/g, '$2')
         // Underscores mark emphasis only outside a word, never in snake_case.
-        .replace(/(?<!\w)(__|_)(\S(?:[\s\S]*?\S)?)\1(?!\w)/g, '$2')
+        .replace(/(?<!\w)(__|_)(\S(?:[\s\S]*?\S)??)\1(?!\w)/g, '$2')
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean)

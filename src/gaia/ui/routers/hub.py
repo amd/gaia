@@ -6,9 +6,10 @@ The Agent UI's flagship install drives these. They are the
 HTTP surface over :mod:`gaia.hub.catalog` (remote catalog + local merge) and
 :mod:`gaia.hub.installer` (download/verify/install lifecycle).
 
-Like the rest of the local-first UI backend, the mutating endpoints are guarded
-to localhost + the ``X-Gaia-UI`` header (a lightweight CSRF guard — custom
-headers force a CORS preflight that drive-by POSTs cannot satisfy).
+The mutating endpoints install or remove programs, so they answer only the PC
+running GAIA (never mobile access) and need the ``X-Gaia-UI`` header (a
+lightweight CSRF guard — custom headers force a CORS preflight that drive-by
+POSTs cannot satisfy).
 """
 
 from __future__ import annotations
@@ -24,29 +25,13 @@ from gaia.hub import installer as installer_mod
 from gaia.logger import get_logger
 from gaia.utils.file_lock import FileLockError
 
-from ..security import refuse_on_device_listener
+from ..security import require_local_pc
 from ..security import require_ui_header as _require_ui_header
+from .agents import _registry
 
 logger = get_logger(__name__)
 
 router = APIRouter(tags=["hub"])
-
-_LOCALHOST_HOSTS = {"127.0.0.1", "::1", "localhost", ""}
-
-
-def _registry(request: Request):
-    registry = getattr(request.app.state, "agent_registry", None)
-    if registry is None:
-        raise HTTPException(status_code=503, detail="Agent registry not initialized")
-    return registry
-
-
-def _require_localhost(request: Request) -> None:
-    host = (request.client.host if request.client else "") or ""
-    if host not in _LOCALHOST_HOSTS:
-        raise HTTPException(
-            status_code=403, detail="endpoint only available on localhost"
-        )
 
 
 class InstallRequest(BaseModel):
@@ -159,11 +144,7 @@ def _record_failure(agent_id: str, version: Optional[str], exc: Exception) -> No
 @router.post(
     "/api/agents/install",
     status_code=202,
-    dependencies=[
-        Depends(_require_localhost),
-        Depends(_require_ui_header),
-        Depends(refuse_on_device_listener),
-    ],
+    dependencies=[Depends(require_local_pc), Depends(_require_ui_header)],
 )
 def install_agent(request: Request, body: InstallRequest):
     """Start an install in the background; poll install-status for progress.
@@ -249,11 +230,7 @@ async def install_status(agent_id: str):
 
 @router.delete(
     "/api/agents/{agent_id}",
-    dependencies=[
-        Depends(_require_localhost),
-        Depends(_require_ui_header),
-        Depends(refuse_on_device_listener),
-    ],
+    dependencies=[Depends(require_local_pc), Depends(_require_ui_header)],
 )
 def uninstall_agent(agent_id: str, request: Request):
     """Uninstall a hub-installed agent. Refuses builtins (400)."""

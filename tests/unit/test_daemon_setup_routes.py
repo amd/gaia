@@ -76,8 +76,8 @@ PLAN = _full_plan(
 
 NO_FIT = {
     "code": "no_fit",
-    "message": "Qwen3.6-35B-A3B-GGUF may not run on this PC: needs ~27 GB.",
-    "model_id": "Qwen3.6-35B-A3B-GGUF",
+    "message": "Qwen4-35B-A3B-GGUF may not run on this PC: needs ~27 GB.",
+    "model_id": "Qwen4-35B-A3B-GGUF",
     "need_gb": 26.8,
     "capacity_gb": 16.0,
     "acknowledge": "acknowledge_no_fit",
@@ -164,7 +164,7 @@ def test_chat_model_keeps_the_409_confirmation_shape(daemon, plan, monkeypatch):
         "choose_chat_model",
         lambda model_id, acknowledge_no_fit=False: chosen.append(model_id),
     )
-    body = {"model_id": "Qwen3.6-35B-A3B-GGUF"}
+    body = {"model_id": "Qwen4-35B-A3B-GGUF"}
     r = daemon.post("/daemon/v1/setup/chat-model", json=body, headers=AUTH)
     assert r.status_code == 409
     # A structured detail, so the TUI can show "needs ~X GB; this PC has Y GB".
@@ -177,7 +177,7 @@ def test_chat_model_keeps_the_409_confirmation_shape(daemon, plan, monkeypatch):
         headers=AUTH,
     )
     assert r.status_code == 200 and r.json() == PLAN
-    assert chosen == ["Qwen3.6-35B-A3B-GGUF"]
+    assert chosen == ["Qwen4-35B-A3B-GGUF"]
 
 
 def test_chat_model_refusal_is_422(daemon, monkeypatch):

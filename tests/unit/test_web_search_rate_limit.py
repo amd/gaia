@@ -102,6 +102,22 @@ def client():
     c.close()
 
 
+@pytest.fixture
+def local_only_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    from gaia.llm import local_only
+
+    local_only.set_policy("local_ai_only")
+
+
+@pytest.fixture
+def cloud_allowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    from gaia.llm import local_only
+
+    local_only.set_policy("cloud_allowed")
+
+
 def _serve(client, *responses):
     """Stub the HTTP layer; record (method, url, data) of each request."""
     calls = []
@@ -254,6 +270,15 @@ class TestRetryAndEndpoints:
     def test_max_attempts_must_be_positive(self, client, sleeps):
         with pytest.raises(ValueError, match="max_attempts"):
             client.search_duckduckgo("q", max_attempts=0)
+
+    def test_local_only_still_sends_the_duckduckgo_request(
+        self, local_only_on, client, sleeps
+    ):
+        patcher, calls = _serve(client, _response(200, HTML_PAGE))
+        with patcher:
+            results = client.search_duckduckgo("q")
+
+        assert len(calls) == 1 and results[0]["title"] == "Html Hit"
 
 
 class TestSearchGate:
@@ -486,6 +511,33 @@ class TestSearchToolResult:
             [],
         )
         built.assert_not_called()
+
+    def test_local_only_agent_search_still_uses_ddg(self, local_only_on):
+        # Local only restricts which models answer, not web search.
+        web = MagicMock()
+        web.search_duckduckgo.return_value = [
+            {"title": "T", "url": "https://example.com", "snippet": ""}
+        ]
+        _, search_web = _search_tool(web)
+
+        assert "1. T" in search_web("q")
+        web.search_duckduckgo.assert_called_once()
+
+    def test_local_only_still_refuses_a_cloud_model(self, local_only_on):
+        from gaia.llm.local_only import CloudDisabledError, assert_model_permitted
+
+        with pytest.raises(CloudDisabledError, match="is a cloud model"):
+            assert_model_permitted("fireworks.glm-5p3-flash", lambda _m: ["cloud"])
+
+    def test_cloud_allowed_agent_search_still_uses_ddg(self, cloud_allowed):
+        web = MagicMock()
+        web.search_duckduckgo.return_value = [
+            {"title": "T", "url": "https://example.com", "snippet": ""}
+        ]
+        _, search_web = _search_tool(web)
+
+        assert "1. T" in search_web("q")
+        web.search_duckduckgo.assert_called_once()
 
 
 class _MemoryHost(MemoryMixin):

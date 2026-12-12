@@ -327,11 +327,11 @@ def test_local_saved_models_are_kept(local_only_on):
     from gaia import config as config_mod
 
     config_mod.GAIA_CONFIG_FILE.write_text(
-        json.dumps({"default_model": "Qwen3.6-35B-A3B-GGUF"}), encoding="utf-8"
+        json.dumps({"default_model": "Qwen4-35B-A3B-GGUF"}), encoding="utf-8"
     )
     assert local_only.clear_saved_cloud_models() == []
     saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-    assert saved["default_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert saved["default_model"] == "Qwen4-35B-A3B-GGUF"
 
 
 def test_switching_on_clears_runtime_discovered_cloud_defaults(local_only_on):
@@ -590,19 +590,19 @@ def test_dotted_local_model_survives_cloud_cleanup(local_only_on):
     from gaia.llm.lemonade_client import record_cloud_models
 
     config_mod.GAIA_CONFIG_FILE.write_text(
-        json.dumps({"default_model": "Qwen3.6-35B-A3B-GGUF"}), encoding="utf-8"
+        json.dumps({"default_model": "Qwen4-35B-A3B-GGUF"}), encoding="utf-8"
     )
     record_cloud_models({"data": []})
     assert local_only.clear_saved_cloud_models() == []
     saved = json.loads(config_mod.GAIA_CONFIG_FILE.read_text(encoding="utf-8"))
-    assert saved["default_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert saved["default_model"] == "Qwen4-35B-A3B-GGUF"
 
 
 # ── Review round: model switch, SDK sub-resources, keys, bench gateway ──────
 
 
 def test_the_flagship_model_switch_refuses_a_cloud_model(local_only_on):
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     switch_model = stdio.switch_model
 
     for target in ("fireworks.glm-5p3-flash", "amd.gpt-oss-120b", "claude-opus-5"):

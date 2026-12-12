@@ -32,6 +32,16 @@ export function AudioCard({ data }: { data: unknown }) {
                         {data.duration_seconds !== undefined && <bdi dir="ltr">{formatDuration(data.duration_seconds)}</bdi>}
                     </span>
                 )}
+                {data.saved_to && (
+                    <span className="render-audio__where">
+                        {t('media.savedTo')} <bdi dir="ltr">{data.saved_to}</bdi>
+                    </span>
+                )}
+                {data.script_path && (
+                    <span className="render-audio__where">
+                        {t('media.listeningScript')} <bdi dir="ltr">{data.script_path}</bdi>
+                    </span>
+                )}
             </figcaption>
         </figure>
     );

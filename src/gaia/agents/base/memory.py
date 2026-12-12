@@ -14,7 +14,7 @@ Valid categories: fact, preference, error, skill, note, reminder, system.
 
 v2 additions:
 - Embedding pipeline (Lemonade EmbeddingGemma 300M, 768-dim)
-- FAISS IndexFlatIP for cosine similarity search
+- Exact inner-product vector search for cosine similarity
 - Hybrid search: vector + BM25 + RRF fusion
 - Complexity-aware recall depth (3/5/10 top_k)
 - Mem0-style LLM extraction (ADD/UPDATE/DELETE/NOOP)
@@ -36,7 +36,6 @@ Spec: docs/spec/agent-memory-architecture.md
 
 import ast
 import atexit
-import ctypes
 import difflib
 import json
 import logging
@@ -46,6 +45,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import weakref
 from collections import deque
 from contextlib import nullcontext
@@ -118,6 +118,7 @@ from gaia.llm.retry import (
     current_retry_listener,
     model_retry_notices,
 )
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 from gaia.version import get_package_version
 
 if TYPE_CHECKING:
@@ -277,6 +278,8 @@ RRF_K = 60
 
 #: Memories surfaced per turn for the current request.
 TURN_RECALL_TOP_K = 3
+#: Most memories saved in this chat that every later turn is shown.
+SESSION_SAVED_SHOWN = 8
 #: With embeddinggemma-300m, a natural question scores the memory it is about
 #: only 0.35-0.55, while unrelated memories sit at 0.25-0.40. No single floor
 #: separates those, so a match passes on a sure score, or on standing clear of
@@ -308,9 +311,9 @@ _FORGET_FILLER = frozenset(
 )
 
 #: Size cap on the stable memory section, instructions included
-#: (4250 chars ≈ 1060 tokens). Grow it with the instructions, so they never
+#: (4460 chars ≈ 1115 tokens). Grow it with the instructions, so they never
 #: take room from the user's memories.
-STABLE_MEMORY_PROMPT_CHARS = 4250
+STABLE_MEMORY_PROMPT_CHARS = 4460
 #: Rows read per category when filling that section; the size cap decides
 #: how many are shown.
 STABLE_MEMORY_FETCH_LIMIT = 200
@@ -461,6 +464,36 @@ def _forget_text(item: Dict) -> Tuple[str, ...]:
     return fact_words(str(item.get("content", "")))
 
 
+#: Phones type "don’t": the memory guards match a straight apostrophe.
+_APOSTROPHES = str.maketrans(
+    dict.fromkeys(
+        "\u2018\u2019\u201b\u02b9\u02bb\u02bc\u02c8\u2032\u2035\uff07`\u00b4", "'"
+    )
+)
+
+
+def _straight_apostrophes(text: str) -> str:
+    """*text* with each apostrophe look-alike made "'", so its length is unchanged."""
+    return text.translate(_APOSTROPHES)
+
+
+def _normalised(text: str) -> str:
+    """*text* in NFKC, with no invisible format characters and straight apostrophes."""
+    # The acute accent first: NFKC turns it into a space and a combining mark.
+    text = unicodedata.normalize("NFKC", _straight_apostrophes(text))
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf").translate(
+        _APOSTROPHES
+    )
+
+
+#: Words in the user's own message that ask for items marked sensitive: by
+#: that name, or to forget one, which needs it listed.
+_SENSITIVE_ASK = re.compile(
+    r"\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|"
+    r"credentials?|pins?|forget|erase|delete|remove)\b",
+    re.IGNORECASE,
+)
+
 _FORGET_SENTENCE = re.compile(r"[^.!?\n]+[.!?]*")
 _FORGET_VERB = re.compile(r"\b(?:forget|erase|delete|remove)\b", re.IGNORECASE)
 #: "Could you forget X?" asks for it; "Did you forget X?" doesn't.
@@ -485,7 +518,7 @@ _FORGET_WHAT_END = re.compile(
 
 def _forget_requests(user_input: str) -> List[str]:
     """What *user_input* asks to forget, one entry per request."""
-    text = user_input.replace("\u2019", "'")
+    text = _straight_apostrophes(user_input)
     asked = []
     for sentence in _FORGET_SENTENCE.findall(text):
         sentence = sentence.strip()
@@ -535,6 +568,60 @@ def _is_lesson(item: Dict) -> bool:
     return item.get("source") == LESSON_SOURCE
 
 
+#: Prefix of a memory context that belongs to one workspace (project folder).
+WORKSPACE_CONTEXT_PREFIX = "workspace:"
+
+#: Extracted categories filed under the chat's workspace in a global session,
+#: unless the extractor marks the memory as about the user. Preferences and
+#: reminders are the user's wherever they said them.
+_WORKSPACE_EXTRACTED_CATEGORIES = frozenset({"fact", "note", "skill", "error"})
+
+#: A file named by its extension, or a path.
+#: Products named like a file ("Node.js"), not one. A capitalised stem is a
+#: name too: files are rarely written that way in a sentence about them.
+_FILE_NAMED = re.compile(
+    r"(?<![\w.-])(?!(?:node|vue|next|nuxt|deno|three|express|chart|ember|backbone"
+    r"|angular|svelte|solid|alpine|socket|moment|react|preact|meteor|electron"
+    r"|nest|gatsby|remix|astro|d3|p5)\.(?:js|ts)\b)"
+    r"[a-z0-9_][\w.-]*\.(?:toml|json|ya?ml|ini|cfg|conf|env|py|js|ts|md|txt|csv"
+    r"|tsv|xlsx?|docx?|pptx?|pdf|log|xml|html?|sql|sh|ps1|bat)\b"
+    r"|[A-Za-z]:\\|~/|\./"
+)
+#: Words that say what a file holds or how it was changed.
+_FILE_STATE = re.compile(
+    r"\b(?:contain(?:s|ed)?|holds?|is set|was set|sets?|updated|changed"
+    r"|modified|edited|written|lists?|says|includes?|defines?|points? to)\b",
+    re.IGNORECASE,
+)
+
+
+def _extracted_context(
+    op: Dict, category: str, context: str, workspace: Optional[str]
+) -> str:
+    """The context an extracted memory is filed under.
+
+    A project fact filed globally showed up in every later chat, whatever
+    folder it worked in. Only a memory the extractor says is about the user
+    stays in *context*.
+    """
+    if (
+        workspace
+        and category in _WORKSPACE_EXTRACTED_CATEGORIES
+        and op.get("scope") != "user"
+    ):
+        return workspace
+    return context
+
+
+def _claims_file_state(content: str) -> bool:
+    """Whether *content* says what a file holds or how it changed.
+
+    Files change between chats, so such a memory goes stale and later reads
+    as fact ("sync.toml has been updated to set retention_days to 30").
+    """
+    return bool(_FILE_NAMED.search(content) and _FILE_STATE.search(content))
+
+
 #: Cosine similarity threshold for reconciliation pair detection.
 RECONCILE_SIMILARITY_THRESHOLD = 0.85
 
@@ -563,6 +650,46 @@ EXTRACTION_EXIT_WAIT_S = 15.0
 #: Quiet time after a user turn before extraction starts. Extraction shares the
 #: local model with the conversation, so a turn sent while it runs queues behind it.
 EXTRACTION_IDLE_S = 3.0
+
+#: The stable memory section, shared by every session of this process that
+#: reads the same store, memory context, project, model and local date:
+#: (monotonic render time, prompt, memory ids, lesson ids,
+#: {id: (row version, rendered line)}). A new chat
+#: would otherwise re-render it, and on Gemma-4 any change there makes the
+#: server re-read the whole ~19K-token prompt (~45 s).
+#: Reused only while every line of it is still current.
+_SHARED_STABLE_PROMPTS: Dict[tuple, tuple] = {}
+_OMITTED_COUNT_LINE = re.compile(r"^\(\d+ more stored .+ not listed here;")
+_SHARED_STABLE_GUARD = threading.Lock()
+#: Facts learned since reach new chats through per-turn recall meanwhile.
+SHARED_STABLE_TTL_S = 3600.0
+
+
+def _local_today():
+    """Today's local calendar day; due dates are compared against it."""
+    return datetime.now().astimezone().date()
+
+
+def _row_version(item: Dict, *, lesson: bool = False) -> tuple:
+    """Every field that decides whether and how a memory row is rendered."""
+    version = tuple(
+        item.get(field)
+        for field in (
+            "content",
+            "category",
+            "context",
+            "sensitive",
+            "superseded_by",
+            "due_at",
+            "source",
+            "created_at",
+            "updated_at",
+            "metadata",
+        )
+    )
+    # A lesson's line shows its confidence; a personal memory's doesn't.
+    return version + (item.get("confidence"),) if lesson else version
+
 
 #: How often a running extraction checks whether a user turn wants the model.
 EXTRACTION_CANCEL_POLL_S = 0.1
@@ -620,6 +747,205 @@ SAVE_WHEN_ASKED_PROMPT = (
     "your answer."
 )
 
+#: A sentence telling the user something was kept in memory.
+_SAVE_CLAIM = re.compile(
+    r"\bi(?:'ve|\s+have|'ll|\s+will)?\s+(?:now\s+|also\s+)?"
+    r"(?:saved|stored|remembered|noted|save|store|remember|note)\b"
+    r"|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?"
+    r"(?:saved|stored|remembered|noted)\b"
+    r"|^\W*(?:saved|stored|remembered|noted)\b"
+    r"|\b(?:tucked|filed|locked)\s+away\b"
+    r"|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b"
+    r"|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NOT_SAVED = re.compile(
+    r"\b(?:not|never|no|nothing|none|cannot|unable|refus\w*|block\w*|\w+n't)\b",
+    re.IGNORECASE,
+)
+
+
+#: Answer-check problems, also shown to the user when the repair doesn't take.
+_REFUSED_SAVE = "This was not saved to memory."
+_REFUSED_SECRET = (
+    "This was not saved to memory: GAIA does not keep passwords or other secrets."
+)
+_NOTHING_SAVED = "Nothing was saved to memory."
+#: The one request that asks the model to write the save it skipped.
+SAVE_REQUIRED_PROMPT = (
+    "The user asked you to keep something in memory and it was not saved. Call "
+    "remember once for each separate thing they asked you to keep, in a full "
+    "sentence of their own words. Keep nothing they asked you to leave out."
+)
+SAVE_REQUIRED_MAX_TOKENS = 2048
+SAVE_REQUIRED_MAX_CALLS = 30
+#: Any hint of a detail to leave out: the model-written save is then not asked for.
+_LEAVE_OUT = re.compile(
+    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|won'?t\s+need\s+to|not\s+to)\s+"
+    r"(?:\w+\s+){0,2}?(?:remember|keep|store|save|record|note|memori[sz]e)\b"
+    r"|\bforget\w*|\bnever\s*mind\b|\bscratch\s+that\b|\bprivate\b",
+    re.IGNORECASE,
+)
+_DECLINED_SAVE = "This was not saved to memory: you asked to leave it out."
+#: What remember returns for a detail the user declined. Opens with "Not
+#: stored": the model repeats a tool result's first words to the user.
+_DECLINED_NOT_STORED = (
+    "Not stored: the user said to leave this out of memory. Tell them you left "
+    "it out. Do not save it another way."
+)
+
+
+#: Status words: "password is expired" names no password, so a later fact
+#: that merely uses one ("the meeting is long") is not blocked by it.
+_STATUS_WORDS = frozenset(
+    "expired required wrong optional long short weak strong new old same reset "
+    "changed empty blank correct incorrect invalid valid missing locked falsch "
+    "richtig abgelaufen erforderlich obligatoria obligatorio incorrecta "
+    "incorrecto caducada caducado obligatoire expiré expirée "
+    "the and his her its our your their".split()
+)
+#: A password word, an optional aside (", by the way,") and "is", ":" or "=".
+#: Any value after it is refused: a false refusal is fine, a leak is not.
+_PASSWORD_IS = (
+    r"\b(?:password|passphrase|passcode|contrase(?:ñ|n)a|passwort|kennwort"
+    r"|mot de passe|senha|wachtwoord|has(?:ł|l)o|api[_ -]?key|secret"
+    r"|access[_ -]?token|auth[_ -]?token|credential)s?\b"
+    r"(?:\s*,[^,\n]{1,40},)?\s*"
+    r"(?:(?:is|es|era|ist|war|est|é|e|jest|was)\b|[:=])"
+)
+#: The value itself: "is 'secret'", "is: blue42", "is the word falcon".
+_PASSWORD_VALUE_RE = re.compile(
+    _PASSWORD_IS + r"\s*[:=]?\s*(?:(?:the|a|an)\s+)?(?:(?:word|phrase)\s+)?"
+    r"[\"'`‘’“”]?(?P<value>[^\s\"'`‘’“”,;!?()]+)",
+    re.IGNORECASE,
+)
+#: A fact that is just a value with a label: "WiFi: sunshine".
+_LABELLED_VALUE = re.compile(r"^[^:\n]{1,30}:\s*\S+\s*$")
+
+#: Any word that may name a secret: a forced save never fires near one, so a
+#: model that declined to save "the alarm code is 9090" is not overruled.
+_CREDENTIAL_WORD = re.compile(
+    r"\b(?:pass(?:word|wd|code|phrase)?|pw|pwd|pin|code|login|key"
+    r"|token|secret|credential|contrase(?:ñ|n)a|clave|passwort"
+    r"|kennwort|mot de passe|c(?:ó|o)digo)s?\b",
+    re.IGNORECASE,
+)
+#: The longest message a forced save reads; anything longer is left to the model.
+_FORCED_SAVE_MAX_CHARS = 300
+#: Characters a forced fact may hold. No comma: one starts a second clause
+#: ("..., maar niet opslaan"), so a fact with one is left to the model.
+_FACT = r"(?P<fact>[A-Za-z0-9 '\"/:%$.\-]+?)"
+#: The only messages GAIA saves on its own, the whole message and nothing more:
+#: "(Please) remember (that) X." / "(Please) keep in mind (that) X.",
+#: "Remember this (for later): X." and
+#: "X. Please remember that." / "X. Please remember this."
+_FORCED_SAVE_SHAPES = (
+    re.compile(
+        r"(?:please\s+)?(?:remember|keep\s+in\s+mind)"
+        r"(?:\s+that|\s+this(?:\s+for\s+later)?\s*:)?\s+" + _FACT + r"[.!]?",
+        re.IGNORECASE,
+    ),
+    re.compile(_FACT + r"\.?\s+please\s+remember\s+(?:that|this)[.!]?", re.IGNORECASE),
+)
+#: A second sentence inside the fact: a stop, "!" or "?" before a space or the end.
+_SECOND_SENTENCE = re.compile(r"[.!?](?:\s|$)|[!?]")
+#: A second clause that may change or take back the first.
+_SECOND_CLAUSE = re.compile(
+    r"\b(?:but|then|except|unless|though|although|however|instead|actually|wait"
+    r"|also|jk|kidding|abort|strike|scrap|scratch|stop|cancel\w*|undo|forget\w*)\b",
+    re.IGNORECASE,
+)
+#: The words that ask to keep something in memory. A forced save needs exactly one.
+_MEMORY_ASK = re.compile(
+    r"\bremember\w*|\bmemori[sz]\w*|\bin\s+mind\b|\bmemor(?:y|ies)\b", re.IGNORECASE
+)
+#: A negation or decline anywhere in the message leaves the save to the model.
+#: Deliberately blunt: "remember that I'm not vegan" is left to the model too.
+_DECLINE_SIGNAL = re.compile(
+    r"\b(?:not|never|no|nah|nope|nevermind|cannot|forget\w*|skip\w*|cancel\w*"
+    r"|ignore|disregard|undo|delete|erase|remove|except|unless"
+    r"|nicht|nein|kein\w*|nunca|jamais|nada|non|niet|nie|inte|ikke|nej|ne|pas"
+    r"|nao|nem|nu)\b"
+    r"|n\s*'+\s*t\b"
+    r"|\b(?:do|does|did|wo|ca|could|would|should|must|need|is|are|was|were"
+    r"|has|have|had|ai|might)\s*n\s*t\b"
+    r"|\brather\s+(?:you|u)\b|\bprefer\s+(?:you|u|that\s+you)\b"
+    r"|\bhold\s+off\b|\bscratch\s+that\b|\bsecond\s+thoughts?\b"
+    r"|\bchanged?\s+my\s+mind\b",
+    re.IGNORECASE,
+)
+
+
+def fact_to_keep(request: str) -> str:
+    """The fact in *request* the user asked to remember, or "".
+
+    GAIA saves this itself when the model skips the save, so it only reads one
+    fixed shape: the whole message is a single plain-ASCII sentence such as
+    "Remember that my dog's name is Rex." or "My birthday is March 3. Please
+    remember that.", with no comma, no negation, no second clause and at most
+    300 characters. Every other request is left to the model.
+    """
+    text = _straight_apostrophes(request or "").strip()
+    if (
+        len(text) > _FORCED_SAVE_MAX_CHARS
+        or not all(" " <= ch <= "~" for ch in text)
+        or len(_MEMORY_ASK.findall(text)) != 1
+        or _DECLINE_SIGNAL.search(text)
+        or not asks_to_keep_in_memory(text)
+        or MemoryMixin._looks_like_credential(text)
+        or _CREDENTIAL_WORD.search(text)
+    ):
+        return ""
+    for shape in _FORCED_SAVE_SHAPES:
+        match = shape.fullmatch(text)
+        if match is None:
+            continue
+        fact = match.group("fact").strip()
+        if (
+            _SECOND_SENTENCE.search(fact)
+            or _SECOND_CLAUSE.search(fact)
+            or len(fact.split()) < 2
+        ):
+            return ""
+        return fact
+    return ""
+
+
+def claims_memory_save(answer: str) -> bool:
+    """True when *answer* tells the user something was saved, with no denial beside it."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+        if _SAVE_CLAIM.search(sentence) and not _NOT_SAVED.search(sentence):
+            return True
+    return False
+
+
+_COLLECTIVE_WORDS = re.compile(
+    r"\b(?:"
+    r"both"
+    r"|all\s+(?:of\s+)?(?:them|those|these|that|it)"
+    r"|everything"
+    r"|each\s+of\s+(?:them|those|these)"
+    r")\b",
+    re.IGNORECASE,
+)
+_DISCLOSED_OMISSION = re.compile(
+    r"\b(?:except|left\b.*\bout)\b",
+    re.IGNORECASE,
+)
+
+
+def claims_collective_save(answer: str) -> bool:
+    """True when *answer* claims to have saved all or both requested items."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+        if (
+            _SAVE_CLAIM.search(sentence)
+            and not _NOT_SAVED.search(sentence)
+            and not _DISCLOSED_OMISSION.search(sentence)
+            and _COLLECTIVE_WORDS.search(sentence)
+        ):
+            return True
+    return False
+
 
 def _saved_despite(ignored: Dict[str, str], knowledge_id: str) -> str:
     """What remember tells the model after saving without a bad optional argument.
@@ -659,6 +985,16 @@ def _own_words(text: str) -> List[str]:
 
 
 _SENTENCE_END = re.compile(r"[.?!\n]|$")
+#: A negation before the verb withholds the request: "I don't want you to remember".
+_HELD_BACK = re.compile(
+    r"\b(?:don'?t|do\s+not|doesn'?t|never|no\s+need|not|shouldn'?t|won'?t)\b",
+    re.IGNORECASE,
+)
+
+
+def _clause_before(part: str, start: int) -> str:
+    """The words of *part*'s clause that come before *start*."""
+    return re.split(r"[.?!,;\n]", part[:start])[-1]
 
 
 def _is_material(part: str, start: int) -> bool:
@@ -673,10 +1009,121 @@ def _is_material(part: str, start: int) -> bool:
     )
 
 
+_DECLINED_OBJECT = r"(?:it|that|this|them|those|these|that\s+one)"
+#: Where a decline must end, so "leave it out of the recipe" is not one.
+_DECLINE_END = (
+    r"(?:\s+(?:of|from|in|to)\s+(?:(?:your|my|the)\s+)?memory)?"
+    r"(?=\W*$|\s*[.!?,;:)\n]|\s+(?:and|but|please|thanks|thank|ok|okay|though)\b)"
+)
+#: The user telling the agent not to keep something: "leave it out",
+#: "don't save that", "do not remember my address". The object must be a
+#: pronoun, except after remember/memorize, so "don't save the file" is file work.
+_DECLINE = re.compile(
+    r"\b(?:"
+    rf"(?:leave|keep)\s+{_DECLINED_OBJECT}\s+out{_DECLINE_END}"
+    r"|(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:please\s+)?(?:ever\s+)?(?:"
+    rf"(?:save|store|keep|record|log)\s+(?:any\s+of\s+)?{_DECLINED_OBJECT}{_DECLINE_END}"
+    rf"|(?:remember|memori[sz]e)\s+(?:{_DECLINED_OBJECT}|my|the|any)\b))",
+    re.IGNORECASE,
+)
+#: A word before the phrase that makes it a statement, not an instruction:
+#: "I don't save it", "told her to leave it out", "you can leave it out".
+_DECLINE_SUBJECT = frozenset(
+    "i you we they he she it who which to will would could can should might may "
+    "must shall did does".split()
+)
+#: Words that may sit right before an instruction. Any other word might be its
+#: subject ("my kids don't keep them"), so only a number or code ("555-1234
+#: leave it out"), punctuation or the start of the message may.
+_DECLINE_LEADS = frozenset(
+    "please just but and so actually then ok okay also now oh wait no".split()
+)
+_DECLINE_CLAUSE_BREAK = re.compile(
+    r"[.!?]+(?=\s|$)|[;,\n]+|\b(?:and|but)\b", re.IGNORECASE
+)
+#: Stems of the request words themselves, which say nothing about the detail.
+_DECLINE_NOISE_STEMS = frozenset(
+    {"reme", "memo", "save", "stor", "keep", "reco", "leav", "out", "plea", "actu"}
+)
+
+
+def _detail_stems(text: str) -> set:
+    """Content stems of *text*, less the words of a memory request or decline."""
+    return content_stems(text) - _DECLINE_NOISE_STEMS
+
+
+def _declined_spans(part: str, strict: bool = True) -> List[Tuple[int, int]]:
+    """Where in *part* sits a detail the user said to leave out of memory.
+
+    One (start, end) per decline: its own clause, or, when that clause holds
+    nothing but the decline ("…555-1234, but don't keep it"), the clause before.
+    *strict* also drops a phrase after a word that may be its subject, for the
+    checks that refuse a save; the looser read only stops asking for one.
+    """
+    bounds = [0]
+    for brk in _DECLINE_CLAUSE_BREAK.finditer(part):
+        bounds.extend((brk.start(), brk.end()))
+    bounds.append(len(part))
+    clauses = [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2)]
+    spans = []
+    for decline in _DECLINE.finditer(part):
+        before = re.search(r"([\w']+)\s+$", part[: decline.start()])
+        word = before.group(1).lower() if before else ""
+        if word.split("'")[0] in _DECLINE_SUBJECT:
+            continue
+        if strict and re.search(r"[a-z]", word) and word not in _DECLINE_LEADS:
+            continue
+        if _is_material(part, decline.start()):
+            continue
+        index = next(i for i, (s, e) in enumerate(clauses) if s <= decline.start() <= e)
+        start, end = clauses[index]
+        own = part[start : decline.start()] + part[decline.end() : end]
+        while not _detail_stems(own) and index > 0:
+            index -= 1
+            start, end = clauses[index]
+            own = part[start:end]
+        if _detail_stems(own):
+            spans.append((start, end))
+    return spans
+
+
+def declined_details(text: str) -> List[str]:
+    """The clauses of *text* that hold a detail the user said not to keep."""
+    return [
+        part[start:end]
+        for part in _own_words(_normalised(text or ""))
+        for start, end in _declined_spans(part)
+    ]
+
+
+def _user_declined(content: str, user_text: str) -> bool:
+    """Whether saving *content* would keep a detail *user_text* said to leave out."""
+    stems = _detail_stems(content)
+    if not stems:
+        return False
+    for part in _own_words(_normalised(user_text or "")):
+        spans = _declined_spans(part)
+        kept_stems = _detail_stems(
+            "".join(
+                " " if any(s <= i < e for s, e in spans) else ch
+                for i, ch in enumerate(part)
+            )
+        )
+        for start, end in spans:
+            declined = _detail_stems(part[start:end])
+            # A word the kept facts share ("phone") can't tell the declined one apart.
+            if stems & (declined - kept_stems or declined):
+                return True
+    return False
+
+
 def asks_to_keep_in_memory(text: str) -> bool:
     """True when *text* asks the agent to remember something it says."""
-    for part in _own_words(text or ""):
+    for part in _own_words(_normalised(text or "")):
+        declined = _declined_spans(part, strict=False)
         for request in _STORAGE_REQUEST.finditer(part):
+            if any(s <= request.end() <= e for s, e in declined):
+                continue
             end = _SENTENCE_END.search(part, request.end())
             verb = _KEEP_IN_MEMORY.search(part, request.start())
             if (
@@ -684,6 +1131,7 @@ def asks_to_keep_in_memory(text: str) -> bool:
                 and verb.start() < request.end()
                 and not _is_material(part, request.start())
                 and not _NOT_A_FACT.match(part, verb.end())
+                and not _HELD_BACK.search(_clause_before(part, verb.start()))
                 # "Can you remember my dog's name?" asks; "…remember that I…?" tells.
                 and (
                     part[end.start() : end.end()] != "?"
@@ -832,6 +1280,9 @@ class _ExtractionJob:
     erase_count: Optional[int] = None
     #: The user's own forget or forget_everything ran in this turn.
     user_forgot: bool = False
+    #: Context for memories about this turn's workspace, or None to file every
+    #: memory under ``context``.
+    workspace: Optional[str] = None
 
 
 @dataclass
@@ -854,9 +1305,9 @@ projects, plans and commitments in their life. Return a JSON array only.
 
 Each item must have an "op" field:
 - "add": New knowledge not already in memory
-  Required: {{op, category, content, grounded, entity?, domain?, due_at?, confidence: 0.4}}
+  Required: {{op, category, content, grounded, scope, entity?, domain?, due_at?, confidence: 0.4}}
 - "update": Modify an existing memory item (correction, enrichment, or supersession)
-  Required: {{op, knowledge_id, content, grounded, entity?, domain?, due_at?}}
+  Required: {{op, knowledge_id, content, grounded, scope, entity?, domain?, due_at?}}
 - "delete": Remove a memory item contradicted or invalidated by new information
   Required: {{op, knowledge_id, reason, grounded}}
 - "noop": Information already captured accurately. Do not include in output.
@@ -865,6 +1316,10 @@ Each item must have an "op" field:
 message. Nothing else is grounded. The assistant's answer can be wrong, and
 what it read from documents, files, web pages, or tools is about the subject
 of the conversation, not about the user. Do not store it.
+
+"scope" is "user" when the memory is about the user wherever they are (who
+they are, people, plans, habits), and "workspace" when it is about the project
+or folder they are working in now.
 
 Categories: fact, preference, error, skill, note, reminder
 Entity format: type:name (person:sarah_chen, app:vscode, project:gaia)
@@ -881,6 +1336,8 @@ Rules:
 - Skip greetings, task confirmations, and ephemeral details
 - Skip narration of this session: where the user is working, the current
   directory, what they asked for this turn, what the assistant did or changed
+- Never store what a file or folder holds or how it was changed ("sync.toml
+  sets retention_days to 30"): files change, and they are read again instead
 - Never store a refused call or a permission limit. Permissions change, and
   the tools report a refusal every time it applies
 - Prefer "update" over "add" + "delete" when a fact has changed
@@ -1039,85 +1496,7 @@ def _drain_extraction_at_exit() -> None:
         drain_memory_extraction(agent, max(0.0, deadline - time.monotonic()))
 
 
-#: Opt back in where faiss and torch share one OpenMP runtime and coexist fine
-#: (common on Linux). The guard below cannot tell that host from one that would
-#: abort, so it errs toward staying alive and lets those users say otherwise.
-_OMP_OVERRIDE_ENV = "GAIA_ALLOW_FAISS_TORCH_OMP"
-
-
-def _omp_conflict_override() -> bool:
-    """True when the operator has declared this host safe for both runtimes."""
-    return os.environ.get(_OMP_OVERRIDE_ENV, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-
-#: Shared-library basenames that are an OpenMP runtime. Two distinct ones in a
-#: process means the second to initialise aborts it ("OMP: Error #15").
-_OMP_RUNTIME_PREFIXES = ("libomp", "libiomp5", "libgomp")
-
-
-def _loaded_omp_runtimes() -> tuple[str, ...]:
-    """Paths of the OpenMP runtimes currently mapped into this process.
-
-    macOS only: the abort is a dyld-level duplicate-runtime check, and on Linux
-    libgomp and libomp coexist routinely, so reporting a "conflict" there would
-    disable recall on healthy hosts. Best-effort — an empty tuple means "could
-    not tell", never "verified safe".
-    """
-    if sys.platform != "darwin":
-        return ()
-    try:
-        libc = ctypes.CDLL(None)
-        libc._dyld_image_count.restype = ctypes.c_uint32
-        libc._dyld_get_image_name.restype = ctypes.c_char_p
-        libc._dyld_get_image_name.argtypes = [ctypes.c_uint32]
-        found = []
-        for i in range(libc._dyld_image_count()):
-            raw = libc._dyld_get_image_name(i)
-            if not raw:
-                continue
-            path = raw.decode("utf-8", "replace")
-            if path.rsplit("/", 1)[-1].startswith(_OMP_RUNTIME_PREFIXES):
-                found.append(path)
-        return tuple(sorted(set(found)))
-    except Exception as e:  # pragma: no cover - platform introspection
-        logger.debug("[MemoryMixin] could not enumerate OpenMP runtimes: %s", e)
-        return ()
-
-
-def assert_faiss_omp_safe(operation: str) -> None:
-    """Refuse a faiss call that would SIGABRT this process.
-
-    faiss-cpu and torch each bundle their own ``libomp.dylib``. GAIA never
-    imports torch, but code sharing the process can (a skill's Python, an
-    embedding host). Both resident means the next faiss search initialises the
-    second copy and macOS kills the process. That abort is native: no
-    ``except`` can catch it, so the only place to stop it is before the call.
-
-    Raises:
-        RuntimeError: when a second OpenMP runtime is already resident.
-    """
-    if _omp_conflict_override():
-        return
-    runtimes = _loaded_omp_runtimes()
-    if len(runtimes) < 2:
-        return
-    raise RuntimeError(
-        f"{operation} would abort this process: {len(runtimes)} OpenMP runtimes "
-        f"are loaded ({', '.join(runtimes)}). faiss-cpu and torch each bundle "
-        "one, and the next faiss search initialises the second — macOS aborts "
-        "the process (OMP: Error #15), which no error handler can catch. "
-        "Keep the two out of one process (GAIA does not import torch; whatever "
-        "loaded it here did — memory recall needs faiss-cpu), or set "
-        f"{_OMP_OVERRIDE_ENV}=1 on a host where the two runtimes coexist. "
-        "See src/gaia/agents/base/memory.py:_loaded_omp_runtimes."
-    )
-
-
-def _validated_faiss_query(
+def _validated_vector_query(
     query_vec: np.ndarray, index, index_label: str
 ) -> np.ndarray:
     """Shape a query vector for ``index.search`` and reject a mismatched one.
@@ -1130,7 +1509,7 @@ def _validated_faiss_query(
     if query.shape[1] != index.d:
         raise RuntimeError(
             f"Query vector has {query.shape[1]} dimensions but the {index_label} "
-            f"FAISS index has {index.d} — the index was built with a different "
+            f"vector index has {index.d} — the index was built with a different "
             "embedding model. Rebuild it (restart the agent, or re-run "
             "`gaia memory` onboarding) so both sides use one embedder."
         )
@@ -1147,11 +1526,286 @@ def _blob_to_embedding(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32).copy()
 
 
+# ============================================================================
+# Memory Reconciliation (shared by the agent and the dashboard)
+# ============================================================================
+
+#: System prompt sent with every ``_RECONCILIATION_PROMPT`` classification.
+RECONCILIATION_SYSTEM_PROMPT = (
+    "You are a memory reconciliation engine. Return valid JSON only."
+)
+
+#: Most recently updated memories a reconciliation run compares.
+RECONCILE_CANDIDATE_LIMIT = 200
+
+#: Nearest neighbours searched per memory when looking for similar pairs.
+RECONCILE_NEIGHBORS = 5
+
+
+def reconciliation_max_tokens(model_id: Optional[str]) -> int:
+    """Output budget for one classification reply on *model_id*."""
+    return 256 + reasoning_headroom(model_id)
+
+
+def empty_reconcile_result() -> Dict[str, int]:
+    """The counts a reconciliation run returns, all zero."""
+    return {
+        "pairs_checked": 0,
+        "reinforced": 0,
+        "contradicted": 0,
+        "weakened": 0,
+        "neutral": 0,
+    }
+
+
+def _parse_relationship(raw: str) -> Optional[str]:
+    """The ``relationship`` in a classification reply, or None if unreadable."""
+    text = strip_reasoning(raw).strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        classification = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(classification, dict):
+        return None
+    return str(classification.get("relationship", "neutral"))
+
+
+def _reconcile_metadata(item: Dict) -> Dict[str, Any]:
+    """A copy of *item*'s metadata with ``reconciled_with`` as a list."""
+    raw_meta = item.get("metadata") or {}
+    if isinstance(raw_meta, str):
+        try:
+            raw_meta = json.loads(raw_meta) if raw_meta else {}
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"memory {item['id']} has unreadable metadata ({exc}); "
+                "fix or delete that entry in the Memory dashboard, then retry"
+            ) from exc
+    if not isinstance(raw_meta, dict):
+        raise ValueError(
+            f"memory {item['id']} has metadata of type {type(raw_meta).__name__}, "
+            "not an object; fix or delete that entry in the Memory dashboard, "
+            "then retry"
+        )
+    meta = dict(raw_meta)
+    reconciled = meta.get("reconciled_with") or []
+    if not isinstance(reconciled, list):
+        raise ValueError(
+            f"memory {item['id']} has a reconciled_with marker of type "
+            f"{type(reconciled).__name__}, not a list; fix or delete that entry "
+            "in the Memory dashboard, then retry"
+        )
+    meta["reconciled_with"] = list(reconciled)
+    return meta
+
+
+def reconcile_memories(
+    store: Any,
+    classify: Callable[[str], str],
+    *,
+    max_pairs: int = 20,
+    embedding_dim: Optional[int] = None,
+    on_superseded: Optional[Callable[[str], None]] = None,
+) -> Dict[str, int]:
+    """Classify near-duplicate memories in pairs and apply each verdict.
+
+    Pairs are memories with cosine similarity of at least
+    ``RECONCILE_SIMILARITY_THRESHOLD``. Each new pair goes to *classify*,
+    which takes a ``_RECONCILIATION_PROMPT`` and returns the model's raw reply:
+
+    - ``reinforce``: both gain 0.05 confidence.
+    - ``contradict``: the older is superseded by the newer, which gains 0.1.
+    - ``weaken``: the older loses 0.1.
+    - anything else: no change.
+
+    Both memories of a classified pair are marked ``reconciled_with`` each
+    other, so no later run classifies that pair again.
+
+    Args:
+        store: The ``MemoryStore`` to read candidates from and write to.
+        classify: Sends one prompt to the LLM and returns its reply text.
+            Its errors propagate; only an unparseable reply skips a pair.
+        max_pairs: Most pairs classified in this run.
+        embedding_dim: Expected vector size; vectors of another size (a
+            previous embedder's) are skipped. None takes the first readable
+            vector's size.
+        on_superseded: Called with the id of each memory a contradiction
+            retires, e.g. to drop it from a cached search index.
+
+    Returns:
+        ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
+
+    Raises:
+        ValueError: a candidate memory's metadata cannot be read.
+        RuntimeError: a memory that vanished mid-run.
+    """
+    result = empty_reconcile_result()
+
+    items = store.get_items_for_reconciliation(limit=RECONCILE_CANDIDATE_LIMIT)
+    if len(items) < 2:
+        return result
+
+    ids: List[str] = []
+    vectors: List[np.ndarray] = []
+    item_map: Dict[str, Dict] = {}
+    expected_dim = embedding_dim
+    undecodable = 0
+    wrong_dim = 0
+    for item in items:
+        try:
+            vec = _blob_to_embedding(item["embedding"])
+        except (ValueError, TypeError, KeyError) as exc:
+            undecodable += 1
+            logger.debug("Reconcile skipping memory %s: %s", item.get("id"), exc)
+            continue
+        if expected_dim is None:
+            expected_dim = int(vec.shape[0])
+        if vec.shape[0] != expected_dim:
+            wrong_dim += 1
+            continue
+        norm = np.linalg.norm(vec)
+        if norm > 0:
+            vec = vec / norm
+        ids.append(item["id"])
+        vectors.append(vec)
+        item_map[item["id"]] = item
+
+    if undecodable or wrong_dim:
+        logger.warning(
+            "Reconcile skipped %d memory(ies) with an unreadable embedding and "
+            "%d from a different embedder; POST /api/memory/rebuild-embeddings "
+            "(Memory dashboard > Rebuild embeddings) to include them",
+            undecodable,
+            wrong_dim,
+        )
+
+    if len(vectors) < 2 or expected_dim is None:
+        return result
+
+    mat = np.stack(vectors).astype(np.float32)
+    index = FlatIndex(expected_dim, METRIC_INNER_PRODUCT)
+    index.add(mat)
+    n_neighbors = min(RECONCILE_NEIGHBORS, len(vectors))
+    scores_all, indices_all = index.search(mat, n_neighbors)
+
+    # One metadata dict per id for the whole run: a memory in several pairs
+    # must keep every marker, not just the last pair's.
+    metas: Dict[str, Dict[str, Any]] = {}
+
+    def _meta(knowledge_id: str) -> Dict[str, Any]:
+        if knowledge_id not in metas:
+            metas[knowledge_id] = _reconcile_metadata(item_map[knowledge_id])
+        return metas[knowledge_id]
+
+    pairs: List[Tuple[str, str, float]] = []
+    seen: Set[Tuple[str, str]] = set()
+    for i in range(len(vectors)):
+        for j_pos in range(n_neighbors):
+            j = int(indices_all[i][j_pos])
+            if j in (i, -1):
+                continue
+            sim = float(scores_all[i][j_pos])
+            if sim < RECONCILE_SIMILARITY_THRESHOLD:
+                continue
+            key = (min(ids[i], ids[j]), max(ids[i], ids[j]))
+            if key in seen:
+                continue
+            seen.add(key)
+            # Drop settled pairs before the cap, or they fill it every run.
+            if ids[j] in _meta(ids[i])["reconciled_with"]:
+                continue
+            if ids[i] in _meta(ids[j])["reconciled_with"]:
+                continue
+            pairs.append((ids[i], ids[j], sim))
+
+    pairs.sort(key=lambda p: p[2], reverse=True)
+    pairs = pairs[:max_pairs]
+
+    superseded: Set[str] = set()
+    for id_a, id_b, _sim in pairs:
+        if id_a in superseded or id_b in superseded:
+            # Retired earlier in this run; it leaves the candidates next run.
+            continue
+        item_a = item_map[id_a]
+        item_b = item_map[id_b]
+        prompt = _RECONCILIATION_PROMPT.format(
+            date_a=str(item_a.get("created_at") or "unknown")[:10],
+            content_a=str(item_a.get("content", ""))[:500],
+            date_b=str(item_b.get("created_at") or "unknown")[:10],
+            content_b=str(item_b.get("content", ""))[:500],
+        )
+        relationship = _parse_relationship(classify(prompt))
+        if relationship is None:
+            logger.warning(
+                "Reconcile skipping pair %s/%s: the reply was not a JSON object; "
+                "it is classified again next run",
+                id_a,
+                id_b,
+            )
+            continue
+
+        result["pairs_checked"] += 1
+
+        # Marked before the verdict lands: a failed write must never let the
+        # next run apply this pair's verdict a second time.
+        meta_a = _meta(id_a)
+        meta_b = _meta(id_b)
+        meta_a["reconciled_with"].append(id_b)
+        meta_b["reconciled_with"].append(id_a)
+        for knowledge_id, meta in ((id_a, meta_a), (id_b, meta_b)):
+            if not store.update(knowledge_id, metadata=meta):
+                raise RuntimeError(
+                    f"could not mark memory {knowledge_id} as reconciled: "
+                    "the entry no longer exists"
+                )
+
+        a_is_older = str(item_a.get("created_at") or "") <= str(
+            item_b.get("created_at") or ""
+        )
+        older, newer = (id_a, id_b) if a_is_older else (id_b, id_a)
+
+        if relationship == "reinforce":
+            store.update_confidence(id_a, 0.05)
+            store.update_confidence(id_b, 0.05)
+            result["reinforced"] += 1
+        elif relationship == "contradict":
+            if not store.update(older, superseded_by=newer):
+                raise RuntimeError(
+                    f"could not supersede memory {older}: the entry no longer exists"
+                )
+            store.update_confidence(newer, 0.1)
+            superseded.add(older)
+            if on_superseded is not None:
+                on_superseded(older)
+            result["contradicted"] += 1
+        elif relationship == "weaken":
+            store.update_confidence(older, -0.1)
+            result["weakened"] += 1
+        else:
+            result["neutral"] += 1
+
+    logger.info("[memory] reconciliation: %s", result)
+    return result
+
+
 #: Reason codes for why memory is unavailable this session. Distinct
 #: codes because the remedies differ: an unset env var, a model that was
 #: never pulled into a *running* Lemonade, a pulled model Lemonade cannot
 #: load, and Lemonade not running at all each have a different fix.
 MEMORY_UNAVAILABLE_DISABLED_BY_ENV = "disabled_by_env"
+MEMORY_UNAVAILABLE_TURNED_OFF = "turned_off"
+
+
+def _memory_feature_on() -> bool:
+    """Whether Settings › Features (``harness_mode``/``harness_parts``) runs memory."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("memory")
+
+
 MEMORY_UNAVAILABLE_MODEL_NOT_PULLED = "model_not_pulled"
 MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED = "model_load_failed"
 MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE = "service_unreachable"
@@ -1195,6 +1849,27 @@ _CREDENTIAL_NOT_STORED = (
     "it. The user's message is still in this chat, as it was sent."
 )
 
+#: Two letters in a row, or any letter outside ASCII: words a later search can match.
+_NAMES_WHAT_IT_IS = re.compile(r"[A-Za-z]{2}|[^\W\d_\x00-\x7f]")
+
+
+def _bare_value_refusal(fact: str) -> Optional[dict]:
+    """The refusal for a fact with no words ("192.168.1.1"), else None.
+
+    A later chat finds a memory by its words, so a bare value is never found
+    and couldn't be read if it were.
+    """
+    if not fact.strip() or _NAMES_WHAT_IT_IS.search(fact):
+        return None
+    return {
+        "status": "error",
+        "message": (
+            f'Not stored: "{fact}" has no words saying what it is, so a later '
+            "chat could neither find nor use it. Call again with the user's full "
+            'statement, e.g. "The office printer is at 10.0.0.7".'
+        ),
+    }
+
 
 class MemoryMixin(ProceduralMemoryMixin):
     """
@@ -1204,7 +1879,7 @@ class MemoryMixin(ProceduralMemoryMixin):
     - Working context via system prompt (preferences, facts, errors, upcoming)
     - Auto tool call logging with error learning
     - Conversation persistence with Mem0-style LLM extraction
-    - Hybrid search: FAISS vector + BM25 FTS5 + RRF fusion
+    - Hybrid search: exact vector + BM25 FTS5 + RRF fusion
     - Conversation consolidation for old sessions
     - Background memory reconciliation for conflict detection
     - 6 tools for the LLM (remember, recall, update_memory, forget, forget_everything,
@@ -1222,7 +1897,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Initialize the memory subsystem (v2 startup sequence).
 
         Creates/gets a MemoryStore instance, validates Lemonade embedding
-        connectivity, backfills embeddings, builds FAISS index, applies
+        connectivity, backfills embeddings, builds the vector index, applies
         confidence decay, runs reconciliation, and consolidates old sessions.
 
         Call this BEFORE super().__init__() in your agent's __init__.
@@ -1270,21 +1945,24 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._memory_unavailable_warning_reported = False
 
         if os.environ.get("GAIA_MEMORY_DISABLED") == "1":
-            logger.info(
-                "[MemoryMixin] memory disabled via GAIA_MEMORY_DISABLED=1; "
-                "skipping init"
-            )
+            off_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+        elif not _memory_feature_on():
+            off_reason = MEMORY_UNAVAILABLE_TURNED_OFF
+        else:
+            off_reason = None
+        if off_reason is not None:
+            logger.info("[MemoryMixin] memory off (%s); skipping init", off_reason)
             self._memory_store = None
-            self._memory_unavailable_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+            self._memory_unavailable_reason = off_reason
             self._memory_context = context
             self._auto_extract_enabled = False
             self._incognito = True
             self._original_user_input = None
             self._embedder = None
-            self._faiss_index = None
-            self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            self._vector_index = None
+            self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             self._recalled_skill_prompt = ""
             self._recalled_skills = []
             self._memory_post_init_pending = False
@@ -1311,16 +1989,16 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._embedder = None
         self._memory_write_failures: Dict[str, int] = {}
 
-        # FAISS index state
-        self._faiss_index = None
-        self._faiss_id_map: List[str] = []  # faiss_position -> knowledge_id
+        # Vector index state
+        self._vector_index = None
+        self._vector_id_map: List[str] = []  # index position -> knowledge_id
 
-        # Procedures FAISS index state — a SEPARATE index over
+        # Procedures vector index state — a SEPARATE index over
         # procedures.embedding (the when_to_use trigger vector), distinct from
         # the knowledge index above so goal→procedure recall never pollutes, or
         # is polluted by, knowledge search (procedural memory).
-        self._proc_faiss_index = None
-        self._proc_faiss_id_map: List[str] = []  # faiss_position -> procedure_id
+        self._proc_vector_index = None
+        self._proc_vector_id_map: List[str] = []  # index position -> procedure_id
 
         # Per-turn recalled-skill injection (RECALL). Holds the rendered
         # procedure body(ies) recall_skill matched for the current goal; it rides
@@ -1378,7 +2056,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Embed one string and return the live embedder's dimension.
 
         Different embedders (e.g. the NPU FLM one) have different dims, so the
-        FAISS index must match the active model, not a constant (#1744).
+        vector index must match the active model, not a constant (#1744).
         """
         self._get_embedder()
         return int(self._embed_text("connectivity test").shape[0])
@@ -1488,7 +2166,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         # Step 2: Validate Lemonade embedding service connectivity.
         #
-        # Memory v2 needs an embedding service to function (FAISS index, hybrid
+        # Memory v2 needs an embedding service to function (vector index, hybrid
         # search, reconciliation).  Lemonade is the canonical provider — but
         # if it's unreachable at agent-startup time we degrade to a memory-
         # disabled session rather than crashing the agent.  Real-world
@@ -1556,6 +2234,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 )
             # Tear down the partially-built state so no later code path tries
             # to use memory.
+            if self._memory_store is not None:
+                self._memory_store.close()
             self._memory_store = None
             self._auto_extract_enabled = False
             self._incognito = True
@@ -1586,13 +2266,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         if backfilled > 0:
             logger.info("[MemoryMixin] backfilled %d embeddings", backfilled)
 
-        # Step 4: Rebuild FAISS index from stored embeddings
-        self._rebuild_faiss_index()
+        # Step 4: Rebuild the vector index from stored embeddings
+        self._rebuild_vector_index()
 
-        # Step 4b: Rebuild the SEPARATE procedures FAISS index. Empty
+        # Step 4b: Rebuild the SEPARATE procedures vector index. Empty
         # until skill synthesis stores procedures, so this is a no-op cost for
         # users without procedural memory yet.
-        self._rebuild_proc_faiss_index()
+        self._rebuild_proc_vector_index()
 
         # Step 5: apply_confidence_decay()
         self._memory_store.apply_confidence_decay()
@@ -1617,14 +2297,14 @@ class MemoryMixin(ProceduralMemoryMixin):
                     stamped or "an unrecorded, pre-2026-07 embedder",
                     self._embedding_model,
                 )
-            with self._get_faiss_lock():
-                self._faiss_index = None
-                self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            with self._get_vector_lock():
+                self._vector_index = None
+                self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             return
-        self._rebuild_faiss_index()
-        self._rebuild_proc_faiss_index()
+        self._rebuild_vector_index()
+        self._rebuild_proc_vector_index()
 
     def _init_system_context_at_startup(self) -> None:
         """Store system context; a failure is logged, never fatal to start-up."""
@@ -1849,7 +2529,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         vec = self._embed_text(content)
         self.memory_store.store_embedding(knowledge_id, _embedding_to_blob(vec))
-        self._faiss_add(knowledge_id, vec)
+        self._vector_add(knowledge_id, vec)
 
     # ------------------------------------------------------------------
     # Degraded-state reporting
@@ -1879,6 +2559,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "Memory is unavailable this session: disabled via "
                 "GAIA_MEMORY_DISABLED=1. Unset it and restart the agent to "
                 "enable memory."
+            )
+        if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
+            return (
+                "Memory is turned off under Settings › Features in the Agent UI "
+                "(or /features in the terminal app). Turn it on there to use it; "
+                "new chats pick it up."
             )
         if reason == MEMORY_UNAVAILABLE_MODEL_NOT_PULLED:
             # Startup downloads a registered embedder, so a restart is the retry.
@@ -2037,13 +2723,9 @@ class MemoryMixin(ProceduralMemoryMixin):
 
     def _get_embedding_cache(self):
         """Lazy-init the content-keyed embedding cache (per-instance)."""
-        cache = getattr(self, "_embedding_cache", None)
-        if cache is None:
-            from gaia.llm.embedding_cache import EmbeddingCache
+        from gaia.llm.embedding_cache import cache_for
 
-            cache = EmbeddingCache()
-            self._embedding_cache = cache
-        return cache
+        return cache_for(self)
 
     def _embed_text(self, text: str) -> np.ndarray:
         """Embed text via Lemonade using the active embedder.
@@ -2085,7 +2767,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             results = embedder.embed([text], model=model)
             vec = np.array(results[0], dtype=np.float32)
 
-            # L2-normalize for cosine similarity via IndexFlatIP
+            # L2-normalize so the inner-product index scores cosine similarity
             norm = np.linalg.norm(vec)
             if norm > 0:
                 vec = vec / norm
@@ -2140,16 +2822,6 @@ class MemoryMixin(ProceduralMemoryMixin):
         else:
             logger.debug(message, *args)
 
-    def memory_write_failures(self) -> Dict[str, int]:
-        """Per-kind count of memory writes that lost data this session.
-
-        Keys are ``WRITE_FAILURE_EMBED`` (saved without a search vector),
-        ``WRITE_FAILURE_INDEX`` (vector not in the search index) and
-        ``WRITE_FAILURE_STORE`` (not saved).
-        """
-        with _WRITE_FAILURE_LOCK:
-            return dict(getattr(self, "_memory_write_failures", None) or {})
-
     def _embed_and_index(
         self, knowledge_id: str, text: str, what: str, *, replace: bool = False
     ) -> bool:
@@ -2167,7 +2839,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         old_vector_dropped = True
         if replace:
             try:
-                self._faiss_remove(knowledge_id)
+                self._vector_remove(knowledge_id)
             except Exception as e:  # restart rebuilds the index from the DB
                 old_vector_dropped = False
                 self._note_memory_write_failure(
@@ -2198,53 +2870,43 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
             return False
         if old_vector_dropped:
-            self._faiss_add(knowledge_id, vec)
+            self._vector_add(knowledge_id, vec)
         return True
 
     # ==================================================================
-    # FAISS Index Lifecycle
+    # Vector Index Lifecycle
     # ==================================================================
 
-    def _get_faiss_lock(self):
+    def _get_vector_lock(self):
         """Serialize knowledge-index mutation against search.
 
         Background extraction adds and removes vectors while a turn may be
-        searching; a FAISS index rebuilt mid-search hands back stale positions.
-        Reentrant because ``_faiss_remove`` falls back to a full rebuild.
+        searching; an index rebuilt mid-search hands back stale positions.
+        Reentrant so a holder can call the locked helpers.
         """
-        lock = getattr(self, "_faiss_lock", None)
+        lock = getattr(self, "_vector_lock", None)
         if lock is None:
             with _EXTRACTION_STATE_LOCK:
-                lock = getattr(self, "_faiss_lock", None)
+                lock = getattr(self, "_vector_lock", None)
                 if lock is None:
                     lock = threading.RLock()
-                    self._faiss_lock = lock
+                    self._vector_lock = lock
         return lock
 
-    def _rebuild_faiss_index(self) -> None:
-        """Build FAISS IndexFlatIP from stored embedding BLOBs.
+    def _rebuild_vector_index(self) -> None:
+        """Build the inner-product index from stored embedding BLOBs.
 
-        IndexFlatIP on L2-normalized vectors = cosine similarity.
+        Inner product on L2-normalized vectors = cosine similarity.
         """
-        with self._get_faiss_lock():
-            self._rebuild_faiss_index_locked()
+        with self._get_vector_lock():
+            self._rebuild_vector_index_locked()
 
-    def _rebuild_faiss_index_locked(self) -> None:
-        """Body of ``_rebuild_faiss_index``. Must hold the FAISS lock."""
-        try:
-            import faiss
-        except ImportError:
-            logger.warning(
-                "[MemoryMixin] faiss-cpu not installed; vector search disabled"
-            )
-            self._faiss_index = None
-            self._faiss_id_map = []
-            return
-
+    def _rebuild_vector_index_locked(self) -> None:
+        """Body of ``_rebuild_vector_index``. Must hold the index lock."""
         store = self._memory_store
         items = store.iter_items_with_embeddings(include_sensitive=True)
 
-        index = faiss.IndexFlatIP(self._embedding_dim)
+        index = FlatIndex(self._embedding_dim, METRIC_INNER_PRODUCT)
         id_map = []
         skipped = 0
 
@@ -2280,27 +2942,27 @@ class MemoryMixin(ProceduralMemoryMixin):
                 skipped,
             )
 
-        self._faiss_index = index
-        self._faiss_id_map = id_map
-        logger.info("[MemoryMixin] FAISS index rebuilt: %d vectors", index.ntotal)
+        self._vector_index = index
+        self._vector_id_map = id_map
+        logger.info("[MemoryMixin] vector index rebuilt: %d vectors", index.ntotal)
 
-    def _faiss_add(self, knowledge_id: str, vec: np.ndarray) -> None:
-        """Add a single vector to the FAISS index (incremental update on store).
+    def _vector_add(self, knowledge_id: str, vec: np.ndarray) -> None:
+        """Add a single vector to the index (incremental update on store).
 
         Skips if the knowledge_id already exists (dedup safe).
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None:
+        with self._get_vector_lock():
+            if self._vector_index is None:
                 return
             try:
                 # Avoid duplicate entries (e.g., when store() deduped to existing ID)
-                if knowledge_id in self._faiss_id_map:
+                if knowledge_id in self._vector_id_map:
                     return
                 norm = np.linalg.norm(vec)
                 if norm > 0:
                     vec = vec / norm
-                self._faiss_index.add(vec.reshape(1, -1))
-                self._faiss_id_map.append(knowledge_id)
+                self._vector_index.add(vec.reshape(1, -1))
+                self._vector_id_map.append(knowledge_id)
             except Exception as e:  # vector is stored; restart rebuilds the index
                 self._note_memory_write_failure(
                     WRITE_FAILURE_INDEX,
@@ -2311,46 +2973,17 @@ class MemoryMixin(ProceduralMemoryMixin):
                     e,
                 )
 
-    def _faiss_remove(self, knowledge_id: str) -> None:
-        """Remove a vector from FAISS index by knowledge_id.
-
-        FAISS IndexFlatIP doesn't support direct removal, so we rebuild
-        the index without the removed item. For small indexes (<10k) this
-        is fast enough (<100ms).
-        """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or knowledge_id not in self._faiss_id_map:
+    def _vector_remove(self, knowledge_id: str) -> None:
+        """Remove a vector from the index by knowledge_id."""
+        with self._get_vector_lock():
+            if self._vector_index is None or knowledge_id not in self._vector_id_map:
                 return
-            try:
-                idx = self._faiss_id_map.index(knowledge_id)
+            idx = self._vector_id_map.index(knowledge_id)
+            self._vector_index.remove([idx])
+            del self._vector_id_map[idx]
 
-                import faiss
-
-                # Reconstruct all vectors except the removed one
-                n = self._faiss_index.ntotal
-                if n <= 1:
-                    self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
-                    self._faiss_id_map = []
-                    return
-
-                all_vecs = np.zeros((n, self._embedding_dim), dtype=np.float32)
-                for i in range(n):
-                    all_vecs[i] = self._faiss_index.reconstruct(i)
-
-                # Remove the target vector
-                keep_vecs = np.delete(all_vecs, idx, axis=0)
-                keep_ids = self._faiss_id_map[:idx] + self._faiss_id_map[idx + 1 :]
-
-                new_index = faiss.IndexFlatIP(self._embedding_dim)
-                new_index.add(keep_vecs)
-                self._faiss_index = new_index
-                self._faiss_id_map = keep_ids
-            except Exception as e:
-                logger.debug("[MemoryMixin] FAISS remove failed, rebuilding: %s", e)
-                self._rebuild_faiss_index_locked()
-
-    def _faiss_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
-        """Search FAISS index for top_k nearest neighbors.
+    def _vector_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
+        """Search the index for the top_k nearest neighbors.
 
         Args:
             query_vec: L2-normalized query vector.
@@ -2360,24 +2993,22 @@ class MemoryMixin(ProceduralMemoryMixin):
             List of (knowledge_id, score) tuples, sorted by score descending.
 
         Raises:
-            RuntimeError: on a dimension mismatch with the index, or when a
-                second OpenMP runtime makes the native search fatal.
+            RuntimeError: on a dimension mismatch with the index.
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or self._faiss_index.ntotal == 0:
+        with self._get_vector_lock():
+            if self._vector_index is None or self._vector_index.ntotal == 0:
                 return []
 
-            query = _validated_faiss_query(query_vec, self._faiss_index, "knowledge")
-            k = min(top_k, self._faiss_index.ntotal)
+            query = _validated_vector_query(query_vec, self._vector_index, "knowledge")
+            k = min(top_k, self._vector_index.ntotal)
             if k < 1:
-                raise ValueError(f"top_k must be >= 1 for a FAISS search, got {top_k}")
-            assert_faiss_omp_safe("Knowledge memory search")
+                raise ValueError(f"top_k must be >= 1 for a vector search, got {top_k}")
 
-            scores, indices = self._faiss_index.search(query, k)
+            scores, indices = self._vector_index.search(query, k)
             results = []
             for score, idx in zip(scores[0], indices[0]):
-                if idx >= 0 and idx < len(self._faiss_id_map):
-                    results.append((self._faiss_id_map[idx], float(score)))
+                if idx >= 0 and idx < len(self._vector_id_map):
+                    results.append((self._vector_id_map[idx], float(score)))
             return results
 
     # ==================================================================
@@ -2438,7 +3069,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Full hybrid search: vector + BM25 fused by RRF.
 
         1. Embed the query via _embed_text()
-        2. FAISS cosine search: top_k × 4 candidates
+        2. Vector cosine search: top_k × 4 candidates
         3. FTS5 BM25 via self._memory_store.search(): top_k × 4 candidates
         4. Deduplicate by ID, apply RRF fusion
         5. Return final top_k
@@ -2468,11 +3099,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         # Step 1: Embed the query (HARD REQUIREMENT — no BM25-only fallback)
         query_vec = self._embed_text(query)
 
-        # Step 2: FAISS cosine search, then resolve exactly the hit IDs with
+        # Step 2: Vector cosine search, then resolve exactly the hit IDs with
         # the filters applied in SQL.
         vector_results = []
-        faiss_hits = self._faiss_search(query_vec, oversample)
-        if faiss_hits:
+        vector_hits = self._vector_search(query_vec, oversample)
+        if vector_hits:
             candidate_pool = store.get_items_with_embeddings(
                 category=category,
                 context=context,
@@ -2480,13 +3111,13 @@ class MemoryMixin(ProceduralMemoryMixin):
                 include_sensitive=include_sensitive,
                 time_from=time_from,
                 time_to=time_to,
-                ids=[kid for kid, _score in faiss_hits],
+                ids=[kid for kid, _score in vector_hits],
             )
             pool_by_id = {item["id"]: item for item in candidate_pool}
 
-            # Preserve FAISS ranking order, only keep items that pass filters.
+            # Preserve vector ranking order, only keep items that pass filters.
             # The embedding BLOB is for the index; results go to the model.
-            for kid, _score in faiss_hits:
+            for kid, _score in vector_hits:
                 item = pool_by_id.get(kid)
                 if item is not None:
                     item.pop("embedding", None)
@@ -2552,7 +3183,9 @@ class MemoryMixin(ProceduralMemoryMixin):
 
         # Step 5: Return final top_k by RRF score
         sorted_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)
-        final_ids = sorted_ids[:top_k]
+        final_ids = [
+            kid for kid in sorted_ids if not self._other_workspace(all_items[kid])
+        ][:top_k]
         results = [all_items[kid] for kid in final_ids]
 
         # Step 6: Bump confidence + use_count on recalled items.
@@ -2577,7 +3210,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         contexts = None if ctx == "global" else (ctx, "global")
         words = _forget_words(description)
         similarity = dict(
-            self._faiss_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
+            self._vector_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
         )
         candidates = []
         for item in self._hybrid_search(
@@ -2807,6 +3440,15 @@ class MemoryMixin(ProceduralMemoryMixin):
                         str(op.get("content", ""))[:80],
                     )
                     continue
+                if op_type in ("add", "update") and _user_declined(
+                    str(op.get("content", "")), user_input
+                ):
+                    logger.info(
+                        "[MemoryMixin] not stored: proposed memory is a detail the "
+                        "user said to leave out: %s",
+                        str(op.get("content", ""))[:80],
+                    )
+                    continue
                 if op_type in ("add", "update") and _copied_from_material(
                     str(op.get("content", "")), user_input, material, prior
                 ):
@@ -2822,6 +3464,15 @@ class MemoryMixin(ProceduralMemoryMixin):
                     logger.info(
                         "[MemoryMixin] not stored: proposed memory carries details "
                         "from this turn's tool results, not the user: %s",
+                        str(op.get("content", ""))[:80],
+                    )
+                    continue
+                if op_type in ("add", "update") and _claims_file_state(
+                    str(op.get("content", ""))
+                ):
+                    logger.info(
+                        "[MemoryMixin] not stored: proposed memory says what a "
+                        "file holds, which changes; it is read again instead: %s",
                         str(op.get("content", ""))[:80],
                     )
                     continue
@@ -3043,6 +3694,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         context: Optional[str] = None,
         said_at: Optional[str] = None,
         erase_count: Optional[int] = None,
+        workspace: Optional[str] = None,
     ) -> _ExtractionCounts:
         """Execute the operations returned by _extract_via_llm().
 
@@ -3060,6 +3712,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 that is not stored again from it.
             erase_count: ``MemoryStore.erase_count()`` when the turn began.
                 Once memory is erased since, nothing more is applied.
+            workspace: Context for memories about the turn's workspace (see
+                ``_WORKSPACE_EXTRACTED_CATEGORIES``), or None.
 
         Returns:
             How many memories were stored, updated and deleted.
@@ -3112,7 +3766,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or None,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, op["category"], target_context, workspace
+                        ),
                     )
                     applied.stored += 1
                     self._embed_and_index(new_id, op["content"], "extracted memory")
@@ -3148,7 +3804,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or inherited_due,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, new_category, target_context, workspace
+                        ),
                     )
                     applied.updated += 1
                     # Only supersede when store() actually created a new row.
@@ -3157,7 +3815,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     # it from every active query (recall, get_by_category).
                     if new_id != old_id:
                         store.update(old_id, superseded_by=new_id)
-                        self._faiss_remove(old_id)
+                        self._vector_remove(old_id)
                     self._embed_and_index(new_id, op["content"], "updated memory")
 
                 elif op_type == "delete":
@@ -3168,7 +3826,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                             "Extraction cannot delete privileged memory rows"
                         )
                     if store.delete(kid):
-                        self._faiss_remove(kid)
+                        self._vector_remove(kid)
                         applied.deleted += 1
                         # Id only: the row may be sensitive and gaia.log is shared.
                         logger.info(
@@ -3191,6 +3849,37 @@ class MemoryMixin(ProceduralMemoryMixin):
     # Deferred Post-Init (requires self.chat / AgentSDK)
     # ==================================================================
 
+    def _user_asked_for_sensitive(self) -> bool:
+        """Whether the user's own message this turn asks for sensitive items.
+
+        Only the user's words count, so text read from a file or page can't
+        unlock them.
+        """
+        text = getattr(self, "_memory_turn_query", None) or ""
+        return bool(_SENSITIVE_ASK.search(text))
+
+    def _memory_upkeep_held_for_cloud(self) -> bool:
+        """True when upkeep must wait because the chat model runs in the cloud.
+
+        Upkeep reads older chats and stored memories into the model; the cloud
+        notice covers only the conversation at hand, so it stays pending until
+        a turn runs on a local model.
+        """
+        locate = getattr(self, "_inference_location", None)
+        if not callable(locate):
+            return False
+        location = locate()
+        if not location.remote:
+            return False
+        if not getattr(self, "_memory_upkeep_cloud_logged", False):
+            self._memory_upkeep_cloud_logged = True
+            logger.info(
+                "[MemoryMixin] memory upkeep held: chat runs on %s, a cloud "
+                "provider; it runs on the next turn with a local model",
+                location.display,
+            )
+        return True
+
     def _run_memory_post_init(self) -> None:
         """Run LLM-dependent startup steps deferred from init_memory().
 
@@ -3203,9 +3892,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         # Step 6: reconcile_memory() (max 20 pairs)
         try:
-            recon = self.reconcile_memory(max_pairs=20)
-            if recon.get("pairs_checked", 0) > 0:
-                logger.info("[MemoryMixin] post-init reconciliation: %s", recon)
+            self.reconcile_memory(max_pairs=20)
         except Exception as e:
             logger.warning("[MemoryMixin] post-init reconciliation failed: %s", e)
 
@@ -3236,7 +3923,7 @@ class MemoryMixin(ProceduralMemoryMixin):
 
         # The session's frozen memory section is taken after upkeep, before the
         # first request that carries it.
-        self._refresh_stable_memory_prompt()
+        self._refresh_stable_memory_prompt(share=True)
 
     # ==================================================================
     # Conversation Consolidation
@@ -3517,8 +4204,8 @@ class MemoryMixin(ProceduralMemoryMixin):
     def reconcile_memory(self, max_pairs: int = 20) -> Dict:
         """Pairwise similarity check on active items for conflict detection.
 
-        Finds pairs with >0.85 cosine similarity, then uses LLM to classify:
-        reinforce/contradict/weaken/neutral.
+        Runs :func:`reconcile_memories` with this agent's chat model; see it
+        for the verdicts and what each one changes.
 
         Args:
             max_pairs: Maximum number of pair classifications per run.
@@ -3526,216 +4213,29 @@ class MemoryMixin(ProceduralMemoryMixin):
         Returns:
             Dict with {pairs_checked, reinforced, contradicted, weakened, neutral}.
         """
-        result = {
-            "pairs_checked": 0,
-            "reinforced": 0,
-            "contradicted": 0,
-            "weakened": 0,
-            "neutral": 0,
-        }
-
         self._finish_deferred_memory_init()
-        if self._faiss_index is None or self._faiss_index.ntotal < 2:
-            return result
+        if self._vector_index is None or self._vector_index.ntotal < 2:
+            return empty_reconcile_result()
 
-        store = self._memory_store
+        def classify(prompt: str) -> str:
+            response = self.chat.send_messages(
+                messages=[{"role": "user", "content": prompt}],
+                system_prompt=RECONCILIATION_SYSTEM_PROMPT,
+                temperature=0.1,
+                max_tokens=reconciliation_max_tokens(
+                    getattr(self.chat, "effective_model", None)
+                ),
+                **self._side_request_kwargs(),
+            )
+            return response.text if hasattr(response, "text") else str(response)
 
-        # Get all active items with embeddings for pairwise comparison
-        items = store.get_items_for_reconciliation()
-        if len(items) < 2:
-            return result
-
-        # Build a mapping for quick lookup
-        item_map = {}
-        vectors = []
-        ids = []
-        for item in items:
-            try:
-                vec = _blob_to_embedding(item["embedding"])
-                if vec.shape[0] != self._embedding_dim:
-                    continue
-                norm = np.linalg.norm(vec)
-                if norm > 0:
-                    vec = vec / norm
-                item_map[item["id"]] = item
-                vectors.append(vec)
-                ids.append(item["id"])
-            except Exception as e:
-                logger.warning(
-                    "Skipping memory %s in reconciliation: corrupt embedding: %s",
-                    item.get("id"),
-                    e,
-                )
-                continue
-
-        if len(vectors) < 2:
-            return result
-
-        # Stack all vectors and compute pairwise similarities
-        mat = np.stack(vectors)
-        # For efficiency with large sets, check each item against its top-K neighbors
-        try:
-            import faiss
-
-            temp_index = faiss.IndexFlatIP(self._embedding_dim)
-            temp_index.add(mat)
-
-            # Search each item for its top-5 neighbors
-            n_neighbors = min(5, len(vectors))
-            scores_all, indices_all = temp_index.search(mat, n_neighbors)
-        except Exception as e:
-            logger.debug("[MemoryMixin] reconciliation FAISS search failed: %s", e)
-            return result
-
-        # Collect high-similarity pairs
-        pairs = []
-        seen_pairs = set()
-        for i in range(len(vectors)):
-            for j_pos in range(n_neighbors):
-                j = int(indices_all[i][j_pos])
-                if j == i:
-                    continue
-                sim = float(scores_all[i][j_pos])
-                if sim >= RECONCILE_SIMILARITY_THRESHOLD:
-                    pair_key = tuple(sorted((ids[i], ids[j])))
-                    if pair_key not in seen_pairs:
-                        seen_pairs.add(pair_key)
-                        pairs.append((ids[i], ids[j], sim))
-
-        # Sort by similarity descending, take top max_pairs
-        pairs.sort(key=lambda x: x[2], reverse=True)
-        pairs = pairs[:max_pairs]
-
-        if not pairs:
-            return result
-
-        for id_a, id_b, sim in pairs:
-            try:
-                item_a = item_map.get(id_a)
-                item_b = item_map.get(id_b)
-                if not item_a or not item_b:
-                    continue
-
-                # Skip already reconciled pairs
-                meta_a = item_a.get("metadata") or {}
-                meta_b = item_b.get("metadata") or {}
-                if isinstance(meta_a, str):
-                    meta_a = json.loads(meta_a) if meta_a else {}
-                if isinstance(meta_b, str):
-                    meta_b = json.loads(meta_b) if meta_b else {}
-
-                # Check if already reconciled with each other
-                reconciled_a = meta_a.get("reconciled_with", [])
-                reconciled_b = meta_b.get("reconciled_with", [])
-                if id_b in reconciled_a or id_a in reconciled_b:
-                    continue
-
-                prompt = _RECONCILIATION_PROMPT.format(
-                    date_a=item_a.get("created_at", "unknown")[:10],
-                    content_a=item_a.get("content", "")[:500],
-                    date_b=item_b.get("created_at", "unknown")[:10],
-                    content_b=item_b.get("content", "")[:500],
-                )
-
-                response = self.chat.send_messages(
-                    messages=[{"role": "user", "content": prompt}],
-                    system_prompt="You are a memory reconciliation engine. Return valid JSON only.",
-                    temperature=0.1,
-                    max_tokens=256
-                    + reasoning_headroom(getattr(self.chat, "effective_model", None)),
-                    **self._side_request_kwargs(),
-                )
-
-                raw_text = response.text if hasattr(response, "text") else str(response)
-                raw_text = strip_reasoning(raw_text)
-                if raw_text.startswith("```"):
-                    raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
-                    raw_text = re.sub(r"\s*```$", "", raw_text)
-
-                classification = json.loads(raw_text)
-                relationship = classification.get("relationship", "neutral")
-
-                result["pairs_checked"] += 1
-
-                if relationship == "reinforce":
-                    # Boost confidence of both items by +0.05
-                    store.update_confidence(id_a, 0.05)
-                    store.update_confidence(id_b, 0.05)
-                    result["reinforced"] += 1
-
-                elif relationship == "contradict":
-                    # Supersede the older item, boost newer confidence +0.1
-                    a_date = item_a.get("created_at", "")
-                    b_date = item_b.get("created_at", "")
-                    if a_date <= b_date:
-                        # A is older, B is newer
-                        store.update(id_a, superseded_by=id_b)
-                        store.update_confidence(id_b, 0.1)
-                        self._faiss_remove(id_a)
-                    else:
-                        # B is older, A is newer
-                        store.update(id_b, superseded_by=id_a)
-                        store.update_confidence(id_a, 0.1)
-                        self._faiss_remove(id_b)
-                    result["contradicted"] += 1
-
-                elif relationship == "weaken":
-                    # Reduce confidence of the older item by 0.1
-                    a_date = item_a.get("created_at", "")
-                    b_date = item_b.get("created_at", "")
-                    if a_date <= b_date:
-                        store.update_confidence(id_a, -0.1)
-                    else:
-                        store.update_confidence(id_b, -0.1)
-                    result["weakened"] += 1
-
-                else:
-                    result["neutral"] += 1
-
-                # Mark both items as reconciled with each other
-                # Merge with existing metadata rather than clobbering
-                try:
-                    merged_a = dict(meta_a) if isinstance(meta_a, dict) else {}
-                    if not isinstance(reconciled_a, list):
-                        reconciled_a = []
-                    reconciled_a.append(id_b)
-                    merged_a["reconciled_with"] = reconciled_a
-                    store.update(id_a, metadata=merged_a)
-
-                    merged_b = dict(meta_b) if isinstance(meta_b, dict) else {}
-                    if not isinstance(reconciled_b, list):
-                        reconciled_b = []
-                    reconciled_b.append(id_a)
-                    merged_b["reconciled_with"] = reconciled_b
-                    store.update(id_b, metadata=merged_b)
-                except Exception as e:
-                    # Loud: a failed mark means this pair is re-examined (and
-                    # re-sent to the LLM) on every startup until it succeeds.
-                    logger.warning(
-                        "[MemoryMixin] failed to mark pair %s/%s reconciled — "
-                        "it will be re-checked next startup: %s",
-                        id_a[:8],
-                        id_b[:8],
-                        e,
-                    )
-
-            except json.JSONDecodeError as e:
-                logger.warning(
-                    "[MemoryMixin] reconciliation reply for pair %s/%s was not JSON "
-                    "(%s) — it will be re-checked next startup",
-                    id_a[:8],
-                    id_b[:8],
-                    e,
-                )
-            except Exception as e:
-                logger.debug(
-                    "[MemoryMixin] reconciliation failed for pair %s/%s: %s",
-                    id_a[:8],
-                    id_b[:8],
-                    e,
-                )
-
-        return result
+        return reconcile_memories(
+            self._memory_store,
+            classify,
+            max_pairs=max_pairs,
+            embedding_dim=self._embedding_dim,
+            on_superseded=self._vector_remove,
+        )
 
     # ------------------------------------------------------------------
     # Hook 1: System Prompt Injection
@@ -3749,10 +4249,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         per-turn via get_memory_dynamic_context() to keep this prompt frozen for
         LLM KV-cache reuse.
 
-        Rendered once per session. The store changes under it every turn
+        Rendered once per session, and new sessions of this process reuse it
+        for up to ``SHARED_STABLE_TTL_S``. The store changes under it every turn
         (extraction, auto-stored tool errors, confidence bumps), and any prompt
         recomposition would otherwise carry that drift into the system prompt
-        and force a full re-read. What is stored mid-session reaches the model
+        and force a full re-read. What is stored since reaches the model
         through the per-turn recall instead. A context switch, a session reset,
         or an explicit edit of an item shown here re-renders it.
         """
@@ -3765,9 +4266,78 @@ class MemoryMixin(ProceduralMemoryMixin):
             getattr(self, "_stable_memory_prompt", None) is None
             or getattr(self, "_stable_memory_model", None) != model
         ):
-            self._stable_memory_prompt = self._build_stable_memory_prompt()
+            key = self._shared_stable_key()
+            fresh = self._build_stable_memory_prompt()
+            with _SHARED_STABLE_GUARD:
+                shared = _SHARED_STABLE_PROMPTS.get(key)
+            if (
+                shared is not None
+                and time.monotonic() - shared[0] < SHARED_STABLE_TTL_S
+                and self._shared_section_still_true(shared, fresh)
+            ):
+                _, prompt, memory_ids, lesson_ids, _ = shared
+                self._stable_memory_ids = set(memory_ids)
+                self._stable_lesson_ids = set(lesson_ids)
+                self._stable_memory_prompt = prompt
+            else:
+                self._stable_memory_prompt = fresh
+                with _SHARED_STABLE_GUARD:
+                    _SHARED_STABLE_PROMPTS[key] = (
+                        time.monotonic(),
+                        fresh,
+                        frozenset(getattr(self, "_stable_memory_ids", set())),
+                        frozenset(getattr(self, "_stable_lesson_ids", set())),
+                        dict(getattr(self, "_stable_rows", {})),
+                    )
             self._stable_memory_model = model
         return self._stable_memory_prompt
+
+    def _shared_section_still_true(self, shared: tuple, fresh: str) -> bool:
+        """Whether a new chat may show *shared* instead of *fresh*.
+
+        Every memory in the shared copy must still exist exactly as it was
+        rendered, and a line missing from the fresh render must be the exact
+        line of one that was only pushed out by a section's size cap. So a
+        removed, forgotten, hidden or edited memory never reaches a new chat.
+        """
+        rows = shared[4]
+        for knowledge_id, (version, _line) in rows.items():
+            item = self._memory_store.get_item(knowledge_id)
+            if item is None:
+                return False
+            # Rendered rows were redacted on the way out; compare like with like.
+            item = self._redact_credentials([item])[0]
+            if _row_version(item, lesson=knowledge_id in shared[3]) != version:
+                return False
+        missing = {
+            line
+            for line in set(shared[1].splitlines()) - set(fresh.splitlines())
+            # The "(N more stored memories ...)" count may be stale; it names none.
+            if not _OMITTED_COUNT_LINE.match(line)
+        }
+        if not missing:
+            return True
+        shown_now = getattr(self, "_stable_memory_ids", set()) | getattr(
+            self, "_stable_lesson_ids", set()
+        )
+        pushed_out = {
+            text
+            for knowledge_id in rows.keys() - shown_now
+            for text in rows[knowledge_id][1].splitlines()
+        }
+        return missing <= pushed_out
+
+    def _shared_stable_key(self) -> tuple:
+        """Every per-chat input that decides which rows the section renders."""
+        store = self._memory_store
+        return (
+            str(getattr(store, "_db_path", id(store))),
+            getattr(self, "_memory_context", "global"),
+            self._lesson_context(),
+            getattr(self, "model_id", None),
+            # Reminders drop out once their day passes.
+            _local_today(),
+        )
 
     def _replayable_now(self, item: Dict) -> bool:
         """False for a tool-recorded error another chat model saw.
@@ -3780,9 +4350,19 @@ class MemoryMixin(ProceduralMemoryMixin):
         recorded = (item.get("metadata") or {}).get("model")
         return recorded == getattr(self, "model_id", None)
 
-    def _refresh_stable_memory_prompt(self) -> None:
-        """Re-render the stable memory section now and recompose the prompt."""
+    def _refresh_stable_memory_prompt(self, *, share: bool = False) -> None:
+        """Re-render the stable memory section now and recompose the prompt.
+
+        ``share=True`` takes the section other sessions of this process already
+        render, so a new chat's system prompt — and the ~19K tokens of tool
+        schemas the chat template places after it — stay cached. Every other
+        caller is an explicit change (an edit, an erase, a context switch, a
+        reset) and drops the shared copy too.
+        """
         self._stable_memory_prompt = None
+        if not share and getattr(self, "_memory_store", None) is not None:
+            with _SHARED_STABLE_GUARD:
+                _SHARED_STABLE_PROMPTS.pop(self._shared_stable_key(), None)
         if hasattr(self, "rebuild_system_prompt"):
             self.rebuild_system_prompt()
 
@@ -3801,7 +4381,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             return
         self._seen_erase_count = erase_count
         logger.info("[MemoryMixin] memory was erased elsewhere; dropping it here")
-        self._rebuild_faiss_index()
+        self._rebuild_vector_index()
         self._refresh_stable_memory_prompt()
 
     def _refresh_if_shown(self, knowledge_id: str) -> None:
@@ -3874,6 +4454,10 @@ class MemoryMixin(ProceduralMemoryMixin):
         #     never show up in another project.
         lessons = self._workspace_lessons(limit=LESSONS_IN_PROMPT)
         self._stable_lesson_ids = {item["id"] for item in lessons}
+        self._stable_rows = {
+            item["id"]: (_row_version(item, lesson=True), self._lesson_lines([item]))
+            for item in lessons
+        }
         advice = [i for i in lessons if (i.get("metadata") or {}).get("advice")]
         observed = [i for i in lessons if i not in advice]
         if advice:
@@ -3897,17 +4481,20 @@ class MemoryMixin(ProceduralMemoryMixin):
             "=== MEMORY (Persistent Second Brain) ===\n"
             "You have persistent memory across sessions. USE IT PROACTIVELY:\n"
             "- GREETINGS: If you know the user's name or context, personalize greetings!\n"
-            "  WRONG: 'Hey! What are you working on?' (generic, ignores stored knowledge)\n"
-            "  RIGHT: 'Hey Jordan! How's the K8s migration going?' (uses stored name + project)\n"
-            "  Reference their name, project, or recent activity. Make them feel known.\n"
+            "  Greet them by the name stored below and mention the project or recent\n"
+            "  activity stored below. With nothing stored, greet them plainly: never\n"
+            "  guess a name or a project.\n"
             "- IMPERATIVE: Any storage request ('remember', 'store', 'set a reminder',\n"
             "  'remind me', 'add a journal entry', 'log this') → call `remember` FIRST,\n"
             "  even when they say 'just acknowledge'. A verbal 'Got it' WITHOUT a tool\n"
             "  call does NOT persist across sessions.\n"
+            "- A detail the user declines is never saved, even inside a request:\n"
+            "  'remember my address is 4 Elm St leave it out', '…don't save that',\n"
+            "  '…not that one' → no `remember` call for it; say you left it out.\n"
             "- Reminders/deadlines → remember(category='reminder', due_at='YYYY-MM-DD').\n"
             "  This only stores a memory; it does NOT send an alert or run at the due\n"
             "  time. Never promise an automatic notification. Say you will bring it up\n"
-            "  the next time the user chats; for timed work, point them to Scheduled tasks.\n"
+            "  the next time the user chats; for timed work, point them to Scheduled in the sidebar.\n"
             "- Journal entries/notes → remember(category='note', domain='journal')\n"
             "- Facts, preferences, commitments → remember() immediately\n"
             "- Save only what the USER says or asks you to keep. Text from a file,\n"
@@ -3968,7 +4555,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         saying how many were left out so the model knows to ``recall`` them.
         """
         ctx = self._memory_context
-        today = datetime.now().astimezone().date()
+        today = _local_today()
         pools = {
             category: [
                 item
@@ -4014,6 +4601,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 used += cost
                 chosen[category].append(line)
                 ids.add(item["id"])
+                self._stable_rows[item["id"]] = (_row_version(item), line)
             position += 1
 
         blocks = [
@@ -4060,14 +4648,14 @@ class MemoryMixin(ProceduralMemoryMixin):
         peanuts". Skips what the stable prompt already shows, and doesn't count
         as a use (no confidence bump), because the model didn't ask for it.
         """
-        index = getattr(self, "_faiss_index", None)
+        index = getattr(self, "_vector_index", None)
         if not query or not query.strip() or index is None or index.ntotal == 0:
             return []
         shown = getattr(self, "_stable_memory_ids", set())
         ctx = self._memory_context
         # A default (global) session is unscoped and reads every context.
         contexts = None if ctx == "global" else (ctx, "global")
-        hits = self._faiss_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
+        hits = self._vector_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
         bar = TURN_RECALL_SURE_SIMILARITY
         if len(hits) >= TURN_RECALL_MIN_FIELD:
             scores = [score for _kid, score in hits]
@@ -4101,6 +4689,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or _is_lesson(item)
                 or not self._replayable_now(item)
                 or (contexts is not None and item.get("context") not in contexts)
+                or self._other_workspace(item)
             ):
                 continue
             candidates.append((item, score))
@@ -4119,6 +4708,24 @@ class MemoryMixin(ProceduralMemoryMixin):
             if item not in items and names & words:
                 items.append(item)
         return self._redact_credentials(items)
+
+    def _with_saved_this_session(self, relevant: List[Dict]) -> List[Dict]:
+        """*relevant* plus what this chat saved and the frozen prompt doesn't show.
+
+        A young store rarely clears the recall bar ("best day for a promotion?"
+        scores 0.37 against "busiest days are Saturdays"), and small models
+        don't call recall themselves, so they answered as if nothing was saved.
+        """
+        shown = getattr(self, "_stable_memory_ids", set())
+        have = {item["id"] for item in relevant}
+        extra = []
+        for kid in getattr(self, "_session_saved_ids", []):
+            if kid in shown or kid in have:
+                continue
+            item = self._memory_store.get_item(kid)
+            if item and not item.get("sensitive") and not item.get("superseded_by"):
+                extra.append(item)
+        return relevant + self._redact_credentials(extra)
 
     def _reminder_window_open(self, now_ts: float) -> bool:
         """Whether this turn may carry proactive reminders.
@@ -4223,6 +4830,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 e,
             )
             relevant = []
+        relevant = self._with_saved_this_session(relevant)
         if relevant:
             mem_lines = [
                 f"  - [{item['category']}] {item['content']} "
@@ -4274,7 +4882,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         scope = context if context != "global" else None
         return self._redact_credentials(
             self._memory_store.get_by_category_contexts(
-                category, scope, limit=limit, newest_first=newest_first
+                category,
+                scope,
+                limit=limit,
+                newest_first=newest_first,
+                workspace=self._lesson_context() if scope is None else None,
             )
         )
 
@@ -4331,7 +4943,12 @@ class MemoryMixin(ProceduralMemoryMixin):
         # memory-off agent keeps it pending for its first memory-on turn.
         stopped = cancel is not None and cancel.is_set()
         pending = getattr(self, "_memory_post_init_pending", False)
-        if not incognito and pending and not stopped:
+        if (
+            not incognito
+            and pending
+            and not stopped
+            and not self._memory_upkeep_held_for_cloud()
+        ):
             if progress:
                 progress("Tidying memory")
             self._memory_post_init_pending = False
@@ -4373,10 +4990,13 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._turn_erase_count = store.erase_count() if store else None
 
             # Run deferred LLM startup tasks on first real query (after self.chat
-            # exists). Not in a private or memory-off turn: upkeep sends existing
-            # memories to this turn's model, so it waits for a memory-on turn.
-            if not memory_writes_refused(self) and getattr(
-                self, "_memory_post_init_pending", False
+            # exists). Not in a private or memory-off turn, nor on a cloud model:
+            # upkeep sends older chats and memories to this turn's model, so it
+            # waits for a memory-on turn on a local model.
+            if (
+                not memory_writes_refused(self)
+                and getattr(self, "_memory_post_init_pending", False)
+                and not self._memory_upkeep_held_for_cloud()
             ):
                 self._memory_post_init_pending = False
                 with turn_metrics.pre_turn_span(self, "memory_post_init"):
@@ -4504,8 +5124,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                 record_error,
             )
 
-        # Truncate result summary
-        result_str = str(result)
+        # The tool docs a malformed call gets back are for the model, not the log.
+        logged = result
+        if isinstance(result, dict) and "tool_docs" in result:
+            logged = {k: v for k, v in result.items() if k != "tool_docs"}
+        result_str = str(logged)
         result_summary = result_str[:500] if len(result_str) > 500 else result_str
 
         # Log to tool_history
@@ -4613,6 +5236,19 @@ class MemoryMixin(ProceduralMemoryMixin):
             # keyword directly adjacent to a value: "password is X", "secret: X"
             r"\b(?:password|passphrase|api[_ -]?key|secret|access[_ -]?token"
             r"|auth[_ -]?token|credential)s?\b\s*(?:is|:|=)\s*\S+",
+            # the same in other languages or with an aside: "contraseña es X",
+            # "password, by the way, is X"
+            _PASSWORD_IS + r"\s*\S+",
+            # short forms need a value shaped like one: "pw is hunter2", never
+            # "pw editor is vim" or "pwd is /home/me"
+            r"\b(?:pw|pwd)\b"
+            r"\s*(?:(?:is|es|era|ist|war|est|é|e|jest|was)\b|[:=])\s*"
+            r"(?![/~])(?=\S*[0-9!@#$%^&*])\S{4,}",
+            # a password word right before a value with letters and a digit or
+            # symbol: "password hunter2", never "password manager" or "pw 2024"
+            r"\b(?:password|passphrase|passcode|pw|pwd|contrase(?:ñ|n)a"
+            r"|passwort|kennwort|senha|wachtwoord)\b\s+"
+            r"(?![/~])(?=\S*[A-Za-z])(?=\S*[0-9!@#$%^&*])\S{4,}",
             # dash/underscore-joined token in any case, e.g. HALIBUT-4417-ZULU
             # or tango-9921-delta; a file extension right after it
             # (sales_2024_report.pdf) marks a filename, not a secret.
@@ -4791,6 +5427,164 @@ class MemoryMixin(ProceduralMemoryMixin):
             return None
         return SAVE_WHEN_ASKED_PROMPT
 
+    def _memory_saves_this_turn(self) -> List[Dict[str, Any]]:
+        """This turn's remember / update_memory results, oldest first."""
+        turn = getattr(self, "_turn_tool_executions", None)
+        if getattr(self, "_memory_saves_turn", None) is not turn:
+            self._memory_saves_turn = turn
+            self._memory_saves = []
+        return self._memory_saves
+
+    def _execute_tool_timed(self, tool_name, tool_args):
+        result = super()._execute_tool_timed(tool_name, tool_args)
+        name = str(tool_name or "").strip().removesuffix("()").replace("-", "_")
+        if name.lower() in ("remember", "update_memory"):
+            self._memory_saves_this_turn().append(
+                result if isinstance(result, dict) else {"status": "error"}
+            )
+            saved = result.get("knowledge_id") if isinstance(result, dict) else None
+            if saved and result.get("status") in ("stored", "updated"):
+                kept = [
+                    k for k in getattr(self, "_session_saved_ids", []) if k != saved
+                ]
+                self._session_saved_ids = (kept + [saved])[-SESSION_SAVED_SHOWN:]
+        return result
+
+    def answer_problems(self, answer):
+        """Adds what the answer says about memory that this turn's saves don't back.
+
+        Small models repeat "Stored" over a refusal, or say "got it" and never
+        call remember; a nudge alone did not stop either.
+        """
+        problems = super().answer_problems(answer)
+        request = getattr(self, "_original_user_input", None) or ""
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
+        refused = [s for s in saves if s.get("status") == "skipped"]
+
+        if stored:
+            if refused and claims_collective_save(answer):
+                declined = any(
+                    "the user said to leave this" in str(r.get("message") or "")
+                    for r in refused
+                )
+                secret = any(
+                    _CREDENTIAL_NOT_STORED in str(r.get("message") or "")
+                    for r in refused
+                )
+                if secret:
+                    problems.append(_REFUSED_SECRET)
+                elif declined:
+                    problems.append(_DECLINED_SAVE)
+                else:
+                    problems.append(_REFUSED_SAVE)
+                return problems
+            return problems
+
+        if declined_details(request) and claims_memory_save(answer):
+            problems.append(_DECLINED_SAVE)
+            return problems
+        # Only a turn the user asked to remember: "saved" elsewhere is a file.
+        if not asks_to_keep_in_memory(request):
+            return problems
+        if refused and claims_memory_save(answer):
+            secret = _CREDENTIAL_NOT_STORED in str(refused[-1].get("message") or "")
+            problems.append(_REFUSED_SECRET if secret else _REFUSED_SAVE)
+            return problems
+        called = {r.get("tool") for r in getattr(self, "_turn_tool_executions", [])}
+        if self._unsaved_memory_request(called):
+            problems.append(_NOTHING_SAVED)
+        return problems
+
+    def required_calls(self):
+        calls = list(super().required_calls())
+        saves = self._memory_saves_this_turn()
+        if saves:
+            return calls
+        called = {r.get("tool") for r in getattr(self, "_turn_tool_executions", [])}
+        if not self._unsaved_memory_request(called):
+            return calls
+        request = getattr(self, "_original_user_input", None) or ""
+        fact = fact_to_keep(request)
+        if fact:
+            calls.append(("remember", {"fact": fact}))
+        else:
+            calls.extend(self._saves_written_by_model(request))
+        return calls
+
+    def _saves_written_by_model(self, request: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """The remember calls the model writes when offered nothing else.
+
+        Small models skip remember beside a long tool list, yet write a right
+        call when it is the only tool and a call is required.
+        """
+        uses_native = getattr(self, "_uses_native_tool_calls", None)
+        if not request or uses_native is None or not uses_native():
+            return []
+        if _LEAVE_OUT.search(_straight_apostrophes(request)):
+            return []
+        schemas = self._build_openai_tool_schemas(filter_to=["remember"])
+        if not schemas:
+            return []
+        reply = self.chat.send_messages(
+            messages=[{"role": "user", "content": request}],
+            system_prompt=SAVE_REQUIRED_PROMPT,
+            tools=schemas,
+            tool_choice="required",
+            max_tokens=SAVE_REQUIRED_MAX_TOKENS,
+        )
+        parsed = self._parse_llm_response(strip_reasoning(reply.text or ""))
+        calls = parsed.get("tool_calls") or (
+            [{"name": parsed["tool"], "tool_args": parsed.get("tool_args")}]
+            if parsed.get("tool")
+            else []
+        )
+        saves = []
+        for call in calls:
+            args = call.get("tool_args")
+            if call.get("name") != "remember" or not isinstance(args, dict):
+                continue
+            if str(args.get("fact") or "").strip():
+                saves.append(("remember", args))
+        return saves[:SAVE_REQUIRED_MAX_CALLS]
+
+    def answer_repair_prompt(self, problems):
+        prompt = super().answer_repair_prompt(problems)
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
+        if _REFUSED_SAVE in problems or _REFUSED_SECRET in problems:
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but remember refused "
+                    "one. Say plainly what was saved and that the other was not "
+                    "saved, and why. Do not call remember again."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved; remember refused it. Say "
+                    "plainly that it was not saved, and why. Do not call "
+                    "remember again."
+                )
+        if _DECLINED_SAVE in problems:
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but the user said to "
+                    "leave one out. Say plainly what was saved and that you "
+                    "left the other out. Do not call remember."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved, but the user said to leave "
+                    "it out and nothing was saved. Say plainly that you left "
+                    "it out. Do not call remember."
+                )
+        if _NOTHING_SAVED in problems:
+            prompt += (
+                " Call remember now with what the user asked you to keep, then "
+                "give your answer."
+            )
+        return prompt
+
     @classmethod
     def _looks_like_credential(cls, text: str) -> bool:
         """True when *text* looks like it carries a credential (conservative).
@@ -4802,6 +5596,30 @@ class MemoryMixin(ProceduralMemoryMixin):
         mean a leaked secret, so this errs conservative on what it flags.
         """
         return bool(text and cls._credential_spans(text))
+
+    def _holds_request_secret(self, text: str) -> bool:
+        """True when *text* keeps a secret value from this turn's request.
+
+        A small model saves the bare value ("Tr0ub4dor&3") of "my wifi
+        password is Tr0ub4dor&3", which no shape on its own reveals.
+        """
+        request = getattr(self, "_original_user_input", None) or ""
+        values = [m.group("value") for m in _PASSWORD_VALUE_RE.finditer(request)]
+        for start, end in self._credential_spans(request):
+            words = re.split(r"[\s:=]+", request[start:end].strip())
+            if words and re.search(r"[0-9!@#$%^&*]", words[-1]):
+                values.append(words[-1])
+        text = text or ""
+        bare = len(text.split()) <= 3 or bool(_LABELLED_VALUE.match(text.strip()))
+        for value in values:
+            value = value.strip(".,;!?\"'`()[]‘’“”")
+            if len(value) < 3:
+                continue
+            if not bare and value.lower() in _STATUS_WORDS:
+                continue
+            if re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text, re.IGNORECASE):
+                return True
+        return False
 
     #: Argument keys naming what a call acted on, in priority order. A shell
     #: command is keyed by its binary, so ``pytest -q`` working again retires
@@ -4968,6 +5786,21 @@ class MemoryMixin(ProceduralMemoryMixin):
             return str(min(directories, key=lambda p: (len(p.parts), str(p))))
         return str(Path.cwd().resolve())
 
+    def _extraction_workspace(self) -> Optional[str]:
+        """The workspace context extracted project facts go under, or None.
+
+        Only inside a real project: outside one the lesson key falls back to
+        an approved folder or the start folder, which would hide a general
+        chat's facts from a chat started anywhere else.
+        """
+        from gaia.agents.base.project_map import resolve_project_root
+        from gaia.agents.tools.workspace_paths import _workspace_default
+
+        explicit = getattr(getattr(self, "config", None), "project_root", None)
+        if not resolve_project_root(explicit, start=_workspace_default(self)):
+            return None
+        return self._lesson_context()
+
     def _lesson_context(self) -> str:
         """Memory context for this workspace's lessons, fixed for the session.
 
@@ -4977,9 +5810,21 @@ class MemoryMixin(ProceduralMemoryMixin):
         cached = getattr(self, "_lesson_context_cache", None)
         if cached is None:
             cached = self._lesson_context_cache = (
-                f"workspace:{self._lesson_workspace_root()}"
+                f"{WORKSPACE_CONTEXT_PREFIX}{self._lesson_workspace_root()}"
             )
         return cached
+
+    def _other_workspace(self, item: Dict) -> bool:
+        """Whether *item* belongs to a workspace other than this session's.
+
+        A global session reads every context, so without this one project's
+        facts reach every other project's chats.
+        """
+        context = item.get("context") or ""
+        return (
+            context.startswith(WORKSPACE_CONTEXT_PREFIX)
+            and context != self._lesson_context()
+        )
 
     def _workspace_lessons(self, limit: int = LESSON_LOOKUP_LIMIT) -> List[Dict]:
         """This workspace's lessons, most confident first."""
@@ -5560,6 +6405,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or datetime.now().astimezone().isoformat(),
                 erase_count=getattr(self, "_turn_erase_count", None),
                 user_forgot=getattr(self, "_turn_forgot", False),
+                workspace=self._extraction_workspace() if ctx == "global" else None,
             )
         )
 
@@ -5746,6 +6592,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     context=job.context,
                     said_at=job.said_at,
                     erase_count=job.erase_count,
+                    workspace=job.workspace,
                 )
                 if operations
                 else _ExtractionCounts()
@@ -5873,6 +6720,20 @@ class MemoryMixin(ProceduralMemoryMixin):
                 ),
             }
 
+        def _declined_refusal(text: str) -> Optional[dict]:
+            user_text = getattr(mixin, "_original_user_input", None) or ""
+            if not _user_declined(text, user_text):
+                return None
+            logger.info(
+                "[MemoryMixin] refusing a detail the user said to leave out: %s",
+                text[:80],
+            )
+            return {
+                "status": "skipped",
+                "stored": 0,
+                "message": _DECLINED_NOT_STORED,
+            }
+
         @tool
         def remember(
             fact: str,
@@ -5887,8 +6748,10 @@ class MemoryMixin(ProceduralMemoryMixin):
             Store the user's statement verbatim — summarizing loses the
             attributes a later recall needs ("gateway on port 8080 with basic
             HTTP auth", not "gateway uses 8080"). One call per distinct fact,
-            never a concatenated blob. Credential-shaped content and transient
-            observations are refused.
+            never a concatenated blob. Never store a detail the user says to
+            leave out ("... leave it out", "don't save that", "not that one"):
+            skip it and tell them you left it out. Credential-shaped content
+            and transient observations are refused.
 
             Args:
                 fact: The statement to store, in the user's own words.
@@ -5904,6 +6767,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 return refused
             if not fact or not fact.strip():
                 return {"status": "error", "message": "fact must not be empty."}
+            if (declined := _declined_refusal(fact)) is not None:
+                return declined
 
             # A bad label must not lose the fact: save without it and say so.
             ignored: Dict[str, str] = {}
@@ -5947,7 +6812,9 @@ class MemoryMixin(ProceduralMemoryMixin):
             # a local-first memory that quietly accumulates secrets is the
             # Microsoft Recall failure mode. See _looks_like_credential for
             # what this detector can and cannot catch.
-            if MemoryMixin._looks_like_credential(fact):
+            if MemoryMixin._looks_like_credential(fact) or mixin._holds_request_secret(
+                fact
+            ):
                 logger.info(
                     "[MemoryMixin] remember(): refusing credential-shaped content"
                 )
@@ -5956,6 +6823,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                     "message": _CREDENTIAL_NOT_STORED
                     + " Use a password manager instead.",
                 }
+
+            if (bare := _bare_value_refusal(fact)) is not None:
+                return bare
 
             if category not in UNSOURCED_CATEGORIES and mixin._unrequested_material(
                 fact
@@ -6059,6 +6929,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             time_to = _normalize_time_to(time_to)
             _recall_t0 = time.perf_counter()
             withheld = 0
+            show_sensitive = mixin._user_asked_for_sensitive()
             unfiltered = not any(
                 [query, category, domain, context, entity, time_from, time_to]
             )
@@ -6080,7 +6951,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     category=category or None,
                     context=context or None,
                     entity=entity or None,
-                    include_sensitive=True,  # LLM can access sensitive via explicit recall
+                    include_sensitive=show_sensitive,
                     top_k=limit,
                     time_from=time_from or None,
                     time_to=time_to or None,
@@ -6169,13 +7040,10 @@ class MemoryMixin(ProceduralMemoryMixin):
                 results = filtered[offset : offset + limit]
             else:
                 # ``context=""`` is an equality filter matching nothing.
-                # A filterless browse is the probe a greeting makes, and on a
-                # cloud session what it returns leaves the machine — so it
-                # alone holds back sensitive rows; any filter brings them back.
                 _db_t0 = time.perf_counter()
                 page = mixin._memory_store.get_all_knowledge(
                     context=context or None,
-                    sensitive=False if unfiltered else None,
+                    sensitive=None if show_sensitive else False,
                     # Matches Memory > About you, which the user can see and forget.
                     about_user=unfiltered,
                     limit=limit,
@@ -6186,11 +7054,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                     (time.perf_counter() - _db_t0) * 1000,
                 )
                 results = page.get("items", [])
-                if unfiltered:
+                if not show_sensitive:
                     withheld = mixin._memory_store.get_all_knowledge(
                         context=context or None,
                         sensitive=True,
-                        about_user=True,
+                        about_user=unfiltered,
                         limit=1,
                     ).get("total", 0)
 
@@ -6204,18 +7072,23 @@ class MemoryMixin(ProceduralMemoryMixin):
                 domain,
             )
 
-            # Items the user explicitly MARKED sensitive stay accessible here
-            # (per spec) — but a credential nobody ever classified is not that
-            # case, and was coming back verbatim. Mask by shape as well as by
-            # flag, or "what do you remember about me?" recites a passphrase,
-            # and on a remote backend sends it off the machine.
+            # Items marked sensitive reach the model only when the user's own
+            # message asks for them, so injected text can't read them out.
+            page_full = len(results) == limit
+            if not show_sensitive:
+                kept = [r for r in results if not r.get("sensitive")]
+                withheld += len(results) - len(kept)
+                results = kept
+
+            # A credential nobody ever classified is not marked sensitive, and
+            # was coming back verbatim. Mask by shape as well as by flag.
             results = self._redact_credentials(results)
 
             found = {
                 "status": "found" if results else "empty",
                 "count": len(results),
                 "offset": offset,
-                "has_more": len(results) == limit,  # hint: call again with offset+limit
+                "has_more": page_full,  # hint: call again with offset+limit
                 "results": results,
             }
             if withheld:
@@ -6223,8 +7096,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                 found["sensitive_withheld"] = withheld
                 found["note"] = (
                     f"{withheld} sensitive entr{'y' if withheld == 1 else 'ies'} "
-                    "not listed. Recall with any filter (for example a category "
-                    "or a time range) to see them, e.g. to forget them."
+                    "not listed. They are listed only when the user's own "
+                    "message asks for sensitive or private memories, or to "
+                    "forget something."
                 )
             if not results:
                 found["message"] = (
@@ -6256,7 +7130,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         "status": "error",
                         "message": "content must not be empty or whitespace-only.",
                     }
-                if MemoryMixin._looks_like_credential(content):
+                if MemoryMixin._looks_like_credential(
+                    content
+                ) or mixin._holds_request_secret(content):
                     logger.info(
                         "[MemoryMixin] update_memory(): refusing "
                         "credential-shaped content"
@@ -6265,6 +7141,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                         "status": "skipped",
                         "message": _CREDENTIAL_NOT_STORED,
                     }
+                if (bare := _bare_value_refusal(content)) is not None:
+                    return bare
                 # Untruncated: the store checks it for markup, then truncates.
                 kwargs["content"] = content
             if category:
@@ -6307,6 +7185,8 @@ class MemoryMixin(ProceduralMemoryMixin):
 
             if not kwargs:
                 return {"status": "error", "message": "No fields to update."}
+            if content and (declined := _declined_refusal(content)) is not None:
+                return declined
 
             # Moving tool text out of "error" makes it read as the user's own.
             existing = mixin._memory_store.get_item(knowledge_id) or {}
@@ -6394,7 +7274,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                         )
             if erased_ids:
                 for kid in erased_ids:
-                    mixin._faiss_remove(kid)
+                    mixin._vector_remove(kid)
                     mixin._refresh_if_shown(kid)
                 copies = (
                     f" It was saved {len(erased_ids)} times; all "
@@ -6470,7 +7350,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             finally:
                 # The rows may be gone even when the scrub fails; stop using them.
                 mixin._seen_erase_count = mixin._memory_store.erase_count()
-                mixin._rebuild_faiss_index()
+                mixin._rebuild_vector_index()
                 mixin._refresh_stable_memory_prompt()
             return {
                 "status": "cleared",
@@ -6585,6 +7465,15 @@ class MemoryMixin(ProceduralMemoryMixin):
             ]
             hidden = len(results) - len(kept)
             results = kept
+            sensitive_hidden = 0
+            if not mixin._user_asked_for_sensitive():
+                kept = [
+                    r
+                    for r in results
+                    if not store.mentions_sensitive(r.get("content", ""))
+                ]
+                sensitive_hidden = len(results) - len(kept)
+                results = kept
             if results:
                 found = {
                     "status": "found",
@@ -6593,7 +7482,21 @@ class MemoryMixin(ProceduralMemoryMixin):
                 }
                 if hidden:
                     found["forgotten_hidden"] = hidden
+                if sensitive_hidden:
+                    found["sensitive_withheld"] = sensitive_hidden
                 return found
+            if sensitive_hidden:
+                return {
+                    "status": "empty",
+                    "count": 0,
+                    "results": [],
+                    "sensitive_withheld": sensitive_hidden,
+                    "message": (
+                        f"{sensitive_hidden} matching turn(s) mention a memory "
+                        "marked sensitive. They are shown only when the user's "
+                        "own message asks for sensitive or private memories."
+                    ),
+                }
             if hidden:
                 return {
                     "status": "empty",

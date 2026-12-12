@@ -17,6 +17,8 @@ import {
   API_VERSION,
   DEFAULT_PORT,
   RESERVED_PORT,
+  TOKEN_ENV_VAR,
+  TOKEN_FILE_ENV_VAR,
   sidecarExecutableName,
   tuiExecutableName,
 } from "../src/lifecycle.js";
@@ -111,17 +113,41 @@ describe("contract constants", () => {
     // Derived from the Python source, not restated, so a bump on one side
     // without the other fails here instead of silently drifting.
     const serverPy = fs.readFileSync(
-      path.join(__dirname, "..", "..", "python", "gaia_agent", "server.py"),
+      path.join(__dirname, "..", "..", "python", "gaiapy", "server.py"),
       "utf8",
     );
     const match = serverPy.match(/^API_VERSION = "([^"]+)"/m);
     if (!match) {
       throw new Error(
-        "could not find `API_VERSION = \"...\"` in gaia_agent/server.py — " +
+        "could not find `API_VERSION = \"...\"` in gaiapy/server.py — " +
           "update this test's regex if the sidecar's declaration moved",
       );
     }
     expect(API_VERSION).toBe(match[1]);
+  });
+
+  /** Read a caller-auth name from Python, so a rename on one side fails here. */
+  function callerAuthEnvVar(name: string): string {
+    const callerAuthPy = fs.readFileSync(
+      path.join(__dirname, "..", "..", "python", "gaiapy", "caller_auth.py"),
+      "utf8",
+    );
+    const match = callerAuthPy.match(new RegExp(`^${name} = "([^"]+)"`, "m"));
+    if (!match) {
+      throw new Error(
+        `could not find \`${name} = "..."\` in gaiapy/caller_auth.py: ` +
+          "update this test's regex if the sidecar's declaration moved",
+      );
+    }
+    return match[1];
+  }
+
+  it("matches the sidecar's token-file env var", () => {
+    expect(TOKEN_FILE_ENV_VAR).toBe(callerAuthEnvVar("TOKEN_FILE_ENV_VAR"));
+  });
+
+  it("matches the sidecar's legacy token env var", () => {
+    expect(TOKEN_ENV_VAR).toBe(callerAuthEnvVar("TOKEN_ENV_VAR"));
   });
 });
 

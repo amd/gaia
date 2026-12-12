@@ -6,10 +6,16 @@
 # a machine you use. CI runs it from .github/workflows/windows_setup.yml.
 #
 #   pwsh installer/tui/nsis/smoke-test.ps1 -Setup dist/gaia-0.25.0-win-x64-setup.exe -Version 0.25.0
+#
+# -StubGaiacpp is for a setup whose gaiacpp.exe is a stand-in (the PR gate): it
+# is still installed, refused while held and removed, but not asked its version.
+# -StubSidecar is the same for gaia-agent.exe: a stand-in carries no install record.
 
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
-    [Parameter(Mandatory = $true)][string]$Version
+    [Parameter(Mandatory = $true)][string]$Version,
+    [switch]$StubGaiacpp,
+    [switch]$StubSidecar
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,7 +114,7 @@ function Write-LockDiagnostics([string[]]$Paths) {
             Write-Host "lock diagnostic: $($_.Exception.Message)"
         }
     }
-    $processes = Get-Process -Name 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent' -ErrorAction SilentlyContinue
+    $processes = Get-Process -Name 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent', 'gaiacpp' -ErrorAction SilentlyContinue
     if ($processes) {
         Write-Host (($processes | Select-Object Id, ProcessName, Path | Format-Table -AutoSize | Out-String).TrimEnd())
     } else {
@@ -194,10 +200,26 @@ if (Test-Path $uiDefault) {
     throw "a terminal-only install wrote to $uiDefault - the desktop app's folder"
 }
 if (Test-Path $uiKey) { throw "a terminal-only install installed the desktop app" }
-foreach ($f in 'gaia-cli.exe', 'gaia-agent.exe', 'gaia.exe', '_internal', 'Uninstall.exe') {
+foreach ($f in 'gaia-cli.exe', 'gaia-agent.exe', 'gaiacpp.exe', 'gaia.exe', '_internal', 'Uninstall.exe') {
     if (-not (Test-Path "$tuiDir\$f")) { throw "$f did not land in $tuiDir" }
 }
+# The daemon starts the installed gaia-agent.exe only when it matches this record.
+if (-not $StubSidecar) {
+    $record = "$tuiDir\gaia-agent.install.json"
+    if (-not (Test-Path $record)) { throw "the setup installed no $record, so the daemon would refuse its gaia-agent.exe" }
+    $recorded = (Get-Content -Raw $record | ConvertFrom-Json).sha256
+    $actual = (Get-FileHash -Algorithm SHA256 "$tuiDir\gaia-agent.exe").Hash.ToLower()
+    if ($recorded -ne $actual) { throw "$record records $recorded, but the installed gaia-agent.exe is $actual" }
+}
 if (Test-Path "$tuiDir\gaia-tui.exe") { throw "the old gaia-tui.exe was left in $tuiDir" }
+# gaia-cli runs the gaiacpp beside it (and $tuiDir is on PATH, checked below),
+# so this is the agent the terminal answers with.
+if (-not $StubGaiacpp) {
+    $nativeVersion = (& "$tuiDir\gaiacpp.exe" --version | Out-String).Trim()
+    Write-Host "gaiacpp --version -> $nativeVersion"
+    if ($LASTEXITCODE -ne 0) { throw "the installed gaiacpp.exe did not start (exit $LASTEXITCODE): $nativeVersion" }
+    if ($nativeVersion -cne "gaiacpp $Version") { throw "the installed gaiacpp.exe printed '$nativeVersion', expected 'gaiacpp $Version'" }
+}
 # The frozen core the terminal runs setup and the daemon with: no Python needed.
 $coreVersion = & "$tuiDir\gaia.exe" --version 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw "the installed gaia.exe did not start: $coreVersion" }
@@ -267,6 +289,15 @@ try {
 }
 if ((Get-FileHash "$tuiDir\gaia-cli.exe" -Algorithm SHA256).Hash -ne $before.Hash) { throw "the refused install still rewrote gaia-cli.exe" }
 if (Test-Path $uiKey) { throw "a plain /S re-run on a terminal-only machine added the desktop app" }
+# gaiacpp.exe outlives a closed gaia-cli when it is left behind, so it is checked on its own.
+$held = [System.IO.File]::Open("$tuiDir\gaiacpp.exe", 'Open', 'Read', 'Read')
+try {
+    $rc = Invoke-Setup @('/S')
+    if ($rc -ne 2) { throw "re-install over an in-use gaiacpp should exit 2 (running), got $rc" }
+} finally {
+    $held.Dispose()
+}
+if ((Get-FileHash "$tuiDir\gaia-cli.exe" -Algorithm SHA256).Hash -ne $before.Hash) { throw "the install refused over gaiacpp.exe still rewrote gaia-cli.exe" }
 
 # ── 4. Add the desktop app ─────────────────────────────────────────────────
 $rc = Invoke-Setup @('/S', '/COMPONENTS=ui')
@@ -280,7 +311,7 @@ if (-not (Test-Path "$startMenu\GAIA.lnk")) { throw "no Start menu shortcut for 
 if ((Get-FileHash "$tuiDir\gaia-cli.exe" -Algorithm SHA256).Hash -ne $before.Hash) { throw "adding the desktop app changed the terminal" }
 
 # ── 5. Plain /S with both installed updates both, and leaves one of each ──
-$bothExecutables = @("$uiDir\gaia-desktop.exe", "$tuiDir\gaia-cli.exe", "$tuiDir\gaia-agent.exe")
+$bothExecutables = @("$uiDir\gaia-desktop.exe", "$tuiDir\gaia-cli.exe", "$tuiDir\gaia-agent.exe", "$tuiDir\gaiacpp.exe")
 foreach ($exe in $bothExecutables) { Wait-Writable $exe }
 $rc = Invoke-Setup @('/S')
 if ($rc -ne 0) {

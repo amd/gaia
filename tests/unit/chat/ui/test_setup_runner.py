@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -374,9 +375,9 @@ def test_setup_output_removes_ansi_codes_from_the_model_and_details_log():
 
 def test_describe_reads_the_chat_model_setup_chose():
     progress = sr.describe(
-        "   Chat model: Qwen3.6-35B-A3B-GGUF — this PC has 32 GB for models (AMD iGPU)"
+        "   Chat model: Qwen4-35B-A3B-GGUF — this PC has 32 GB for models (AMD iGPU)"
     )
-    assert progress is not None and progress.chat_model == "Qwen3.6-35B-A3B-GGUF"
+    assert progress is not None and progress.chat_model == "Qwen4-35B-A3B-GGUF"
     assert progress.phase is None and not progress.text
     mine = sr.describe(
         "   Chat model: Gemma-4-E4B-it-GGUF (default_model in ~/.gaia/config.json)"
@@ -432,10 +433,10 @@ def test_steps_never_promise_a_download_size_setup_has_not_chosen():
 
 
 def test_view_names_the_chat_model_once_setup_picks_it():
-    run = sr.SetupRun(False, phase=sr.PHASE_MODELS, chat_model="Qwen3.6-35B-A3B-GGUF")
+    run = sr.SetupRun(False, phase=sr.PHASE_MODELS, chat_model="Qwen4-35B-A3B-GGUF")
     view = run.view()
-    assert view["chat_model"] == "Qwen3.6-35B-A3B-GGUF"
-    assert "Qwen3.6-35B-A3B-GGUF" in view["steps"][1]["detail"]
+    assert view["chat_model"] == "Qwen4-35B-A3B-GGUF"
+    assert "Qwen4-35B-A3B-GGUF" in view["steps"][1]["detail"]
 
 
 def test_server_only_lists_just_the_server_step():
@@ -559,6 +560,45 @@ def test_a_cloud_run_tests_a_chat_on_the_cloud_model(monkeypatch):
     assert view["state"] == "ready"
     assert turns == ["fireworks.deepseek-v4p1-flash"]
     assert [t["job"] for t in view["tests"] if t["state"] == "passed"][-1] == "agent"
+
+
+def test_a_cloud_run_init_only_warned_about_ends_failed_on_the_backend_row(
+    monkeypatch,
+):
+    """init exits 0 after warning; the load check then finds the embedder missing."""
+    output = b"Step 1/5: Starting Lemonade Server...\n"
+    _popen(monkeypatch, _FakeProc(io.BytesIO(output), returncode=0))
+    runner = sr.SetupRunner()
+    embedder = "user.embeddinggemma-300m-GGUF"
+
+    def check(skip_chat_model, load, **_k):
+        # init reported these while it ran; the fake process has no event channel.
+        runner._on_event(
+            {
+                "event": "component",
+                "component": "backend",
+                "state": "failed",
+                "kind": "transient",
+            }
+        )
+        return {
+            "ready": False,
+            "reasons": [f"Model '{embedder}' is not downloaded"],
+            "models": [],
+        }
+
+    monkeypatch.setattr(sr, "check", check)
+    runner.start(
+        skip_chat_model=True, chat_model_for=lambda run: "fireworks.deepseek-v4p1-flash"
+    )
+    view = _wait_done(runner)
+    # What the setup screen offers "Finish without it" on.
+    assert view["state"] == "failed"
+    assert view["skip_chat_model"] is True
+    assert view["components"]["backend"] == "failed"
+    assert view["component_kinds"] == {"backend": "transient"}
+    assert not view.get("problem")
+    assert embedder in view["error"]
 
 
 def test_a_cloud_run_with_no_saved_cloud_model_fails_its_chat_test(monkeypatch):
@@ -700,7 +740,7 @@ def test_a_failed_server_only_run_fails_like_any_run(monkeypatch):
 def test_a_run_follows_the_chat_model_and_the_users_server(monkeypatch):
     output = (
         "Step 1/5: Starting Lemonade Server...\n"
-        "   Chat model: Qwen3.6-35B-A3B-GGUF — this PC has 32 GB for models\n"
+        "   Chat model: Qwen4-35B-A3B-GGUF — this PC has 32 GB for models\n"
         "Step 2/5: Downloading models for 'gaia' profile...\n"
     ).encode()
     _popen(monkeypatch, _FakeProc(io.BytesIO(output)))
@@ -711,9 +751,9 @@ def test_a_run_follows_the_chat_model_and_the_users_server(monkeypatch):
     runner = sr.SetupRunner()
     runner.start(skip_chat_model=False, chat_model_for=_local_chat)
     view = _wait_done(runner)
-    assert view["chat_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert view["chat_model"] == "Qwen4-35B-A3B-GGUF"
     assert view["steps"][0]["label"] == "Use your Lemonade Server"
-    assert "Qwen3.6-35B-A3B-GGUF" in view["steps"][1]["detail"]
+    assert "Qwen4-35B-A3B-GGUF" in view["steps"][1]["detail"]
 
 
 def test_init_error_lines_are_not_wrapped_at_80_columns(monkeypatch):
@@ -1076,6 +1116,29 @@ def test_an_env_server_that_does_not_answer_says_so_plainly(users_server):
     assert "lemonade-server serve" not in str(problem)
 
 
+def test_a_chosen_server_on_this_pc_is_named_not_the_tray(users_server, monkeypatch):
+    """The tray starts the default server, not the one at the chosen address."""
+    real_hint = lemonade_launcher.describe_start_hint
+    users_server("http://127.0.0.1:4328/api/v1", "config")
+    tray = r"C:\lemonade_server\bin\LemonadeServer.exe"
+    monkeypatch.setattr(lemonade_launcher, "describe_start_hint", real_hint)
+    monkeypatch.setattr(
+        lemonade_launcher,
+        "resolve_lemonade",
+        lambda: lemonade_launcher.LemonadeTooling(
+            found=True, kind="modern", client_path=tray, server_launcher=tray
+        ),
+    )
+
+    problem = _REAL_SERVER_PROBLEM()
+
+    assert problem["start"] == (
+        "The model server GAIA uses is at 127.0.0.1:4328. "
+        f"{lemonade_launcher.OTHER_SERVER_START_HINT}"
+    )
+    assert "tray" not in problem["start"]
+
+
 def test_a_saved_server_that_does_not_answer_offers_gaias_own(users_server):
     users_server("http://localhost:13305/api/v1", "config")
     problem = _REAL_SERVER_PROBLEM()
@@ -1345,7 +1408,7 @@ def test_progress_is_still_read_through_colour_codes():
 
 GEMMA = "Gemma-4-E4B-it-GGUF"
 EMBED = "user.embeddinggemma-300m-GGUF"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 
 
 def _plan_event(**extra):
@@ -2135,6 +2198,51 @@ def test_the_where_to_look_hint_stays_with_the_failed_download():
     ]
 
 
+@pytest.mark.parametrize("has_bundle", [True, False])
+def test_a_missing_ca_file_reaches_the_failed_download_row(
+    monkeypatch, tmp_path, has_bundle
+):
+    """#7226: the remedy shows on the row, not only in gaia.log."""
+    from gaia.installer.init_command import InitCommand
+    from gaia.llm import lemonade_tls
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    files = {lemonade_tls.SYSTEM_CA_BUNDLES[2]} if has_bundle else set()
+    real_problem = lemonade_tls.ca_store_problem
+    monkeypatch.setattr(
+        lemonade_tls,
+        "ca_store_problem",
+        lambda **_: real_problem(platform="linux", exists=files.__contains__),
+    )
+    hint = InitCommand._server_problem_hint(SimpleNamespace(_lemonade_base_url=None))
+    assert hint.startswith("This PC")
+    assert hint.endswith("for the server's own error.")
+
+    runner = sr.SetupRunner()
+    run = sr.SetupRun(skip_chat_model=False)
+    runner._run = run
+    runner._on_event({"event": "plan", "models": [{"id": "a-GGUF"}]})
+    runner._consume(run, "Downloading: a-GGUF")
+    runner._on_event({"event": "error", "model": "a-GGUF", "message": "boom"})
+    runner._consume(run, f"   {hint}")
+    runner._consume(run, "Testing chat model inference...")
+    assert runner._models["a-GGUF"].log[-1] == hint
+
+
+def test_the_hint_names_no_ca_problem_once_lemond_was_given_the_file(
+    monkeypatch, tmp_path
+):
+    from gaia.installer.init_command import InitCommand
+    from gaia.llm import lemonade_tls
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.setattr(lemonade_tls, "ca_store_problem", lambda **_: "no CA file")
+    EmbeddedLemonade()._write_state({"pid": 1, "port": 2, "ca_supplied": True})
+    hint = InitCommand._server_problem_hint(SimpleNamespace(_lemonade_base_url=None))
+    assert hint.startswith("Read ") and "no CA file" not in hint
+
+
 def test_gaias_own_console_bar_collapses_too():
     m = sr.ModelProgress(id="a-GGUF")
     m.add_log("   [━━━━──────]  40%  2.00 GB / 5.00 GB")
@@ -2768,3 +2876,81 @@ def test_failed_model_test_does_not_hide_a_failed_component(monkeypatch):
     assert runner._run.failed_by_tests is False
     assert view["components"] == {"server": "failed"}
     assert _models(runner)[VOICE]["state"] == "failed"
+
+
+def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gaia.installer import init_command
+    from gaia.installer.init_command import MemoryShortfall
+    from gaia.ui import database, run_manager
+
+    runner, _row = _extra_run(monkeypatch, "memory", "Not enough free memory")
+    speak_calls = []
+
+    class _StreamingChatRetestClient(_NoPullClient):
+        base_url = "http://127.0.0.1:8000/api/v1"
+
+        def __init__(self):
+            self.loaded = ["Qwen3-0.6B-GGUF"]
+            self.unloaded = []
+
+        def health_check(self):
+            return {"all_models_loaded": [{"model_name": m} for m in self.loaded]}
+
+        def unload_model(self, model_id, **_kw):
+            self.unloaded.append(model_id)
+            if model_id in self.loaded:
+                self.loaded.remove(model_id)
+
+        def _wait_model_state(self, *_a, **_kw):
+            return True
+
+    client = _StreamingChatRetestClient()
+    active_sessions = ["sess-1234"]
+    fake_db = MagicMock()
+    fake_db.get_session.return_value = {
+        "title": "Quarterly Plan",
+        "model": "Qwen3-0.6B-GGUF",
+    }
+
+    monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        init_command.InitCommand, "_uses_saved_server", staticmethod(lambda: False)
+    )
+    monkeypatch.setattr(
+        run_manager.run_manager, "active_sessions", lambda: list(active_sessions)
+    )
+    monkeypatch.setattr(database, "ChatDatabase", lambda: fake_db)
+
+    def _fake_speak(_base_url, model_id):
+        speak_calls.append(model_id)
+        if "Qwen3-0.6B-GGUF" in client.loaded:
+            return MemoryShortfall(f"Not enough free memory to load {model_id}")
+        return None
+
+    monkeypatch.setattr(init_command, "_speak_once", _fake_speak)
+
+    runner.download_model(client, VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "memory_in_use"
+    assert row["in_use_models"] == ["Qwen3-0.6B-GGUF"]
+    assert row["in_use_chats"] == ["Quarterly Plan"]
+    assert "Quarterly Plan" in row["error"]
+    assert "Qwen3-0.6B-GGUF" in row["error"]
+    assert client.unloaded == []
+
+    # Once the chat stops streaming, pressing Retry unloads the now-idle model and succeeds.
+    active_sessions.clear()
+    runner.download_model(client, VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
+    assert client.unloaded == ["Qwen3-0.6B-GGUF"]
+    assert speak_calls == [VOICE, VOICE, VOICE]
+
+
+def test_a_refused_key_asks_for_the_admin_key_and_retries_without_downloading():
+    """#10220: a 403 admin_required isn't a damaged file, so Retry tests again."""
+    kind, said = sr._test_failure("m", "refused", "HTTP 403, admin_required")
+    assert kind == "refused" and kind in sr.TEST_KINDS
+    assert "admin key" in said and "nothing is downloaded again" in said

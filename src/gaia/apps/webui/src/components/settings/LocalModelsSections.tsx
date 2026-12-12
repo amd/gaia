@@ -17,8 +17,7 @@ import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
 import { driveName, ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
 import {
     catalogOf, chooseChat, initialSelection, isVision, pendingDownloads, shortfall, skipChanges, toggle, tooBig,
-    type Selection,
-} from '../setup/selection';
+    type Selection, onlyTight } from '../setup/selection';
 import { ErrorNotice, isServerDown } from './ErrorNotice';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import '../setup/setup.css';
@@ -231,7 +230,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
 
     return (
         <>
-            <SettingsDisclosure title={t('settings.models.manage')} hint={t('settings.models.manageHint')} forceOpen={!!planError || notice?.ok === false}>
+            <SettingsDisclosure title={t('settings.models.manage')} hint={t('settings.models.manageHint')} forceOpen={!!planError || notice?.ok === false} targetId="manage-models">
                 <section className="settings-field models-pane-section" aria-labelledby="settings-models-title">
                     <span className="visually-hidden" id="settings-models-title">{t('settings.models.title')}</span>
                     <p className="settings-hint">{t('settings.models.lede')}</p>
@@ -306,8 +305,8 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
             )}
             {sheet?.kind === 'no_fit' && (
                 <ConfirmSheet
-                    title={sheet.models.length === 1 ? t('setup.confirm.noFitOne', { name: sheet.models[0].name }) : t('setup.confirm.noFitMany')}
-                    confirmLabel={t('setup.confirm.downloadAnyway')}
+                    title={onlyTight(sheet.models) ? t('setup.confirm.tightOne', { name: sheet.models[0].name }) : sheet.models.length === 1 ? t('setup.confirm.noFitOne', { name: sheet.models[0].name }) : t('setup.confirm.noFitMany')}
+                    confirmLabel={onlyTight(sheet.models) ? t('setup.confirm.useAnyway') : t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.pickSmaller')}
                     onConfirm={() => { setSheet(null); setNoFitAcked(true); void apply(true, false); }}
                     onCancel={() => setSheet(null)}

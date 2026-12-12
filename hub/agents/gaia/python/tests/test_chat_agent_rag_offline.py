@@ -5,7 +5,7 @@
 The RAG SDK's two external boundaries are replaced: the Lemonade client that
 loads the embedder and computes embeddings (an autospec of the real class, so
 every call is checked against the real signature), and the chat SDK that turns
-retrieved chunks into an answer. Chunking, FAISS indexing and retrieval all run
+retrieved chunks into an answer. Chunking, vector indexing and retrieval all run
 for real.
 """
 
@@ -13,6 +13,7 @@ import hashlib
 import os
 import platform
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ from unittest.mock import MagicMock, create_autospec, patch
 
 import numpy as np
 import pytest
-from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.tools.rag_tools import SUMMARY_MAX_TOKENS
 from gaia.llm.lemonade_client import MODELS, LemonadeClient
@@ -92,7 +93,7 @@ def agent(tmp_path, workdir, lemonade, monkeypatch):
         chat_agent = ChatAgent(config)
         chat_agent._rag_config.cache_dir = str(tmp_path / "rag_cache")
         rag = chat_agent.rag
-        assert rag is not None, "RAG SDK failed to build — is faiss installed?"
+        assert rag is not None, "RAG SDK failed to build — is pypdf installed?"
         rag.chat = MagicMock()
         rag.chat.send.return_value = MagicMock(text="mocked answer", stats={})
         yield chat_agent
@@ -456,6 +457,112 @@ def test_watched_documents_reindex_after_save(agent, workdir, extension):
     assert str(path) in agent.indexed_files
 
 
+def test_successful_reindex_clears_document_restore_failure(agent, workdir):
+    path = workdir / "restored.txt"
+    path.write_text("Recovered document contents.", encoding="utf-8")
+    agent.attached_documents = [str(path)]
+    agent._document_restore_failures[str(path)] = "previous embedding failure"
+
+    agent.reindex_file(str(path))
+
+    assert str(path) in agent.indexed_files
+    assert str(path) not in agent._document_restore_failures
+    assert "Document restore failed" not in agent._indexed_documents_line()
+
+
+def test_restore_failure_context_snapshots_while_background_update_runs(agent):
+    snapshot_started = threading.Event()
+    release_snapshot = threading.Event()
+    writer_attempted = threading.Event()
+    writer_finished = threading.Event()
+    context = {}
+
+    class BlockingFailures(dict):
+        def copy(self):
+            snapshot_started.set()
+            assert release_snapshot.wait(timeout=2)
+            return super().copy()
+
+    class ObservedLock:
+        def __init__(self):
+            self._lock = threading.Lock()
+
+        def __enter__(self):
+            if threading.current_thread().name == "restore-failure-writer":
+                writer_attempted.set()
+            self._lock.acquire()
+
+        def __exit__(self, *_args):
+            self._lock.release()
+
+    agent._document_restore_failures = BlockingFailures(
+        {"/docs/old.pdf": "previous restore failure"}
+    )
+    agent._restore_failure_lock = ObservedLock()
+    reader = threading.Thread(
+        target=lambda: context.setdefault("line", agent._indexed_documents_line())
+    )
+    reader.start()
+    assert snapshot_started.wait(timeout=2)
+
+    def record_failure():
+        agent._record_document_restore_failure("/docs/new.pdf", "index failed")
+        writer_finished.set()
+
+    writer = threading.Thread(target=record_failure, name="restore-failure-writer")
+    writer.start()
+    try:
+        assert writer_attempted.wait(timeout=2)
+        assert not writer_finished.wait(timeout=0.1)
+    finally:
+        release_snapshot.set()
+        reader.join(timeout=2)
+        writer.join(timeout=2)
+
+    assert not reader.is_alive()
+    assert not writer.is_alive()
+    assert "old.pdf" in context["line"]
+    assert "new.pdf" not in context["line"]
+    assert agent._document_restore_failures["/docs/new.pdf"] == "index failed"
+
+
+def test_watcher_start_failure_is_removed_and_named(agent, workdir, monkeypatch):
+    class BrokenObserver:
+        def schedule(self, *_args, **_kwargs):
+            raise OSError("watcher unavailable")
+
+        def start(self):
+            raise AssertionError("observer should not start after schedule failed")
+
+    monkeypatch.setattr("gaiapy.chat_agent.check_watchdog_available", lambda: True)
+    monkeypatch.setattr("gaiapy.chat_agent.Observer", BrokenObserver)
+    agent.watch_directories = [str(workdir)]
+
+    agent._start_watching()
+
+    assert agent.watch_directories == []
+    assert agent._watch_failures[str(workdir)] == "OSError: watcher unavailable"
+    assert "Directory watching failed" in agent.get_memory_dynamic_context()
+
+    class WorkingObserver:
+        def schedule(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def join(self):
+            pass
+
+    monkeypatch.setattr("gaiapy.chat_agent.Observer", WorkingObserver)
+    assert agent._watch_directory(str(workdir)) is True
+    assert str(workdir) not in agent._watch_failures
+    agent.stop_watching()
+
+
 @pytest.mark.parametrize("extension", [".docx", ".pptx", ".xlsx"])
 def test_watched_office_owner_files_are_ignored(agent, workdir, extension):
     owner = workdir / f"~$report{extension}"
@@ -560,3 +667,81 @@ def test_system_info_reports_free_disk_space_as_macos_counts_it(agent, monkeypat
 
     assert info["disk_free_gb"] == 5.3
     assert info["disk_used_pct"] == 97.8
+
+
+def test_system_info_names_available_gpu_and_npu(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {
+        "devices": {
+            "amd_gpu": [{"name": "Radeon 860M", "available": True}],
+            "amd_npu": {"name": "Ryzen AI NPU", "available": True},
+            "nvidia_gpu": {"name": "Unavailable GPU", "available": False},
+        }
+    }
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"]
+    assert "GPU/NPU" not in info.get("note", ""), info.get("note")
+    assert info["gpu_devices"] == ["Radeon 860M"]
+    assert info["npu_devices"] == ["Ryzen AI NPU"]
+
+
+def test_system_info_uses_configured_model_server(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    agent._base_url = "http://127.0.0.1:8111/api/v1"
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    with patch(
+        "gaia.llm.lemonade_client.LemonadeClient", return_value=lemonade
+    ) as client:
+        _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert client.call_args.kwargs["base_url"] == agent._base_url
+
+
+def test_system_info_reads_windows_cpu_model_from_registry(
+    agent, lemonade, monkeypatch
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    registry = MagicMock()
+    registry.HKEY_LOCAL_MACHINE = object()
+    registry.QueryValueEx.return_value = ("AMD Ryzen AI 9 HX 370", 1)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "processor", lambda: "AMD64 Family 25 Model 116")
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"] == "AMD Ryzen AI 9 HX 370"
+    registry.QueryValueEx.assert_called_once_with(
+        registry.OpenKey.return_value.__enter__.return_value, "ProcessorNameString"
+    )
+
+
+def test_system_info_distinguishes_missing_device_list_from_server_failure(
+    agent, lemonade
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {}
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert "not reported" in info["note"]
+    assert "unavailable" not in info["note"]
+
+
+def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade, caplog):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.side_effect = ConnectionError("server offline")
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert info["npu_devices"] == []
+    assert "could not be read" in info["note"]
+    assert "server offline" in caplog.text

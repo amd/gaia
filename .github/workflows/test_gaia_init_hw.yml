@@ -36,6 +36,10 @@ on:
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_choice.py'
       - 'src/gaia/version.py'
+      # The log check after the prompt, and what it imports to judge a run.
+      - 'util/check_npu_agent_chat.py'
+      - 'src/gaia/llm/model_device.py'
+      - 'src/gaia/ui/api_token.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -53,6 +57,10 @@ on:
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_choice.py'
       - 'src/gaia/version.py'
+      # The log check after the prompt, and what it imports to judge a run.
+      - 'util/check_npu_agent_chat.py'
+      - 'src/gaia/llm/model_device.py'
+      - 'src/gaia/ui/api_token.py'
 
 # The pool hands out one machine per job; a superseded run would hold hardware.
 concurrency:
@@ -112,6 +120,17 @@ jobs:
           if ($out -notmatch "LLM Response:") {
               throw "gaia init succeeded but gaia llm --model ${{ matrix.model }} returned no response - init left a setup that cannot answer a prompt. The gaia llm output above has the error."
           }
+
+      # A prompt that answers can still hide a failure: #10089 shipped a
+      # Lemonade 400 and a traceback on every turn while the check stayed
+      # green. Read GAIA's and Lemonade's own logs, not just the answer.
+      - name: Check the run logs for server errors and tracebacks
+        shell: powershell
+        env:
+          GAIA_HOME: ${{ runner.temp }}\gaia_home
+        run: |
+          python util/check_npu_agent_chat.py --check-logs "$env:GAIA_HOME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Lemonade logs on failure
         if: failure()

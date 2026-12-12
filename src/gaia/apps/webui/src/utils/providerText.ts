@@ -23,6 +23,14 @@ export function providerNameFull(t: Translate, provider: Pick<ProviderInfo, 'id'
 }
 
 /** What leaves the PC with this provider; shown before a cloud model is used. */
-export function providerNotice(t: Translate, provider: Pick<ProviderInfo, 'id' | 'privacy_notice'>): string {
+export function providerNotice(
+    t: Translate,
+    provider: Pick<ProviderInfo, 'id' | 'privacy_notice'> & Partial<Pick<ProviderInfo, 'custom' | 'name' | 'base_url'>>,
+): string {
+    if (provider.custom && provider.name && provider.base_url) {
+        let host = provider.base_url;
+        try { host = new URL(provider.base_url).hostname; } catch { /* shown as saved */ }
+        return t('providers.custom.notice', { name: provider.name, host });
+    }
     return providerText(t, `providers.${provider.id}.notice`, provider.privacy_notice);
 }

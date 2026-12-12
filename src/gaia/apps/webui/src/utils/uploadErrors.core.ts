@@ -4,21 +4,28 @@
 /** Which files the library can take, and what to tell the person when an upload fails; no DOM. */
 
 import type { Translate } from '../i18n/translator';
+import type { MessageKey } from '../i18n/types';
 import { failureHint } from './documentLibrary.core';
 import { serverFailureText, serverNotAddedText } from './documentFailure';
+import { DOCUMENTS_OFF } from './requestErrors.core';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaFiles';
 
 export interface FileTypeCategory {
     label: string;
     extensions: Set<string>;
     message: string;
+    titleKey: MessageKey;
+    messageKey: MessageKey;
     alternatives: string[];
-    featureTitle: string;
+    /** Null when the file already works another way, so there is nothing to request. */
+    featureTitle: string | null;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     {
         label: 'Image',
+        titleKey: 'docs.uploadError.image',
+        messageKey: 'docs.uploadError.imageDetail',
         extensions: new Set(['.ico', '.heic', '.heif']),
         message: 'This image format cannot be indexed.',
         alternatives: [
@@ -28,24 +35,30 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Video',
+        titleKey: 'docs.uploadError.video',
+        messageKey: 'docs.uploadError.videoDetail',
         extensions: VIDEO_EXTENSIONS,
         message: 'Video files can\'t go in the document library.',
         alternatives: [
             'Attach the video to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support video files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Audio',
+        titleKey: 'docs.uploadError.audio',
+        messageKey: 'docs.uploadError.audioDetail',
         extensions: AUDIO_EXTENSIONS,
         message: 'Audio files can\'t go in the document library.',
         alternatives: [
             'Attach the recording to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support audio files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Archive',
+        titleKey: 'docs.uploadError.archive',
+        messageKey: 'docs.uploadError.archiveDetail',
         extensions: new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.tgz']),
         message: 'Archive files must be extracted before indexing.',
         alternatives: [
@@ -56,6 +69,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Executable',
+        titleKey: 'docs.uploadError.executable',
+        messageKey: 'docs.uploadError.executableDetail',
         extensions: new Set(['.exe', '.msi', '.dll', '.so', '.app', '.dmg', '.bin', '.com']),
         message: 'Executable and binary files cannot be indexed.',
         alternatives: [
@@ -66,6 +81,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Database',
+        titleKey: 'docs.uploadError.database',
+        messageKey: 'docs.uploadError.databaseDetail',
         extensions: new Set(['.sqlite', '.db', '.mdb', '.accdb', '.dbf']),
         message: 'Database files are not supported for direct indexing.',
         alternatives: [
@@ -76,6 +93,8 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     },
     {
         label: 'Microsoft Office',
+        titleKey: 'docs.uploadError.office',
+        messageKey: 'docs.uploadError.officeDetail',
         extensions: new Set(['.doc', '.ppt', '.xls']),
         message:
             'Legacy Office formats (.doc, legacy PowerPoint .ppt, legacy Excel ' +
@@ -117,7 +136,7 @@ export function getUnsupportedCategory(extension: string): FileTypeCategory | nu
 export const SUPPORTED_EXTENSIONS = new Set([
     '.pdf', '.pptx', '.docx', '.epub',
     '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
-    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.json', '.xlsx',
+    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.tsv', '.json', '.xlsx',
     '.html', '.htm', '.xml', '.svg',
     '.yaml', '.yml', '.py', '.js', '.ts', '.java', '.c', '.cpp',
     '.h', '.rs', '.go', '.rb', '.sh', '.bat', '.ps1', '.log',
@@ -131,13 +150,6 @@ export function isExtensionSupported(extension: string): boolean {
 }
 
 
-/** The backend's message without its leading category label, e.g. "File not found:". */
-function stripPrefix(message: string, prefix: string): string {
-    if (!message.startsWith(prefix)) return message;
-    const rest = message.slice(prefix.length).trim();
-    // What follows the label is now the sentence's start.
-    return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
 
 
 /** The extension of a file name with its dot, lower-cased; empty when it has none. */
@@ -184,9 +196,13 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
         error.toLowerCase().includes('connect');
     const permanentHint = failureHint(t, kind);
 
+    if (kind === DOCUMENTS_OFF) {
+        // The sentence already says where to turn it back on.
+        return { title: t('docs.offInFeatures'), detail: '', icon: 'warning', report: null };
+    }
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
     if (permanentHint) {
-        return { title: `"${filename}" can't be read`, detail: permanentHint, icon: 'warning', report: null };
+        return { title: t('docs.cantBeRead', { name: filename }), detail: permanentHint, icon: 'warning', report: null };
     }
     const serverReason = serverFailureText(kind, t);
     if (serverReason) {
@@ -201,47 +217,47 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     }
     if (status === 403) {
         return {
-            title: `GAIA can't read files in that location`,
-            detail: `${error} Or drop the file here instead (up to 20 MB) and GAIA keeps its own copy.`,
+            title: t('docs.uploadError.forbidden'),
+            detail: `${error} ${t('docs.uploadError.forbiddenDrop')}`,
             icon: 'warning',
             report: null,
         };
     }
     if (isFileTypeError && category) {
         return {
-            title: `${category.label} files not supported`,
-            detail: category.message,
+            title: t(category.titleKey),
+            detail: t(category.messageKey),
             icon: 'warning',
-            report: { kind: 'feature', title: category.featureTitle },
+            report: category.featureTitle ? { kind: 'feature', title: category.featureTitle } : null,
         };
     }
     if (isFileTypeError && !ext) {
         return {
-            title: `"${filename}" has no file extension`,
-            detail: stripPrefix(error, 'File type not allowed:'),
+            title: t('docs.uploadError.noExtension', { name: filename }),
+            detail: t('docs.uploadError.noExtensionDetail'),
             icon: 'warning',
             report: null,
         };
     }
     if (isFileTypeError) {
         return {
-            title: `File type not supported: ${ext}`,
-            detail: 'This file format cannot be indexed. Supported: PDF, DOCX, PPTX, XLSX, EPUB, images (PNG, JPG, WEBP, ...), TXT, MD, CSV, JSON, HTML, XML, YAML, and 30+ code file formats.',
+            title: t('docs.uploadError.unsupportedType', { ext }),
+            detail: t('docs.uploadError.unsupportedTypeDetail'),
             icon: 'warning',
             report: { kind: 'feature', title: `Support ${ext} file indexing` },
         };
     }
     if (isConnectionError) {
         return {
-            title: 'Connection error',
-            detail: 'Could not reach the GAIA server. Make sure the backend is running.',
+            title: t('docs.uploadError.connection'),
+            detail: t('docs.uploadError.connectionDetail'),
             icon: 'alert',
             report: { kind: 'bug', title: `Upload connection error for ${filename}` },
         };
     }
     return {
-        title: `Failed to index "${filename}"`,
-        detail: error || 'An unexpected error occurred during indexing.',
+        title: t('docs.uploadError.failed', { name: filename }),
+        detail: error || t('docs.uploadError.failedDetail'),
         icon: 'bug',
         report: { kind: 'bug', title: `Indexing error: ${error.slice(0, 80)}` },
     };
