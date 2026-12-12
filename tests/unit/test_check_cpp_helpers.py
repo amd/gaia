@@ -28,6 +28,7 @@ def _helpers(src: str) -> list[str]:
         "inline bool endsWith(const std::string& a, const std::string& b) { return a.size() >= b.size(); }\n",
         "std::vector<std::string> splitLines(const std::string& s)\n{\n    return {};\n}\n",
         "    auto trim = [](std::string s) { return s; };\n",
+        "std::string strip(const std::string& s) {\n    return s;\n}\n",
         "std::transform(s.begin(), s.end(), s.begin(), ::tolower);\n",
         "std::transform(\n    name.begin(),\n    name.end(),\n    name.begin(),\n"
         "    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });\n",
@@ -53,6 +54,8 @@ def test_flags_a_local_copy(src):
         "std::string ToolRegistry::toLower(const std::string& s) { return s; }\n",
         # A name that only starts like a helper.
         "static std::string lowerBound(int x) { return {}; }\n",
+        "std::string rstrip(std::string s) {\n    return s;\n}\n",
+        "std::string stripUnicode(const std::string& s) {\n    return s;\n}\n",
         # Transform into a different string: not an in-place whole-string lower.
         "std::transform(a.begin(), a.end(), b.begin(), ::tolower);\n",
         "",
