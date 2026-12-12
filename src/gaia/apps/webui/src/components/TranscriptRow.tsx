@@ -74,6 +74,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // The recovery card names the real cause and its fixes; the generic failure above it would contradict them.
     const [agentProblem, setAgentProblem] = useState(false);
     const replaced = recovers && agentProblem;
+    const serverDown = msg.failure === 'model_server_down' && isLast && !busy;
     return (
         <div className={className} data-message-id={msg.id} data-role={msg.role}>
             {notice && <HistoryNotice text={notice} />}
@@ -100,8 +101,9 @@ export const TranscriptRow = memo(function TranscriptRow({
                 onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
                 latest={msg.role === 'assistant' && isLast}
                 latencyMs={latencyMs}
+                fixShownBelow={serverDown}
             />}
-            {msg.failure === 'model_server_down' && isLast && !busy && <ModelServerDownNotice />}
+            {serverDown && <ModelServerDownNotice />}
             {recovers ? (
                 <ChatAgentRecovery key={msg.id} onTryAgain={() => onTryAgain(msg)} onProblem={setAgentProblem} otherwise={ranOnNative ? <NativeAgentFailedNotice /> : null} />
             ) : ranOnNative && <NativeAgentFailedNotice />}

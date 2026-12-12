@@ -601,3 +601,78 @@ def test_the_manager_never_settles_on_the_default_port_after_starting(
 
     assert LemonadeManager.ensure_ready(min_context_size=65536, model=MODEL)
     assert LemonadeManager.get_base_url() == NEW_URL
+
+
+class _SettlingLemonade:
+    """GAIA's server mid-restore: Fireworks holds its key but lists no models yet.
+
+    Lemonade reports the key as set the moment ``cloud/auth`` arrives and lists
+    the models only once the provider answers, about a second later. A second
+    ``cloud/auth`` returns after that list, with its count.
+    """
+
+    def __init__(self, monkeypatch, *, found_on_auth):
+        self.calls = []
+        self.found_on_auth = found_on_auth
+        monkeypatch.setattr(
+            "gaia.llm.cloud_keys.recall_key", lambda provider: f"kept-{provider}-key"
+        )
+        monkeypatch.setattr("gaia.llm.gateway.requests.request", self.request)
+
+    def request(self, method, url, json=None, headers=None, **_):
+        self.calls.append((method, url, json))
+        if url.endswith("/system-info"):
+            entry = {
+                "name": "fireworks",
+                "runtime_key_set": True,
+                "env_var_set": False,
+                "models_discovered": 0,
+            }
+            return _JSONResponse({"cloud": {"providers": [entry]}})
+        if url.endswith("/cloud/auth"):
+            return _JSONResponse({"models_discovered": self.found_on_auth})
+        raise AssertionError(f"unexpected {method} {url}")
+
+    def keys_sent(self):
+        return [(url, body) for method, url, body in self.calls if method == "POST"]
+
+
+FIREWORKS_MODEL = "fireworks.deepseek-v4p1-flash"
+
+
+def test_a_relayed_turn_waits_for_a_key_that_is_still_listing_its_models(
+    server, monkeypatch
+):
+    """A turn sent while the restore is mid-flight runs instead of calling the key dead."""
+    pytest.importorskip("fastapi")
+    from gaia.ui._chat_helpers import _replay_cloud_key_for_relay
+
+    _install_embedded(server)
+    lemonade = _SettlingLemonade(monkeypatch, found_on_auth=44)
+    emitted = []
+    sse = type("SSE", (), {"_emit": lambda self, event: emitted.append(event)})()
+
+    assert _replay_cloud_key_for_relay(sse, FIREWORKS_MODEL) is True
+
+    assert emitted == []
+    assert lemonade.keys_sent() == [
+        (
+            f"http://localhost:{OLD_PORT}/api/v1/cloud/auth",
+            {"provider": "fireworks", "api_key": "kept-fireworks-key"},
+        )
+    ]
+
+
+def test_a_relayed_turn_still_stops_on_a_key_the_provider_refuses(server, monkeypatch):
+    pytest.importorskip("fastapi")
+    from gaia.ui._chat_helpers import _replay_cloud_key_for_relay
+
+    _install_embedded(server)
+    _SettlingLemonade(monkeypatch, found_on_auth=0)
+    emitted = []
+    sse = type("SSE", (), {"_emit": lambda self, event: emitted.append(event)})()
+
+    assert _replay_cloud_key_for_relay(sse, FIREWORKS_MODEL) is False
+
+    assert [e["type"] for e in emitted] == ["agent_error"]
+    assert "isn't connected" in emitted[0]["content"]

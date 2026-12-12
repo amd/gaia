@@ -2135,8 +2135,6 @@ one else's:
   minutes.
 - `{"type": "device_granted", "device_id", "session_id", "title", "folders", "documents"}`
   when a device starts a chat with folders or documents (`documents` is a count).
-- `{"type": "device_grant_left", "device_id", "session_id", "folder"}` when an
-  unpaired device's folder can't be taken back from its chat.
 
 <AccordionGroup>
   <Accordion title="GET /api/devices/status">
@@ -2265,8 +2263,9 @@ one else's:
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
-    Every chat in this backend run that is in `auto` or `full_access`, or has
-    at least one "always allow" grant, for the Settings → Permissions pane.
+    Every chat in this backend run that is in `auto`, `workspace` or
+    `full_access`, or has at least one "always allow" grant, for the Settings →
+    Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
@@ -2291,14 +2290,19 @@ one else's:
     starts in `ask`. Chats already open keep their mode.
 
     **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
-    value is a **422**. **Response:** `{"default_mode"}`. A config file that
+    value is a **422**, `workspace` included: it covers one chat's folders, so
+    it is set per chat. **Response:** `{"default_mode"}`. A config file that
     can't be written is a **500** naming the cause. A request that didn't
     come from this PC (a non-loopback peer, or any `X-Forwarded-*` header, as
     mobile access adds) is a **403** before anything is written.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions/{session_id}">
-    One chat's permission mode (`ask`, `auto` or `full_access`) and its grants.
+    One chat's permission mode (`ask`, `auto`, `workspace` or `full_access`) and
+    its grants. In `workspace` the view adds `workspace_folders`, the folders it
+    covers, and `commands_ask`: `unsupported_os`, `not_installed` (no
+    bubblewrap) or `blocked` when shell commands still ask because this PC has
+    no sandbox for them, else `null`.
     A chat created in this backend run starts in the default above; a chat from
     an earlier run reopens in `ask`.
     Permission state lives in memory: it ends when the chat is deleted or the
@@ -2312,10 +2316,18 @@ one else's:
     `permission_request` carries `auto_reason`, and a call it ran sends a
     status "Auto mode is on, so GAIA didn't ask first.") and `full_access`
     (gated tools run unasked and the shell runs any command, as the TUI's
-    `/full-access`). Takes effect on the next gated tool, including mid-turn.
+    `/full-access`), or `workspace`: file edits in the chat's folders, and shell
+    commands that start there, run unasked, the commands inside an OS sandbox
+    (bubblewrap, Linux) that can write only those folders; everything else asks
+    as in `ask`, and a call it ran sends a status "Workspace access is on, so
+    GAIA didn't ask first." Takes effect on the next gated tool, including
+    mid-turn.
 
-    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto` or
-    `full_access` is a **422**.
+    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto`,
+    `workspace` or `full_access` is a **422**. `workspace` is a **409** for a
+    chat with no folders, or one whose relayed agent can't take it (an agent
+    below contract 2.35, or the native C++ agent); the detail says how to get
+    it. Returns the chat's permission view.
   </Accordion>
 
   <Accordion title="DELETE /api/chat/permissions/{session_id}/grants">
@@ -3635,6 +3647,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `X-Gaia-UI: 1` (**403** without it).
   </Accordion>
 
+  <Accordion title="GET /api/providers/list">
+    Every provider and whether it is set up, with no key or address: a summary
+    a client can show without seeing secrets. `lemonade_error` is set when
+    Lemonade could not be reached. Requires `X-Gaia-UI: 1` (**403** without it).
+  </Accordion>
+
   <Accordion title="GET /api/providers/active">
     The model new turns run — the one a new chat starts on: the picked model,
     else `default_model` from `~/.gaia/config.json`, else Gemma. Carries
@@ -4261,15 +4279,8 @@ A device may give a new chat folders and documents (`folders` and
 `document_ids` on `POST /api/sessions`), as the PC can and within the same
 limits: a folder too broad for the PC is a **400** from a device too. Each grant
 goes to the audit log under the device's id, and the PC's windows get a
-`device_granted` event. Unpairing the device, or resetting pairing, detaches the
-documents it gave. The flagship's process keeps a chat's folders for the chat's
-life, so a folder it can't take back is listed in `grants_left` on
-`GET /api/devices/status` and sent to the PC as `device_grant_left` until the
-chat is deleted.
-
-`POST /api/chat/confirm-tool` from a device without `confirm_id` is a **422**,
-so a late tap can't approve a newer prompt. A device may answer "Always allow"
-for its chat, never for every chat.
+`device_granted` event. Unpairing a device stops it starting new work; a turn it
+already started finishes, and the chats, grants and approvals it made stay.
 
 ### Flagship only
 

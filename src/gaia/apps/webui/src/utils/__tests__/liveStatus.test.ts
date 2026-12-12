@@ -156,6 +156,12 @@ describe('localizeLiveStatus', () => {
         );
     });
 
+    it('says a file edit Workspace access ran without asking in the chosen language', () => {
+        const workspace = "Workspace access is on, so GAIA didn't ask first. Editing file: notes.txt";
+        expect(localizeLiveStatus(tEn, workspace)).toBe(workspace);
+        expect(ar(workspace)).toContain('الوصول إلى مساحة العمل مفعّل، لذا لم يسأل GAIA أولًا. تحرير ملف: notes.txt');
+    });
+
     it('shows a line it does not know as written', () => {
         for (const label of [
             'Writing file — 120 characters so far',

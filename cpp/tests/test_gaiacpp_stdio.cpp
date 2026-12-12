@@ -1571,6 +1571,25 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
+// Workspace mode is the Python agent's (its commands run in an OS sandbox).
+// gaiacpp knows the verb so the shared contract holds, but changes nothing.
+TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-edits-" + std::to_string(rng()));
