@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <set>
@@ -178,7 +180,15 @@ std::string decodeXmlEntities(std::string_view s) {
 }
 
 constexpr size_t kMaxZipEntries = 4096;
+// Part reads per file: every part of a full-size archive once, so a workbook naming one sheet
+// a million times can't start a million extractions.
+constexpr size_t kMaxZipReads = 2 * kMaxZipEntries;
+constexpr size_t kMaxZipCentralDirectoryBytes = 16u * 1024u * 1024u;
+constexpr int kZipReadTimeoutMs = 60000;
+constexpr int kZipDeadlineMs = 300000;
 constexpr size_t kMaxSpreadsheetColumns = 256;
+// Parsed cells and shared strings, counted with their per-string overhead.
+constexpr size_t kMaxOfficeParsedBytes = 4 * kMaxExtractBytes;
 
 std::string trimAscii(std::string_view s) {
     size_t start = 0;
@@ -216,70 +226,99 @@ void checkOfficeZipHeader(const std::string& path, const std::string& format, co
     }
 }
 
+// Only plain part-name characters reach the extraction tool's command line.
+bool safeZipEntryName(const std::string& entry) {
+    if (entry.empty() || entry.size() > 1024 || entry[0] == '-' || entry[0] == '/') return false;
+    if (entry.find("..") != std::string::npos) return false;
+    for (unsigned char c : entry) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' ||
+                        c == '.' || c == '_' || c == '-' || c == ' ' || c == '(' || c == ')' || c == '+' ||
+                        c == '~';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// Office files never declare a DTD, so a part that does is refused rather than parsed:
+// no entity in it is ever expanded and no external one fetched.
+bool declaresDtd(std::string_view xml) {
+    static constexpr std::string_view kMarks[] = {"<!DOCTYPE", "<!ENTITY"};
+    for (std::string_view mark : kMarks) {
+        for (size_t at = xml.find("<!"); at != std::string_view::npos; at = xml.find("<!", at + 2)) {
+            if (xml.size() - at < mark.size()) break;
+            bool same = true;
+            for (size_t k = 2; k < mark.size() && same; ++k) {
+                same = std::toupper(static_cast<unsigned char>(xml[at + k])) == mark[k];
+            }
+            if (same) return true;
+        }
+    }
+    return false;
+}
+
+std::uint16_t le16(const unsigned char* p) { return static_cast<std::uint16_t>(p[0] | (p[1] << 8)); }
+std::uint32_t le32(const unsigned char* p) {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+// Text the reader may produce or hold for one file; past either limit the file is refused.
+class OfficeBudget {
+public:
+    OfficeBudget(std::string format, std::string name) : format_(std::move(format)), name_(std::move(name)) {}
+    void parsed(size_t n) { take(parsedLeft_, n); }
+    void text(size_t n) { take(textLeft_, n); }
+
+private:
+    void take(size_t& left, size_t n) {
+        if (n > left) {
+            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": it holds more than " +
+                                     std::to_string(kMaxExtractBytes >> 20) +
+                                     " MB of text; split it before indexing.");
+        }
+        left -= n;
+    }
+    std::string format_;
+    std::string name_;
+    size_t parsedLeft_ = kMaxOfficeParsedBytes;
+    size_t textLeft_ = kMaxExtractBytes;
+};
+
 class ZipArchive {
 public:
     ZipArchive(const std::string& path, std::string format, std::string ext)
         : name_(fs::path(path).filename().u8string()),
           safe_(path),
           format_(std::move(format)),
-          ext_(std::move(ext)) {
+          ext_(std::move(ext)),
+          deadline_(std::chrono::steady_clock::now() + std::chrono::milliseconds(kZipDeadlineMs)) {
         checkOfficeZipHeader(path, format_, ext_);
-#ifdef _WIN32
-        const std::string tar = systemProgramPath("tar.exe");
-        const std::string listCmd = "\"\"" + tar + "\" -tf " + detail::shellQuote(safe_.str()) + "\"";
-        const char* tool = "tar";
-#else
-        const std::string listCmd = "unzip -Z1 " + detail::shellQuote(safe_.str());
-        const char* tool = "unzip";
-#endif
-        ProcessResult r = ProcessRunner::run(listCmd, 60000, "", {}, 4u * 1024u * 1024u);
-        if (r.exitCode != 0) {
-            const bool missing = r.exitCode == 127 || r.exitCode == 9009;
-            if (missing) {
-                throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": " + std::string(tool) +
-                                         " is not installed");
-            }
-            if (looksEncryptedError(r.stderr_output)) {
-                throw std::runtime_error("Can't read " + format_ + " file " + name_ +
-                                         ": it is password-protected. Save an unprotected copy as " + ext_ +
-                                         " and try again.");
-            }
-            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": it is not a valid " + ext_ +
-                                     " (" + trimAscii(r.stderr_output.substr(0, 200)) + ")");
-        }
-        std::istringstream in(r.stdout_output);
-        for (std::string line; std::getline(in, line);) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.empty()) continue;
-            if (entries_.size() >= kMaxZipEntries) {
-                throw std::runtime_error("Can't read " + format_ + " file " + name_ +
-                                         ": archive has too many entries (limit " + std::to_string(kMaxZipEntries) +
-                                         ").");
-            }
-            entries_.push_back(line);
-            entryLookup_.emplace(detail::lowerAscii(line), line);
-        }
+        readCentralDirectory(path);
     }
 
     const std::vector<std::string>& entries() const { return entries_; }
 
     std::string resolve(const std::string& target) const {
-        if (std::find(entries_.begin(), entries_.end(), target) != entries_.end()) return target;
+        if (sizes_.count(target)) return target;
         auto it = entryLookup_.find(detail::lowerAscii(target));
         return it == entryLookup_.end() ? "" : it->second;
     }
 
     std::string readEntry(const std::string& entry) {
-        if (entry.empty() || entry[0] == '-' || entry.find('\0') != std::string::npos ||
-            entry.find('\n') != std::string::npos || entry.find('\r') != std::string::npos ||
-            entry.find("..") != std::string::npos || entry.find_first_of("*?[]") != std::string::npos) {
-            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": invalid archive entry path.");
+        const auto info = sizes_.find(entry);
+        if (info == sizes_.end() || !safeZipEntryName(entry)) fail("invalid archive entry path.");
+        if (info->second.encrypted) {
+            fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
         }
-        if (totalExtracted_ >= kMaxExtractBytes) {
-            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": decompressed content exceeds " +
-                                     std::to_string(kMaxExtractBytes >> 20) + " MB.");
+        if (++reads_ > kMaxZipReads) fail("it names more parts than an Office file holds.");
+        if (totalExtracted_ >= kMaxExtractBytes || info->second.size >= kMaxExtractBytes - totalExtracted_) {
+            fail("decompressed content exceeds " + std::to_string(kMaxExtractBytes >> 20) + " MB.");
         }
-        const size_t remaining = kMaxExtractBytes - totalExtracted_;
+        const auto left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - std::chrono::steady_clock::now()).count();
+        if (left <= 0) fail("it took too long to read.");
+        // One byte past the declared size shows a part that holds more than the archive says.
+        const size_t cap = static_cast<size_t>(info->second.size) + 1;
 #ifdef _WIN32
         const std::string tar = systemProgramPath("tar.exe");
         const std::string cmd = "\"\"" + tar + "\" -xOf " + detail::shellQuote(safe_.str()) + " " +
@@ -290,37 +329,104 @@ public:
         const std::string cmd = "unzip -P '' -p " + detail::shellQuote(safe_.str()) + " " + detail::shellQuote(entry);
         const char* tool = "unzip";
 #endif
-        ProcessResult r = ProcessRunner::run(cmd, 60000, "", {}, remaining);
-        if (r.stdout_output.size() >= remaining) {
-            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": decompressed content exceeds " +
-                                     std::to_string(kMaxExtractBytes >> 20) + " MB.");
-        }
+        ProcessResult r =
+            ProcessRunner::run(cmd, static_cast<int>(std::min<long long>(left, kZipReadTimeoutMs)), "", {}, cap);
+        if (r.timedOut) fail("it took too long to read.");
         if (r.exitCode != 0) {
-            const bool missing = r.exitCode == 127 || r.exitCode == 9009;
-            if (missing) {
-                throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": " + std::string(tool) +
-                                         " is not installed");
-            }
+            if (r.exitCode == 127 || r.exitCode == 9009) fail(std::string(tool) + " is not installed");
             if (looksEncryptedError(r.stderr_output)) {
-                throw std::runtime_error("Can't read " + format_ + " file " + name_ +
-                                         ": it is password-protected. Save an unprotected copy as " + ext_ +
-                                         " and try again.");
+                fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
             }
-            throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": it is not a valid " + ext_ +
-                                     " (" + trimAscii(r.stderr_output.substr(0, 200)) + ")");
+            fail("it is not a valid " + ext_ + " file.");
         }
+        if (r.stdout_output.size() > info->second.size) fail("it is not a valid " + ext_ + " file.");
         totalExtracted_ += r.stdout_output.size();
-        return r.stdout_output;
+        if (declaresDtd(r.stdout_output)) fail("it is not a valid " + ext_ + " file.");
+        return std::move(r.stdout_output);
     }
 
 private:
+    struct EntryInfo {
+        std::uint64_t size = 0;
+        bool encrypted = false;
+    };
+
+    [[noreturn]] void fail(const std::string& why) const {
+        throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": " + why);
+    }
+
+    // The entry list comes from the archive's own central directory, bounds-checked here, rather
+    // than from a tool's listing: the sizes it declares gate every read before a tool runs.
+    void readCentralDirectory(const std::string& path) {
+        std::error_code ec;
+        const std::uintmax_t fileSize = fs::file_size(fs::u8path(path), ec);
+        if (ec || fileSize < 22) fail("it is not a valid " + ext_ + " file.");
+        std::ifstream in(fs::u8path(path), std::ios::binary);
+        const std::uintmax_t tailSize = std::min<std::uintmax_t>(fileSize, 22 + 0xFFFF);
+        std::vector<unsigned char> tail(static_cast<size_t>(tailSize));
+        in.seekg(static_cast<std::streamoff>(fileSize - tailSize));
+        in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
+        if (in.gcount() != static_cast<std::streamsize>(tail.size())) fail("it is not a valid " + ext_ + " file.");
+        size_t eocd = std::string::npos;
+        for (size_t i = tail.size() - 22 + 1; i-- > 0;) {
+            if (le32(&tail[i]) == 0x06054B50u && i + 22 + le16(&tail[i + 20]) == tail.size()) {
+                eocd = i;
+                break;
+            }
+        }
+        if (eocd == std::string::npos) fail("it is not a valid " + ext_ + " file.");
+        const unsigned char* e = &tail[eocd];
+        const std::uint16_t disk = le16(e + 4), cdDisk = le16(e + 6);
+        const std::uint16_t onDisk = le16(e + 8), total = le16(e + 10);
+        const std::uint32_t cdSize = le32(e + 12), cdOffset = le32(e + 16);
+        if (total == 0xFFFFu || cdSize == 0xFFFFFFFFu || cdOffset == 0xFFFFFFFFu) {
+            fail("archive is too large or has too many entries.");
+        }
+        if (total > kMaxZipEntries) {
+            fail("archive has too many entries (limit " + std::to_string(kMaxZipEntries) + ").");
+        }
+        const std::uintmax_t eocdPos = fileSize - tailSize + eocd;
+        if (disk != 0 || cdDisk != 0 || onDisk != total || cdSize > kMaxZipCentralDirectoryBytes ||
+            std::uintmax_t{cdOffset} + cdSize > eocdPos) {
+            fail("it is not a valid " + ext_ + " file.");
+        }
+        std::vector<unsigned char> cd(cdSize);
+        in.clear();
+        in.seekg(static_cast<std::streamoff>(cdOffset));
+        in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
+        if (in.gcount() != static_cast<std::streamsize>(cd.size())) fail("it is not a valid " + ext_ + " file.");
+        size_t p = 0;
+        for (std::uint16_t n = 0; n < total; ++n) {
+            if (cd.size() - p < 46 || le32(&cd[p]) != 0x02014B50u) fail("it is not a valid " + ext_ + " file.");
+            const std::uint16_t flags = le16(&cd[p + 8]);
+            const std::uint32_t usize = le32(&cd[p + 24]);
+            const size_t nameLen = le16(&cd[p + 28]);
+            const size_t extra = static_cast<size_t>(le16(&cd[p + 30])) + le16(&cd[p + 32]);
+            if (cd.size() - p - 46 < nameLen + extra) fail("it is not a valid " + ext_ + " file.");
+            std::string name(reinterpret_cast<const char*>(&cd[p + 46]), nameLen);
+            p += 46 + nameLen + extra;
+            if (usize == 0xFFFFFFFFu) fail("archive is too large or has too many entries.");
+            if (name.empty() || name.find('\0') != std::string::npos) fail("it is not a valid " + ext_ + " file.");
+            if (name.back() == '/') continue;
+            // Two parts of one name would let the tool read a different one than was checked.
+            if (!sizes_.emplace(name, EntryInfo{usize, (flags & 1u) != 0}).second) {
+                fail("it is not a valid " + ext_ + " file.");
+            }
+            entries_.push_back(name);
+            entryLookup_.emplace(detail::lowerAscii(name), name);
+        }
+    }
+
     std::string name_;
     ShellSafePath safe_;
     std::string format_;
     std::string ext_;
+    std::chrono::steady_clock::time_point deadline_;
     std::vector<std::string> entries_;
+    std::map<std::string, EntryInfo> sizes_;
     std::map<std::string, std::string> entryLookup_;
     size_t totalExtracted_ = 0;
+    size_t reads_ = 0;
 };
 
 std::string_view xmlLocalName(std::string_view name) {
@@ -576,13 +682,14 @@ std::string collectTElements(std::string_view xml, bool skipPhonetic, bool skipS
     return out;
 }
 
-std::vector<std::string> parseSharedStrings(std::string_view xml) {
+std::vector<std::string> parseSharedStrings(std::string_view xml, OfficeBudget& budget) {
     std::vector<std::string> strings;
     XmlTag tag;
     size_t pos = 0;
     while (nextXmlTag(xml, pos, tag)) {
         pos = tag.end;
         if (tag.closing || tag.local != "si") continue;
+        budget.parsed(sizeof(std::string));
         if (tag.selfClosing) {
             strings.emplace_back();
             continue;
@@ -591,6 +698,7 @@ std::vector<std::string> parseSharedStrings(std::string_view xml) {
         const size_t closeStart = findMatchingClose(xml, pos, "si", after);
         if (closeStart == std::string_view::npos) break;
         strings.push_back(collectTElements(xml.substr(pos, closeStart - pos), true, false, false));
+        budget.parsed(strings.back().size());
         pos = after;
     }
     return strings;
@@ -732,7 +840,8 @@ std::string formatExcelPercent(double v) {
 
 std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                                                          const std::vector<std::string>& sharedStrings,
-                                                         const std::vector<CellNumKind>& styleKinds = {}) {
+                                                         const std::vector<CellNumKind>& styleKinds,
+                                                         OfficeBudget& budget) {
     std::vector<std::vector<std::string>> rows;
     XmlTag tag;
     size_t pos = 0;
@@ -796,15 +905,16 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
+            // A cell past the column cap, or with no usable reference past it, is dropped.
+            const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
+            if (col >= kMaxSpreadsheetColumns) continue;
             if (!trimAscii(value).empty()) hasAnyText = true;
-            if (parsedCol >= 0 && static_cast<size_t>(parsedCol) < kMaxSpreadsheetColumns) {
-                if (cells.size() <= static_cast<size_t>(parsedCol)) {
-                    cells.resize(static_cast<size_t>(parsedCol) + 1);
-                }
-                cells[static_cast<size_t>(parsedCol)] = std::move(value);
-            } else {
-                cells.push_back(std::move(value));
+            if (cells.size() <= col) {
+                budget.parsed((col + 1 - cells.size()) * sizeof(std::string));
+                cells.resize(col + 1);
             }
+            budget.parsed(value.size());
+            cells[col] = std::move(value);
         }
         if (hasAnyText) rows.push_back(std::move(cells));
     }
@@ -825,7 +935,8 @@ bool isNumericCell(const std::string& cell) {
     return digit;
 }
 
-std::string formatSheetText(const std::string& sheetName, std::vector<std::vector<std::string>> rows) {
+std::string formatSheetText(const std::string& sheetName, std::vector<std::vector<std::string>> rows,
+                            OfficeBudget& budget) {
     if (rows.empty()) return "";
     std::vector<std::string> lines;
     lines.push_back("Sheet: " + sheetName);
@@ -877,6 +988,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
             const std::string t = trimAscii(c);
             if (!t.empty()) cols += (cols.empty() ? "" : ", ") + t;
         }
+        budget.text(cols.size());
         if (!cols.empty()) lines.push_back("Columns: " + cols);
         for (size_t r = 1; r < rows.size(); ++r) {
             std::string rowLine;
@@ -885,6 +997,8 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
                 if (val.empty()) continue;
                 std::string colName = c < header.size() ? trimAscii(header[c]) : "";
                 if (colName.empty()) colName = "Col" + std::to_string(c + 1);
+                // The column name repeats on every row, so it is charged every time.
+                budget.text(colName.size() + val.size() + 5);
                 rowLine += (rowLine.empty() ? "" : " | ") + colName + ": " + val;
             }
             if (!rowLine.empty()) lines.push_back(std::move(rowLine));
@@ -894,6 +1008,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
             std::string rowLine;
             for (const auto& c : row) {
                 const std::string val = trimAscii(c);
+                budget.text(val.size() + 3);
                 if (!val.empty()) rowLine += (rowLine.empty() ? "" : " | ") + val;
             }
             if (!rowLine.empty()) lines.push_back(std::move(rowLine));
@@ -910,9 +1025,11 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
 
 std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
     ZipArchive zip(path, "Excel", ".xlsx");
+    const std::string fileName = fs::path(path).filename().u8string();
+    OfficeBudget budget("Excel", fileName);
     std::vector<std::string> sharedStrings;
     const std::string ssEntry = zip.resolve("xl/sharedStrings.xml");
-    if (!ssEntry.empty()) sharedStrings = parseSharedStrings(zip.readEntry(ssEntry));
+    if (!ssEntry.empty()) sharedStrings = parseSharedStrings(zip.readEntry(ssEntry), budget);
 
     std::vector<CellNumKind> styleKinds;
     const std::string stylesEntry = zip.resolve("xl/styles.xml");
@@ -923,6 +1040,7 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         std::string entry;
     };
     std::vector<SheetSpec> sheets;
+    std::set<std::string> listed;
 
     const std::string wbEntry = zip.resolve("xl/workbook.xml");
     const std::string wbRelsEntry = zip.resolve("xl/_rels/workbook.xml.rels");
@@ -943,7 +1061,7 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
             auto it = relMap.find(rId);
             if (it == relMap.end()) continue;
             const std::string resolved = zip.resolve(it->second);
-            if (!resolved.empty()) {
+            if (!resolved.empty() && listed.insert(resolved).second) {
                 sheets.push_back({name.empty() ? ("Sheet" + std::to_string(sheets.size() + 1)) : name, resolved});
             }
         }
@@ -963,15 +1081,14 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         }
     }
 
-    const std::string fileName = fs::path(path).filename().u8string();
     if (sheets.empty()) {
         throw std::runtime_error("Can't read Excel file " + fileName + ": it is not a valid .xlsx workbook.");
     }
 
     std::vector<std::pair<int, std::string>> pages;
     for (const auto& sheet : sheets) {
-        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds);
-        const std::string text = formatSheetText(sheet.name, std::move(rows));
+        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget);
+        const std::string text = formatSheetText(sheet.name, std::move(rows), budget);
         if (!text.empty()) pages.emplace_back(0, text);
     }
     if (pages.empty()) {
@@ -1058,6 +1175,7 @@ std::string extractPptxXmlText(std::string_view xml, bool skipSlideNumField) {
 std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& path) {
     ZipArchive zip(path, "PowerPoint", ".pptx");
     std::vector<std::string> slides;
+    std::set<std::string> listed;
 
     const std::string presEntry = zip.resolve("ppt/presentation.xml");
     const std::string presRelsEntry = zip.resolve("ppt/_rels/presentation.xml.rels");
@@ -1077,7 +1195,7 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
             auto it = relMap.find(rId);
             if (it == relMap.end()) continue;
             const std::string resolved = zip.resolve(it->second);
-            if (!resolved.empty()) slides.push_back(resolved);
+            if (!resolved.empty() && listed.insert(resolved).second) slides.push_back(resolved);
         }
     }
 

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -852,4 +853,354 @@ TEST(DocumentIndexTest, AReaderTheAppRegisteredForAnUnsupportedFormatStillRuns) 
     const auto pages = DocumentIndex::extractPages(book);
     ASSERT_EQ(pages.size(), 1u);
     EXPECT_EQ(pages[0].second, "Chapter one text 6621");
+}
+
+// ---- Hostile .xlsx / .pptx files -------------------------------------------------------------
+
+namespace {
+
+const char* kWorkbookOneSheet =
+    R"(<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">)"
+    R"(<sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>)";
+
+std::string workbookRels(const std::string& target, const std::string& extra = "") {
+    return R"(<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target=")" + target + "\"" + extra +
+           "/></Relationships>";
+}
+
+std::string sheetWithText(const std::string& text) {
+    return R"(<?xml version="1.0"?><worksheet><sheetData><row><c t="inlineStr"><is><t>)" + text +
+           "</t></is></c></row></sheetData></worksheet>";
+}
+
+// Overwrites a 32-bit field of the index-th central-directory record.
+void patchCentral32(std::string& zip, size_t index, size_t field, std::uint32_t v) {
+    size_t at = 0;
+    for (size_t n = 0;; ++n) {
+        at = zip.find(std::string("PK\x01\x02", 4), n == 0 ? 0 : at + 4);
+        ASSERT_NE(at, std::string::npos);
+        if (n == index) break;
+    }
+    for (int i = 0; i < 4; ++i) zip[at + field + i] = static_cast<char>((v >> (i * 8)) & 0xFFu);
+}
+
+void patchCentral16(std::string& zip, size_t index, size_t field, std::uint16_t v) {
+    size_t at = 0;
+    for (size_t n = 0;; ++n) {
+        at = zip.find(std::string("PK\x01\x02", 4), n == 0 ? 0 : at + 4);
+        ASSERT_NE(at, std::string::npos);
+        if (n == index) break;
+    }
+    zip[at + field] = static_cast<char>(v & 0xFFu);
+    zip[at + field + 1] = static_cast<char>((v >> 8) & 0xFFu);
+}
+
+// The error extractPages raises, or "" when it read the file. Skips the test without a zip tool.
+std::string extractError(const std::string& file, std::vector<std::pair<int, std::string>>* pages = nullptr) {
+    try {
+        auto got = DocumentIndex::extractPages(file);
+        if (pages) *pages = std::move(got);
+        return "";
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+}
+
+bool zipToolMissing(const std::string& error) { return error.find("is not installed") != std::string::npos; }
+
+std::vector<std::string> filesIn(const fs::path& dir) {
+    std::vector<std::string> out;
+    for (const auto& e : fs::recursive_directory_iterator(dir)) out.push_back(e.path().filename().string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+}  // namespace
+
+TEST(OfficeReaderHardeningTest, PartNamesOutsideThePlainCharacterSetAreNotRead) {
+    TempDir d;
+    for (const std::string& name :
+         {std::string("xl/worksheets/a\"b.xml"), std::string("xl/worksheets/a&b.xml"),
+          std::string("xl/worksheets/a%b%.xml"), std::string("xl/worksheets/a$b.xml"),
+          std::string("xl/worksheets/a`b.xml"), std::string("xl/worksheets/a;b|c.xml"),
+          std::string("xl/worksheets/a'b.xml"), std::string("xl/worksheets/a^b!c.xml"),
+          std::string("xl/worksheets/a<b>.xml"), std::string("xl/worksheets/a\\b.xml"),
+          std::string("xl/worksheets/caf\xC3\xA9.xml"), std::string("-x.xml")}) {
+        const std::string target = name[0] == '-' ? "/" + name : name.substr(3);
+        const std::string xlsx = writeBinary(
+            d.path / "names.xlsx", buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
+                                                    {"xl/_rels/workbook.xml.rels", workbookRels(target)},
+                                                    {name, sheetWithText("never read")}}));
+        const std::string err = extractError(xlsx);
+        EXPECT_FALSE(err.empty()) << name;
+        EXPECT_EQ(err.find("never read"), std::string::npos) << name;
+    }
+    EXPECT_EQ(filesIn(d.path), std::vector<std::string>{"names.xlsx"}) << "the reader wrote a file";
+}
+
+TEST(OfficeReaderHardeningTest, RelationshipsCannotReachOutsideThePackage) {
+    TempDir d;
+    const std::string outside = (d.path / "secret.xml").string();
+    std::ofstream(outside) << sheetWithText("OUTSIDE_SECRET");
+    for (const std::string& target :
+         {std::string("../../../../../../") + "secret.xml", outside, std::string("/../secret.xml"),
+          std::string("C:\\Windows\\win.ini"), std::string("file:///etc/passwd"),
+          std::string("http://example.invalid/sheet.xml")}) {
+        const std::string xlsx = writeBinary(
+            d.path / "rels.xlsx",
+            buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
+                            {"xl/_rels/workbook.xml.rels", workbookRels(target)},
+                            {"xl/worksheets/sheet1.xml", sheetWithText("InsideMarker")}}));
+        std::vector<std::pair<int, std::string>> pages;
+        const std::string err = extractError(xlsx, &pages);
+        if (zipToolMissing(err)) GTEST_SKIP() << err;
+        ASSERT_EQ(err, "") << target;
+        std::string all;
+        for (const auto& p : pages) all += p.second;
+        EXPECT_NE(all.find("InsideMarker"), std::string::npos) << target << ": " << all;
+        EXPECT_EQ(all.find("OUTSIDE_SECRET"), std::string::npos) << target << ": " << all;
+        EXPECT_EQ(all.find("root:"), std::string::npos) << target << ": " << all;
+    }
+    // An external relationship is never followed, even to a part name inside the package.
+    const std::string external = writeBinary(
+        d.path / "external.xlsx",
+        buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
+                        {"xl/_rels/workbook.xml.rels", workbookRels(outside, R"( TargetMode="External")")},
+                        {"xl/worksheets/sheet1.xml", sheetWithText("InsideMarker")}}));
+    const std::string err = extractError(external);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    EXPECT_EQ(err, "");
+    // A part whose own name climbs out of the package is refused.
+    const std::string climbing = writeBinary(
+        d.path / "climb.xlsx", buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
+                                                {"xl/_rels/workbook.xml.rels", workbookRels("/../evil.xml")},
+                                                {"../evil.xml", sheetWithText("ClimbMarker")}}));
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string climbErr = extractError(climbing, &pages);
+    for (const auto& p : pages) EXPECT_EQ(p.second.find("ClimbMarker"), std::string::npos) << p.second;
+    EXPECT_FALSE(climbErr.empty());
+    EXPECT_EQ(filesIn(d.path),
+              (std::vector<std::string>{"climb.xlsx", "external.xlsx", "rels.xlsx", "secret.xml"}));
+}
+
+TEST(OfficeReaderHardeningTest, DeclaredDecompressedSizeOverTheCapIsRefusedBeforeExtraction) {
+    TempDir d;
+    std::string zip = buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("x")}});
+    patchCentral32(zip, 0, 24, 0x7FFFFFFFu);  // a 2 GB part, as a zip bomb declares
+    const std::string err = extractError(writeBinary(d.path / "bomb.xlsx", zip));
+    EXPECT_NE(err.find("exceeds 64 MB"), std::string::npos) << err;
+
+    std::string zip64 = buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("x")}});
+    patchCentral32(zip64, 0, 24, 0xFFFFFFFFu);  // Zip64 marker
+    const std::string err64 = extractError(writeBinary(d.path / "zip64.xlsx", zip64));
+    EXPECT_NE(err64.find("too large"), std::string::npos) << err64;
+}
+
+TEST(OfficeReaderHardeningTest, APartHoldingMoreThanItsDeclaredSizeIsRefused) {
+    TempDir d;
+    std::string zip = buildStoredZip({{"ppt/slides/slide1.xml", sheetWithText(std::string(5000, 'A'))}});
+    patchCentral32(zip, 0, 24, 16);  // says 16 bytes, holds 5 KB
+    const std::string err = extractError(writeBinary(d.path / "liar.pptx", zip));
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    EXPECT_FALSE(err.empty());
+    EXPECT_EQ(err.find(std::string(100, 'A')), std::string::npos) << err;
+}
+
+TEST(OfficeReaderHardeningTest, TooManyEntriesIsRefused) {
+    TempDir d;
+    std::vector<std::pair<std::string, std::string>> entries;
+    for (int i = 0; i < 4097; ++i) entries.emplace_back("xl/worksheets/sheet" + std::to_string(i) + ".xml", "");
+    const std::string err = extractError(writeBinary(d.path / "many.xlsx", buildStoredZip(entries)));
+    EXPECT_NE(err.find("too many entries"), std::string::npos) << err;
+}
+
+TEST(OfficeReaderHardeningTest, DuplicateAndEncryptedEntriesAreRefused) {
+    TempDir d;
+    const std::string dup = writeBinary(
+        d.path / "dup.xlsx", buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("first")},
+                                              {"xl/worksheets/sheet1.xml", sheetWithText("second")}}));
+    EXPECT_NE(extractError(dup).find("not a valid .xlsx"), std::string::npos) << extractError(dup);
+
+    std::string enc = buildStoredZip({{"ppt/slides/slide1.xml", sheetWithText("hidden")}});
+    patchCentral16(enc, 0, 8, 1);  // general-purpose flag bit 0: encrypted
+    const std::string err = extractError(writeBinary(d.path / "enc.pptx", enc));
+    EXPECT_NE(err.find("password-protected"), std::string::npos) << err;
+}
+
+TEST(OfficeReaderHardeningTest, TruncatedAndMangledArchivesFailCleanly) {
+    TempDir d;
+    const std::string good = buildStoredZip({{"xl/workbook.xml", kWorkbookOneSheet},
+                                             {"xl/_rels/workbook.xml.rels", workbookRels("worksheets/sheet1.xml")},
+                                             {"xl/worksheets/sheet1.xml", sheetWithText("WholeMarker")}});
+    for (size_t cut = 4; cut < good.size(); cut += std::max<size_t>(1, good.size() / 40)) {
+        const std::string err = extractError(writeBinary(d.path / "cut.xlsx", good.substr(0, cut)));
+        EXPECT_FALSE(err.empty()) << "a file cut at byte " << cut << " was read";
+    }
+    // Central directory offset and size pointing past the end of the file.
+    std::string badOffset = good;
+    const size_t eocd = badOffset.rfind(std::string("PK\x05\x06", 4));
+    ASSERT_NE(eocd, std::string::npos);
+    for (int i = 0; i < 4; ++i) badOffset[eocd + 16 + i] = static_cast<char>(0x7F);
+    EXPECT_FALSE(extractError(writeBinary(d.path / "offset.xlsx", badOffset)).empty());
+    std::string badCount = good;
+    badCount[eocd + 10] = static_cast<char>(0xFF);
+    badCount[eocd + 11] = static_cast<char>(0xFF);
+    EXPECT_FALSE(extractError(writeBinary(d.path / "count.xlsx", badCount)).empty());
+    // A name length that runs past the central directory.
+    std::string badName = good;
+    patchCentral16(badName, 2, 28, 0xFFFF);
+    EXPECT_FALSE(extractError(writeBinary(d.path / "name.xlsx", badName)).empty());
+}
+
+TEST(OfficeReaderHardeningTest, DtdsAreRefusedSoNoEntityIsExpandedOrFetched) {
+    TempDir d;
+    const std::string laughs =
+        R"(<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">)"
+        R"(<!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">)"
+        R"(<!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">]>)"
+        R"(<sst><si><t>&lol3;</t></si></sst>)";
+    const std::string xxe = R"(<?xml version="1.0"?><!doctype sst [<!entity xxe SYSTEM "file:///etc/passwd">]>)"
+                            R"(<sst><si><t>&xxe;</t></si></sst>)";
+    const std::string sheet =
+        R"(<?xml version="1.0"?><worksheet><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>)";
+    for (const std::string& ss : {laughs, xxe}) {
+        const std::string xlsx = writeBinary(
+            d.path / "dtd.xlsx",
+            buildStoredZip({{"xl/sharedStrings.xml", ss}, {"xl/worksheets/sheet1.xml", sheet}}));
+        const std::string err = extractError(xlsx);
+        if (zipToolMissing(err)) GTEST_SKIP() << err;
+        EXPECT_NE(err.find("not a valid .xlsx"), std::string::npos) << err;
+        EXPECT_EQ(err.find("lollol"), std::string::npos) << err;
+        EXPECT_EQ(err.find("root:"), std::string::npos) << err;
+    }
+    // Without a DTD an undeclared entity stays literal text; only the XML built-ins decode.
+    const std::string plain = writeBinary(d.path / "plain.xlsx",
+                                          buildStoredZip({{"xl/worksheets/sheet1.xml",
+                                                           sheetWithText("&xxe; &lt;ok&gt; &#65;")}}));
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string err = extractError(plain, &pages);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_NE(pages[0].second.find("&xxe; <ok> A"), std::string::npos) << pages[0].second;
+}
+
+TEST(OfficeReaderHardeningTest, OneHugeSharedStringRepeatedInEveryCellIsRefused) {
+    TempDir d;
+    const std::string big(1u << 20, 'B');
+    const std::string ss = "<sst><si><t>" + big + "</t></si><si><t>Head</t></si></sst>";
+    std::string cells;
+    for (int i = 0; i < 300; ++i) cells += R"(<row><c r="A1" t="s"><v>0</v></c></row>)";
+    const std::string xlsx = writeBinary(
+        d.path / "amplify.xlsx",
+        buildStoredZip({{"xl/sharedStrings.xml", ss},
+                        {"xl/worksheets/sheet1.xml", "<worksheet><sheetData>" + cells + "</sheetData></worksheet>"}}));
+    const auto start = std::chrono::steady_clock::now();
+    const std::string err = extractError(xlsx);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    EXPECT_NE(err.find("more than 64 MB of text"), std::string::npos) << err.substr(0, 300);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+
+    // A huge header name repeats on every row of the formatted text.
+    std::string rows = R"(<row><c r="A1" t="s"><v>0</v></c></row>)";
+    for (int i = 0; i < 100; ++i) rows += R"(<row><c r="A1"><v>7</v></c></row>)";
+    const std::string header = writeBinary(
+        d.path / "header.xlsx",
+        buildStoredZip({{"xl/sharedStrings.xml", ss},
+                        {"xl/worksheets/sheet1.xml", "<worksheet><sheetData>" + rows + "</sheetData></worksheet>"}}));
+    const std::string headerErr = extractError(header);
+    EXPECT_NE(headerErr.find("more than 64 MB of text"), std::string::npos) << headerErr.substr(0, 300);
+}
+
+TEST(OfficeReaderHardeningTest, WideAndSparseRowsAreCappedAtTheColumnLimit) {
+    TempDir d;
+    std::string row = "<row>";
+    for (int i = 0; i < 2000; ++i) row += R"(<c t="inlineStr"><is><t>v)" + std::to_string(i) + "</t></is></c>";
+    row += R"(<c r="XFD1" t="inlineStr"><is><t>FarColumn</t></is></c></row>)";
+    const std::string xlsx = writeBinary(
+        d.path / "wide.xlsx",
+        buildStoredZip({{"xl/worksheets/sheet1.xml", "<worksheet><sheetData>" + row + "</sheetData></worksheet>"}}));
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string err = extractError(xlsx, &pages);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_NE(pages[0].second.find("v255"), std::string::npos);
+    EXPECT_EQ(pages[0].second.find("v256"), std::string::npos);
+    EXPECT_EQ(pages[0].second.find("FarColumn"), std::string::npos);
+}
+
+TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
+    TempDir d;
+    std::string sheets;
+    for (int i = 0; i < 20000; ++i) sheets += R"(<sheet name="S" r:id="rId1"/>)";
+    const std::string workbook =
+        R"(<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>)" +
+        sheets + "</sheets></workbook>";
+    const std::string xlsx = writeBinary(
+        d.path / "repeat.xlsx", buildStoredZip({{"xl/workbook.xml", workbook},
+                                                 {"xl/_rels/workbook.xml.rels", workbookRels("worksheets/sheet1.xml")},
+                                                 {"xl/worksheets/sheet1.xml", sheetWithText("OnceMarker")}}));
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string err = extractError(xlsx, &pages);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    ASSERT_EQ(err, "");
+    EXPECT_EQ(pages.size(), 1u);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+
+    std::string ids;
+    for (int i = 0; i < 20000; ++i) ids += R"(<p:sldId r:id="rId1"/>)";
+    const std::string pres = R"(<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>)" + ids +
+                             "</p:sldIdLst></p:presentation>";
+    const std::string pptx = writeBinary(
+        d.path / "repeat.pptx",
+        buildStoredZip({{"ppt/presentation.xml", pres},
+                        {"ppt/_rels/presentation.xml.rels", workbookRels("slides/slide1.xml")},
+                        {"ppt/slides/slide1.xml", R"(<p:sld><a:p><a:r><a:t>SlideOnce</a:t></a:r></a:p></p:sld>)"}}));
+    const std::string pErr = extractError(pptx, &pages);
+    ASSERT_EQ(pErr, "");
+    EXPECT_EQ(pages.size(), 1u);
+}
+
+TEST(OfficeReaderHardeningTest, DeeplyNestedAndUnclosedXmlDoesNotCrashOrHang) {
+    TempDir d;
+    const size_t depth = 200000;
+    std::string nested;
+    nested.reserve(depth * 9);
+    for (size_t i = 0; i < depth; ++i) nested += "<si>";
+    nested += "<t>DeepMarker</t>";
+    for (size_t i = 0; i < depth; ++i) nested += "</si>";
+    std::string unclosed;
+    for (size_t i = 0; i < depth; ++i) unclosed += "<a:p><a:t>";
+    const std::string sheet =
+        R"(<worksheet><sheetData><row><c t="s"><v>0</v></c><c t="inlineStr"><is><t>Anchor</t></is></c></row></sheetData></worksheet>)";
+    const std::string xlsx = writeBinary(
+        d.path / "deep.xlsx",
+        buildStoredZip({{"xl/sharedStrings.xml", "<sst>" + nested + "</sst>"}, {"xl/worksheets/sheet1.xml", sheet}}));
+    const std::string pptx = writeBinary(
+        d.path / "deep.pptx", buildStoredZip({{"ppt/slides/slide1.xml", "<p:sld>" + unclosed}}));
+    const auto start = std::chrono::steady_clock::now();
+    const std::string xErr = extractError(xlsx);
+    if (zipToolMissing(xErr)) GTEST_SKIP() << xErr;
+    EXPECT_EQ(xErr, "");
+    extractError(pptx);  // either text or a clean error; reaching here is the check
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+}
+
+TEST(OfficeReaderHardeningTest, ANestedArchiveIsNeverOpened) {
+    TempDir d;
+    std::string inner = buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("x")}});
+    patchCentral32(inner, 0, 24, 0x7FFFFFFFu);
+    const std::string xlsx = writeBinary(
+        d.path / "outer.xlsx",
+        buildStoredZip({{"xl/embeddings/inner.xlsx", inner},
+                        {"xl/worksheets/sheet1.xml", sheetWithText("OuterMarker")}}));
+    std::vector<std::pair<int, std::string>> pages;
+    const std::string err = extractError(xlsx, &pages);
+    if (zipToolMissing(err)) GTEST_SKIP() << err;
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_NE(pages[0].second.find("OuterMarker"), std::string::npos);
+    EXPECT_EQ(filesIn(d.path), std::vector<std::string>{"outer.xlsx"});
 }
