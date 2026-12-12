@@ -353,7 +353,12 @@ class SkillManager:
         return roots
 
     def withheld_project_folder(self) -> Optional[Path]:
-        """The project folder whose ``.claude/skills`` is left out as untrusted, else ``None``."""
+        """The untrusted project folder whose Claude Code files are left out, else ``None``.
+
+        Withheld when the folder has a ``.claude/skills`` to load or a
+        ``.claude/settings.json`` / ``settings.local.json`` that could turn
+        plugins on.
+        """
         if (
             self._project_trusted is None
             or self._claude_dirs is not None
@@ -361,7 +366,12 @@ class SkillManager:
         ):
             return None
         folder = self._project_dir if self._project_dir is not None else Path.cwd()
-        if not (folder / ".claude" / "skills").is_dir():
+        claude_dir = folder / ".claude"
+        if not (
+            (claude_dir / "skills").is_dir()
+            or (claude_dir / "settings.json").is_file()
+            or (claude_dir / "settings.local.json").is_file()
+        ):
             return None
         try:
             # There, .claude/skills is the user's own ~/.claude/skills.
@@ -377,7 +387,7 @@ class SkillManager:
         *folder* is a :meth:`withheld_project_folder` answer already in hand.
         """
         folder = folder if folder is not None else self.withheld_project_folder()
-        if folder is None:
+        if folder is None or not (folder / ".claude" / "skills").is_dir():
             return []
         root = SkillRoot(
             ROOT_CLAUDE_PROJECT, folder / ".claude" / "skills", read_only=True
