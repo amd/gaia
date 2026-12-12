@@ -97,7 +97,12 @@ export function Composer({
         if (!largePaste || !offerPaste) return;
         const { text, start, lines } = largePaste;
         attachments.addFiles([new File([text], `pasted-text-${lines}-lines.txt`, { type: 'text/plain' })]);
-        onChange(value.slice(0, start) + value.slice(start + text.length));
+        let before = value.slice(0, start);
+        let after = value.slice(start + text.length);
+        // Drop the line break that set the paste apart, so no blank line is left behind.
+        if (after.startsWith('\n') && (before === '' || before.endsWith('\n'))) after = after.slice(1);
+        else if (after === '' && before.endsWith('\n')) before = before.slice(0, -1);
+        onChange(before + after);
         setLargePaste(null);
         textareaRef.current?.focus();
     };
