@@ -34,8 +34,10 @@ v0.17.5); an in-repo package under `hub/agents/` adds a `gaia-agent.yaml` manife
    for a minimal one, `hub/agents/gaia/python/` (the flagship) for a full published agent.
 
 2. **Write the `Agent` subclass.** Inherit from `Agent` (or a closer base like
-   `ChatAgent`, which the flagship `GaiaAgent` extends). **Leave `model_id` unset** — that inherits the base default,
-   `Gemma-4-E4B-it-GGUF` (`DEFAULT_MODEL_NAME`), which is right for nearly every agent.
+   `ChatAgent`, which the flagship `GaiaAgent` extends). **Leave `model_id` unset** — the base class then calls
+   `resolve_default_chat_model()`: the `default_model` saved in `~/.gaia/config.json`
+   (which `gaia init` picks from the hardware), else `DEFAULT_MODEL_NAME`
+   (`Gemma-4-E4B-it-GGUF`). That is right for nearly every agent.
    Every agent sharing one model is what keeps a single model resident, so switching
    agents never triggers an eviction + cold reload. Only set `model_id` when the agent
    genuinely needs a different model, and say why. Keep the constructor thin.
@@ -54,6 +56,27 @@ v0.17.5); an in-repo package under `hub/agents/` adds a `gaia-agent.yaml` manife
 5. **System prompt.** Implement `_get_system_prompt()` — state the agent's job, when
    to use which tool, and the output contract. This is an LLM-affecting surface, so
    it's covered by the eval rule below.
+
+   **Hosted model:** pass `provider=` instead of hand-building ids —
+   `MyAgent(provider="fireworks", model_id="accounts/fireworks/models/glm-4p6")`
+   (or `"amd"` for the AMD gateway, `"claude"` for the Claude API). The base
+   prefixes the id and checks the provider is keyed, raising
+   `HostedProviderError` with the fix rather than falling back to a local model.
+
+   **Risky tools:** a tool that sends, deletes or spends goes in
+   `CONFIRMATION_REQUIRED_TOOLS` so the user approves each call (refused when
+   nobody can answer). `tool_scope=[...]` limits which tools may run at all.
+
+   **Conversations and cleanup:** a plain agent answers each `process_query`
+   alone. Call `agent.start_session_history(path_or_None)` to keep one
+   conversation per agent (turns recorded with their tool calls; a file path
+   resumes it later), and `agent.close()` (or `with MyAgent() as agent:`) when
+   it ends. A subclass that owns more resources extends `close()` and calls
+   `super().close()`. `agent.switch_model("<model>")` changes model
+   mid-conversation (all or nothing). To let the model ask the user a
+   question, compose `UserInputToolsMixin` and call
+   `self.register_user_input_tools()`. See [`agent-system.mdx`](../../../docs/sdk/core/agent-system.mdx)
+   → "Running an Agent Inside Your App".
 
 6. **Make it discoverable.** An **in-core** agent is added to
    [`src/gaia/agents/registry.py`](../../../src/gaia/agents/registry.py) (and a
@@ -79,9 +102,9 @@ v0.17.5); an in-repo package under `hub/agents/` adds a `gaia-agent.yaml` manife
 There is no publish step: GAIA ships one agent (the flagship) through the TUI and
 the Agent UI, and has no public catalog to list a new agent in. A user-authored
 agent runs from `~/.gaia/agents/<id>/`; an in-repo one is loaded through its entry
-point. Keep its docs in sync per the CLAUDE.md doc-sync rule. Releasing one of the
-agents GAIA itself ships (the email sidecar's frozen binary + npm client) is
-maintainer work — the [`agent-hub-release`](../agent-hub-release/SKILL.md) skill.
+point. Keep its docs in sync per the CLAUDE.md doc-sync rule. Releasing the agent
+GAIA itself ships (the flagship's frozen binary + npm client) is maintainer work —
+the [`agent-hub-release`](../agent-hub-release/SKILL.md) skill.
 
 ## Reference
 

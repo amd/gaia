@@ -156,8 +156,9 @@ export interface AboutYouItem {
     category: string;
     content: string;
     domain: string | null;
-    source: string;
-    context: string;
+    /** Null from a store that doesn't record it. */
+    source: string | null;
+    context: string | null;
     entity: string | null;
     sensitive: boolean;
     created_at: string;
@@ -251,6 +252,8 @@ export const KNOWLEDGE_PAGE_SIZE = 15;
 
 /** One memory with everything the browser's detail shows. */
 export interface KnowledgeEntry extends AboutYouItem {
+    source: string;
+    context: string;
     confidence: number;
     metadata: Record<string, unknown> | string | null;
     use_count: number;

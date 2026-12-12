@@ -15,17 +15,19 @@ import asyncio
 import hashlib
 import logging
 import os
+import sqlite3
 import sys
 import tempfile
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from gaia.upload_names import reserve_copy_path
+from gaia.security import read_block
+from gaia.upload_names import reserve_copy_path, unsafe_name_char
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 
 from .._chat_helpers import (
@@ -39,8 +41,10 @@ from ..models import (
     DocumentListResponse,
     DocumentResponse,
     DocumentUploadRequest,
+    FolderFailure,
     IndexFolderRequest,
     IndexFolderResponse,
+    SkippedReason,
     WireModel,
 )
 from ..security import refuse_on_device_listener
@@ -52,12 +56,15 @@ from ..utils import (
     compute_file_hash,
     compute_file_hash_from_fd,
     doc_to_response,
+    document_copies_dir,
     ensure_document_path_allowed,
+    forget_document_cache,
     harden_served_file,
     managed_documents_dir,
     safe_open_document,
     unsupported_type_message,
 )
+from .harness import refuse_documents_when_off
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +115,31 @@ UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB
 # Length of the random hex ID in a partial upload's name.
 MANAGED_ID_LEN = 12
 
+# How many skipped filenames folder indexing reports before it truncates.
+_MAX_INDEX_FOLDER_SKIPPED = 50
+
+# Desktop artifacts that still count as skipped but do not deserve a named slot.
+_UNNAMED_OS_FILES = frozenset({".ds_store", "desktop.ini", "ehthumbs.db", "thumbs.db"})
+
+
+_CREDENTIAL_FILE_DETAIL = (
+    "This file holds credentials or keys, so GAIA won't add it to the library "
+    "or serve it. Open it yourself if you need it."
+)
+
+
+def _refuse_secret(path: Path) -> None:
+    """403 when *path* holds credentials or keys, the files the read tools refuse."""
+    if read_block(str(path))[0]:
+        raise HTTPException(status_code=403, detail=_CREDENTIAL_FILE_DETAIL)
+
+
+def _is_unnamed_skip(relative: Path) -> bool:
+    """Hide dot-paths and OS artifacts from the named list, not from the count."""
+    return any(part.startswith(".") for part in relative.parts) or (
+        relative.name.lower() in _UNNAMED_OS_FILES
+    )
+
 
 def _short_id() -> str:
     """Return a short random hex identifier for partial upload names."""
@@ -143,50 +175,21 @@ def _cleanup_temp(path: Path) -> None:
 
 
 def _is_server_owned(filepath: str) -> bool:
-    """Return True if *filepath* lives inside the server-managed docs dir.
+    """Return True if *filepath* lives in a folder the server owns.
 
-    Used by ``delete_document`` to decide whether to unlink the on-disk file.
+    That is GAIA's documents folder or its folder of document copies. Used by
+    ``delete_document`` to decide whether to unlink the on-disk file.
     User-provided paths (from ``upload-path``) are NOT server-owned and must
     be left untouched on delete.
     """
     try:
         resolved = Path(filepath).resolve()
-        managed = managed_documents_dir().resolve()
-        return resolved.is_relative_to(managed)
+        return any(
+            resolved.is_relative_to(owned.resolve())
+            for owned in (managed_documents_dir(), document_copies_dir())
+        )
     except (OSError, ValueError):
         return False
-
-
-# Characters that are illegal in Windows filenames (POSIX is more permissive,
-# but sanitizing to the Windows rules gives cross-platform portability).
-_ILLEGAL_FILENAME_CHARS = '<>:"/\\|?*'
-
-# Defense in depth: the two characters that can terminate or escape a
-# PowerShell string literal. Uploaded names reach shell-adjacent converters
-# (``rag.pptx_utils.convert_pptx_to_pdf``), which pass paths out-of-band rather
-# than interpolating them — this keeps a name from becoming code even if some
-# future caller forgets that.
-_SHELL_QUOTING_CHARS = "'`"
-
-
-# Characters drawn like a slash or backslash, which would make a name read as a path.
-_SLASH_LOOKALIKES = "\u2044\u2215\u29f5\u29f8\u29f9\ufe68\uff0f\uff3c"
-
-# Zero-width joiners spell words in Persian, Indic scripts and emoji; they stay.
-_JOINERS = "\u200c\u200d"
-
-
-def _unsafe_name_char(c: str) -> bool:
-    """Whether *c* must not appear in a stored document name."""
-    return (
-        c in _ILLEGAL_FILENAME_CHARS
-        or c in _SHELL_QUOTING_CHARS
-        or c in _SLASH_LOOKALIKES
-        or (
-            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
-            and c not in _JOINERS
-        )
-    )
 
 
 def _sanitize_stem(stem: str, max_length: int = 80) -> str:
@@ -208,7 +211,7 @@ def _sanitize_stem(stem: str, max_length: int = 80) -> str:
     recognize the document by its human-readable name.
     """
     cleaned = "".join(
-        "_" if _unsafe_name_char(c) else c for c in unicodedata.normalize("NFC", stem)
+        "_" if unsafe_name_char(c) else c for c in unicodedata.normalize("NFC", stem)
     )
     cleaned = cleaned.strip(" .")
     cleaned = cleaned[:max_length]
@@ -236,7 +239,10 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
 @router.post(
     "/api/documents/upload-path",
     response_model=DocumentResponse,
-    dependencies=[Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(refuse_on_device_listener),
+        Depends(refuse_documents_when_off),
+    ],
 )
 async def upload_by_path(
     request: DocumentUploadRequest,
@@ -263,13 +269,17 @@ async def upload_by_path(
     if "\x00" in request.filepath:
         raise HTTPException(status_code=400, detail="Invalid file path")
 
+    # ``~`` is the user's home, as safe_open_document reads it, so check that path.
+    expanded = os.path.expanduser(request.filepath)
     # Resolve once — used for both the lock key and safe_open validation
     try:
-        resolved = Path(request.filepath).resolve()
+        resolved = Path(expanded).resolve()
     except (ValueError, OSError) as e:  # too long for the OS
         raise HTTPException(
             status_code=400, detail=f"Invalid file path: {path_error_reason(e)}"
         ) from e
+    ensure_document_path_allowed(Path(expanded))
+    _refuse_secret(resolved)
     lock = upload_locks.setdefault(str(resolved), asyncio.Lock())
 
     async with lock:
@@ -422,7 +432,11 @@ async def upload_by_path(
     # the number of distinct file paths ever uploaded.
 
 
-@router.post("/api/documents/upload", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/upload",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def upload_document_blob(
     file: UploadFile = File(...),
     db: ChatDatabase = Depends(get_db),
@@ -435,11 +449,13 @@ async def upload_document_blob(
     required because browser File objects do not expose an absolute
     filesystem path.
 
-    The blob is streamed to ``managed_documents_dir()`` with an abort-on-overflow
+    The blob is streamed to ``document_copies_dir()`` with an abort-on-overflow
     size check, deduplicated by SHA-256 content hash, then indexed via the
     standard RAG pipeline. Files are capped at ``MAX_DOCUMENT_UPLOAD_SIZE``.
 
-    On any failure, partial / orphaned files are cleaned up.
+    On any failure, partial / orphaned files are cleaned up, except when the
+    model server couldn't index it: the copy then stays as a failed row that
+    is indexed again once the server is back.
     """
     # 1. Validate filename
     if not file.filename:
@@ -461,12 +477,13 @@ async def upload_document_blob(
             detail=unsupported_type_message(display_name),
         )
 
-    # 3. Ensure the managed directory exists
-    managed_dir = managed_documents_dir()
+    # 3. Ensure the copies directory exists. Not GAIA's documents folder: every
+    # chat may use that one, and this copy is only for the chats it's attached to.
+    copies_dir = document_copies_dir()
     try:
-        managed_dir.mkdir(parents=True, exist_ok=True)
+        copies_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        logger.error("Failed to create managed docs dir %s: %s", managed_dir, e)
+        logger.error("Failed to create document copies dir %s: %s", copies_dir, e)
         raise HTTPException(
             status_code=500, detail="Failed to prepare document storage"
         )
@@ -474,7 +491,7 @@ async def upload_document_blob(
     # 4. Stream-write to a .partial file, hashing as we go, aborting on
     # oversize. try/finally ensures the partial is cleaned up on any exit
     # path (including ClientDisconnect and CancelledError).
-    partial_path: Path | None = managed_dir / f"{_short_id()}.partial"
+    partial_path: Path | None = copies_dir / f"{_short_id()}.partial"
     final_path: Path | None = None
     hasher = hashlib.sha256()
     bytes_written = 0
@@ -534,7 +551,7 @@ async def upload_document_blob(
         safe_stem = _sanitize_stem(Path(display_name).stem)
         try:
             final_path = reserve_copy_path(
-                managed_dir,
+                copies_dir,
                 safe_stem,
                 ext,
                 taken=lambda p: db.path_held_by_other_content(str(p), file_hash),
@@ -576,17 +593,12 @@ async def upload_document_blob(
             status_code=422, detail={"status": e.kind, "message": str(e)}
         ) from e
     except ModelServerIndexError as e:
-        _cleanup_temp(final_path)
+        # The file is fine: keep it as a row that waits for the server.
         # The connection error stays in the log; the client words the reason.
         logger.warning("Could not index uploaded document %s: %s", display_name, e)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "status": e.kind,
-                "message": "GAIA's model server isn't answering, so the "
-                "document couldn't be added. Retry once it's back.",
-            },
-        ) from e
+        return _waiting_for_server(
+            db, final_path, display_name, file_hash, bytes_written, e
+        )
     except Exception as e:
         _cleanup_temp(final_path)
         logger.error(
@@ -680,6 +692,8 @@ async def get_document_file(doc_id: str, db: ChatDatabase = Depends(get_db)):
             status_code=404,
             detail=f"{doc.get('filename') or doc_id} is no longer on disk at {path}",
         )
+    if not _is_server_owned(str(real)):
+        _refuse_secret(real)
     # FileResponse opens the file only once headers are out, cutting the reply.
     try:
         with open(real, "rb"):
@@ -725,7 +739,11 @@ async def cancel_indexing(
     return {"cancelled": True, "id": doc_id}
 
 
-@router.post("/api/documents/{doc_id}/reindex", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/{doc_id}/reindex",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def reindex_document(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
@@ -747,6 +765,8 @@ async def reindex_document(
             status_code=422,
             detail=f"File not found on disk for document {doc_id!r}",
         )
+    if not _is_server_owned(filepath):
+        _refuse_secret(Path(filepath))
 
     db.update_document_status(doc_id, "indexing", last_error=None)
 
@@ -800,7 +820,7 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     """Remove a document from the library.
 
     For blob-uploaded documents (files the server owns under
-    ``managed_documents_dir()``), the on-disk file is also unlinked as a
+    ``document_copies_dir()``), the on-disk file is also unlinked as a
     best-effort cleanup. User-owned files from ``upload-path`` are left
     alone.
     """
@@ -820,7 +840,67 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     if filepath and _is_server_owned(filepath):
         _cleanup_temp(Path(filepath))
 
+    # Its extracted text, chunks and vectors would otherwise outlive it.
+    try:
+        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+    except (OSError, ValueError) as e:
+        logger.error(
+            "Deleted document %s, but its search cache could not be removed: %s. "
+            "Delete GAIA's cache/rag folder to remove it.",
+            doc_id,
+            e,
+        )
+
     return {"deleted": True}
+
+
+_SERVER_OUT = {
+    "model_server_down": "GAIA's model server isn't answering. GAIA adds this "
+    "document once it is back.",
+    "model_server_busy": "GAIA's model server was too busy to add this "
+    "document. Retry it.",
+}
+
+
+def _waiting_for_server(
+    db: ChatDatabase,
+    copy: Path,
+    display_name: str,
+    file_hash: str,
+    file_size: int,
+    error: ModelServerIndexError,
+) -> DocumentResponse:
+    """Record a dropped file the model server couldn't index as a failed row.
+
+    The app retries a ``model_server_down`` row by itself once the server is
+    back; a ``model_server_busy`` one waits on the row's Retry. The copy stays.
+    """
+    try:
+        doc = db.add_document(
+            filename=display_name,
+            filepath=str(copy),
+            file_hash=file_hash,
+            file_size=file_size,
+            chunk_count=0,
+            file_mtime=copy.stat().st_mtime,
+        )
+    except (OSError, sqlite3.Error):
+        _cleanup_temp(copy)
+        raise
+    if Path(doc["filepath"]).resolve() != copy.resolve():
+        # The same content went in meanwhile; that row stands for this file.
+        _cleanup_temp(copy)
+    if doc.get("indexing_status") in ("pending", "indexing") or (
+        doc.get("indexing_status") == "complete" and doc.get("chunk_count")
+    ):
+        return doc_to_response(doc)
+    db.update_document_status(
+        doc["id"],
+        "failed",
+        last_error=_SERVER_OUT.get(error.kind, str(error)),
+        error_kind=error.kind,
+    )
+    return doc_to_response(db.get_document(doc["id"]))
 
 
 def _record_failed_document(
@@ -855,7 +935,10 @@ def _record_failed_document(
 @router.post(
     "/api/documents/index-folder",
     response_model=IndexFolderResponse,
-    dependencies=[Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(refuse_on_device_listener),
+        Depends(refuse_documents_when_off),
+    ],
 )
 async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(get_db)):
     """Index all supported documents in a folder.
@@ -901,18 +984,36 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
     # Collect all candidate files
     candidate_files: List[Path] = []
     skipped = 0
+    skipped_files: List[Dict[str, str]] = []
+    skipped_files_truncated = False
     skipped_images = 0
+
+    def record_skipped(item: Path, reason: SkippedReason) -> None:
+        nonlocal skipped_files_truncated
+        relative = item.relative_to(resolved)
+        if _is_unnamed_skip(relative):
+            return
+        skipped_files.append({"file": relative.as_posix(), "reason": reason})
+        if len(skipped_files) > _MAX_INDEX_FOLDER_SKIPPED:
+            skipped_files.pop()
+            skipped_files_truncated = True
+
     try:
         pattern_iter = resolved.rglob("*") if request.recursive else resolved.iterdir()
         for item in pattern_iter:
             if item.is_symlink() or not item.is_file():
                 continue
             if item.suffix.lower() in FOLDER_INDEX_EXTENSIONS:
+                if read_block(str(item))[0]:
+                    skipped += 1
+                    record_skipped(item, "credential_file")
+                    continue
                 candidate_files.append(item)
             elif item.suffix.lower() in IMAGE_EXTENSIONS:
                 skipped_images += 1
             else:
                 skipped += 1
+                record_skipped(item, "unsupported_type")
     except PermissionError:
         raise HTTPException(
             status_code=403,
@@ -924,6 +1025,8 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
             indexed=0,
             failed=0,
             skipped=skipped,
+            skipped_files=skipped_files,
+            skipped_files_truncated=skipped_files_truncated,
             skipped_images=skipped_images,
             documents=[],
             errors=[],
@@ -941,6 +1044,7 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
     _index_document = _server_mod()._index_document
     indexed_docs: List[DocumentResponse] = []
     errors: List[str] = []
+    failures: List[FolderFailure] = []
 
     with one_embedder_load():
         for filepath in candidate_files:
@@ -970,6 +1074,9 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
                 error_msg = f"{filepath.name}: {e}"
                 logger.warning("Failed to index %s: %s", filepath, e)
                 errors.append(error_msg)
+                failures.append(
+                    FolderFailure(file=filepath.name, kind=getattr(e, "kind", None))
+                )
                 # Unhashable means unreadable: no content key to file a row under.
                 if file_hash is not None:
                     try:
@@ -994,7 +1101,10 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
         indexed=len(indexed_docs),
         failed=len(errors),
         skipped=skipped,
+        skipped_files=skipped_files,
+        skipped_files_truncated=skipped_files_truncated,
         skipped_images=skipped_images,
         documents=indexed_docs,
         errors=errors,
+        failures=failures,
     )

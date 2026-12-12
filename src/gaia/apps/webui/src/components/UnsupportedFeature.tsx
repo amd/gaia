@@ -69,7 +69,7 @@ interface UploadErrorToastProps {
     kind?: string | null;
     /** Called when the user dismisses the toast. */
     onDismiss: () => void;
-    /** Auto-dismiss timeout in ms (default: 15000). 0 = no auto-dismiss. */
+    /** Auto-dismiss after this many ms. Off by default: an error stays until it is read and dismissed. */
     timeout?: number;
 }
 
@@ -77,7 +77,7 @@ interface UploadErrorToastProps {
  * A dismissible error toast for document upload failures.
  * Parses the backend error to show helpful context and a GitHub link.
  */
-export function UploadErrorToast({ filename, error, status, kind, onDismiss, timeout = 15000 }: UploadErrorToastProps) {
+export function UploadErrorToast({ filename, error, status, kind, onDismiss, timeout = 0 }: UploadErrorToastProps) {
     const t = useT();
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -99,21 +99,23 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
             <Icon size={16} />
             <div className="upload-error-content">
                 <div className="upload-error-title">{title}</div>
-                <div className="upload-error-detail">
-                    {detail}
-                    {issueUrl && ' '}
-                    {issueUrl === null ? null : report?.kind === 'feature' ? (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Request this feature →
-                        </a>
-                    ) : (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Report this issue →
-                        </a>
-                    )}
-                </div>
+                {(detail || issueUrl) && (
+                    <div className="upload-error-detail">
+                        {detail}
+                        {issueUrl && ' '}
+                        {issueUrl === null ? null : report?.kind === 'feature' ? (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.requestFeature')}
+                            </a>
+                        ) : (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.reportIssue')}
+                            </a>
+                        )}
+                    </div>
+                )}
             </div>
-            <button className="upload-error-dismiss" onClick={onDismiss} aria-label="Dismiss">
+            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />
             </button>
         </div>

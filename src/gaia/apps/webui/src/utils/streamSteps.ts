@@ -7,7 +7,7 @@ import { agentEventToStep as buildStep, statusText as buildStatusText } from './
 
 export { isProgressTick } from './streamSteps.core';
 
-/** A status event's line for the user; the tool-list re-read is said in their language. */
+/** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent): string {
     return buildStatusText(event, getT());
 }

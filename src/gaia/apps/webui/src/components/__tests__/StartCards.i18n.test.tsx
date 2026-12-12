@@ -1,10 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, render } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StartCards } from '../StartCards';
-import { cardText } from '../startCardText';
+import { cardPrompt, cardText } from '../startCardText';
 import { stripIsolates } from '../../i18n/registry';
 import { translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
@@ -55,5 +55,26 @@ describe('new-chat cards in Arabic', () => {
     it('leaves English untouched', () => {
         expect(cardText(card('coding', 'Work on code', 'In gaia'), translator('en')))
             .toEqual({ title: 'Work on code', note: 'In gaia' });
+    });
+
+    it('localizes starter card prompts with params and passes them through StartCards onPick', () => {
+        const codingCard: StartCard = {
+            skill: 'coding',
+            title: 'Work on code',
+            note: 'In my-app',
+            prompt: 'Look around my-app and tell me what this project does.',
+            needs_input: false,
+        };
+        expect(cardPrompt(codingCard, translator('pt-BR'))).toBe('Explore my-app e me diga o que este projeto faz.');
+        expect(stripIsolates(cardPrompt(codingCard, translator('ar')))).toBe('تصفح my-app وأخبرني ماذا يفعل هذا المشروع.');
+        expect(cardPrompt({ ...codingCard, prompt: 'Custom server prompt' }, translator('pt-BR'))).toBe('Custom server prompt');
+
+        act(() => useChatStore.getState().setLocale('pt-BR'));
+        const onPick = vi.fn();
+        render(<StartCards cards={[codingCard]} onPick={onPick} />);
+        const btn = screen.getByRole('button', { name: /Trabalhar com código/ });
+        expect(btn).toHaveAttribute('title', 'Explore my-app e me diga o que este projeto faz.');
+        fireEvent.click(btn);
+        expect(onPick).toHaveBeenCalledWith({ ...codingCard, prompt: 'Explore my-app e me diga o que este projeto faz.' });
     });
 });

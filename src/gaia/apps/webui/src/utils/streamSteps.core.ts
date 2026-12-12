@@ -11,10 +11,15 @@ export function isProgressTick(event: StreamEvent): boolean {
         && (event.message ?? '').startsWith(PROGRESS_TICK_PREFIX);
 }
 
-/** A status event's line for the user; the tool-list re-read is said in their language. */
+/** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent, t: Translate): string {
     if (event.phase === 'loading_tools') return t('chat.loadingTools');
+    if (event.phase === 'setup_wait') return t('chat.setupWait');
+    if (event.phase === 'model_load_wait') return t('chat.modelLoadWait');
     if (event.phase === 'model_queue' && event.queue) return queueText(event.queue, t);
+    if (event.phase === 'reasoning' && typeof event.words === 'number') {
+        return t.plural('chat.reasoningWords', event.words, { n: event.words.toLocaleString('en-US') });
+    }
     return (event.message || '').trim();
 }
 

@@ -2,27 +2,65 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_client.h"
+#include "gaia/json_utils.h"
+#include "gaia/approval_text.h"  // visible()
+#include "gaia/keyring.h"
+#include "gaia/process.h"
+#include "gaia/utf8.h"
+#include "mcp_limits.h"
+#include "pipe_write.h"
+#include "tool_limits.h"
+#include "gaia/secrets.h"
+#include "process_tree.h"
+#include "text_util.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;  // not declared by every libc's unistd.h
 #endif
 
 namespace gaia {
+
+using detail::kMcpMaxServerTimeoutSec;
+
+std::chrono::milliseconds MCPTransport::totalCallLimit(int timeoutSec) const {
+    if (totalLimitForTest_.count() > 0) return totalLimitForTest_;
+    return std::chrono::seconds(detail::mcpTotalCallLimit(timeoutSec));
+}
+
+namespace {
+// "10" for ten seconds, "0.7" for 700 ms.
+std::string secondsText(std::chrono::milliseconds t) {
+    std::ostringstream out;
+    out << t.count() / 1000.0;
+    return out.str();
+}
+}  // namespace
 
 // ---- MCP tool confirmation classifier ----
 
@@ -208,15 +246,32 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     info.policy = requiresConfirmation() ? ToolPolicy::CONFIRM : ToolPolicy::ALLOW;
 
     // Convert JSON Schema properties to ToolParameter list
-    if (inputSchema.contains("properties")) {
+    if (inputSchema.is_object() && inputSchema.contains("properties") && inputSchema["properties"].is_object()) {
         auto required = inputSchema.value("required", json::array());
         for (auto& [paramName, paramSchema] : inputSchema["properties"].items()) {
             ToolParameter param;
             param.name = paramName;
-            param.description = paramSchema.value("description", "");
+            // A schema may be `true`, and a nullable field's type is a list such as ["string","null"].
+            std::string typeStr = "string";
+            if (paramSchema.is_object()) {
+                const auto description = paramSchema.find("description");
+                if (description != paramSchema.end() && description->is_string()) {
+                    param.description = description->get<std::string>();
+                }
+                const auto type = paramSchema.find("type");
+                if (type != paramSchema.end() && type->is_string()) {
+                    typeStr = type->get<std::string>();
+                } else if (type != paramSchema.end() && type->is_array()) {
+                    for (const auto& one : *type) {
+                        if (one.is_string() && one != "null") {
+                            typeStr = one.get<std::string>();
+                            break;
+                        }
+                    }
+                }
+            }
 
             // Map JSON Schema types to ToolParamType
-            std::string typeStr = paramSchema.value("type", "string");
             if (typeStr == "string")       param.type = ToolParamType::STRING;
             else if (typeStr == "integer") param.type = ToolParamType::INTEGER;
             else if (typeStr == "number")  param.type = ToolParamType::NUMBER;
@@ -227,7 +282,7 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
             // Check if parameter is required
             param.required = false;
             for (const auto& req : required) {
-                if (req.get<std::string>() == paramName) {
+                if (req.is_string() && req.get<std::string>() == paramName) {
                     param.required = true;
                     break;
                 }
@@ -248,13 +303,16 @@ struct StdioTransport::Impl {
     HANDLE childStdinWrite = INVALID_HANDLE_VALUE;
     HANDLE childStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION procInfo = {};
+    HANDLE job = nullptr;  // holds the server and what it starts (npx, uvx children)
     bool running = false;
+    std::string pending;  // output read past the last whole line
 
     ~Impl() {
         cleanup();
     }
 
     void cleanup() {
+        pending.clear();
         if (childStdinWrite != INVALID_HANDLE_VALUE) {
             CloseHandle(childStdinWrite);
             childStdinWrite = INVALID_HANDLE_VALUE;
@@ -264,11 +322,15 @@ struct StdioTransport::Impl {
             childStdoutRead = INVALID_HANDLE_VALUE;
         }
         if (running) {
-            TerminateProcess(procInfo.hProcess, 1);
+            TerminateJobObject(job, 1);
             WaitForSingleObject(procInfo.hProcess, 5000);
             CloseHandle(procInfo.hProcess);
             CloseHandle(procInfo.hThread);
             running = false;
+        }
+        if (job != nullptr) {
+            CloseHandle(job);
+            job = nullptr;
         }
     }
 
@@ -290,12 +352,46 @@ struct StdioTransport::Impl {
         }
         SetHandleInformation(childStdoutRead, HANDLE_FLAG_INHERIT, 0);
 
-        STARTUPINFOA si = {};
-        si.cb = sizeof(si);
+        // The server's stderr is this process's, through a copy that can be inherited; with none
+        // (a windowed host) it is the null device.
+        HANDLE childStderr = nullptr;
+        const HANDLE ownStderr = GetStdHandle(STD_ERROR_HANDLE);
+        if (ownStderr == nullptr || ownStderr == INVALID_HANDLE_VALUE ||
+            !DuplicateHandle(GetCurrentProcess(), ownStderr, GetCurrentProcess(), &childStderr, 0, TRUE,
+                             DUPLICATE_SAME_ACCESS)) {
+            childStderr = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+        if (childStderr == nullptr || childStderr == INVALID_HANDLE_VALUE) {
+            CloseHandle(childStdinRead);
+            CloseHandle(childStdoutWrite);
+            return false;
+        }
+
+        STARTUPINFOEXW six;
+        ZeroMemory(&six, sizeof(six));
+        STARTUPINFOW& si = six.StartupInfo;
+        si.cb = sizeof(six);
         si.hStdInput = childStdinRead;
         si.hStdOutput = childStdoutWrite;
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        si.hStdError = childStderr;
         si.dwFlags |= STARTF_USESTDHANDLES;
+
+        // These three and no others: any other handle it inherited (another server's pipe, the
+        // host's own) would stay open for as long as the server lives.
+        HANDLE inherited[3] = {childStdinRead, childStdoutWrite, childStderr};
+        SIZE_T attrSize = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+        std::vector<char> attrBuf(attrSize);
+        six.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+        if (!InitializeProcThreadAttributeList(six.lpAttributeList, 1, 0, &attrSize) ||
+            !UpdateProcThreadAttribute(six.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                       sizeof(inherited), nullptr, nullptr)) {
+            CloseHandle(childStdinRead);
+            CloseHandle(childStdoutWrite);
+            CloseHandle(childStderr);
+            return false;
+        }
 
         // Build merged environment block if overrides provided
         std::string envBlock;
@@ -323,59 +419,111 @@ struct StdioTransport::Impl {
             lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
         }
 
+        // A bare name is resolved on PATH only: CreateProcess would look in the working folder
+        // first, and it only adds .exe while npx, npm and yarn ship as .cmd files.
         std::string mutableCmd(cmdLine);
-        BOOL ok = CreateProcessA(
-            nullptr,
-            mutableCmd.data(),
-            nullptr, nullptr,
-            TRUE, 0,
-            lpEnv, nullptr,
-            &si, &procInfo
-        );
+        {
+            const bool quoted = !cmdLine.empty() && cmdLine[0] == '"';
+            const size_t end = quoted ? cmdLine.find('"', 1) : cmdLine.find_first_of(" \t");
+            const std::string program =
+                cmdLine.substr(quoted ? 1 : 0, end == std::string::npos ? std::string::npos : end - (quoted ? 1 : 0));
+            const std::string rest =
+                end == std::string::npos ? std::string() : cmdLine.substr(quoted ? end + 1 : end);
+            const bool bare = !program.empty() && program.find_first_of("\\/:") == std::string::npos;
+            if (bare) {
+                const std::string found = findProgramOnPath(program);
+                if (found.empty()) {
+                    DeleteProcThreadAttributeList(six.lpAttributeList);
+                    CloseHandle(childStdinRead);
+                    CloseHandle(childStdoutWrite);
+                    CloseHandle(childStderr);
+                    return false;
+                }
+                mutableCmd = "\"" + found + "\"" + rest;
+            }
+        }
+        // Wide: the command line and a resolved path (npm under C:\Users\Jürgen) are UTF-8, not the code page.
+        std::wstring wideCmd(
+            static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(),
+                                                    static_cast<int>(mutableCmd.size()), nullptr, 0)),
+            L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(), static_cast<int>(mutableCmd.size()), wideCmd.data(),
+                            static_cast<int>(wideCmd.size()));
+        // Killing the server must also end what it started, as process.cpp does for commands.
+        job = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+        ZeroMemory(&limits, sizeof(limits));
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        BOOL ok = job != nullptr &&
+                  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        if (ok) {
+            // Suspended so it joins the job before it can start anything.
+            ok = CreateProcessW(
+                nullptr,
+                wideCmd.data(),
+                nullptr, nullptr,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                lpEnv, nullptr,
+                &si, &procInfo
+            );
+        }
 
+        DeleteProcThreadAttributeList(six.lpAttributeList);
         CloseHandle(childStdinRead);
         CloseHandle(childStdoutWrite);
+        CloseHandle(childStderr);
 
-        if (!ok) return false;
+        if (ok && !AssignProcessToJobObject(job, procInfo.hProcess)) {
+            TerminateProcess(procInfo.hProcess, 1);
+            CloseHandle(procInfo.hProcess);
+            CloseHandle(procInfo.hThread);
+            ok = FALSE;
+        }
+        if (!ok) {
+            if (job != nullptr) CloseHandle(job);
+            job = nullptr;
+            return false;
+        }
+        ResumeThread(procInfo.hThread);
         running = true;
         return true;
     }
 
     void writeLine(const std::string& line) {
         std::string data = line + "\n";
-        DWORD written;
-        WriteFile(childStdinWrite, data.c_str(), static_cast<DWORD>(data.size()), &written, nullptr);
-        FlushFileBuffers(childStdinWrite);
+        DWORD written = 0;
+        // No FlushFileBuffers: on a pipe it blocks until the server reads, with no timeout.
+        if (!WriteFile(childStdinWrite, data.c_str(), static_cast<DWORD>(data.size()), &written, nullptr) ||
+            written != data.size()) {
+            throw std::runtime_error("Could not send the request to the MCP server: its input is closed (error " +
+                                     std::to_string(GetLastError()) + "). The server has probably exited.");
+        }
     }
 
-    std::string readLine(int timeoutMs) {
-        std::string line;
-        char ch;
-        DWORD bytesRead;
-        const DWORD pollIntervalMs = 10;
-        DWORD elapsed = 0;
-
+    /// Up to `cap` bytes of the server's output, waiting at most `waitMs` for the first.
+    /// `eager` polls without sleeping for the first 2 ms, when data is likely due: a Sleep
+    /// lasts a whole timer tick (~15 ms) on Windows.
+    /// @return bytes read, 0 when none came in time, -1 once the output is closed.
+    long readSome(char* buf, size_t cap, int waitMs, bool eager) {
+        int waited = 0;
+        const auto spinUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(eager ? 2 : 0);
         while (true) {
             DWORD available = 0;
-            if (!PeekNamedPipe(childStdoutRead, nullptr, 0, nullptr, &available, nullptr)) {
-                break; // pipe broken or closed
-            }
+            if (!PeekNamedPipe(childStdoutRead, nullptr, 0, nullptr, &available, nullptr)) return -1;
             if (available > 0) {
-                if (!ReadFile(childStdoutRead, &ch, 1, &bytesRead, nullptr) || bytesRead == 0) {
-                    break;
-                }
-                if (ch == '\n') break;
-                if (ch != '\r') line += ch;
-            } else {
-                if (elapsed >= static_cast<DWORD>(timeoutMs)) {
-                    throw std::runtime_error("MCP server read timeout after " +
-                                             std::to_string(timeoutMs / 1000) + "s");
-                }
-                Sleep(pollIntervalMs);
-                elapsed += pollIntervalMs;
+                DWORD n = 0;
+                const DWORD want = static_cast<DWORD>(std::min<size_t>(available, cap));
+                if (!ReadFile(childStdoutRead, buf, want, &n, nullptr) || n == 0) return -1;
+                return static_cast<long>(n);
             }
+            if (std::chrono::steady_clock::now() < spinUntil) {
+                SwitchToThread();
+                continue;
+            }
+            if (waited >= waitMs) return 0;
+            Sleep(10);
+            waited += 10;
         }
-        return line;
     }
 
     bool isAlive() const {
@@ -393,29 +541,76 @@ struct StdioTransport::Impl {
     int stdinFd = -1;
     int stdoutFd = -1;
     bool running = false;
+    mutable bool exited = false;  // the server has exited; left unreaped so its pid and group stay reserved
+    mutable bool gone = false;    // someone else reaped it (SIGCHLD ignored): its pid may belong to another process
+    std::string pending;  // output read past the last whole line
 
     ~Impl() {
         cleanup();
     }
 
     void cleanup() {
+        pending.clear();
+        // Taken before closing its input: once the server exits, what it started is no longer below it.
+        // Only while the pid is still the server's: one that someone else reaped may be another process's.
+        std::vector<ProcessId> started;
+        if (running && pid > 0) {
+            leaderExited();
+            if (!gone) started = processDescendants(pid);
+        }
         if (stdinFd >= 0) { close(stdinFd); stdinFd = -1; }
         if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
         if (running && pid > 0) {
-            kill(pid, SIGTERM);
-            int status;
-            // Wait up to 5 seconds
-            for (int i = 0; i < 50; ++i) {
-                if (waitpid(pid, &status, WNOHANG) != 0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            // Force kill if still alive
-            if (waitpid(pid, &status, WNOHANG) == 0) {
-                kill(pid, SIGKILL);
-                waitpid(pid, &status, 0);
-            }
             running = false;
+            leaderExited();
+            if (gone) return;  // nothing of ours is known to hold this pid any more
+            // The whole group: a wrapper (npx, uvx) leaves the real server as a grandchild.
+            kill(-pid, SIGTERM);
+            kill(pid, SIGTERM);  // backstop if setpgid did not take
+            // Reap the leader once it exits. While any member lives the group id stays taken, so
+            // probing the group then shows whether a wrapper's real server is still shutting down.
+            bool reaped = false;
+            bool groupEmpty = false;
+            // A deadline, not a count of sleeps: a loaded machine oversleeps each one.
+            const auto graceEnd = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!groupEmpty) {
+                if (!reaped && leaderExited()) {
+                    int status;
+                    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                    reaped = true;
+                }
+                if (reaped && kill(-pid, 0) != 0) groupEmpty = true;
+                else if (std::chrono::steady_clock::now() >= graceEnd) break;
+                else std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            if (!groupEmpty) {
+                kill(-pid, SIGKILL);
+                if (!reaped) {
+                    kill(pid, SIGKILL);
+                    int status;
+                    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                }
+            }
+            // What the server moved into a session or group of its own outlives the group's signals.
+            killProcesses(started);
         }
+    }
+
+    /// True once the server has exited, without reaping it.
+    bool leaderExited() const {
+        if (exited) return true;
+        for (;;) {
+            siginfo_t info{};
+            if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+                if (info.si_pid == 0) return false;
+                break;
+            }
+            if (errno == EINTR) continue;
+            gone = true;  // ECHILD: already reaped, so the pid is no longer ours to signal
+            break;
+        }
+        exited = true;
+        return true;
     }
 
     bool launch(const std::string& cmdLine,
@@ -427,6 +622,24 @@ struct StdioTransport::Impl {
             return false;
         }
 
+        // Built before fork: setenv in the child of a threaded process can wait forever on a lock
+        // another thread held when it forked.
+        std::map<std::string, std::string> merged;
+        for (char** e = environ; e != nullptr && *e != nullptr; ++e) {
+            const std::string entry(*e);
+            const size_t eq = entry.find('=');
+            if (eq != std::string::npos && eq > 0) merged[entry.substr(0, eq)] = entry.substr(eq + 1);
+        }
+        for (const auto& kv : envVars) merged[kv.first] = kv.second;
+        std::vector<std::string> envStrings;
+        for (const auto& kv : merged) envStrings.push_back(kv.first + "=" + kv.second);
+        std::vector<char*> envp;
+        for (auto& s : envStrings) envp.push_back(&s[0]);
+        envp.push_back(nullptr);
+        const long maxFd = sysconf(_SC_OPEN_MAX);
+
+        exited = false;
+        gone = false;
         pid = fork();
         if (pid < 0) {
             close(stdinPipe[0]); close(stdinPipe[1]);
@@ -435,21 +648,21 @@ struct StdioTransport::Impl {
         }
 
         if (pid == 0) {
-            // Child
+            // Child: its own process group, so stopping the server also stops what it started.
+            setpgid(0, 0);
             dup2(stdinPipe[0], STDIN_FILENO);
             dup2(stdoutPipe[1], STDOUT_FILENO);
-            close(stdinPipe[0]); close(stdinPipe[1]);
-            close(stdoutPipe[0]); close(stdoutPipe[1]);
+            // Another server's pipe left open here would keep that server from ever seeing end-of-input.
+            for (int fd = 3; fd < (maxFd > 0 && maxFd < 65536 ? static_cast<int>(maxFd) : 1024); ++fd) close(fd);
 
-            // Apply environment overrides before exec
-            for (const auto& kv : envVars)
-                setenv(kv.first.c_str(), kv.second.c_str(), 1 /*overwrite*/);
-
-            execl("/bin/sh", "sh", "-c", cmdLine.c_str(), nullptr);
+            char* const argv[] = {const_cast<char*>("sh"), const_cast<char*>("-c"),
+                                  const_cast<char*>(cmdLine.c_str()), nullptr};
+            execve("/bin/sh", argv, envp.data());
             _exit(127);
         }
 
         // Parent
+        setpgid(pid, pid);  // race-free: whichever call wins, the group exists
         close(stdinPipe[0]);
         close(stdoutPipe[1]);
         stdinFd = stdinPipe[1];
@@ -459,71 +672,77 @@ struct StdioTransport::Impl {
     }
 
     void writeLine(const std::string& line) {
-        std::string data = line + "\n";
-        const char* buf = data.c_str();
-        size_t remaining = data.size();
-        while (remaining > 0) {
-            ssize_t written = write(stdinFd, buf, remaining);
-            if (written < 0) {
-                if (errno == EINTR) continue;
-                break; // unrecoverable write error
-            }
-            buf += written;
-            remaining -= static_cast<size_t>(written);
+        const std::string data = line + "\n";
+        if (!writeAllNoSigpipe(stdinFd, data.data(), data.size())) {
+            const std::string why = std::strerror(errno);
+            cleanup();  // a server that stopped reading is stopped, so the next use reconnects
+            throw std::runtime_error("Could not send the request to the MCP server: its input is closed (" + why +
+                                     "). The server has probably exited.");
         }
     }
 
-    std::string readLine(int timeoutMs) {
-        std::string line;
-        char ch;
-        auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(timeoutMs);
-
-        while (true) {
-            auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) {
-                throw std::runtime_error("MCP server read timeout after " +
-                                         std::to_string(timeoutMs / 1000) + "s");
-            }
-            auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
-                deadline - now).count();
-
-            fd_set readfds;
-            FD_ZERO(&readfds);
-            FD_SET(stdoutFd, &readfds);
-
-            struct timeval tv;
-            tv.tv_sec  = remaining / 1000000;
-            tv.tv_usec = remaining % 1000000;
-
-            int ret = select(stdoutFd + 1, &readfds, nullptr, nullptr, &tv);
-            if (ret < 0) {
-                if (errno == EINTR) continue; // interrupted by signal, retry
-                break; // unexpected select error
-            }
-            if (ret == 0) {
-                throw std::runtime_error("MCP server read timeout after " +
-                                         std::to_string(timeoutMs / 1000) + "s");
-            }
-
-            ssize_t n = read(stdoutFd, &ch, 1);
-            if (n <= 0) break;
-            if (ch == '\n') break;
-            if (ch != '\r') line += ch;
-        }
-        return line;
+    /// Up to `cap` bytes of the server's output, waiting at most `waitMs` for the first.
+    /// @return bytes read, 0 when none came in time, -1 once the output is closed.
+    long readSome(char* buf, size_t cap, int waitMs, bool /*eager: poll wakes at once*/) {
+        if (stdoutFd < 0) return -1;
+        struct pollfd pfd = {stdoutFd, POLLIN, 0};
+        const int ret = poll(&pfd, 1, waitMs);
+        if (ret < 0) return errno == EINTR ? 0 : -1;
+        if (ret == 0) return 0;  // POLLHUP with no data falls through to read(), which returns 0
+        const ssize_t n = read(stdoutFd, buf, cap);
+        if (n < 0) return errno == EINTR || errno == EAGAIN ? 0 : -1;
+        return n == 0 ? -1 : static_cast<long>(n);
     }
 
     bool isAlive() const {
         if (!running || pid <= 0) return false;
-        int status;
-        return waitpid(pid, &status, WNOHANG) == 0;
+        return !leaderExited();
     }
 };
 
 #endif
 
 // ---- StdioTransport ----
+
+namespace {
+bool isReplyTo(const json& message, int requestId);
+std::string snippet(const std::string& s);
+
+/// The token a progress-reporting tools/call carries, or null when none is asked for.
+json progressTokenFor(const std::string& method, int requestId, bool wanted) {
+    if (!wanted || method != "tools/call") return nullptr;
+    return "gaia-" + std::to_string(requestId);
+}
+
+/// `params` with `_meta.progressToken` set; anything else in `_meta` is kept.
+json withProgressToken(json params, const json& token) {
+    if (token.is_null()) return params;
+    if (!params.is_object()) params = json::object();
+    if (!params.contains("_meta") || !params["_meta"].is_object()) params["_meta"] = json::object();
+    params["_meta"]["progressToken"] = token;
+    return params;
+}
+
+/// True when `message` is a notifications/progress for `token`.
+bool isProgressFor(const json& message, const json& token) {
+    if (token.is_null() || !message.is_object()) return false;
+    const auto method = message.find("method");
+    const auto params = message.find("params");
+    if (method == message.end() || *method != "notifications/progress" || message.contains("id") ||
+        params == message.end() || !params->is_object()) {
+        return false;
+    }
+    const auto got = params->find("progressToken");
+    return got != params->end() && *got == token;
+}
+
+// The longest one stdio line (one JSON-RPC message) may be before the server is stopped.
+constexpr size_t kMaxStdioLineBytes = 64u << 20;
+
+json cancelledNotice(int requestId, const std::string& reason) {
+    return {{"requestId", requestId}, {"reason", reason}};
+}
+}  // namespace
 
 StdioTransport::StdioTransport(const std::string& command, int timeout, bool debug)
     : command_(command), timeout_(timeout), debug_(debug), impl_(std::make_unique<Impl>()) {}
@@ -544,15 +763,67 @@ StdioTransport::~StdioTransport() = default;
 StdioTransport::StdioTransport(StdioTransport&& other) noexcept = default;
 StdioTransport& StdioTransport::operator=(StdioTransport&& other) noexcept = default;
 
+#ifdef _WIN32
+namespace {
+// The program a command line starts, as launch() reads it: a leading quoted string, else up to the first space.
+std::string programOf(const std::string& cmdLine) {
+    const bool quoted = !cmdLine.empty() && cmdLine[0] == '"';
+    const size_t end = quoted ? cmdLine.find('"', 1) : cmdLine.find(' ');
+    return cmdLine.substr(quoted ? 1 : 0, end == std::string::npos ? std::string::npos : end - (quoted ? 1 : 0));
+}
+
+// launch() resolves a bare name on PATH only, never in the working folder.
+bool isBareProgram(const std::string& program) {
+    return !program.empty() && program.find_first_of("\\/:") == std::string::npos;
+}
+
+// True when CreateProcess would run `command` through cmd.exe: a .cmd or .bat file, named or found on PATH.
+bool runsUnderCmd(const std::string& command) {
+    const std::string program = programOf(command);
+    // Judged on the file launch() actually starts, found by the same lookup.
+    const std::string target = isBareProgram(program) ? findProgramOnPath(program) : program;
+    const std::string lower = detail::lowerAscii(target);
+    return detail::endsWith(lower, ".cmd") || detail::endsWith(lower, ".bat");
+}
+}  // namespace
+#endif
+
+std::string StdioTransport::quoteArgument(const std::string& arg, bool windows) {
+    if (!windows) {
+        // /bin/sh: anything but plain characters goes in single quotes, where nothing is special.
+        const bool plain = !arg.empty() && arg.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                                                 "0123456789_@%+=:,./-") == std::string::npos;
+        if (plain) return arg;
+        std::string out = "'";
+        for (const char c : arg) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        return out + "'";
+    }
+    // The C runtime's rules: backslashes count only before a quote, where each is doubled.
+    if (!arg.empty() && arg.find_first_of(" \t\"") == std::string::npos) return arg;
+    std::string out = "\"";
+    size_t slashes = 0;
+    for (const char c : arg) {
+        if (c == '\\') {
+            ++slashes;
+            continue;
+        }
+        out.append(c == '"' ? slashes * 2 + 1 : slashes, '\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(slashes * 2, '\\');
+    return out + "\"";
+}
+
 bool StdioTransport::connect() {
     if (impl_->running) return true;
 
-    // Build command line, quoting arguments that contain spaces
-    auto quoteArg = [](const std::string& arg) -> std::string {
-        if (arg.find(' ') != std::string::npos) {
-            return "\"" + arg + "\"";
-        }
-        return arg;
+    const auto quoteArg = [](const std::string& arg) {
+#ifdef _WIN32
+        return quoteArgument(arg, true);
+#else
+        return quoteArgument(arg, false);
+#endif
     };
     std::string cmdLine;
     if (args_.empty()) {
@@ -563,6 +834,24 @@ bool StdioTransport::connect() {
             cmdLine += " " + quoteArg(arg);
         }
     }
+
+#ifdef _WIN32
+    const std::string program = programOf(command_);
+    if (isBareProgram(program) && findProgramOnPath(program).empty()) {
+        throw std::runtime_error("'" + program + "' isn't on PATH, so the server can't start (the working folder "
+                                 "is never searched). Install it (npx and npm come with Node.js), or give its full "
+                                 "path as the command in mcp.json.");
+    }
+    // npx and npm ship as .cmd files, so cmd.exe reads the line and acts on these characters itself.
+    if (runsUnderCmd(command_)) {
+        for (const auto& arg : args_) {
+            if (arg.find_first_of("&|<>^%!\"\r\n") == std::string::npos) continue;
+            throw std::runtime_error("the argument '" + arg + "' holds a character cmd.exe would act on (& | < > ^ % ! \"), "
+                                     "and " + command_ + " is a batch file that runs under cmd.exe. Start the "
+                                     "server's .exe or node directly in mcp.json, or move the value to an env entry.");
+        }
+    }
+#endif
 
     if (debug_) {
         std::cerr << "[MCP] Starting server: " << cmdLine << std::endl;
@@ -592,16 +881,18 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     }
 
     if (!impl_->isAlive()) {
-        impl_->running = false;
+        impl_->cleanup();  // stops anything the server left running and reaps it
         throw std::runtime_error("MCP server process died");
     }
 
     // Build JSON-RPC request
+    const int id = requestId_++;
+    const json token = progressTokenFor(method, id, static_cast<bool>(onProgress_));
     json request = {
         {"jsonrpc", "2.0"},
-        {"id", requestId_++},
+        {"id", id},
         {"method", method},
-        {"params", params}
+        {"params", withProgressToken(params, token)}
     };
 
     if (debug_) {
@@ -611,32 +902,560 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // Send request
     impl_->writeLine(request.dump());
 
-    // Read response (blocking up to timeout_ seconds)
-    std::string responseLine = impl_->readLine(timeout_ * 1000);
-    if (responseLine.empty()) {
-        if (!impl_->isAlive()) {
-            impl_->running = false;
-            throw std::runtime_error("MCP server process died while waiting for response");
-        }
-        throw std::runtime_error("Server closed connection");
-    }
+    // A request given up on stops the server: a reply arriving late would be read as the
+    // answer to the next request. No notifications/cancelled first: a server that stopped
+    // reading its input would block that write, and it is killed at once anyway.
+    const auto abandon = [&] { impl_->cleanup(); };
 
-    try {
-        json response = json::parse(responseLine);
+    // Each matching progress report restarts the wait, so the timeout is how long the
+    // server may stay silent; the total limit holds however often it reports.
+    const auto idle = std::chrono::seconds(timeout_);
+    const auto started = std::chrono::steady_clock::now();
+    const auto totalDeadline = started + totalCallLimit(timeout_);
+    auto deadline = started + idle;
+    bool sawProgress = false;
+    std::string& pending = impl_->pending;
+    size_t head = 0;     // start of the next unread line in `pending`
+    size_t scanned = 0;  // bytes from `head` known to hold no newline
+    struct Consumed {    // lines this request read are gone however it ends
+        std::string& buffer;
+        size_t& upTo;
+        ~Consumed() { buffer.erase(0, (std::min)(upTo, buffer.size())); }
+    } consumed{pending, head};
+    std::vector<char> chunk(64 * 1024);
+    bool dataDue = true;  // just after the request, or more output has just arrived
+    while (true) {
+        if (cancelRequested()) {
+            abandon();
+            throw MCPCancelledError("Stopped waiting for MCP '" + method + "' (request id " +
+                                    std::to_string(id) + "): the call was cancelled. The server was "
+                                    "stopped so a late reply cannot be mistaken; it reconnects on next use.");
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= totalDeadline) {
+            abandon();
+            throw std::runtime_error(
+                "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
+                ") within the " + secondsText(totalCallLimit(timeout_)) +
+                "s limit on one call, though it kept reporting progress. The server was stopped; "
+                "reconnect to use it again. The limit is 10x its \"timeout\" in mcp_servers.json, "
+                "at most an hour.");
+        }
+        if (now >= deadline) {
+            abandon();
+            throw std::runtime_error(
+                "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
+                ") within " + std::to_string(timeout_) + "s" +
+                (sawProgress ? " of its last progress report" : "") +
+                ". The server was stopped so a late reply cannot be mistaken for a later one; "
+                "reconnect to use it again. Raise \"timeout\" (seconds, at most 600) in its "
+                "mcp_servers.json entry if it needs longer.");
+        }
+
+        const size_t nl = pending.find('\n', head + scanned);
+        if (nl == std::string::npos) {
+            pending.erase(0, head);
+            head = 0;
+            scanned = pending.size();
+            const auto remainingMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const int waitMs = static_cast<int>(std::min<long long>(50, std::max<long long>(1, remainingMs)));
+            const long n = impl_->readSome(chunk.data(), chunk.size(), waitMs, dataDue);
+            dataDue = n > 0;
+            if (n < 0) {
+                if (!impl_->isAlive()) {
+                    impl_->cleanup();  // stops anything the server left running and reaps it
+                    throw std::runtime_error("MCP server process died while waiting for response");
+                }
+                throw std::runtime_error("Server closed connection");
+            }
+            pending.append(chunk.data(), static_cast<size_t>(n));
+            // The cap is on one line: what follows its newline is the next line's.
+            const size_t lineEnd = pending.find('\n', scanned);
+            if ((lineEnd == std::string::npos ? pending.size() : lineEnd) > kMaxStdioLineBytes) {
+                abandon();
+                throw std::runtime_error(
+                    "MCP server wrote a line over " + std::to_string(kMaxStdioLineBytes >> 20) +
+                    " MB without a newline while answering '" + method + "' (request id " +
+                    std::to_string(id) + "), so it was stopped. A JSON-RPC message must fit on one line.");
+            }
+            continue;
+        }
+
+        std::string line = pending.substr(head, nl - head);
+        head = nl + 1;
+        scanned = 0;
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+
+        json response;
+        try {
+            response = parseBoundedJson(line);
+        } catch (const json::parse_error& e) {
+            if (jsonNestingDepth(line) > kMaxWireJsonDepth) {
+                throw std::runtime_error("MCP server sent a message nested too deep to read while answering '" +
+                                         method + "' (" + e.what() + ").");
+            }
+            throw std::runtime_error("MCP server wrote non-JSON to stdout while answering '" + method +
+                                     "' (" + e.what() + "): " + snippet(line) +
+                                     ". Servers must log to stderr, never stdout.");
+        }
         if (debug_) {
             std::cerr << "[MCP] Received: " << response.dump(2) << std::endl;
         }
-        return response;
-    } catch (const json::parse_error& e) {
-        throw std::runtime_error(std::string("Invalid JSON response from MCP server: ") + e.what());
+        if (isProgressFor(response, token)) {
+            sawProgress = true;
+            deadline = std::chrono::steady_clock::now() + idle;
+            onProgress_(response["params"]);
+            continue;
+        }
+        // Notifications, server requests and replies to abandoned requests are not the answer.
+        if (response.is_object() && !response.contains("method") && isReplyTo(response, id)) {
+            return response;
+        }
     }
+}
+
+void StdioTransport::sendNotification(const std::string& method, const json& params) {
+    if (!impl_->running) {
+        throw std::runtime_error("Transport not connected");
+    }
+    if (!impl_->isAlive()) {
+        impl_->cleanup();  // stops anything the server left running and reaps it
+        throw std::runtime_error("MCP server process died");
+    }
+    json message = {{"jsonrpc", "2.0"}, {"method", method}};
+    if (!params.empty()) message["params"] = params;
+    if (debug_) {
+        std::cerr << "[MCP] Notifying: " << message.dump(2) << std::endl;
+    }
+    impl_->writeLine(message.dump());
 }
 
 bool StdioTransport::isConnected() const {
     return impl_->running && impl_->isAlive();
 }
 
+// ---- MCPTransport default ----
+
+void MCPTransport::sendNotification(const std::string& method, const json& /*params*/) {
+    throw std::logic_error("This MCP transport cannot send notifications (tried '" + method +
+                           "'). Override MCPTransport::sendNotification in the transport.");
+}
+
+// ---- Env expansion ----
+
+std::string expandMcpEnvVars(const std::string& value, const std::string& context) {
+    std::string out;
+    out.reserve(value.size());
+    size_t i = 0;
+    while (i < value.size()) {
+        if (value[i] != '$' || i + 1 >= value.size() || value[i + 1] != '{') {
+            out.push_back(value[i++]);
+            continue;
+        }
+        const size_t close = value.find('}', i + 2);
+        if (close == std::string::npos) {
+            throw std::invalid_argument(context + " has an unterminated '${' in \"" + value +
+                                        "\". Write it as ${VAR_NAME}.");
+        }
+        const std::string var = value.substr(i + 2, close - i - 2);
+        if (var.empty()) {
+            throw std::invalid_argument(context + " has an empty '${}' reference. "
+                                        "Write it as ${VAR_NAME}.");
+        }
+        std::string resolved;
+        if (!readEnvVar(var.c_str(), resolved)) {
+            throw std::invalid_argument(
+                context + " references the environment variable " + var +
+                ", which is not set. Set " + var +
+                " before starting GAIA, or replace ${" + var + "} in the MCP config "
+                "with the literal value.");
+        }
+        out += resolved;
+        i = close + 1;
+    }
+    return out;
+}
+
+// ---- HttpTransport ----
+
+namespace {
+
+/// Raw JSON-RPC payloads from a server can be large; keep error text readable.
+std::string snippet(const std::string& s) {
+    constexpr size_t kMax = 300;
+    if (s.size() <= kMax) return s;
+    return utf8Clip(s, kMax) + "... (truncated)";
+}
+
+/// True when `message` is the reply to `requestId`. An error with a null id is
+/// the server rejecting the request itself, so it counts as the reply too.
+bool isReplyTo(const json& message, int requestId) {
+    if (!message.is_object()) return false;
+    auto it = message.find("id");
+    if (it != message.end() && it->is_number_integer()) {
+        return it->get<long long>() == requestId;
+    }
+    return (it == message.end() || it->is_null()) && message.contains("error") &&
+           !message.contains("method");
+}
+
+/// Incremental SSE reader: collects `data:` lines into events and keeps the
+/// first event that is the reply to the request.
+class SseReplyReader {
+public:
+    SseReplyReader(int requestId, std::string url, json progressToken = nullptr,
+                   std::function<void(const json&)> onProgress = nullptr)
+        : requestId_(requestId), url_(std::move(url)), progressToken_(std::move(progressToken)),
+          onProgress_(std::move(onProgress)) {}
+
+    /// @return false once the reply has been found (stop reading).
+    bool feed(const char* data, size_t len) {
+        buffer_.append(data, len);
+        size_t pos;
+        while (!reply_ && (pos = buffer_.find('\n')) != std::string::npos) {
+            std::string line = buffer_.substr(0, pos);
+            buffer_.erase(0, pos + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            processLine(line);
+        }
+        return !reply_.has_value();
+    }
+
+    /// End of stream: an event without its terminating blank line still counts.
+    void finish() {
+        if (reply_) return;
+        if (!buffer_.empty()) {
+            std::string line = buffer_;
+            buffer_.clear();
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            processLine(line);
+        }
+        dispatch();
+    }
+
+    const std::optional<json>& reply() const { return reply_; }
+
+private:
+    void processLine(const std::string& line) {
+        if (line.empty()) {
+            dispatch();
+            return;
+        }
+        if (detail::startsWith(line, "data:")) {
+            std::string payload = line.substr(5);
+            if (!payload.empty() && payload.front() == ' ') payload.erase(0, 1);
+            if (!data_.empty()) data_ += '\n';
+            data_ += payload;
+        }
+        // `event:`, `id:`, `retry:` and `:` comments carry no JSON-RPC message.
+    }
+
+    void dispatch() {
+        if (data_.empty()) return;
+        std::string payload;
+        payload.swap(data_);
+        json message;
+        try {
+            message = parseBoundedJson(payload);
+        } catch (const json::parse_error& e) {
+            throw std::runtime_error("MCP server at " + url_ +
+                                     " sent an SSE event that is not valid JSON (" + e.what() +
+                                     "): " + snippet(payload) +
+                                     ". Check that the URL points at an MCP endpoint.");
+        }
+        if (onProgress_ && isProgressFor(message, progressToken_)) {
+            onProgress_(message["params"]);
+            return;
+        }
+        if (isReplyTo(message, requestId_)) reply_ = std::move(message);
+    }
+
+    int requestId_;
+    std::string url_;
+    json progressToken_;
+    std::function<void(const json&)> onProgress_;
+    std::string buffer_;
+    std::string data_;
+    std::optional<json> reply_;
+};
+
+} // namespace
+
+HttpTransport::HttpTransport(std::string url, HttpHeaders headers, int timeout, bool debug)
+    : url_(std::move(url)),
+      displayUrl_(redactCredentials(redactUrlCredentials(url_))),
+      timeout_(timeout),
+      // A long call timeout must not also mean waiting that long for a server that is not there.
+      connectTimeout_((std::min)(timeout, 30)),
+      debug_(debug) {
+    if (!detail::startsWith(url_, "http://") && !detail::startsWith(url_, "https://")) {
+        throw std::invalid_argument("MCP HTTP transport needs an http:// or https:// URL, got \"" +
+                                    displayUrl_ + "\".");
+    }
+    if (timeout_ <= 0) {
+        throw std::invalid_argument("MCP HTTP transport timeout must be > 0 seconds, got " +
+                                    std::to_string(timeout_) + ".");
+    }
+    HttpClientConfig cfg;
+    cfg.timeoutSec = timeout_;
+    cfg.connectTimeoutSec = connectTimeout_;
+    cfg.defaultHeaders = std::move(headers);
+    cfg.debug = debug_;
+    http_ = std::make_unique<HttpClient>(cfg);
+}
+
+HttpTransport::~HttpTransport() = default;
+
+void HttpTransport::setCancelCheck(std::function<bool()> check) {
+    MCPTransport::setCancelCheck(check);
+    http_->setCancelCheck(std::move(check));
+}
+
+bool HttpTransport::connect() {
+    connected_ = true;
+    return true;
+}
+
+void HttpTransport::disconnect() {
+    connected_ = false;
+    sessionId_.clear();
+    protocolVersion_.clear();
+}
+
+bool HttpTransport::isConnected() const {
+    return connected_;
+}
+
+HttpHeaders HttpTransport::requestHeaders() const {
+    HttpHeaders headers = {
+        {"Accept", "application/json, text/event-stream"},
+        {"Content-Type", "application/json"},
+    };
+    if (!sessionId_.empty()) headers["Mcp-Session-Id"] = sessionId_;
+    if (!protocolVersion_.empty()) headers["MCP-Protocol-Version"] = protocolVersion_;
+    return headers;
+}
+
+void HttpTransport::rethrowHttpError(const HttpError& e, const std::string& method,
+                                     const std::string& note) {
+    const int status = e.status();
+    std::string remedy;
+    if (status == 404 && !sessionId_.empty()) {
+        // Spec: 404 on a session id means the server dropped the session.
+        sessionId_.clear();
+        protocolVersion_.clear();
+        connected_ = false;
+        remedy = "The server no longer knows this MCP session; reconnect to start a new one.";
+    } else if (status == 401 || status == 403) {
+        remedy = "Check the credentials in the server's \"headers\" (e.g. Authorization) "
+                 "in the MCP config.";
+    } else if (status == 404 || status == 405) {
+        remedy = "Check that \"url\" in the MCP config is the server's MCP endpoint.";
+    } else if (status >= 500) {
+        remedy = "The MCP server failed; check its logs.";
+    } else if (status == 0) {
+        remedy = "Check that the MCP server is running and that \"url\" in the MCP "
+                 "config is correct.";
+    } else {
+        remedy = "Check the MCP server config for this URL.";
+    }
+    // e.what() already names the URL and the status; the URL may carry a ?token=.
+    throw std::runtime_error("MCP '" + method + "' failed: " + redactCredentials(e.what()) + " " + remedy + note);
+}
+
+std::string HttpTransport::cancelOnServer(int id, const std::string& reason) {
+    const json message = {{"jsonrpc", "2.0"},
+                          {"method", "notifications/cancelled"},
+                          {"params", cancelledNotice(id, reason)}};
+    if (debug_) {
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+    }
+    // Sent with the cancel check off: it has already fired and would stop this request too.
+    struct Restore {
+        HttpTransport& t;
+        ~Restore() { t.http_->setCancelCheck(t.cancelCheck_); }
+    } restore{*this};
+    http_->setCancelCheck(nullptr);
+    try {
+        http_->post(url_, message.dump(), requestHeaders(), 2, 2);
+    } catch (const HttpError& e) {
+        return redactCredentials(e.what());  // it names the URL
+    }
+    return "";
+}
+
+json HttpTransport::sendRequest(const std::string& method, const json& params) {
+    if (!connected_) {
+        throw std::runtime_error("MCP HTTP transport for " + displayUrl_ + " is not connected");
+    }
+    if (method == "initialize") {
+        // A new session starts without the previous one's headers.
+        sessionId_.clear();
+        protocolVersion_.clear();
+    }
+
+    const int id = requestId_++;
+    const json token = progressTokenFor(method, id, static_cast<bool>(onProgress_));
+    const json request = {{"jsonrpc", "2.0"},
+                          {"id", id},
+                          {"method", method},
+                          {"params", withProgressToken(params, token)}};
+    if (debug_) {
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << request.dump(2) << std::endl;
+    }
+
+    std::string raw;
+    SseReplyReader sse(id, displayUrl_, token, onProgress_);
+    HttpResponse response;
+    // The read timeout restarts with every chunk, so a server streaming progress needs this too.
+    const auto totalDeadline = std::chrono::steady_clock::now() + totalCallLimit(timeout_);
+    bool overTotal = false;
+    try {
+        response = http_->postStreaming(
+            url_, request.dump(),
+            [&](const char* data, size_t len) {
+                if (std::chrono::steady_clock::now() >= totalDeadline) {
+                    overTotal = true;
+                    return false;
+                }
+                raw.append(data, len);
+                return sse.feed(data, len);
+            },
+            requestHeaders(), timeout_, connectTimeout_);
+    } catch (const HttpError& e) {
+        const bool cancelled = cancelRequested();
+        if (cancelled && method == "initialize") {
+            // The spec forbids cancelling initialize; there is no session to clean up yet.
+            throw MCPCancelledError("Stopped waiting for MCP 'initialize' at " + displayUrl_ + ": it was cancelled.");
+        }
+        if (e.status() != 0 || method == "initialize") rethrowHttpError(e, method);
+        // No reply, but the server may have the request and still be running it.
+        const std::string failure =
+            cancelOnServer(id, cancelled ? "The client cancelled the call." : "The client timed out.");
+        const std::string told = failure.empty()
+                                     ? " The server was sent notifications/cancelled for request id " +
+                                           std::to_string(id) + "."
+                                     : " Telling the server to cancel request id " + std::to_string(id) +
+                                           " failed too: " + failure;
+        if (cancelled) {
+            throw MCPCancelledError("Stopped waiting for MCP '" + method + "' at " + displayUrl_ + " (request id " +
+                                    std::to_string(id) + "): the call was cancelled. It may still have run." +
+                                    told);
+        }
+        rethrowHttpError(e, method, " (request id " + std::to_string(id) + "; it may still have run)." + told);
+    }
+    if (overTotal) {
+        const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
+        throw std::runtime_error(
+            "MCP server at " + displayUrl_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
+            ") within the " + secondsText(totalCallLimit(timeout_)) +
+            "s limit on one call, though it kept the stream open; it may still have run. " +
+            (failure.empty() ? "The server was sent notifications/cancelled for it."
+                             : "Telling the server to cancel it failed too: " + failure) +
+            " The limit is 10x its \"timeout\" in mcp_servers.json, at most an hour.");
+    }
+
+    const std::string contentType = detail::lowerAscii(response.header("Content-Type"));
+    json reply;
+    if (contentType.find("text/event-stream") != std::string::npos) {
+        sse.finish();
+        if (!sse.reply()) {
+            throw std::runtime_error(
+                "MCP server at " + displayUrl_ + " closed the SSE stream without answering '" +
+                method + "' (request id " + std::to_string(id) +
+                "). Resuming a stream with Last-Event-ID is not supported.");
+        }
+        reply = *sse.reply();
+    } else if (contentType.find("application/json") != std::string::npos) {
+        json body;
+        try {
+            body = parseBoundedJson(raw);
+        } catch (const json::parse_error& e) {
+            throw std::runtime_error("MCP server at " + displayUrl_ + " answered '" + method +
+                                     "' with invalid JSON (" + e.what() + "): " + snippet(raw));
+        }
+        if (body.is_array()) {
+            for (auto& message : body) {
+                if (isReplyTo(message, id)) {
+                    reply = std::move(message);
+                    break;
+                }
+            }
+        } else if (isReplyTo(body, id)) {
+            reply = std::move(body);
+        }
+        if (reply.is_null()) {
+            throw std::runtime_error("MCP server at " + displayUrl_ + " answered '" + method +
+                                     "' without a JSON-RPC reply to request id " +
+                                     std::to_string(id) + ": " + snippet(raw));
+        }
+    } else {
+        throw std::runtime_error(
+            "MCP server at " + displayUrl_ + " answered '" + method + "' with HTTP " +
+            std::to_string(response.status) + " and Content-Type \"" +
+            response.header("Content-Type") +
+            "\"; expected application/json or text/event-stream. Check that \"url\" in "
+            "the MCP config is the server's MCP endpoint.");
+    }
+
+    if (method == "initialize") {
+        sessionId_ = response.header("Mcp-Session-Id");
+        const json result = reply.value("result", json::object());
+        if (result.is_object() && result.contains("protocolVersion") &&
+            result["protocolVersion"].is_string()) {
+            protocolVersion_ = result["protocolVersion"].get<std::string>();
+        }
+    }
+
+    if (debug_) {
+        std::cerr << "[MCP] Received: " << reply.dump(2) << std::endl;
+    }
+    return reply;
+}
+
+void HttpTransport::sendNotification(const std::string& method, const json& params) {
+    if (!connected_) {
+        throw std::runtime_error("MCP HTTP transport for " + displayUrl_ + " is not connected");
+    }
+    json message = {{"jsonrpc", "2.0"}, {"method", method}};
+    if (!params.empty()) message["params"] = params;
+    if (debug_) {
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+    }
+
+    HttpResponse response;
+    try {
+        response = http_->post(url_, message.dump(), requestHeaders(), timeout_, connectTimeout_);
+    } catch (const HttpError& e) {
+        rethrowHttpError(e, method);
+    }
+
+    // Spec answer is 202 with no body; a JSON-RPC error body is a rejection.
+    if (response.body.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    json reply = parseBoundedJsonOrDiscarded(response.body);
+    if (reply.is_object() && reply.contains("error")) {
+        const json& error = reply["error"];
+        const std::string detail =
+            error.is_object() ? error.value("message", error.dump()) : error.dump();
+        throw std::runtime_error("MCP server at " + displayUrl_ + " rejected '" + method +
+                                 "' (HTTP " + std::to_string(response.status) + "): " + detail);
+    }
+}
+
 // ---- MCPClient ----
+
+namespace {
+// Writing a request dumps it, which recurses once per level of nesting.
+void requireSendable(const std::string& server, const std::string& method, const json& params) {
+    if (jsonDepthWithin(params)) return;
+    throw std::runtime_error("The '" + method + "' request for MCP server '" + server + "' nests more than " +
+                             std::to_string(kMaxWireJsonDepth) + " levels deep, so it was not sent.");
+}
+}  // namespace
+
+// Same version the Python client requests (src/gaia/mcp/protocol.py).
+constexpr const char* kMcpProtocolVersion = "2025-11-25";
 
 MCPClient::MCPClient(const std::string& name, std::unique_ptr<MCPTransport> transport, bool debug)
     : name_(name), transport_(std::move(transport)), debug_(debug) {}
@@ -647,24 +1466,161 @@ MCPClient MCPClient::fromCommand(const std::string& name, const std::string& com
     return MCPClient(name, std::move(transport), debug);
 }
 
+int mcpServerTimeout(const std::string& name, const json& config, int fallback) {
+    if (!config.is_object()) return fallback;
+    const auto it = config.find("timeout");
+    if (it == config.end() || it->is_null()) return fallback;
+    // A comparison, not isfinite: it refuses NaN and infinity too.
+    if (!it->is_number() || !(it->get<double>() > 0 && it->get<double>() <= kMcpMaxServerTimeoutSec)) {
+        throw std::invalid_argument("MCP server '" + name + "' has timeout " + it->dump() +
+                                    " in its config; it must be a positive number of seconds, at most " +
+                                    std::to_string(kMcpMaxServerTimeoutSec) + ". Fix it in mcp_servers.json.");
+    }
+    return static_cast<int>(std::ceil(it->get<double>()));
+}
+
+std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config) {
+    std::vector<std::string> out;
+    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
+    const std::string where = "MCP server '" + name + "': \"alwaysAllow\"";
+    const json& list = config["alwaysAllow"];
+    if (!list.is_array()) {
+        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
+                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (!list[i].is_string()) {
+            throw std::invalid_argument(at + " must be a tool name or glob, got " +
+                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
+        }
+        const std::string pattern = list[i].get<std::string>();
+        if (const std::string why = detail::toolGlobProblem(pattern); !why.empty()) {
+            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
+                                             "\"get_*\". Fix the entry in your MCP config.");
+        }
+        out.push_back(pattern);
+    }
+    return out;
+}
+
 MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
                                  int timeout, bool debug) {
+    if (!config.is_object()) {
+        throw std::invalid_argument("MCP server '" + name + "' config must be a JSON object");
+    }
+    timeout = mcpServerTimeout(name, config, timeout);
+
+    std::string type;
+    if (config.contains("type")) {
+        if (!config["type"].is_string()) {
+            throw std::invalid_argument("MCP server '" + name + "': \"type\" must be a string");
+        }
+        type = config["type"].get<std::string>();
+        if (type != "stdio" && type != "http" && type != "streamable-http") {
+            throw std::invalid_argument(
+                "MCP server '" + name + "' uses the '" + type + "' transport, which GAIA's C++ "
+                "MCP client does not speak. Use \"stdio\" or \"http\" (Streamable HTTP).");
+        }
+    } else if (config.contains("url")) {
+        if (config.contains("command")) {
+            throw std::invalid_argument(
+                "MCP server '" + name + "' has both \"command\" and \"url\"; set \"type\" to "
+                "\"stdio\" or \"http\" to say which transport to use.");
+        }
+        type = "http";
+    } else {
+        type = "stdio";
+    }
+
+    if (type == "http" || type == "streamable-http") {
+        if (!config.contains("url") || !config["url"].is_string() ||
+            config["url"].get<std::string>().empty()) {
+            throw std::invalid_argument(
+                "MCP server '" + name + "' is an HTTP server but has no \"url\". Add the "
+                "server's MCP endpoint, e.g. {\"type\": \"http\", \"url\": "
+                "\"http://localhost:8000/mcp\"}.");
+        }
+        HttpHeaders headers;
+        if (config.contains("headers")) {
+            if (!config["headers"].is_object()) {
+                throw std::invalid_argument("MCP server '" + name +
+                                            "': \"headers\" must be an object of strings");
+            }
+            for (const auto& kv : config["headers"].items()) {
+                const json& hv = kv.value();
+                if (hv.is_object() && hv.contains("$keyring") && hv["$keyring"].is_string()) {
+                    try {
+                        headers[kv.key()] = resolveKeyringReference(hv["$keyring"].get<std::string>());
+                    } catch (const std::exception& e) {
+                        throw std::invalid_argument("MCP server '" + name + "' header \"" +
+                                                    kv.key() + "\": " + e.what());
+                    }
+                    continue;
+                }
+                if (!kv.value().is_string()) {
+                    throw std::invalid_argument("MCP server '" + name + "': headers[\"" +
+                                                kv.key() + "\"] must be a string");
+                }
+                headers[kv.key()] = expandMcpEnvVars(
+                    kv.value().get<std::string>(),
+                    "MCP server '" + name + "' header \"" + kv.key() + "\"");
+            }
+        }
+        auto transport = std::make_unique<HttpTransport>(config["url"].get<std::string>(),
+                                                         std::move(headers), timeout, debug);
+        return MCPClient(name, std::move(transport), debug);
+    }
+
+    const auto got = [](const json& v) { return std::string(v.type_name()); };
     if (!config.contains("command")) {
-        throw std::invalid_argument("Config must include 'command' field");
+        throw std::invalid_argument("MCP server '" + name + "' has no \"command\": name the program that "
+                                    "starts it, or give a \"url\" for an HTTP server.");
+    }
+    if (!config["command"].is_string()) {
+        throw std::invalid_argument("MCP server '" + name + "': \"command\" must be a string naming the program "
+                                    "to start (its arguments go in \"args\"), got " + got(config["command"]));
     }
 
     std::string command = config["command"].get<std::string>();
     std::vector<std::string> args;
     if (config.contains("args")) {
-        for (const auto& arg : config["args"]) {
+        const json& list = config["args"];
+        const bool ok = list.is_array() &&
+                        std::all_of(list.begin(), list.end(), [](const json& a) { return a.is_string(); });
+        if (!ok) {
+            throw std::invalid_argument(
+                "MCP server '" + name + "': \"args\" must be an array of strings, e.g. [\"-y\", \"server\"], got " +
+                snippet(list.dump(-1, ' ', false, json::error_handler_t::replace)));
+        }
+        for (const auto& arg : list) {
             args.push_back(arg.get<std::string>());
         }
     }
 
     std::map<std::string, std::string> envVars;
+    if (config.contains("env") && !config["env"].is_object() && !config["env"].is_null()) {
+        throw std::invalid_argument("MCP server '" + name + "': \"env\" must be an object of variable names "
+                                    "and values, got " + got(config["env"]));
+    }
     if (config.contains("env") && config["env"].is_object()) {
         for (const auto& kv : config["env"].items()) {
-            envVars[kv.key()] = kv.value().get<std::string>();
+            const json& v = kv.value();
+            if (v.is_string()) {
+                envVars[kv.key()] = v.get<std::string>();
+            } else if (v.is_number() || v.is_boolean()) {
+                envVars[kv.key()] = v.dump();
+            } else if (v.is_object() && v.contains("$keyring") && v["$keyring"].is_string()) {
+                try {
+                    envVars[kv.key()] = resolveKeyringReference(v["$keyring"].get<std::string>());
+                } catch (const std::exception& e) {
+                    throw std::invalid_argument("MCP server '" + name + "' env \"" + kv.key() +
+                                                "\": " + e.what());
+                }
+            } else {
+                throw std::invalid_argument("MCP server '" + name + "': env[\"" + kv.key() +
+                                            "\"] must be a string or a {\"$keyring\": ...} reference");
+            }
         }
     }
 
@@ -696,7 +1652,7 @@ bool MCPClient::connect() {
     try {
         // Send initialize request
         json response = transport_->sendRequest("initialize", {
-            {"protocolVersion", "1.0.0"},
+            {"protocolVersion", kMcpProtocolVersion},
             {"clientInfo", {
                 {"name", "GAIA C++ MCP Client"},
                 {"version", "0.1.0"}
@@ -712,6 +1668,9 @@ bool MCPClient::connect() {
 
         auto result = response.value("result", json::object());
         serverInfo_ = result.value("serverInfo", json::object());
+        capabilities_ = result.value("capabilities", json::object());
+
+        transport_->sendNotification("notifications/initialized");
 
         if (debug_) {
             std::cerr << "[MCP] Connected to '" << name_ << "' - "
@@ -742,13 +1701,8 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
         return cachedTools_.value();
     }
 
-    json response = transport_->sendRequest("tools/list");
-
-    if (response.contains("error")) {
-        return {};
-    }
-
-    auto result = response.value("result", json::object());
+    // A server that can't list its tools is broken, not tool-less.
+    auto result = request("tools/list", json::object());
     auto toolsData = result.value("tools", json::array());
 
     std::vector<MCPToolSchema> tools;
@@ -776,6 +1730,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
     }
+    requireSendable(name_, "tools/call", arguments);
 
     if (debug_) {
         std::cerr << "[MCP] Calling tool: " << toolName << std::endl;
@@ -799,6 +1754,115 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
     }
 
     return result;
+}
+
+void MCPClient::setCancelCheck(std::function<bool()> check) {
+    transport_->setCancelCheck(std::move(check));
+}
+
+void MCPClient::setProgressCallback(std::function<void(const json&)> onProgress) {
+    transport_->setProgressCallback(std::move(onProgress));
+}
+
+namespace {
+// One line for a server's notifications/progress: "server: message (3/10)". The text is the
+// server's, so it is clipped and its hidden characters coded before a console shows it.
+std::string describeMcpProgress(const std::string& server, const json& params) {
+    constexpr size_t kMax = 200;
+    std::string message;
+    const auto text = params.find("message");
+    // Clipped before coding too, so a huge message costs nothing.
+    if (text != params.end() && text->is_string()) message = utf8Clip(text->get<std::string>(), kMax);
+    message = utf8Clip(visible(message, Shown::Line), kMax);
+    // What the coding leaves as written (a tab) must not move a console's cursor either.
+    for (char& c : message) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    const auto number = [&params](const char* key) -> std::string {
+        const auto it = params.find(key);
+        if (it == params.end() || !it->is_number()) return "";
+        const double v = it->get<double>();
+        if (!std::isfinite(v)) return "";
+        std::ostringstream out;
+        out << v;
+        return out.str();
+    };
+    const std::string progress = number("progress");
+    const std::string total = number("total");
+    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
+    std::string line = visible(server, Shown::Name) + ":";
+    if (!message.empty()) line += " " + message;
+    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
+    if (message.empty() && count.empty()) line += " working";
+    return line;
+}
+}  // namespace
+
+void MCPClient::setProgressLineCallback(std::function<void(const std::string&)> show) {
+    struct Last {
+        std::mutex mu;
+        std::optional<std::chrono::steady_clock::time_point> shown;
+    };
+    auto last = std::make_shared<Last>();
+    setProgressCallback([server = name_, show = std::move(show), last](const json& params) {
+        {
+            std::lock_guard<std::mutex> lock(last->mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
+            last->shown = now;
+        }
+        show(describeMcpProgress(server, params));
+    });
+}
+
+json MCPClient::request(const std::string& method, const json& params) {
+    if (!isConnected()) {
+        throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
+    }
+    requireSendable(name_, method, params);
+    json response = transport_->sendRequest(method, params);
+    if (response.contains("error")) {
+        const json& e = response["error"];
+        throw std::runtime_error("MCP server '" + name_ + "' refused " + method + ": " +
+                                 (e.is_object() ? e.value("message", e.dump()) : e.dump()));
+    }
+    return response.value("result", json::object());
+}
+
+json MCPClient::listResources() {
+    json all = json::array();
+    std::string cursor;
+    for (int page = 0; page < 100; ++page) {
+        json params = json::object();
+        if (!cursor.empty()) params["cursor"] = cursor;
+        json r = request("resources/list", params);
+        for (auto& item : r.value("resources", json::array())) all.push_back(item);
+        cursor = r.value("nextCursor", "");
+        if (cursor.empty()) break;
+    }
+    return all;
+}
+
+json MCPClient::readResource(const std::string& uri) {
+    return request("resources/read", {{"uri", uri}}).value("contents", json::array());
+}
+
+json MCPClient::listPrompts() {
+    json all = json::array();
+    std::string cursor;
+    for (int page = 0; page < 100; ++page) {
+        json params = json::object();
+        if (!cursor.empty()) params["cursor"] = cursor;
+        json r = request("prompts/list", params);
+        for (auto& item : r.value("prompts", json::array())) all.push_back(item);
+        cursor = r.value("nextCursor", "");
+        if (cursor.empty()) break;
+    }
+    return all;
+}
+
+json MCPClient::getPrompt(const std::string& name, const json& arguments) {
+    return request("prompts/get", {{"name", name}, {"arguments", arguments}});
 }
 
 } // namespace gaia

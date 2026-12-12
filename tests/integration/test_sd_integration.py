@@ -90,18 +90,22 @@ class TestSDIntegration:
         assert "generation_time_s" in result
         assert result["generation_time_s"] > 0
 
-    def test_health_check_with_real_server(self):
-        """Test health check returns available SD models."""
+    def test_generate_with_the_default_model(self, tmp_path):
+        """The image a user gets: SDXL-Turbo at its own default size."""
         mixin = SDToolsMixin()
-        mixin.init_sd()
+        mixin.init_sd(output_dir=str(tmp_path))
 
-        health = mixin.sd_health_check()
+        result = mixin._generate_image(
+            prompt="a lighthouse on a cliff at dusk, simple illustration"
+        )
 
-        assert health["status"] == "healthy"
-        assert "models" in health
-        assert len(health["models"]) > 0
-        # At least SD-Turbo should be available
-        assert any("SD" in m for m in health["models"])
+        assert (
+            result["status"] == "success"
+        ), f"Generation failed: {result.get('error')}"
+        assert result["model"] == "SDXL-Turbo"
+        image_path = Path(result["image_path"])
+        assert image_path.exists(), f"Image file not found: {image_path}"
+        assert image_path.stat().st_size > 1000
 
     def test_generation_history_tracking(self, tmp_path):
         """Test that generations are tracked in history."""

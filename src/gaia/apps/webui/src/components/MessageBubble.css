@@ -107,6 +107,7 @@
 /* Delete stands apart from the everyday actions. */
 .msg-actions .msg-delete { margin-inline-start: 10px; }
 .msg-copy.copied { color: var(--accent-green); }
+.msg-copy.failed { color: var(--danger); }
 
 /* A reply being read stays stoppable without hovering it. */
 .msg-actions:has(.msg-read-aloud.is-active) { opacity: 1; }
@@ -216,6 +217,10 @@
 }
 .msg-user .md-content {
     color: var(--text-primary);
+}
+/* Typed spaces stay, so pasted code keeps its indentation. */
+.md-indent {
+    white-space: pre;
 }
 
 /* ── Error message styling ────────────────────────────────────── */
@@ -441,6 +446,13 @@
 .md-link:hover {
     border-bottom-color: var(--accent);
 }
+.md-remote-image svg {
+    vertical-align: -2px;
+    margin-inline-end: 4px;
+}
+.md-image {
+    max-width: 100%;
+}
 
 /* ── File Path Links ─────────────────────────────────────────── */
 .file-path-link {
@@ -541,7 +553,7 @@
     font-family: var(--font-mono);
     text-transform: uppercase;
     letter-spacing: 1.5px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     background: var(--bg-tertiary);
     border-bottom: 1px solid var(--border);
     white-space: nowrap;
@@ -690,10 +702,22 @@
 }
 .code-copy:hover { background: var(--bg-code-raised); color: var(--text-code); }
 
+/* "Run in terminal" sits beside Copy on a command, in the desktop app. */
+.code-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.code-copy.code-run { color: var(--code-accent); }
+
 /* Copy feedback */
 .code-copy.copied {
     color: var(--code-success);
     background: color-mix(in srgb, var(--code-success) 10%, var(--bg-code));
+}
+.code-copy.failed {
+    color: var(--code-danger);
+    background: color-mix(in srgb, var(--code-danger) 10%, var(--bg-code));
 }
 
 .code-block pre {
@@ -766,8 +790,13 @@
     }
 }
 
-/* Thinking indicator — inline next to GAIA name in header */
+/* The live line: GAIA's eyes in the same 16px slot as a step's icon, so the
+   text lines up with the rows above and never moves. */
 .thinking-indicator {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 7px;
     font-family: var(--font-sans);
     font-size: 12px;
     color: var(--text-muted);
@@ -776,6 +805,7 @@
 
 .thinking-indicator-hint {
     display: block;
+    flex-basis: 100%;
     margin-top: 4px;
     font-family: var(--font-sans);
     font-size: 12px;

@@ -62,12 +62,24 @@ Three things are wider on purpose:
   which it skipped.
 - Output a tool writes to GAIA's own folders (`~/.gaia/screenshots`,
   `~/.gaia/transcripts`, `~/.gaia/cache/audio/generations`) is not the user's files and is not checked.
+- The agent can read back what it produced: transcripts in `~/.gaia/transcripts`,
+  and image files saved directly in `~/.gaia/cache/sd/images` (not links or
+  hard links), so a follow-up can summarize a transcript or edit, upscale or
+  describe a generated image. Both are read-only to file tools, and a session
+  confined by `GAIA_ALLOWED_PATHS` does not get them. A shell line that only
+  reads may name a generated image too, quoted or not, including `type` and a
+  single PowerShell read such as `Get-Item '<path>'`; any line that could write
+  to it is refused.
 - `capture_skill` may copy a local skill folder from anywhere, because every
   capture asks the user first with the source shown.
 
 `ChatAgent` and `GaiaAgent` create one scratch directory per agent that has a
 file-writing tool, name it in the system prompt, and delete it when the agent is
-cleaned up (`GaiaAgent.close()`). A process that exits without that cleanup still
+cleaned up (`GaiaAgent.close()`). When the agent's `working_directory` is a
+folder it may already use (outside GAIA's home), the directory is
+`.gaia-scratch` inside it, with a `.gitignore` that marks it as GAIA's; a
+`.gaia-scratch` without that marker is never used or deleted, and the agent
+falls back to the temp folder. A process that exits without that cleanup still
 removes the scratch directories it holds, and the first agent in a process removes
 `gaia-scratch-*` directories no run has written to for a day. The `chat` profile
 has no file-writing tools, so it gets none.
@@ -179,6 +191,50 @@ try:
 except ValueError as e:
     print(f"File too large: {e}")
 ```
+
+An Excel workbook is also checked for what it unpacks to before it is opened,
+since a small `.xlsx` can hold gigabytes of compressed sheet data. A workbook
+over 200 MB unpacked, 500,000 rows or 2,000,000 cells (counting the whole
+grid a sheet spans) fails with `SpreadsheetReadError`, status
+`workbook_too_large`, naming the limit it passed; split it or save only the
+sheets you need.
+
+---
+
+## Local services require a token
+
+Binding loopback is not access control, so GAIA's local HTTP services ask
+every caller for a secret, including callers on the same PC:
+
+- **Agent UI backend** — a per-install token in `~/.gaia/agent-ui-token` on
+  every `/api` and `/v1` route. See [Agent UI security](/sdk/sdks/agent-ui#security).
+- **Agent sidecars** — a per-launch bearer token the launcher writes to an
+  owner-only file and passes by path. A sidecar started without one refuses to
+  start unless `GAIA_SIDECAR_ALLOW_NO_TOKEN=1` is set, for local development only.
+
+---
+
+## Settings that loosen a guard
+
+A few environment variables turn a guard off or widen it, for development
+and testing. When any is set, GAIA logs one warning at startup naming each
+one, and says when a `.env` file set it, so a switch left in a `.env` can't
+weaken GAIA unnoticed. Unset them unless you meant to:
+
+| Variable | What it loosens |
+|----------|-----------------|
+| `GAIA_AUTO_APPROVE_TOOLS` | Approves confirmation-gated tools with nobody asked (honored only from the real environment, never a `.env`) |
+| `GAIA_BROWSER_ALLOW_PRIVATE` | Lets the live browser open private and local addresses |
+| `GAIA_AUTONOMOUS_ALLOW_TUNNEL` | Runs goals and scheduled tasks while mobile access is on |
+| `GAIA_SIDECAR_ALLOW_NO_TOKEN` | Lets an agent sidecar start without its caller token |
+| `GAIA_WEB_ALLOWED_HOSTS` | Lets the web tools reach loopback for the hosts listed |
+| `GAIA_UI_ALLOWED_HOSTS`, `GAIA_UI_ALLOWED_ORIGINS` | Widen the Agent UI backend's host and origin checks |
+| `GAIA_MCP_ALLOWED_ORIGINS` | Widens the MCP bridge's origin check |
+| `GAIA_POLICY_FILE` | Reads the Local only policy from another file |
+| `GAIA_ALWAYS_ALLOW_FILE` | Reads the "Always allow in every chat" rules from another file |
+
+Flags count when set to `1`, `true`, `yes` or `on`; lists and paths count when
+not empty. Only names are logged, never values.
 
 ---
 

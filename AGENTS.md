@@ -38,7 +38,7 @@ claudia_list_tasks
 Confirm no other agent is working on the same issue or touching the same files. If overlap exists, coordinate via the orchestrator before proceeding.
 
 ### 3. Verify spec-readiness for consumer-critical issues
-Before starting implementation on a `consumer-critical` issue, confirm it has the `spec-ready` label. If not, the issue lacks the implementation depth needed for clean agent execution — write or request a spec first (see issue #899 / A2 for the pre-flight spec process).
+Before starting implementation on a `consumer`-labelled issue, confirm it has the `spec-ready` label. If not, the issue lacks the implementation depth needed for clean agent execution — write or request a spec first (see issue #899 / A2 for the pre-flight spec process).
 
 ### 4. Read the issue carefully + adjacent issues
 - Open every cross-referenced issue
@@ -81,7 +81,7 @@ Every agent-authored PR runs through:
 A PR may not merge until 1 + 4 are green. 2 is required for architecture-touching PRs. 3 is automatic.
 
 ### Spec-before-PR for consumer-critical work
-Issues with the `consumer-critical` label require an implementation spec at the depth of #887/#888/#890 (see those issues' pinned comments) before agent assignment. The spec includes:
+Issues with the `consumer` label require an implementation spec at the depth of #887/#888/#890 (see those issues' pinned comments) before agent assignment. The spec includes:
 - Dataclasses / interfaces
 - Pseudocode for non-obvious algorithms
 - Acceptance criteria mapped to verifiable tests
@@ -144,7 +144,7 @@ When in doubt, file a smaller issue.
 
 ## Release validation
 
-Before any release ships, run the consumer journey end-to-end (see issue A4 / consumer-launch integration validation for v0.20.0). Per-PR tests are not a substitute. The orchestrator or release manager runs this — not the agents who wrote the individual PRs (calibration risk).
+Before any release ships, run the consumer journey end-to-end (the `gaia-release` skill's pre-tag verification). Per-PR tests are not a substitute. The orchestrator or release manager runs this — not the agents who wrote the individual PRs (calibration risk).
 
 ---
 
@@ -153,10 +153,10 @@ Before any release ships, run the consumer journey end-to-end (see issue A4 / co
 - **Project conventions:** `CLAUDE.md`
 - **Roadmap:** [`docs/roadmap.mdx`](docs/roadmap.mdx)
 - **Agent definitions:** `.claude/agents/*.md`
-- **Orchestration playbook:** not written yet (tracked by issue #A1).
-- **Mobile design-system spec:** `docs/spec/mobile-design-system.md` (see issue #A3)
+- **Orchestration playbook:** not written yet.
+- **Mobile design-system spec:** `docs/spec/mobile-design-system.md`
 - **Currently active stop-the-line PRs:** `gh pr list --repo amd/gaia --label stop-the-line`
-- **Consumer-critical issue tracker:** `gh issue list --repo amd/gaia --label consumer-critical`
+- **Consumer-critical issue tracker:** `gh issue list --repo amd/gaia --label consumer`
 - **Spec-ready issues (agent-assignable):** `gh issue list --repo amd/gaia --label spec-ready`
 
 ---

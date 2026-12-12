@@ -229,7 +229,7 @@ class _Console(SilentConsole):
 
     def request_user_input_blocking(self, message, choices=None, **_):
         self.questions.append(message)
-        return Agent.ALLOW_DENIED_EFFECT
+        return "Allow once"
 
 
 class _SandboxedAgent(Agent, FileIOToolsMixin):

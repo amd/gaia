@@ -266,9 +266,9 @@ jobs:
               exit 1
             }
           }
-          & $env:VENV_PY -c "import gaia, gaia_agent"
+          & $env:VENV_PY -c "import gaia, gaiapy"
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::$env:VENV_PY cannot import gaia / gaia_agent - the editable installs in the Setup Python Environment step are broken."
+            Write-Host "::error::$env:VENV_PY cannot import gaia / gaiapy - the editable installs in the Setup Python Environment step are broken."
             exit 1
           }
 
@@ -533,9 +533,11 @@ jobs:
               }
             }
 
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -639,8 +641,12 @@ jobs:
                 exit 1
               }
 
+              # Every Agent UI request but /api/health needs the API token.
+              $uiTokenFile = if ($env:GAIA_UI_TOKEN_FILE) { $env:GAIA_UI_TOKEN_FILE } elseif ($env:GAIA_HOME) { Join-Path $env:GAIA_HOME 'agent-ui-token' } else { Join-Path $HOME '.gaia\agent-ui-token' }
+              $uiHeaders = @{ "X-Gaia-UI" = "1"; "Authorization" = "Bearer $((Get-Content -Raw $uiTokenFile).Trim())" }
+
               try {
-                $agentList = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/agents" -TimeoutSec 30 -ErrorAction Stop
+                $agentList = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/agents" -Headers $uiHeaders -TimeoutSec 30 -ErrorAction Stop
               } catch {
                 Write-Host "::error::GET $env:BACKEND_URL/api/agents failed after the backend reported healthy: $($_.Exception.Message)."
                 Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
@@ -655,7 +661,7 @@ jobs:
               if ($env:GAIA_MEMORY_DISABLED -eq '0') {
                 try {
                   $memory = Invoke-RestMethod -Method Put -Uri "$env:BACKEND_URL/api/memory/settings" `
-                    -Headers @{ "X-Gaia-UI" = "1" } -ContentType "application/json" `
+                    -Headers $uiHeaders -ContentType "application/json" `
                     -Body '{"memory_enabled": true}' -TimeoutSec 30 -ErrorAction Stop
                 } catch {
                   Write-Host "::error::PUT $env:BACKEND_URL/api/memory/settings failed: $($_.Exception.Message). This lane measures long-term memory and cannot run with it off."
@@ -668,7 +674,7 @@ jobs:
               }
 
               try {
-                $stats = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/memory/stats" -Headers @{ "X-Gaia-UI" = "1" } -TimeoutSec 30 -ErrorAction Stop
+                $stats = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/memory/stats" -Headers $uiHeaders -TimeoutSec 30 -ErrorAction Stop
               } catch {
                 Write-Host "::error::GET $env:BACKEND_URL/api/memory/stats failed: $($_.Exception.Message). Without it there is no proof $category starts with empty memory."
                 exit 1

@@ -8,6 +8,7 @@ import * as api from '../../services/api';
 import type { PreflightReport, SetupPlan } from '../../types';
 import { deviceText, facts, installed, JOB_KEYS, specText } from './detected';
 import { formatSize } from './format';
+import { onDiskKey } from './ModelChecklist';
 
 export { specText };
 
@@ -188,7 +189,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                         </td>
                                         <td><Tech>{e.full_size_gb ?? e.size_gb ? formatSize((e.full_size_gb ?? e.size_gb) as number) : ''}</Tech></td>
                                         <td className={e.downloaded ? 'is-installed' : undefined}>
-                                            {t(e.downloaded ? 'setup.models.status.onPc' : 'setup.found.notDownloaded')}
+                                            {t(e.downloaded ? onDiskKey(plan.lemonade?.remote) : 'setup.found.notDownloaded')}
                                         </td>
                                     </tr>
                                 ))}

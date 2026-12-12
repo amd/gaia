@@ -10,6 +10,7 @@ endpoints.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import List, Literal, Optional
 
@@ -26,9 +27,9 @@ from gaia.agents.tools.protected_folders import (
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.logger import get_logger
 
-from .. import session_git
+from .. import artifacts, session_git
 from ..database import ChatDatabase
-from ..dependencies import get_db
+from ..dependencies import get_db, get_document_locks
 from ..models import WireModel
 
 logger = get_logger(__name__)
@@ -229,6 +230,48 @@ def _snapshot_http_error(e: file_snapshots.SnapshotError) -> HTTPException:
     return HTTPException(status_code=409, detail=str(e))
 
 
+def _refuse_if_user_edited(session_id: str, turns: list) -> None:
+    """409 when undoing *turns* would discard what the user typed during them.
+
+    A save from the document pane during a turn becomes part of the state the
+    turn records, so the snapshots alone cannot tell it from the agent's work.
+    """
+    conflicts = []
+    for turn in turns:
+        changed = {os.path.normcase(os.path.normpath(f["path"])) for f in turn["files"]}
+        try:
+            edited = artifacts.user_edits_during(
+                session_id, turn.get("started_at"), turn.get("finished_at")
+            )
+        except (OSError, ValueError) as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not read which files you edited during this chat: {e}",
+            ) from e
+        for path in edited:
+            key = os.path.normcase(os.path.normpath(path))
+            if key in changed and not any(c["path"] == path for c in conflicts):
+                conflicts.append(
+                    {"path": path, "reason": "you edited it while GAIA was working"}
+                )
+    if not conflicts:
+        return
+    names = ", ".join(c["path"] for c in conflicts[:5])
+    more = f" and {len(conflicts) - 5} more" if len(conflicts) > 5 else ""
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "status": "conflict",
+            "message": (
+                f"You edited {len(conflicts)} file(s) while GAIA was working: "
+                f"{names}{more}. Undoing would discard your edits too. "
+                "Nothing was restored."
+            ),
+            "conflicts": conflicts,
+        },
+    )
+
+
 async def _list_turns(session_id: str) -> list:
     try:
         return await asyncio.to_thread(file_snapshots.list_turns, session_id)
@@ -321,13 +364,13 @@ async def undo_changes(
     body: UndoRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
+    document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the turn changed back as it was; all or nothing."""
     _require_session(db, session_id)
     turns = await _list_turns(session_id)
-    await asyncio.to_thread(
-        _refuse_if_macos_blocks, [t for t in turns if t["turn_id"] == turn_id]
-    )
+    mine = [t for t in turns if t["turn_id"] == turn_id]
+    await asyncio.to_thread(_refuse_if_macos_blocks, mine)
     lock = http_request.app.state.session_locks.setdefault(session_id, asyncio.Lock())
     if lock.locked():
         raise HTTPException(
@@ -335,13 +378,20 @@ async def undo_changes(
             detail="GAIA is still working in this chat. Undo once it finishes.",
         )
     async with lock:
-        try:
-            return await asyncio.to_thread(
-                file_snapshots.restore_turn, session_id, turn_id, body.force
-            )
-        except file_snapshots.SnapshotError as e:
-            logger.warning("Undo of turn %s refused: %s", turn_id, e)
-            raise _snapshot_http_error(e) from e
+        # The document lock covers the user-edit check and the restore. A save
+        # from the pane waits for both instead of landing in the gap and being
+        # silently undone.
+        document_lock = document_locks.setdefault(session_id, asyncio.Lock())
+        async with document_lock:
+            if not body.force:
+                await asyncio.to_thread(_refuse_if_user_edited, session_id, mine)
+            try:
+                return await asyncio.to_thread(
+                    file_snapshots.restore_turn, session_id, turn_id, body.force
+                )
+            except file_snapshots.SnapshotError as e:
+                logger.warning("Undo of turn %s refused: %s", turn_id, e)
+                raise _snapshot_http_error(e) from e
 
 
 @router.get(
@@ -368,6 +418,7 @@ async def undo_session_changes(
     body: UndoRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
+    document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the chat changed back as it was; all or nothing."""
     _require_session(db, session_id)
@@ -380,13 +431,17 @@ async def undo_session_changes(
             detail="GAIA is still working in this chat. Undo once it finishes.",
         )
     async with lock:
-        try:
-            return await asyncio.to_thread(
-                file_snapshots.restore_session, session_id, body.force
-            )
-        except file_snapshots.SnapshotError as e:
-            logger.warning("Undo all in session %s refused: %s", session_id, e)
-            raise _snapshot_http_error(e) from e
+        document_lock = document_locks.setdefault(session_id, asyncio.Lock())
+        async with document_lock:
+            if not body.force:
+                await asyncio.to_thread(_refuse_if_user_edited, session_id, live)
+            try:
+                return await asyncio.to_thread(
+                    file_snapshots.restore_session, session_id, body.force
+                )
+            except file_snapshots.SnapshotError as e:
+                logger.warning("Undo all in session %s refused: %s", session_id, e)
+                raise _snapshot_http_error(e) from e
 
 
 class CommitRequest(BaseModel):

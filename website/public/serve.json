@@ -1,6 +1,69 @@
 {
   "redirects": [
-    { "source": "/hub/:page", "destination": "/hub", "type": 301 },
-    { "source": "/roadmap", "destination": "/docs/roadmap", "type": 301 }
+    {
+      "source": "/hub/:page",
+      "destination": "/hub",
+      "type": 301
+    },
+    {
+      "source": "/roadmap",
+      "destination": "/docs/roadmap",
+      "type": 301
+    }
+  ],
+  "headers": [
+    {
+      "source": "index.html",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "</llms.txt>; rel=\"describedby\"; type=\"text/plain\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
+        }
+      ]
+    },
+    {
+      "source": "hub/index.html",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "</llms.txt>; rel=\"describedby\"; type=\"text/plain\", </hub.md>; rel=\"alternate\"; type=\"text/markdown\""
+        }
+      ]
+    },
+    {
+      "source": "index.md",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://amd-gaia.ai/>; rel=\"canonical\""
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "hub.md",
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://amd-gaia.ai/hub>; rel=\"canonical\""
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "llms.txt",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    }
   ]
 }

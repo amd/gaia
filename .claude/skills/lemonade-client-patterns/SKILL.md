@@ -28,7 +28,7 @@ grep -n "requests\.post\|requests\.get\|OpenAI(" src/gaia/llm/lemonade_client.py
 
 It is a **public SDK surface that real user paths reach**. In-tree callers: `__main__`, the
 client's own tests, the flagship sidecar's warm-up turn
-(`hub/agents/gaia/python/gaia_agent/server.py`) and the audio tools' transcript-refinement
+(`hub/agents/gaia/python/gaiapy/server.py`) and the audio tools' transcript-refinement
 LLM (`src/gaia/agents/tools/audio_tools.py`). Both of those pass no `host`/`port`, so a
 change to how the factory resolves the server address changes audio transcription
 and the flagship's warm-up (#3558).
@@ -68,7 +68,7 @@ Misconfigured reverse proxies can reflect the `Authorization` header back in a 4
 - OpenAI SDK sites use `api_key=self.api_key or "lemonade"` placeholder when unauthenticated — the SDK rejects `None`/`""` with `OpenAIError`; Lemonade ignores the placeholder value
 - Auth headers: `{"Authorization": f"Bearer {api_key}"}` — omit the header entirely when key is None (don't send `Bearer `)
 - Log key presence at DEBUG level only: `self.log.debug("Lemonade API key configured")` — NEVER log the value
-- Lemonade reports every backend this PC *can* run (`/system-info` `recipes`); GAIA offers only the ones it has proven, `GaiaConfig.TESTED_LLAMACPP_BACKENDS` (Vulkan) plus FastFlowLM for the NPU. Never surface a Lemonade-reported backend in a list, setting, API or error remedy without adding it there first — see [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven)
+- Lemonade reports every backend this PC *can* run (`/system-info` `recipes`); GAIA offers only the ones it has proven, `GaiaConfig.TESTED_LLAMACPP_BACKENDS` (Vulkan) plus FastFlowLM for the NPU. Never surface a Lemonade-reported backend in a list, setting, API or error remedy without adding it there first, except through `experimental_backends` (`gaia.llm.backend_support`), which tags it Untested backend — see [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven)
 
 ## Gotchas & Learned the Hard Way
 
@@ -119,7 +119,11 @@ dismissing it as "pre-existing" would hide a real regression you just introduced
 Confirm empirically for each failing test, every time:
 
 ```bash
-git stash && python -m pytest tests/unit/test_lemonade_client_http.py::<Class>::<test> -x; git stash pop
+# Run it on a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest tests/unit/test_lemonade_client_http.py::<Class>::<test> -x)
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 ```
 
 Fails on a clean `main` too → pre-existing. Passes there → **you broke it.**

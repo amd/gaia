@@ -19,7 +19,7 @@ export interface IndexProgress {
 export const INDEX_POLL_MS = 1000;
 
 /** How long a removed document can be put back before it is deleted. */
-export const REMOVE_UNDO_MS = 6000;
+export { REMOVE_UNDO_MS } from './undo';
 
 const FAILURE_HINT_KEYS: Record<string, MessageKey> = {
     corrupted: 'docs.failureHint.corrupted',
@@ -27,6 +27,7 @@ const FAILURE_HINT_KEYS: Record<string, MessageKey> = {
     empty: 'docs.failureHint.empty',
     empty_file: 'docs.failureHint.emptyFile',
     unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
+    workbook_too_large: 'docs.failureHint.workbookTooLarge',
 };
 
 /** What to do about a failure retrying can't fix until the file changes (the backend's error kind); undefined for any other. */

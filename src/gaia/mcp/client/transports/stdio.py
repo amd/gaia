@@ -822,6 +822,7 @@ class StdioTransport(MCPTransport):
 
         # Check if process is still alive
         if proc.poll() is not None:
+            self._note_death_while_installing(proc)
             raise self._process_died_error()
 
         if timeout is not None:
@@ -847,17 +848,17 @@ class StdioTransport(MCPTransport):
             if self.debug:
                 logger.debug(f"Sending request: {json.dumps(request, indent=2)}")
 
-            self._write(proc, request, deadline)
             try:
-                response = self._await_reply(proc, request_id, method, wait_s, deadline)
-            except (TimeoutError, ToolCancelled) as e:
-                self._cancel_on_server(proc, request_id, str(e))
-                raise
+                self._write(proc, request, deadline)
+                try:
+                    response = self._await_reply(
+                        proc, request_id, method, wait_s, deadline
+                    )
+                except (TimeoutError, ToolCancelled) as e:
+                    self._cancel_on_server(proc, request_id, str(e))
+                    raise
             except RuntimeError:
-                if self._install_lock is not None and proc.poll() is not None:
-                    # Died before its first answer: npx may have left a broken install.
-                    self.died_installing = self._npx_package
-                    self._release_install_lock()
+                self._note_death_while_installing(proc)
                 raise
             # It answered, so npx has finished installing it.
             self._release_install_lock()
@@ -913,6 +914,12 @@ class StdioTransport(MCPTransport):
                     f"request after {wait_s:g}s, so '{method}' was never sent."
                 )
 
+    def _note_death_while_installing(self, proc: subprocess.Popen) -> None:
+        """Died before its first answer: npx may have left a broken install."""
+        if self._install_lock is not None and proc.poll() is not None:
+            self.died_installing = self._npx_package
+            self._release_install_lock()
+
     def _write(
         self,
         proc: subprocess.Popen,
@@ -953,7 +960,12 @@ class StdioTransport(MCPTransport):
         if error is None:
             return
         if isinstance(error, (BrokenPipeError, OSError, ValueError)):
-            # Process likely died - include stderr in the error
+            # A server that closed its input is usually exiting; wait for it so
+            # its stderr can say why, as _closed_error does for its output.
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
             if proc.poll() is not None:
                 raise self._process_died_error() from error
             raise RuntimeError(

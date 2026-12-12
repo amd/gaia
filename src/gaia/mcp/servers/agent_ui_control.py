@@ -19,10 +19,13 @@ Kept free of the optional ``mcp`` dependency so it is unit-testable on its own.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import ipaddress
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -31,6 +34,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
+from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.ui.api_token import UITokenError
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
     _THINK_TAG_SUB_RE,
@@ -619,9 +624,10 @@ def iter_sse_events(lines: Iterable[str]) -> Iterable[Dict[str, Any]]:
 class TurnRegistry:
     """Tracks this MCP server's turns and every prompt id it has been shown."""
 
-    def __init__(self, backend_url: str, headers: Dict[str, str]) -> None:
+    def __init__(self, backend_url: str, headers: Callable[[], Dict[str, str]]) -> None:
         self.backend_url = backend_url
-        self.headers = dict(headers)
+        # Called per request: the backend may create its token after we start.
+        self.headers = headers
         self._lock = threading.Lock()
         self._turns: Dict[str, TurnTracker] = {}
         self._prompt_owner: Dict[str, str] = {}
@@ -652,7 +658,7 @@ class TurnRegistry:
             r = requests.request(
                 method.upper(),
                 self._url(path),
-                headers=self.headers,
+                headers=self.headers(),
                 timeout=REQUEST_TIMEOUT_S,
                 **kwargs,
             )
@@ -663,6 +669,8 @@ class TurnRegistry:
             return err(self._detail(e), http_status=code)
         except (requests.exceptions.RequestException, ValueError) as e:
             return err(self._detail(e))
+        except UITokenError as e:
+            return err(str(e))
         return body if isinstance(body, dict) else {"result": body}
 
     # ── turns ──
@@ -685,7 +693,7 @@ class TurnRegistry:
             resp = requests.request(
                 method,
                 self._url(path),
-                headers=self.headers,
+                headers=self.headers(),
                 stream=True,
                 timeout=STREAM_TIMEOUT,
                 **kw,
@@ -693,6 +701,10 @@ class TurnRegistry:
             resp.raise_for_status()
         except requests.exceptions.RequestException as e:
             tracker.finish("error", self._detail(e))
+            tracker.opened.set()
+            return
+        except UITokenError as e:
+            tracker.finish("error", str(e))
             tracker.opened.set()
             return
         tracker.opened.set()
@@ -1085,8 +1097,38 @@ REMOTE_TOKEN_ENV = "GAIA_AGENT_UI_MCP_TOKEN"
 MIN_TOKEN_CHARS = 32
 
 
+#: Per-install token file a loopback bind requires, in GAIA's home folder.
+LOCAL_TOKEN_FILE = "agent-ui-mcp-token"
+
+
 class RemoteBindError(ValueError):
     """A non-loopback bind without the opt-in and token it requires."""
+
+
+def local_bearer_token(env_var: str, file_name: str) -> Tuple[str, str]:
+    """The bearer token a loopback HTTP bind requires, and where it came from.
+
+    Loopback is not access control: any local process can reach the port.
+    *env_var* wins when set; otherwise the token is read from, or created
+    owner-only in, *file_name* under GAIA's home, the way the Agent UI keeps
+    its own token. Returns ``(token, source)`` so the banner can say where a
+    client finds it.
+    """
+    from gaia.home import gaia_home
+    from gaia.ui.api_token import load_or_create_secret_file
+
+    token = os.environ.get(env_var, "").strip()
+    if token:
+        if len(token) < MIN_TOKEN_CHARS:
+            raise RemoteBindError(
+                f"{env_var} must hold at least {MIN_TOKEN_CHARS} characters. "
+                f"Unset it to use the generated token in {gaia_home() / file_name}, "
+                'or generate one with: python -c "import secrets; '
+                'print(secrets.token_urlsafe(32))"'
+            )
+        return token, f"${env_var}"
+    path = gaia_home() / file_name
+    return load_or_create_secret_file(path), str(path)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -1185,6 +1227,25 @@ def transport_security_settings(host: str):
     )
 
 
+def loopback_app(mcp, host: str):
+    """The streamable-HTTP app for a loopback bind, with the listener guard armed."""
+    return _keep_listening(
+        mcp.streamable_http_app(
+            transport_security=transport_security_settings(host), host=host
+        )
+    )
+
+
+def print_token_hint(source: str) -> None:
+    """Tell the user where an MCP client finds the token, never the token."""
+    print(f"   Auth    : 'Authorization: Bearer <token>', token in {source}")
+
+
+def guarded_loopback_app(mcp, host: str, token: str):
+    """:func:`loopback_app` that also requires the local bearer token."""
+    return BearerTokenMiddleware(loopback_app(mcp, host), token)
+
+
 def remote_app(mcp, host: str, token: str):
     """The streamable-HTTP app for an opted-in remote bind, token-guarded.
 
@@ -1199,4 +1260,19 @@ def remote_app(mcp, host: str, token: str):
         ),
         host=host,
     )
-    return BearerTokenMiddleware(app, token)
+    return BearerTokenMiddleware(_keep_listening(app), token)
+
+
+def _keep_listening(app):
+    """*app* (a Starlette app) with the listener guard armed at startup."""
+    serve = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(scope_app):
+        # A client resetting a queued connection must not close the listener.
+        keep_listening_after_client_resets(asyncio.get_running_loop())
+        async with serve(scope_app) as state:
+            yield state
+
+    app.router.lifespan_context = lifespan
+    return app

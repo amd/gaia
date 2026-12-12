@@ -10,7 +10,7 @@ GAIA can learn new abilities, reach your accounts, remember you, and work while 
 
 A skill is a set of instructions GAIA picks up when a request needs it: summarizing, coding, working with files and more. You don't turn one on; GAIA loads it when it fits, and the chat shows a highlighted line when it does.
 
-**Skills** in the sidebar opens **Settings → Skills**, which lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in, or your other Claude Code skill folders. **Use** tries one, and **Add skills** adds them from a link. A skill added or removed reaches chats already open with their next message.
+**Skills** in the sidebar opens **Settings → Skills**, which lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in, or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Try it** tries one, **Add skills** adds them from a link, and **Remove** deletes one you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
 
 See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guides/starter-skills#add-skills-from-a-link).
 
@@ -50,7 +50,9 @@ The agent can remember facts, preferences, and decisions across sessions. Memory
   <img src="/images/agent-ui/scheduled-tasks.png" alt="Scheduled tasks, with one active and one paused schedule" />
 </Frame>
 
-Run a prompt on a recurring schedule — "every morning at 9, summarize my inbox" — without leaving the UI. Click **Scheduled tasks** in the sidebar to open the Schedule Manager.
+Run a prompt on a recurring schedule — "every morning at 9, summarize my inbox" — without leaving the UI. Click **Scheduled** in the sidebar to open the Schedule Manager.
+
+Reminders, summaries and alerts that GAIA sets up when you ask in chat show in the same list, marked with a small robot icon and their kind. Pause or delete them there; to change one, ask GAIA in chat. They reach you through Discord, so connect it under **Settings › Messaging**.
 
 Describe the schedule in natural language; the parser previews the interpretation live before you create it:
 
@@ -106,6 +108,7 @@ Set it up in **Settings → Messaging**. See [Discord](/guides/discord) for the 
 
 Mobile access opens this PC's GAIA on your phone. Open it from the phone button at the bottom of the sidebar, or under **Phone access** in the [session panel](/guides/agent-ui/documents#the-session-panel), and scan the QR code.
 
+- Your phone reaches this PC through ngrok, a third-party service. Anyone with the link can use GAIA until you turn mobile access off.
 - On the phone, **Add to Home Screen** (Safari's Share menu, or Chrome's menu) installs GAIA as an app that opens full screen.
 - Access doesn't carry over: each time you turn mobile access on, scan the new QR code.
 - API keys, logs and the full-access default can't be read or changed from the phone.

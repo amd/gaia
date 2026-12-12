@@ -162,11 +162,22 @@ def _is_kill_by_name(call: ast.Call) -> bool:
     if command is None:
         return False
     words = [w.lower() for s in _string_parts(command) for w in s.split()]
+    if _calls_taskkill_exe(command):
+        words.insert(0, "taskkill")
     if not words:
         return False
     if words[0] in {"pkill", "killall"}:
         return True
     return "taskkill" in words and "/im" in words
+
+
+def _calls_taskkill_exe(node: ast.AST) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            name = getattr(sub.func, "id", None) or getattr(sub.func, "attr", None)
+            if name == "taskkill_exe":
+                return True
+    return False
 
 
 def _is_broad(kind: Optional[ast.AST]) -> bool:
@@ -354,6 +365,18 @@ def test_no_kill_by_name_anywhere():
         ),
         (
             "import subprocess\nsubprocess.run(['taskkill', '/PID', p, '/T'], timeout=5)",
+            [],
+        ),
+        (
+            "import subprocess\nsubprocess.run([taskkill_exe(), '/F', '/IM', 'x.exe'], timeout=5)",
+            ["kill_by_name"],
+        ),
+        (
+            "import subprocess\nsubprocess.run([pt.taskkill_exe(), '/im', 'x'], timeout=5)",
+            ["kill_by_name"],
+        ),
+        (
+            "import subprocess\nsubprocess.run([taskkill_exe(), '/PID', p, '/T'], timeout=5)",
             [],
         ),
         ("try:\n  x()\nexcept Exception:\n  pass", ["swallowed_exception"]),

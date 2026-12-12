@@ -1,16 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { AlertCircle, Clock, CornerDownRight, RotateCw, X } from 'lucide-react';
-import type { QueuedMessage } from '../utils/messageQueue';
-import { useT, type Translate } from '../i18n/useT';
+import { AlertCircle, Clock, CornerDownRight, Image as ImageIcon, RotateCw, X } from 'lucide-react';
+import type { QueueError, QueuedMessage } from '../utils/messageQueue';
 import type { MessageKey } from '../i18n/registry';
+import { useT, type Translate } from '../i18n/useT';
+import { splitUploadedImages } from '../utils/messageImages';
 import './QueuedMessages.css';
 
 const STATE_LABEL: Record<'sending' | 'delivered' | 'queued', MessageKey> = {
     sending: 'queue.sending',
     delivered: 'queue.delivered',
-    queued: 'queue.waiting',
+    queued: 'queue.queued',
 };
 
 interface QueuedMessagesProps {
@@ -27,9 +28,17 @@ interface QueuedMessagesProps {
 }
 
 /** What a queued message is waiting on: this reply, a busy chat, or nothing. */
-export function queuedLabel(t: Translate, replying: boolean, busyRetry: boolean): string {
+export function queuedLabel(replying: boolean, busyRetry: boolean, t: Translate): string {
     if (replying) return t(STATE_LABEL.queued);
-    return t(busyRetry ? 'queue.busy' : 'queue.sendingNext');
+    return t(busyRetry ? 'queue.busy' : 'queue.next');
+}
+
+/** "Not sent." and why, as one line, with GAIA's own reasons in the chosen language. */
+export function notSentText(error: QueueError | undefined, t: Translate): string {
+    if (!error) return t('queue.notSentBare');
+    return t.compose((say) => say('queue.notSent', {
+        error: typeof error === 'string' ? error : say(error.key, error.params),
+    }));
 }
 
 /** Messages typed while GAIA answers, above the composer, oldest first. */
@@ -40,19 +49,28 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
     if (shown.length === 0) return null;
     return (
         <ul className="queued-messages" aria-label={t('queue.listAria')} aria-live="polite">
-            {shown.map((item) => (
+            {shown.map((item) => {
+                const { text, images } = splitUploadedImages(item.text);
+                const label = text || images.map((img) => img.name).join(', ');
+                return (
                 <li key={item.id} className={`queued-message is-${item.state}`}>
                     {item.state === 'failed'
                         ? <AlertCircle size={12} aria-hidden="true" />
                         : item.state === 'queued'
                             ? <Clock size={12} aria-hidden="true" />
                             : <CornerDownRight size={12} aria-hidden="true" />}
-                    <span className="queued-message-text" title={item.text}><bdi>{item.text}</bdi></span>
-                    <span className="queued-message-state" title={item.error}>
+                    <span className="queued-message-text" dir="auto" title={label}>{text}</span>
+                    {images.map((img) => (
+                        <span key={img.src} className="queued-message-chip" title={img.name}>
+                            <ImageIcon size={11} aria-hidden="true" />
+                            <span className="queued-message-chip-name" dir="auto">{img.name}</span>
+                        </span>
+                    ))}
+                    <span className="queued-message-state" title={item.state === 'failed' ? notSentText(item.error, t) : undefined}>
                         {item.state === 'failed'
-                            ? (item.error ? t('queue.notSentWhy', { error: item.error }) : t('queue.notSent'))
+                            ? notSentText(item.error, t)
                             : item.state === 'queued'
-                                ? (replying && item.note) || queuedLabel(t, replying, busyRetry)
+                                ? (replying && item.note ? t(item.note) : '') || queuedLabel(replying, busyRetry, t)
                                 : t(STATE_LABEL[item.state as keyof typeof STATE_LABEL])}
                     </span>
                     {item.state === 'failed' && (
@@ -60,7 +78,7 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
                             type="button"
                             className="queued-message-steer"
                             onClick={() => onRetry(item.id)}
-                            aria-label={t('queue.sendAgainAria', { text: item.text })}
+                            aria-label={t('queue.sendAgainAria', { text: label })}
                         >
                             <RotateCw size={11} aria-hidden="true" /> {t('queue.sendAgain')}
                         </button>
@@ -80,14 +98,15 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
                             type="button"
                             className="queued-message-remove"
                             onClick={() => onRemove(item.id)}
-                            aria-label={t('queue.removeAria', { text: item.text })}
-                            title={t('docs.remove')}
+                            aria-label={t('queue.removeAria', { text: label })}
+                            title={t('queue.remove')}
                         >
                             <X size={12} />
                         </button>
                     )}
                 </li>
-            ))}
+                );
+            })}
         </ul>
     );
 }

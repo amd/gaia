@@ -8,7 +8,7 @@ On v0.25.4-rc13 every "Forget that I'm allergic to shellfish" began with
 user saw a failed step quoting text written for the model before the model
 recalled the id and tried again. A description now erases the one memory it
 clearly names; anything less erases nothing and hands back the candidates.
-Runs against a real ``MemoryStore`` and FAISS index with a word-hashing
+Runs against a real ``MemoryStore`` and vector index with a word-hashing
 embedder, so the lookup is the same one ``recall`` runs.
 """
 
@@ -22,13 +22,12 @@ from typing import Any, Dict
 import numpy as np
 import pytest
 
-faiss = pytest.importorskip("faiss")
-
 from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tool_outcome import tool_result_failed
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.ui.sse_handler import _summarize_tool_result
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 DIM = 256
 SHELLFISH = "User is allergic to shellfish"
@@ -58,8 +57,8 @@ class _Host(MemoryMixin, _ToolBase):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._embedding_dim = DIM
-        self._faiss_index = faiss.IndexFlatIP(DIM)
-        self._faiss_id_map = []
+        self._vector_index = FlatIndex(DIM, METRIC_INNER_PRODUCT)
+        self._vector_id_map = []
         self._turn_forgot = False
         self.vectors: Dict[str, np.ndarray] = {}
 
@@ -109,7 +108,7 @@ def test_a_description_with_one_match_erases_it(store):
     assert store.get_item(shellfish) is None
     assert store.get_item(tea) is not None
     assert store.get_item(cat) is not None
-    assert shellfish not in host._faiss_id_map
+    assert shellfish not in host._vector_id_map
 
 
 def test_the_users_own_phrasing_finds_it(store):

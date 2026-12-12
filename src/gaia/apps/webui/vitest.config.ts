@@ -19,6 +19,15 @@ export default defineConfig({
         // suite goes red on scheduling, not on behaviour.
         testTimeout: 30_000,
         hookTimeout: 30_000,
+        // Off unless asked for (`vitest run --coverage`); CI turns it on for
+        // main pushes, and util/coverage_areas.py reads the lcov report.
+        coverage: {
+            provider: 'v8',
+            include: ['src/**/*.{ts,tsx}'],
+            exclude: ['src/**/*.{test,spec}.{ts,tsx}', 'src/test/**', 'src/**/*.d.ts'],
+            reporter: ['lcov', 'text-summary'],
+            reportsDirectory: 'coverage',
+        },
     },
     define: {
         __APP_VERSION__: JSON.stringify('0.0.0-test'),

@@ -60,10 +60,18 @@ export function stubPanelApi() {
         restart_error: null,
     } as never);
     m.getTunnelStatus.mockResolvedValue({
-        active: false, url: null, token: null, startedAt: null, error: null, publicIp: null, device: null,
+        active: false, url: null, token: null, startedAt: null, error: null, device: null,
     });
     m.getPermissions.mockResolvedValue({ session_id: SID, mode: 'ask', grants: [] });
     m.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' } as never);
+    m.getContextFit.mockResolvedValue({
+        model: 'Gemma-4-E4B-it-GGUF', local: true, window: 65536, turns: 0, history_tokens: 0, history_budget: 32768,
+        overhead_measured: true, summaries: { available: true, blocker: null },
+    });
+    m.getContextChoice.mockResolvedValue({
+        model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536, min: 32768,
+        max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 65536, memory_source: 'GPU memory', note: null,
+    });
     m.getChatPerformance.mockResolvedValue({
         latest_message_id: null,
         turns: [],
@@ -76,8 +84,10 @@ export function stubPanelApi() {
     return m;
 }
 
-export function resetPanelState() {
+/** A fresh panel state; *open* remembers the user opened it, as the panel's own tests need. */
+export function resetPanelState({ open = true }: { open?: boolean } = {}) {
     window.localStorage.clear();
+    if (open) window.localStorage.setItem('gaia.sessionPanel.open', '1');
     useSessionPanelStore.getState().reload();
     resetSessionEnvironmentCache();
 }

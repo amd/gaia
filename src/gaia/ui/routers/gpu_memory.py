@@ -8,10 +8,9 @@ The TUI reads the same functions through ``/daemon/v1/gpu-memory``.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
 
 from gaia.llm import gpu_memory
 from gaia.llm.gpu_memory import (
@@ -22,6 +21,12 @@ from gaia.llm.gpu_memory import (
     PENDING_RESTART,
     PENDING_TOOK_EFFECT,
 )
+from gaia.llm.gpu_memory_http import (
+    GpuMemoryApplyRequest,
+    GpuMemoryPendingRequest,
+    GpuMemoryRevertRequest,
+    answer,
+)
 
 from ..models import WireModel
 from ..security import require_local_pc, require_ui_header
@@ -31,8 +36,6 @@ router = APIRouter(tags=["gpu-memory"])
 # Starts a root step on this PC, so only someone at this PC may ask for it.
 _AT_THIS_PC = [Depends(require_ui_header), Depends(require_local_pc)]
 
-
-_SETTING_GB = "GPU memory to set, in decimal GB (10**9 bytes)."
 
 _Number = Union[int, float]
 
@@ -107,26 +110,6 @@ class GpuMemoryStatusResponse(WireModel):
     guided_value: Optional[str] = None
 
 
-class GpuMemoryApplyRequest(BaseModel):
-    setting_gb: float = Field(description=_SETTING_GB)
-    confirm: bool = False
-
-
-class GpuMemoryRevertRequest(BaseModel):
-    confirm: bool = False
-
-
-class GpuMemoryPendingRequest(BaseModel):
-    setting_gb: float = Field(description=_SETTING_GB)
-
-
-def _answer(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
-    try:
-        return call()
-    except gpu_memory.GpuMemoryError as e:
-        raise HTTPException(status_code=e.status, detail=str(e)) from e
-
-
 # Reads this PC's memory through Lemonade, so a cross-site GET must not reach it.
 @router.get(
     "/api/gpu-memory",
@@ -136,7 +119,7 @@ def _answer(call: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
 )
 def get_gpu_memory(setting_gb: Optional[float] = None) -> Dict[str, Any]:
     """The split now, what a bigger share unlocks, and how to change it."""
-    return _answer(lambda: gpu_memory.status(setting_gb))
+    return answer(lambda: gpu_memory.status(setting_gb))
 
 
 @router.post(
@@ -147,7 +130,7 @@ def get_gpu_memory(setting_gb: Optional[float] = None) -> Dict[str, Any]:
 )
 def apply_gpu_memory(body: GpuMemoryApplyRequest) -> Dict[str, Any]:
     """Set the GPU's share after admin permission; takes effect after a restart."""
-    return _answer(lambda: gpu_memory.apply(body.setting_gb, body.confirm))
+    return answer(lambda: gpu_memory.apply(body.setting_gb, body.confirm))
 
 
 @router.post(
@@ -158,7 +141,7 @@ def apply_gpu_memory(body: GpuMemoryApplyRequest) -> Dict[str, Any]:
 )
 def revert_gpu_memory(body: GpuMemoryRevertRequest) -> Dict[str, Any]:
     """Put back the setting GAIA replaced; takes effect after a restart."""
-    return _answer(lambda: gpu_memory.revert(body.confirm))
+    return answer(lambda: gpu_memory.revert(body.confirm))
 
 
 @router.post(
@@ -169,7 +152,7 @@ def revert_gpu_memory(body: GpuMemoryRevertRequest) -> Dict[str, Any]:
 )
 def record_gpu_memory_pending(body: GpuMemoryPendingRequest) -> Dict[str, Any]:
     """Remember a value the user sets by hand, to check it after the restart."""
-    return _answer(lambda: gpu_memory.record_pending(body.setting_gb))
+    return answer(lambda: gpu_memory.record_pending(body.setting_gb))
 
 
 @router.delete(
@@ -180,4 +163,4 @@ def record_gpu_memory_pending(body: GpuMemoryPendingRequest) -> Dict[str, Any]:
 )
 def dismiss_gpu_memory_pending() -> Dict[str, Any]:
     """Stop reporting the pending change ("Keep current"). Changes nothing."""
-    return _answer(gpu_memory.dismiss_pending)
+    return answer(gpu_memory.dismiss_pending)

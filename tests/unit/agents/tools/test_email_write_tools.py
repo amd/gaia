@@ -15,7 +15,7 @@ import email.policy
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -1634,9 +1634,11 @@ def test_declined_message_cannot_be_sent_afterwards_by_a_direct_call(
     assert gmail.calls == []
 
 
-def test_retry_and_edit_after_a_no_each_ask_with_their_own_text(mailbox, agent_for):
+def test_a_retry_after_a_no_is_not_asked_and_an_edit_asks_with_its_own_text(
+    mailbox, agent_for
+):
     gmail = _Gmail()
-    answers = iter([False, False, True])
+    answers = iter([False, True])
 
     class _Answers(_Asked):
         def confirm_tool_execution(self, tool_name, tool_args):
@@ -1646,12 +1648,13 @@ def test_retry_and_edit_after_a_no_each_ask_with_their_own_text(mailbox, agent_f
     console = _Answers()
     agent = agent_for(console, gmail)
     agent._execute_tool("send_now", SEND_NOW)
-    agent._execute_tool("send_now", SEND_NOW)
+    retried = agent._execute_tool("send_now", SEND_NOW)
     edited = {**SEND_NOW, "body": "Edited text"}
     out = json.loads(agent._execute_tool("send_now", edited))
     shown = [args[EXACT_TEXT_ARG] for _, args in console.shown]
-    assert len(shown) == 3
-    assert shown[0] == shown[1] and shown[2].endswith("\n\nEdited text")
+    assert retried["status"] == "denied" and retried["already_declined"] is True
+    assert len(shown) == 2
+    assert shown[0] != shown[1] and shown[1].endswith("\n\nEdited text")
     assert out["sent"] is True
     sent = gmail.writes("/users/me/messages/send")
     assert len(sent) == 1
@@ -1661,12 +1664,15 @@ def test_retry_and_edit_after_a_no_each_ask_with_their_own_text(mailbox, agent_f
 def test_a_yes_to_a_reroute_question_still_shows_the_exact_email(
     mailbox, agent_for, monkeypatch
 ):
-    """Lifting an earlier no is not approval of a message nobody has seen."""
+    """Lifting an earlier no is not approval of a message nobody has seen.
+
+    A send that repeats a declined effect goes on to its own card, which
+    carries the whole message; nothing else approves it.
+    """
     gmail = _Gmail()
     console = _Asked(answer=False)
     agent = agent_for(console, gmail)
-    agent._denied_effects = MagicMock()
-    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: (None, True))
+    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: None)
     result = agent._execute_tool("send_now", SEND_NOW)
     assert result["status"] == "denied"
     assert console.shown[0][1][EXACT_TEXT_ARG].startswith(FROM)

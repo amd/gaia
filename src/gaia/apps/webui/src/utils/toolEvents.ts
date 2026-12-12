@@ -7,7 +7,7 @@ import type { StreamEvent } from '../types';
 import { getT } from '../i18n/useT';
 import { knownPermissionPrompt, permissionRequestNotification, policyAlertNotification as buildPolicyAlert } from './toolEvents.core';
 
-export { toolResultUpdates } from './toolEvents.core';
+export { denial, toolResultUpdates } from './toolEvents.core';
 
 /** Raise the prompt for a `permission_request`, or bring back the one a re-attach replays. */
 export function showPermissionRequest(event: StreamEvent, sessionId: string): void {

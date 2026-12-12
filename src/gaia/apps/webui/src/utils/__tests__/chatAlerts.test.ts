@@ -11,8 +11,10 @@ import {
     chatPhases,
     ordinal,
 } from '../chatAlerts';
-import { tEn, translator } from '../../i18n/translator';
+import { translator } from '../../i18n/translator';
 import { DEFAULT_ALERT_SETTINGS } from '../../stores/notificationStore';
+import { stripIsolates, translate, type MessageKey } from '../../i18n/registry';
+import type { AlertEvent } from '../../stores/notificationStore';
 import type { Session } from '../../types';
 
 function chat(id: string, extra: Partial<Session> = {}): Session {
@@ -43,18 +45,32 @@ describe('chatAlertEvents', () => {
 });
 
 describe('alertText', () => {
+    const t = translator('en');
+
     it('names the chat and says when it failed', () => {
-        expect(alertText('needs_approval', chat('a'), tEn)).toEqual({ title: 'GAIA needs your approval', body: 'Chat a' });
-        expect(alertText('finished', chat('a', { last_run_status: 'failed' }), tEn).title).toBe('GAIA hit a problem');
-        expect(alertText('finished', undefined, tEn).body).toBe('A chat');
-        expect(alertText('finished', chat('a', { last_run_status: 'done' }), tEn).title).toBe('GAIA finished');
-        expect(alertText('finished', chat('a', { last_run_status: 'stopped' }), tEn).title).toBe('GAIA stopped');
+        expect(alertText('needs_approval', chat('a'), t)).toEqual({ title: 'GAIA needs your approval', body: 'Chat a' });
+        expect(alertText('finished', chat('a', { last_run_status: 'failed' }), t).title).toBe('GAIA hit a problem');
+        expect(alertText('finished', undefined, t).body).toBe('A chat');
+        expect(alertText('finished', chat('a', { last_run_status: 'done' }), t).title).toBe('GAIA finished');
+        expect(alertText('finished', chat('a', { last_run_status: 'stopped' }), t).title).toBe('GAIA stopped');
         // Unknown outcome: no claim that it worked.
-        expect(alertText('finished', chat('a'), tEn).title).toBe('A chat stopped running');
+        expect(alertText('finished', chat('a'), t).title).toBe('A chat stopped running');
     });
 
-    it('follows the interface language', () => {
-        expect(alertText('question', undefined, translator('ar')).title).toContain('لدى GAIA سؤال');
+    it('says all of it in the interface language, not English', () => {
+        const ar = translator('ar');
+        const said = (key: MessageKey) => stripIsolates(translate('ar', key));
+        const title = (event: AlertEvent, session?: Session) => stripIsolates(alertText(event, session, ar).title);
+        expect(title('needs_approval', chat('a'))).toBe(said('alerts.needsApproval'));
+        expect(title('question', chat('a'))).toBe(said('alerts.question'));
+        expect(title('finished', chat('a', { last_run_status: 'done' }))).toBe(said('alerts.finished'));
+        expect(title('finished', chat('a', { last_run_status: 'failed' }))).toBe(said('alerts.failed'));
+        expect(title('finished', chat('a', { last_run_status: 'stopped' }))).toBe(said('alerts.stopped'));
+        expect(title('finished', chat('a'))).toBe(said('alerts.stoppedUnknown'));
+        // A chat with no title yet is named in that language too.
+        expect(stripIsolates(alertText('needs_approval', undefined, ar).body)).toBe(said('alerts.untitledChat'));
+        // No Latin-only title can reach a screen that is otherwise Arabic.
+        expect(stripIsolates(alertText('needs_approval', undefined, ar).title)).toMatch(/^[\u0600-\u06FF]/);
     });
 });
 

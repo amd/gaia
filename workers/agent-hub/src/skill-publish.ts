@@ -6,9 +6,10 @@
  *
  * Flow: authenticate -> parse multipart -> validate SKILL.md against the
  * skill-format grammar -> **security-audit gate (#2468)** -> enforce the single
- * cross-lane id namespace -> enforce ownership + version immutability ->
- * generate server-side SHA-256 -> store artifact + raw SKILL.md + optional
- * CHANGELOG + audit report + per-skill manifest -> rebuild index.json.
+ * cross-lane id namespace -> generate server-side SHA-256 -> take the version's
+ * publish lease -> enforce ownership + version immutability -> store artifact +
+ * raw SKILL.md + optional CHANGELOG + audit report + per-skill manifest ->
+ * rebuild index.json.
  *
  * It is a sibling of `publish.ts`, not a fork of it: auth, artifact hashing,
  * size limits, and the index rebuild are shared. Skills are published from a
@@ -29,12 +30,16 @@ import {
 } from "./multipart";
 import { parseSkillManifest } from "./skill-manifest";
 import {
+  acquirePublishLease,
   agentManifestKey,
+  assertLeaseHeld,
   readSkillManifest,
+  releasePublishLease,
   skillArtifactKey,
   skillAuditKey,
   skillChangelogKey,
   skillDocKey,
+  skillPublishLeaseKey,
   SKILL_RESERVED_FILENAMES,
   updateSkillManifest,
 } from "./storage";
@@ -143,14 +148,6 @@ export async function handleSkillPublish(
       );
     }
   };
-  const existing = await readSkillManifest(env.BUCKET, manifest.name);
-  if (existing?.versions[manifest.version] && existing.author === publisher.publisher) {
-    // A retry whose first attempt committed the manifest but failed writing the
-    // index lands here; re-derive the index so the 409 doesn't leave it stale.
-    await rebuildIndex(env.BUCKET, now, new URL(request.url).origin);
-  }
-  assertCanPublish(existing);
-
   const bytes = new Uint8Array(await artifactFile.arrayBuffer());
   const limit = maxBytes(env);
   if (bytes.byteLength === 0) {
@@ -164,11 +161,7 @@ export async function handleSkillPublish(
     );
   }
 
-  // No head-the-object 409 here: the skill manifest is the record of what is
-  // published (checked above), and an object it doesn't list is the orphan of a
-  // failed publish, which this retry overwrites (#3538).
   const key = skillArtifactKey(manifest.name, manifest.version, filename);
-
   const sha256 = await sha256Hex(bytes);
   const artifact: ArtifactInfo = {
     filename,
@@ -178,43 +171,99 @@ export async function handleSkillPublish(
     content_type: artifactFile.type || "application/octet-stream",
   };
 
-  await env.BUCKET.put(key, bytes, {
-    httpMetadata: { contentType: artifact.content_type },
-    sha256,
-  });
+  // The version's files sit at fixed keys the installer reads, so two racing
+  // publishes would write the same objects. One lease per version serialises
+  // them: a loser is refused before it writes, not after the catalog commits.
+  const what = `skill '${manifest.name}@${manifest.version}'`;
+  const lease = await acquirePublishLease(
+    env.BUCKET,
+    skillPublishLeaseKey(manifest.name, manifest.version),
+    what,
+    publisher.publisher,
+    now
+  );
+  let updated: SkillManifest;
+  try {
+    // Read under the lease, so a publish that committed and released just
+    // before is seen here rather than overwritten.
+    const existing = await readSkillManifest(env.BUCKET, manifest.name);
+    if (existing?.versions[manifest.version] && existing.author === publisher.publisher) {
+      // A retry whose first attempt committed the manifest but failed writing the
+      // index lands here; re-derive the index so the 409 doesn't leave it stale.
+      await rebuildIndex(env.BUCKET, now, new URL(request.url).origin);
+    }
+    assertCanPublish(existing);
 
-  // The SKILL.md, changelog, and audit report are per-version records, written
-  // once with the version's only bundle as the evidence of what was audited.
-  await env.BUCKET.put(skillDocKey(manifest.name, manifest.version), skillMarkdown, {
-    httpMetadata: { contentType: "text/markdown; charset=utf-8" },
-  });
-  if (changelogText != null) {
-    await env.BUCKET.put(skillChangelogKey(manifest.name, manifest.version), changelogText, {
-      httpMetadata: { contentType: "text/markdown; charset=utf-8" },
-    });
-  }
-  if (auditText != null) {
-    await env.BUCKET.put(skillAuditKey(manifest.name, manifest.version), auditText, {
-      httpMetadata: { contentType: "application/json; charset=utf-8" },
-    });
-  }
+    // An object the skill manifest doesn't list is the orphan of a failed
+    // publish, which this retry overwrites (#3538). Each write is conditional on
+    // the object seen now, so a stalled publish whose lease was taken over can't
+    // replace the files the new holder wrote.
+    const writes: Array<{
+      key: string;
+      body: Uint8Array | string;
+      contentType: string;
+      sha256?: string;
+    }> = [
+      { key, body: bytes, contentType: artifact.content_type, sha256 },
+      {
+        key: skillDocKey(manifest.name, manifest.version),
+        body: skillMarkdown,
+        contentType: "text/markdown; charset=utf-8",
+      },
+    ];
+    if (changelogText != null) {
+      writes.push({
+        key: skillChangelogKey(manifest.name, manifest.version),
+        body: changelogText,
+        contentType: "text/markdown; charset=utf-8",
+      });
+    }
+    if (auditText != null) {
+      writes.push({
+        key: skillAuditKey(manifest.name, manifest.version),
+        body: auditText,
+        contentType: "application/json; charset=utf-8",
+      });
+    }
+    const seen = await Promise.all(writes.map((w) => env.BUCKET.head(w.key)));
+    for (const [i, w] of writes.entries()) {
+      const prior = seen[i];
+      const written = await env.BUCKET.put(w.key, w.body, {
+        httpMetadata: { contentType: w.contentType },
+        ...(w.sha256 ? { sha256: w.sha256 } : {}),
+        onlyIf: prior ? { etagMatches: prior.etag } : { etagDoesNotMatch: "*" },
+      });
+      if (!written) {
+        throw new HttpError(
+          409,
+          "concurrent_publish_conflict",
+          `Another publish of ${what} wrote ${w.key} while this one was writing, so ` +
+            `this one stopped and recorded nothing. Check the published version ` +
+            `before retrying.`
+        );
+      }
+    }
 
-  // A skill has no deprecation field in the format yet, so every version entry
-  // is published un-deprecated.
-  const versionEntry: VersionEntry = {
-    version: manifest.version,
-    published_at: now.toISOString(),
-    publisher: publisher.publisher,
-    deprecated: false,
-    artifact,
-    artifacts: [artifact],
-  };
-  // The manifest write is the commit point; re-checked against the re-read
-  // manifest so a concurrent publish is merged, not overwritten.
-  const updated = await updateSkillManifest(env.BUCKET, manifest.name, (current) => {
-    assertCanPublish(current);
-    return upsertSkillVersion(current, manifest, publisher.publisher, auditRecord, versionEntry);
-  });
+    // A skill has no deprecation field in the format yet, so every version entry
+    // is published un-deprecated.
+    const versionEntry: VersionEntry = {
+      version: manifest.version,
+      published_at: now.toISOString(),
+      publisher: publisher.publisher,
+      deprecated: false,
+      artifact,
+      artifacts: [artifact],
+    };
+    await assertLeaseHeld(env.BUCKET, lease, what);
+    // The manifest write is the commit point; re-checked against the re-read
+    // manifest so a concurrent publish is merged, not overwritten.
+    updated = await updateSkillManifest(env.BUCKET, manifest.name, (current) => {
+      assertCanPublish(current);
+      return upsertSkillVersion(current, manifest, publisher.publisher, auditRecord, versionEntry);
+    });
+  } finally {
+    await releasePublishLease(env.BUCKET, lease);
+  }
 
   const baseUrl = new URL(request.url).origin;
   const index = await rebuildIndex(env.BUCKET, now, baseUrl);

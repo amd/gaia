@@ -75,8 +75,12 @@ var runCmd = &cobra.Command{
 			return err
 		}
 		defer closeTrace(trace)
+		program, err := agentProgramFor(args[0])
+		if err != nil {
+			return err
+		}
 		code, err := ui.RunAgent(args[0], runQuery, runModel, dev, runTimeout, ctrl,
-			fullAccessFlag, useClaude, claudeModelArg(), mockAgent, trace)
+			fullAccessFlag, useClaude, claudeModelArg(), mockAgent, program, trace)
 		if err != nil {
 			return err
 		}
@@ -164,7 +168,7 @@ func printStatus(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "\nInstalled in %s:\n", catalog.InstallRoot())
 	if len(installed.Agents) == 0 {
-		fmt.Fprintf(w, "  (none) — install the GAIA agent with `%s`\n", catalog.InstallCommand(catalog.FlagshipID))
+		fmt.Fprintf(w, "  (none) — install the GAIA agent with `%s`\n", catalog.InstallCommand)
 		printInstallWarnings(w, installWarnings)
 		return nil
 	}

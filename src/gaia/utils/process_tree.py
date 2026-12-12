@@ -38,6 +38,46 @@ class Stopped(Exception):
     """Another thread asked a running :func:`launch` to stop; its tree is dead."""
 
 
+#: What a ``respond`` callback returns to end the exchange: the child's stdin closes.
+CLOSE_STDIN = object()
+#: How often a quiet child's output is read again for a line to answer.
+_REPLY_POLL_S = 0.05
+
+Respond = Callable[[str], Any]
+
+
+def _converse(
+    proc: "subprocess.Popen[bytes]", stdout_path: Path, opening: bytes, respond: Respond
+) -> None:
+    """Send *opening*, then answer each line the child prints until told to close."""
+    stdin: Any = proc.stdin
+    try:
+        stdin.write(opening)
+        stdin.flush()
+        pending = b""
+        with open(stdout_path, "rb") as out:
+            while True:
+                chunk = out.read()
+                if not chunk:
+                    if proc.poll() is not None:
+                        return
+                    time.sleep(_REPLY_POLL_S)
+                    continue
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    reply = respond(line.decode("utf-8", errors="replace"))
+                    if reply is CLOSE_STDIN:
+                        return
+                    if reply is not None:
+                        stdin.write(reply.encode("utf-8") + b"\n")
+                        stdin.flush()
+    except OSError:
+        return  # the child closed its end; launch() reports how it exited
+    finally:
+        with contextlib.suppress(OSError):
+            stdin.close()
+
+
 def popen_kwargs() -> Dict[str, Any]:
     """Start the child as the head of its own group, apart from this console's Ctrl+C."""
     if os.name == "nt":
@@ -100,6 +140,20 @@ def _kill_seen(owner: int, seen: Dict[int, psutil.Process]) -> None:
         )
 
 
+def taskkill_exe() -> str:
+    """System32's taskkill by absolute path; a bare name would search the cwd first."""
+    root = os.environ.get("SystemRoot")
+    if not root:
+        raise FileNotFoundError(
+            "SystemRoot is not set, so taskkill.exe cannot be located; "
+            "only the direct child can be killed."
+        )
+    path = os.path.join(root, "System32", "taskkill.exe")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"taskkill.exe not found at {path}")
+    return path
+
+
 def kill_tree(
     proc: subprocess.Popen,
     seen: Optional[Dict[int, psutil.Process]] = None,
@@ -121,12 +175,14 @@ def kill_tree(
     # taskkill /T would reach a spared process too; then only psutil kills.
     if running and os.name == "nt" and not spared:
         try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            subprocess.run(  # nosec B603 - absolute System32 path, pid from our Popen
+                [taskkill_exe(), "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
                 timeout=_REAP_S * 6,
             )
+        except FileNotFoundError as e:
+            log.error("taskkill unavailable (%s); killing what was seen", e)
         except subprocess.TimeoutExpired:
             log.error("taskkill of pid %s hung; killing what was seen", proc.pid)
     if os.name != "nt":
@@ -138,6 +194,23 @@ def kill_tree(
     _kill_seen(proc.pid, seen)
 
 
+def kill_pid_tree(pid: "int | psutil.Process") -> None:
+    """Kill the process *pid* and every process it started.
+
+    For a process this one did not start, so there is no ``Popen`` to give
+    :func:`kill_tree`. The caller confirms *pid* is the program it means first;
+    pass the ``psutil.Process`` it checked so a reused pid is never killed.
+    """
+    try:
+        root = pid if isinstance(pid, psutil.Process) else psutil.Process(pid)
+        if not root.is_running():
+            return  # exited, or its pid now names another process
+        tree = [*root.children(recursive=True), root]
+    except psutil.Error:
+        return  # gone, or not ours to read
+    _kill_seen(root.pid, {p.pid: p for p in tree})
+
+
 def launch(
     cmd: Sequence[str],
     *,
@@ -147,6 +220,7 @@ def launch(
     stdout_path: Path,
     stderr_path: Path,
     stdin_path: Optional[Path] = None,
+    respond: Optional[Respond] = None,
     stop: Optional[threading.Event] = None,
     kill_leftovers: bool = False,
     spare: Optional[Spare] = None,
@@ -158,6 +232,9 @@ def launch(
     any exception here (Ctrl+C included), the whole tree is killed. A child
     that exits on its own returns at once; what it left running is its own,
     unless *kill_leftovers*, which kills the descendants seen while it ran.
+    With *respond*, stdin stays open after *stdin_path* is sent: each line the
+    child prints is passed to it, a string it returns is written back as a
+    line, and :data:`CLOSE_STDIN` ends the input.
     Setting *stop* from another thread kills the tree and raises
     :class:`Stopped` here, since only the main thread sees Ctrl+C. Every kill
     spares what *spare* names (see :func:`kill_tree`).
@@ -167,7 +244,9 @@ def launch(
         out = stack.enter_context(open(stdout_path, "wb"))
         err = stack.enter_context(open(stderr_path, "wb"))
         stdin: Any = subprocess.DEVNULL
-        if stdin_path is not None:
+        if respond is not None:
+            stdin = subprocess.PIPE
+        elif stdin_path is not None:
             stdin = stack.enter_context(open(stdin_path, "rb"))
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             list(cmd),
@@ -178,6 +257,15 @@ def launch(
             stderr=err,
             **popen_kwargs(),
         )
+        talker = None
+        if respond is not None:
+            opening = stdin_path.read_bytes() if stdin_path is not None else b""
+            talker = threading.Thread(
+                target=_converse,
+                args=(proc, stdout_path, opening, respond),
+                daemon=True,
+            )
+            talker.start()
         try:
             deadline = time.monotonic() + timeout_s
             next_sample = 0.0  # the first wake lists them, then every _SAMPLE_S
@@ -201,3 +289,7 @@ def launch(
         except BaseException:
             kill_tree(proc, seen, spare)
             raise
+        finally:
+            # It holds stdout_path open until it sees the child is gone.
+            if talker is not None:
+                talker.join(timeout=2)

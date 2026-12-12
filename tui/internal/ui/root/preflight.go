@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -65,8 +66,13 @@ func (m FlagshipModel) localOptions(agent catalog.Agent) preflight.LocalOptions 
 	opts := preflight.LocalOptions{Binary: agent.BinaryPath}
 	if m.pfLocal != nil {
 		opts = *m.pfLocal
+		if m.programSwitch != nil {
+			// The override names the launch's program; this gate is for the other one.
+			opts.Binary = agent.BinaryPath
+		}
 	}
 	opts.Model = m.launchModel(agent)
+	opts.Native = agent.Native
 	opts.ClaudeMode = m.useClaude
 	// Only the flagship can switch where chat runs, so only it is asked.
 	opts.AskWhereChatRuns = agent.ID == catalog.FlagshipID
@@ -93,9 +99,62 @@ func (m FlagshipModel) chatProvider(agent catalog.Agent) string {
 // the session: it caches the daemon instance whose token authorized the last
 // call, and that token rotates on every daemon restart. Building it lazily also
 // keeps a session that never launches anything from constructing a daemon client.
+// noticeBox is a lock-protected holder for notes raised off the Update
+// goroutine (the daemon client's Noticef runs on a check goroutine). The
+// pointer is shared across model copies, so a note lands on the live model
+// wherever Bubble Tea's value copies have reached.
+type noticeBox struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (b *noticeBox) add(text string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.text == "" {
+		b.text = text
+	} else {
+		b.text += "\n" + text
+	}
+}
+
+func (b *noticeBox) drain() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text := b.text
+	b.text = ""
+	return text
+}
+
+// drainDaemonNotice folds any deferred-daemon notes into launchNotice.
+func (m FlagshipModel) drainDaemonNotice() FlagshipModel {
+	if m.daemonNotice == nil {
+		return m
+	}
+	if text := m.daemonNotice.drain(); text != "" {
+		if m.launchNotice == "" {
+			m.launchNotice = text
+		} else {
+			m.launchNotice += "\n" + text
+		}
+	}
+	return m
+}
+
 func (m *FlagshipModel) preflightTransport() preflight.Transport {
 	if m.pfTransport == nil {
-		m.pfTransport = preflight.NewDaemonTransport(daemon.New(daemon.Options{Logf: m.logf}))
+		if m.daemonNotice == nil {
+			m.daemonNotice = &noticeBox{}
+		}
+		box := m.daemonNotice
+		m.pfTransport = preflight.NewDaemonTransport(daemon.New(daemon.Options{
+			Logf: m.logf,
+			// A restart deferred because a chat is still working shows on
+			// screen with the launch notices, not only in the log (#6002).
+			Noticef: func(format string, args ...any) {
+				box.add(fmt.Sprintf(format, args...))
+			},
+		}))
 	}
 	return m.pfTransport
 }
@@ -203,6 +262,21 @@ func (m FlagshipModel) cancelFromGate() (tea.Model, tea.Cmd) {
 	m.closeGate()
 	m.pendingTranscript = nil
 
+	if switching && m.programSwitch != nil {
+		sw := m.programSwitch
+		m.programSwitch = nil
+		m.activeView = viewChat
+		m.chat.AppendStatus(fmt.Sprintf(
+			"Switch to %s cancelled — staying on %s. Your saved choice was not changed.",
+			sw.to, sw.from))
+		return m.syncChatSize()
+	}
+	if switching && m.featuresRelaunch != nil {
+		m.abandonFeaturesRelaunch()
+		m.activeView = viewChat
+		m.chat.AppendStatus(featuresNotApplied)
+		return m.syncChatSize()
+	}
 	if switching {
 		m.activeView = viewChat
 		m.chat.AppendStatus(fmt.Sprintf("Switch cancelled — staying on %s.", m.agent.ID))

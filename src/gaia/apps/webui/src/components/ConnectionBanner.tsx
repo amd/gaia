@@ -9,11 +9,11 @@ import type { BackendLifecycle } from '../types/agent';
 import { useT } from '../i18n/useT';
 import { isMessageKey } from '../i18n/registry';
 import { namesSetupCommand, needsLocalSetup, SetUpLocalButton, startInstructionText } from './settings/ErrorNotice';
-import { MIN_CONTEXT_SIZE, DEFAULT_MODEL_NAME, GB_UNIT } from '../utils/constants';
-import { ref } from '../i18n/registry';
+import { MIN_CONTEXT_SIZE, DEFAULT_MODEL_NAME } from '../utils/constants';
 import { useModelActions } from '../hooks/useModelActions';
 import { isStarting, modelServerHealth } from '../services/statusPoll';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
+import { ltrIn } from './setup/format';
 import './ConnectionBanner.css';
 
 /**
@@ -35,7 +35,7 @@ function RetryButton({ onRetry, label, busyLabel }: {
     };
     return (
         <button className="connection-banner__retry" onClick={run} disabled={checking}>
-            {checking ? (busyLabel ?? t('banner.checking')) : label}
+            {checking ? busyLabel ?? t('banner.checking') : label}
         </button>
     );
 }
@@ -99,12 +99,19 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
 }) {
     const t = useT();
     const { backendConnected, systemStatus, currentSessionId, messages } = useChatStore();
+    // A message that got no start in time says GAIA is stuck before the status check can.
+    const backendStalled = useChatStore((s) => s.backendStalled);
+    // A slow status check can come while a reply still streams; a restart would end it.
+    const streaming = useChatStore((s) => s.isStreaming);
     const lifecycle = useBackendStore((s) => s.lifecycle);
+    const restart = useBackendStore((s) => s.restart);
+    const restartError = useBackendStore((s) => s.restartError);
+    // Only the desktop app supervises the backend, so only it can restart a hung one.
+    const canRestart = lifecycle !== null;
     const [dismissed, setDismissed] = useState(false);
 
-    // Suppress the banner entirely while a conversation is in progress.
-    // The banner will not show, will not update its internal state, and will
-    // resume normal behaviour only when there is no active conversation.
+    // Setup and model banners stay hidden while a conversation is in progress;
+    // GAIA's own health (unreachable, erroring, slow or stalled) still shows.
     const hasActiveConversation = !!currentSessionId && messages.length > 0;
 
     const modelName = systemStatus?.default_model_name ?? DEFAULT_MODEL_NAME;
@@ -179,9 +186,10 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
         }
     };
     if (isActiveDownload || activeProgress?.state === 'error') {
+        const shownName = displayModelName(downloadName);
         const sizeHint = activeProgress?.total_bytes
-            ? `${(activeProgress.total_bytes / 1e9).toFixed(1)} ${GB_UNIT}`
-            : ref('banner.download.sizeUnknown');
+            ? ltrIn(t.locale, `${(activeProgress.total_bytes / 1e9).toFixed(1)} GB`)
+            : t('banner.download.sizeUnknown');
         const isError = activeProgress?.state === 'error';
         return (
             <div
@@ -196,19 +204,20 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                 <div className="connection-banner__text" dir="auto">
                     {isError ? (
                         <>
-                            {t('banner.download.failed', { name: downloadName })}{' '}
+                            {t('banner.download.failed', { model: shownName })}{' '}
                             {(downloadError ?? activeProgress?.message) && (
                                 <span className="connection-banner__hint">{downloadError ?? activeProgress?.message}</span>
                             )}
                         </>
                     ) : (
                         <>
-                            {t('banner.download.running', { name: downloadName, size: sizeHint })}
+                            {t('banner.download.running', { model: shownName, size: sizeHint })}
                             {activeProgress?.state === 'downloading' && activeProgress.file && (
                                 <>
                                     {' '}
                                     <span className="connection-banner__hint">
-                                        {t('banner.download.file', { index: activeProgress.file_index, total: activeProgress.total_files })} <code>{activeProgress.file}</code>
+                                        {t('banner.download.file', { index: activeProgress.file_index, total: activeProgress.total_files })}{' '}
+                                        <code>{activeProgress.file}</code>
                                     </span>
                                 </>
                             )}
@@ -220,7 +229,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                         className="connection-banner__retry"
                         onClick={() => downloadModel(false, downloadName, !systemStatus?.model_loaded)}
                     >
-                        {t('docs.retry')}
+                        {t('banner.download.retry')}
                     </button>
                 ) : (
                     <span className="connection-banner__loading connection-banner__progress">
@@ -232,23 +241,23 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                                     aria-valuenow={activeProgress.percent}
                                     aria-valuemin={0}
                                     aria-valuemax={100}
-                                    aria-label={t('banner.download.progressAria')}
+                                    aria-label={t('banner.download.progress')}
                                 >
                                     <span
                                         className="connection-banner__progress-fill"
                                         style={{ width: `${activeProgress.percent}%` }}
                                     />
                                 </span>
-                                <span className="connection-banner__progress-label">
-                                    <bdi dir="ltr">
-                                        {`${activeProgress.percent}% · ${(activeProgress.downloaded_bytes / 1e9).toFixed(2)} / ${(activeProgress.total_bytes / 1e9).toFixed(2)} ${GB_UNIT}`}
-                                    </bdi>
-                                </span>
+                                <bdi className="connection-banner__progress-label" dir="ltr">
+                                    {activeProgress.percent}% &middot;{' '}
+                                    {(activeProgress.downloaded_bytes / 1e9).toFixed(2)} /{' '}
+                                    {(activeProgress.total_bytes / 1e9).toFixed(2)} GB
+                                </bdi>
                             </>
                         ) : (
                             <>
                                 <Loader2 size={13} className="connection-banner__spinner" />
-                                {activeProgress?.state === 'starting' ? activeProgress.message ?? t('update.picker.starting') : t('banner.download.progress')}
+                                {activeProgress?.state === 'starting' ? activeProgress.message ?? t('banner.download.starting') : t('banner.download.downloading')}
                             </>
                         )}
                     </span>
@@ -315,7 +324,11 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
     // Takes priority over all other cases (including dismiss and active-conversation suppression)
     // because the system is not yet ready to serve requests. A status the backend
     // can't refresh (slow or failing) is not proof the boot is still running.
-    if (isStarting(systemStatus) && !backendSlow && !backendError) {
+    // Once the server check is over, a server that isn't answering outranks the later boot steps.
+    const serverCheck = systemStatus?.init_tasks?.find(t => t.step === 'check_server');
+    const serverDownAfterCheck = systemStatus?.lemonade_running === false
+        && !!serverCheck && serverCheck.status !== 'pending' && serverCheck.status !== 'running';
+    if (isStarting(systemStatus) && !backendSlow && !backendError && !serverDownAfterCheck) {
         // The task's English `name` is a log label; only its `step` is shown, translated.
         const step = systemStatus?.init_tasks?.find(t => t.status === 'running')?.step;
         const stepKey = `banner.boot.${step}`;
@@ -332,12 +345,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
         );
     }
 
-    // Nothing to show
-    if (dismissed) return null;
-
-    // Hidden while a conversation is active (user is in a chat with messages).
-    if (hasActiveConversation) return null;
-
+    // GAIA's own health shows mid-chat too: a stuck assistant is why the next message would fail.
     // Case 1: Backend API is unreachable
     if (!backendConnected) {
         return (
@@ -347,9 +355,12 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                 </div>
                 <div className="connection-banner__text" dir="auto">
                     {t('banner.unreachable')}{' '}
-                    <span className="connection-banner__hint">{t('banner.unreachableHint')}</span>
+                    <span className="connection-banner__hint">
+                        {restartError ? t('banner.restartFailed', { error: restartError }) : t('banner.unreachableHint')}
+                    </span>
                 </div>
-                {onRetry && <RetryButton onRetry={onRetry} label={t('docs.retry')} />}
+                {onRetry && <RetryButton onRetry={onRetry} label={t('banner.retry')} />}
+                {canRestart && <RetryButton onRetry={restart} label={t('banner.restartButton')} busyLabel={t('banner.restartingShort')} />}
             </div>
         );
     }
@@ -363,9 +374,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                 </div>
                 <div className="connection-banner__text" dir="auto">
                     {t('banner.backendError', { error: backendError })}{' '}
-                    <span className="connection-banner__hint">
-                        {t('banner.backendErrorHint')}
-                    </span>
+                    <span className="connection-banner__hint">{t('banner.backendErrorHint')}</span>
                 </div>
                 {onRetry && <RetryButton onRetry={onRetry} label={t('settings.key.checkAgain')} />}
             </div>
@@ -373,22 +382,29 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
     }
 
     // Case 1b: the backend answers, but too slowly to read its status.
-    if (backendSlow) {
+    if (backendSlow || backendStalled) {
         return (
             <div className="connection-banner connection-banner--warning" role="status">
                 <div className="connection-banner__icon">
                     <AlertTriangle size={16} />
                 </div>
                 <div className="connection-banner__text" dir="auto">
-                    {t('banner.slow')}{' '}
+                    {t('banner.backendSlow')}{' '}
                     <span className="connection-banner__hint">
-                        {t('banner.slowHint')}
+                        {restartError ? t('banner.restartFailed', { error: restartError }) : t('banner.backendSlowHint')}
                     </span>
                 </div>
                 {onRetry && <RetryButton onRetry={onRetry} label={t('settings.key.checkAgain')} />}
+                {canRestart && (backendStalled || !streaming) && <RetryButton onRetry={restart} label={t('banner.restartButton')} busyLabel={t('banner.restartingShort')} />}
             </div>
         );
     }
+
+    // Nothing to show
+    if (dismissed) return null;
+
+    // Hidden while a conversation is active (user is in a chat with messages).
+    if (hasActiveConversation) return null;
 
     // Case 1b: ~/.gaia/config.json exists but could not be loaded.
     // Not dismissable: the shared dismiss flag would also hide a Lemonade-down banner.
@@ -460,10 +476,11 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                     <Layers size={16} />
                 </div>
                 <div className="connection-banner__text" dir="auto">
-                    {t('banner.contextTooSmall', { current: current.toLocaleString(), required: MIN_CONTEXT_SIZE.toLocaleString() })}{' '}
-                    <span className="connection-banner__hint">
-                        {t('banner.contextTooSmallHint')}
-                    </span>
+                    {t('banner.contextTooSmall', {
+                        current: ltrIn(t.locale, current.toLocaleString()),
+                        required: ltrIn(t.locale, MIN_CONTEXT_SIZE.toLocaleString()),
+                    })}{' '}
+                    <span className="connection-banner__hint">{t('banner.contextTooSmallHint')}</span>
                 </div>
                 {onRetry && <RetryButton onRetry={onRetry} label={t('settings.key.checkAgain')} />}
                 <button

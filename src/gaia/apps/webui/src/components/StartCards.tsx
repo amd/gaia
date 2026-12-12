@@ -5,7 +5,9 @@ import { ArrowUpRight } from 'lucide-react';
 import type { StartCard } from '../types';
 import { bracketParts } from '../i18n/registry';
 import { useT } from '../i18n/useT';
-import { cardText } from './startCardText';
+import { cardPrompt, cardText } from './startCardText';
+
+export { cardPrompt, cardText };
 import './StartCards.css';
 
 interface StartCardsProps {
@@ -29,14 +31,15 @@ export function StartCards({ cards, onPick, disabled }: StartCardsProps) {
         <ul className="start-cards" aria-label={t('newChat.cardsLabel')}>
             {cards.map((card) => {
                 const { title, note } = cardText(card, t);
+                const prompt = cardPrompt(card, t);
                 return (
                     <li key={card.skill}>
                         <button
                             type="button"
                             className="start-card"
-                            onClick={() => onPick(card)}
+                            onClick={() => onPick({ ...card, prompt })}
                             disabled={disabled}
-                            title={card.needs_input ? `${card.prompt}…` : card.prompt}
+                            title={card.needs_input ? `${prompt.trimEnd()}…` : prompt}
                         >
                             <span className="start-card-title">
                                 {title}

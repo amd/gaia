@@ -69,12 +69,21 @@ export function failureText(m: SetupModelProgress, name: string, freeGb: number 
             return t('setup.fail.verify', { name });
         case 'memory':
             return t('setup.fail.testMemory', { name });
+        case 'memory_in_use': {
+            const models = (m.in_use_models ?? []).join(', ');
+            const chats = (m.in_use_chats ?? []).map((c) => `'${c}'`).join(', ');
+            if (chats && models) return t('setup.fail.testMemoryInUseChat', { name, models, chats });
+            if (models) return t('setup.fail.testMemoryInUse', { name, models });
+            return t('setup.fail.testMemory', { name });
+        }
         case 'stuck':
             return t('setup.fail.testStuck', { name });
         case 'answer':
             return t('setup.fail.testAnswer', { name });
         case 'window':
             return t('setup.fail.testWindow', { name });
+        case 'refused':
+            return t('setup.fail.testRefused', { name });
         case 'path_too_long':
             return t('setup.fail.pathTooLong', { name });
         default:

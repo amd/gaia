@@ -4,7 +4,7 @@
 ProceduralMemoryMixin: procedural-memory orchestration for MemoryMixin (#887).
 
 Extracted from ``memory.py`` to keep the procedural-memory layer (the
-procedures FAISS index, skill recall, and skill synthesis) cohesive in one
+procedures vector index, skill recall, and skill synthesis) cohesive in one
 module.  This is the orchestration half of the procedural loop; the pure
 pipeline lives in ``skill_synthesis.py`` and the data access in
 ``memory_store.py``.
@@ -39,6 +39,7 @@ from gaia.agents.base.skill_synthesis import (
 )
 from gaia.llm.lemonade_client import SIDE_SLOT, no_thinking_kwargs
 from gaia.logger import get_logger
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 logger = get_logger(__name__)
 
@@ -68,7 +69,7 @@ def _cut_at_step_boundary(body: str, cap: int) -> str:
     return body[: max(cuts)].rstrip() if cuts else ""
 
 
-#: Serializes every touch of a procedures FAISS index. Synthesis now writes to
+#: Serializes every touch of a procedures vector index. Synthesis now writes to
 #: it from a background thread while the live turn searches it, and the native
 #: index is not safe for a concurrent add + search.
 _PROC_INDEX_LOCK = threading.RLock()
@@ -80,52 +81,39 @@ class ProceduralMemoryMixin:
     Not used standalone — MemoryMixin subclasses it; every method resolves on a
     MemoryMixin host via MRO. Relies on host state/methods that
     MemoryMixin.init_memory and MemoryMixin define: self._memory_store,
-    self._proc_faiss_index, self._proc_faiss_id_map, self._recalled_skill_prompt,
+    self._proc_vector_index, self._proc_vector_id_map, self._recalled_skill_prompt,
     self._recalled_skills, self._embed_text, self.chat,
     self._note_memory_write_failure.
     """
 
     # ==================================================================
-    # Procedures FAISS Index (v3 — procedural memory)
+    # Procedures Vector Index (v3 — procedural memory)
     # ==================================================================
 
-    def _rebuild_proc_faiss_index(self) -> None:
-        """Build the procedures FAISS index from stored procedure embeddings.
+    def _rebuild_proc_vector_index(self) -> None:
+        """Build the procedures vector index from stored procedure embeddings.
 
-        Separate from the knowledge index (``_faiss_index``): it indexes
+        Separate from the knowledge index (``_vector_index``): it indexes
         ``procedures.embedding`` (the ``when_to_use`` trigger vector) so
-        goal→procedure recall is isolated from knowledge search.  IndexFlatIP
+        goal→procedure recall is isolated from knowledge search.  Inner product
         on L2-normalized vectors = cosine similarity, mirroring
-        ``_rebuild_faiss_index``.  Only ``enabled`` (and non-superseded)
+        ``_rebuild_vector_index``.  Only ``enabled`` (and non-superseded)
         procedures are indexed, so a disabled procedure is absent from recall.
         """
         # Deferred to break the memory <-> procedural_memory import cycle; read at
         # call time, after memory.py has finished loading.
-        from gaia.agents.base.memory import (
-            EMBEDDING_DIM,
-            WRITE_FAILURE_INDEX,
-            _blob_to_embedding,
-        )
-
-        try:
-            import faiss
-        except ImportError:
-            logger.warning(
-                "[MemoryMixin] faiss-cpu not installed; procedure recall disabled"
-            )
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
-            return
+        from gaia.agents.base.memory import WRITE_FAILURE_INDEX, _blob_to_embedding
 
         store = self._memory_store
         if store is None:
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             return
 
         procedures = store.iter_skills_with_embeddings()
 
-        index = faiss.IndexFlatIP(EMBEDDING_DIM)
+        dim = self._active_embedding_dim()
+        index = FlatIndex(dim, METRIC_INNER_PRODUCT)
         id_map: List[str] = []
         skipped = 0
 
@@ -143,12 +131,12 @@ class ProceduralMemoryMixin:
                 )
                 skipped += 1
                 continue
-            if vec.shape[0] != EMBEDDING_DIM:
+            if vec.shape[0] != dim:
                 logger.debug(
                     "[MemoryMixin] procedure embedding %s has dim %d, expected %d",
                     proc["id"],
                     vec.shape[0],
-                    EMBEDDING_DIM,
+                    dim,
                 )
                 skipped += 1
                 continue
@@ -169,46 +157,61 @@ class ProceduralMemoryMixin:
             )
 
         with _PROC_INDEX_LOCK:
-            self._proc_faiss_index = index
-            self._proc_faiss_id_map = id_map
+            self._proc_vector_index = index
+            self._proc_vector_id_map = id_map
         logger.info(
-            "[MemoryMixin] procedures FAISS index rebuilt: %d vectors", index.ntotal
+            "[MemoryMixin] procedures vector index rebuilt: %d vectors", index.ntotal
         )
 
-    def _proc_faiss_add(self, procedure_id: str, vec: np.ndarray) -> None:
-        """Add a single procedure vector to the procedures FAISS index.
+    def forget_learned(
+        self,
+        *,
+        agent: Optional[str] = None,
+        skill: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """Hard-delete learned records and purge the procedures vector index."""
+        counts = self._memory_store.forget_learned(agent=agent, skill=skill)
+        with _PROC_INDEX_LOCK:
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
+        self._recalled_skill_prompt = ""
+        self._rebuild_proc_vector_index()
+        return counts
+
+    def _proc_vector_add(self, procedure_id: str, vec: np.ndarray) -> None:
+        """Add a single procedure vector to the procedures vector index.
 
         Incremental update after a procedure is stored.  Skips if
         ``procedure_id`` is already indexed (idempotent on re-store), mirroring
-        ``_faiss_add``.  Called from the background synthesis thread, so the
+        ``_vector_add``.  Called from the background synthesis thread, so the
         index touch is serialized against a concurrent recall search.
         """
-        if self._proc_faiss_index is None:
+        if self._proc_vector_index is None:
             return
         try:
             norm = np.linalg.norm(vec)
             if norm > 0:
                 vec = vec / norm
             with _PROC_INDEX_LOCK:
-                if procedure_id in self._proc_faiss_id_map:
+                if procedure_id in self._proc_vector_id_map:
                     return
-                self._proc_faiss_index.add(vec.reshape(1, -1))
-                self._proc_faiss_id_map.append(procedure_id)
+                self._proc_vector_index.add(vec.reshape(1, -1))
+                self._proc_vector_id_map.append(procedure_id)
         except Exception as e:
             # The procedure is already persisted; surface the index miss loudly
             # (WARNING, not debug) so a recall gap is visible without --debug.
             logger.warning(
-                "[MemoryMixin] procedure FAISS add failed for %s — procedure "
+                "[MemoryMixin] procedure index add failed for %s — procedure "
                 "stored but absent from the recall index: %s",
                 procedure_id,
                 e,
             )
 
-    def _proc_faiss_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
-        """Search the procedures FAISS index for the top_k nearest procedures.
+    def _proc_vector_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
+        """Search the procedures vector index for the top_k nearest procedures.
 
-        Mirrors ``_faiss_search`` but over ``_proc_faiss_index`` /
-        ``_proc_faiss_id_map``.  Assumes ``query_vec`` is already L2-normalized
+        Mirrors ``_vector_search`` but over ``_proc_vector_index`` /
+        ``_proc_vector_id_map``.  Assumes ``query_vec`` is already L2-normalized
         (``_embed_text`` guarantees this), so the inner-product score is cosine
         similarity.  The caller applies the ``SIMILARITY_TAU`` match threshold;
         this method only ranks.
@@ -221,31 +224,26 @@ class ProceduralMemoryMixin:
             ``(procedure_id, score)`` tuples, score descending.
 
         Raises:
-            RuntimeError: on a dimension mismatch with the index, or when a
-                second OpenMP runtime makes the native search fatal.
+            RuntimeError: on a dimension mismatch with the index.
         """
         # Deferred to break the memory <-> procedural_memory import cycle.
-        from gaia.agents.base.memory import (
-            _validated_faiss_query,
-            assert_faiss_omp_safe,
-        )
-
-        index = getattr(self, "_proc_faiss_index", None)
-        if index is None or index.ntotal == 0:
-            return []
-
-        query = _validated_faiss_query(query_vec, index, "procedures")
-        k = min(top_k, index.ntotal)
-        if k < 1:
-            raise ValueError(f"top_k must be >= 1 for a FAISS search, got {top_k}")
-        assert_faiss_omp_safe("Procedure recall search")
+        from gaia.agents.base.memory import _validated_vector_query
 
         results = []
         with _PROC_INDEX_LOCK:
+            index = getattr(self, "_proc_vector_index", None)
+            if index is None or index.ntotal == 0:
+                return []
+
+            query = _validated_vector_query(query_vec, index, "procedures")
+            k = min(top_k, index.ntotal)
+            if k < 1:
+                raise ValueError(f"top_k must be >= 1 for a vector search, got {top_k}")
             scores, indices = index.search(query, k)
+            id_map = self._proc_vector_id_map
             for score, idx in zip(scores[0], indices[0]):
-                if 0 <= idx < len(self._proc_faiss_id_map):
-                    results.append((self._proc_faiss_id_map[idx], float(score)))
+                if 0 <= idx < len(id_map):
+                    results.append((id_map[idx], float(score)))
         return results
 
     # ==================================================================
@@ -260,7 +258,7 @@ class ProceduralMemoryMixin:
         The RECALL half of the procedural loop and the consumer the tool-loader
         (#1451) calls programmatically: a cosine search over
         ``procedures.embedding`` (the ``when_to_use`` trigger corpus, its own
-        FAISS index), returning the matched procedures so the planner can reuse a
+        vector index), returning the matched procedures so the planner can reuse a
         proven recipe instead of re-planning.  It is an internal method, **not** a
         sixth ``@tool`` — the five-tool memory registry is unchanged.
 
@@ -307,7 +305,7 @@ class ProceduralMemoryMixin:
             return []
         if not goal or not goal.strip():
             return []
-        index = getattr(self, "_proc_faiss_index", None)
+        index = getattr(self, "_proc_vector_index", None)
         if index is None or index.ntotal == 0:
             # Distinct from a below-tau miss: there is nothing to even rank.
             # Expected for a new user, but also the first thing to check when
@@ -330,7 +328,7 @@ class ProceduralMemoryMixin:
             )
             return []
 
-        matches = self._proc_faiss_search(query_vec, top_k)
+        matches = self._proc_vector_search(query_vec, top_k)
         if not matches:
             # Distinct from a below-tau miss (below): the index had nothing to
             # even rank. Without this the "procedures exist but never recall"
@@ -421,7 +419,7 @@ class ProceduralMemoryMixin:
         ``_refresh_recalled_skills`` renders the prompt from the returned skills,
         and ``_recalled_skill_tools`` reads them for the tool-loader SKILL signal
         (#1451).  Recalling here once keeps that signal free — no second
-        ``recall_skill`` (embed + FAISS) call, so the loader adds zero TTFT cost.
+        ``recall_skill`` (embed + vector search) call, so the loader adds zero TTFT cost.
 
         Off-states return ``([], None)`` so neither consumer fires:
 
@@ -432,7 +430,7 @@ class ProceduralMemoryMixin:
         * a recall hiccup (embedder down mid-turn) -> logged + ``([], config)``,
           so the turn degrades to the pre-synthesis behavior, never crashes.
         """
-        index = getattr(self, "_proc_faiss_index", None)
+        index = getattr(self, "_proc_vector_index", None)
         if index is None or index.ntotal == 0:
             return [], None
 
@@ -528,7 +526,7 @@ class ProceduralMemoryMixin:
         The tool loader's SKILL signal (#1451): the exact tools the procedure(s)
         recalled this turn used, in recall rank then declaration order, each kept
         once.  Reads the per-turn cache ``_refresh_recalled_skills`` populated
-        from a single ``recall_skill`` pass — no extra embed/FAISS work, so the
+        from a single ``recall_skill`` pass — no extra embed/search work, so the
         signal adds no TTFT cost.  ``[]`` on every off-state (no recall this turn,
         memory disabled, or the cache never initialized), so the loader runs on
         CORE + semantic exactly as in Parts 1-2.
@@ -772,7 +770,7 @@ class ProceduralMemoryMixin:
         ``MemoryStore.iter_sessions``, CLUSTER via the 768-dim embedder
         (``_embed_text``), DISTILL via ``self.chat.send_messages``, and
         RECONCILE/STORE into the ``procedures`` table, adding each new row's
-        ``when_to_use`` vector to the separate procedures FAISS index.
+        ``when_to_use`` vector to the separate procedures vector index.
 
         Each pass distils only what the previous ones did not:
 
@@ -967,7 +965,7 @@ class ProceduralMemoryMixin:
                 self._mark_cluster_consumed(store, cluster, "distilled", erase_count)
             )
             if res.action in ("add", "update") and res.skill_id:
-                self._proc_faiss_add(res.skill_id, vec)
+                self._proc_vector_add(res.skill_id, vec)
                 result["stored"] += 1
 
         result["consumed"] = len(consumed_now)

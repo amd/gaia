@@ -219,6 +219,42 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Approved) {
     EXPECT_EQ(result["ran"], true);
 }
 
+// A pre-approval answers before the callback; what it declines is put to the callback as before.
+TEST_F(ToolRegistryTest, APreApprovalAnswersBeforeTheCallback) {
+    std::vector<std::string> asked;
+    registry.setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    registry.setPreApproval([](const ToolInfo& tool, const json&) { return tool.name != "asked"; });
+    for (const char* name : {"pre_approved", "asked"}) {
+        ToolInfo info;
+        info.name = name;
+        info.description = "Guarded tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        registry.registerTool(std::move(info));
+    }
+    ToolInfo denied;
+    denied.name = "denied_by_policy";
+    denied.description = "Never runs";
+    denied.policy = ToolPolicy::DENY;
+    denied.callback = [](const json&) -> json { return json{{"ran", true}}; };
+    registry.registerTool(std::move(denied));
+
+    EXPECT_EQ(registry.executeTool("denied_by_policy", json::object())["status"], "error");
+    EXPECT_EQ(registry.executeTool("pre_approved", json::object())["ran"], true);
+    EXPECT_TRUE(asked.empty());
+    EXPECT_EQ(registry.executeTool("asked", json::object())["status"], "denied");
+    EXPECT_EQ(asked, std::vector<std::string>{"asked"});
+
+    // A pre-check refusal still wins.
+    registry.setPreCheck([](const ToolInfo&, const json&) -> std::optional<json> {
+        return json{{"status", "error"}, {"error", "refused"}};
+    });
+    EXPECT_EQ(registry.executeTool("pre_approved", json::object())["error"], "refused");
+}
+
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_AlwaysAllow) {
     // Use a temp dir so the test doesn't touch the real store
     auto store = std::make_shared<AllowedToolsStore>(
@@ -253,6 +289,39 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_AlwaysAllow) {
     store->clearAll();
 }
 
+// A scoped tool whose call has nothing narrow enough to grant asks every time, even after "always".
+TEST_F(ToolRegistryTest, AlwaysOnACallWithNoScopeGrantsNothing) {
+    auto store = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    for (const char* name : {"write", "edit"}) {
+        ToolInfo info;
+        info.name = name;
+        info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = "change";
+        info.grantScope = [](const json& args) { return args.value("folder", ""); };
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        registry.registerTool(std::move(info));
+    }
+
+    EXPECT_EQ(registry.executeTool("write", json::object())["ran"], true);
+    EXPECT_EQ(registry.executeTool("write", json::object())["ran"], true);
+    EXPECT_EQ(asked, 2) << "nothing was granted";
+    EXPECT_TRUE(store->allAllowed().empty());
+
+    EXPECT_EQ(registry.executeTool("write", {{"folder", "/a"}})["ran"], true);
+    EXPECT_EQ(asked, 3);
+    EXPECT_TRUE(store->isAlwaysAllowed("change:/a"));
+    EXPECT_EQ(registry.executeTool("edit", {{"folder", "/a"}})["ran"], true);
+    EXPECT_EQ(asked, 3) << "the family shares the grant";
+    EXPECT_EQ(registry.executeTool("edit", {{"folder", "/b"}})["ran"], true);
+    EXPECT_EQ(asked, 4);
+}
+
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
     registry.setConfirmCallback([](const std::string&, const json&) {
         return ToolConfirmResult::DENY;
@@ -266,8 +335,29 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
     registry.registerTool(std::move(info));
 
     json result = registry.executeTool("guarded", json::object());
-    EXPECT_EQ(result["status"], "error");
+    EXPECT_EQ(result["status"], "denied");
     EXPECT_TRUE(result["error"].get<std::string>().find("denied") != std::string::npos);
+    EXPECT_EQ(result["error"].get<std::string>().find("guarded"), std::string::npos);
+}
+
+TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_DeniedUsesPlainActionWording) {
+    registry.setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::DENY;
+    });
+
+    ToolInfo info;
+    info.name = "bash_execute";
+    info.description = "Run shell command";
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+    registry.registerTool(std::move(info));
+
+    json result = registry.executeTool("bash_execute", json::object());
+    EXPECT_EQ(result["status"], "denied");
+    const std::string err = result["error"].get<std::string>();
+    EXPECT_EQ(err, "Running that shell command was denied by user.");
+    EXPECT_EQ(err.find("bash_execute"), std::string::npos);
+    EXPECT_NE(result["hint"].get<std::string>().find("without naming internal tool IDs"), std::string::npos);
 }
 
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_NoCallback) {
@@ -434,6 +524,26 @@ TEST_F(ToolRegistryTest, DisabledToolHiddenFromPrompt) {
     EXPECT_TRUE(prompt.find("hidden") == std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, ASwitchedOffToolAnswersACallWithItsNotice) {
+    registerEchoTool();
+    registry.setOffNotice("look", "Looking is turned off. Turn it on in Settings.");
+    // A name the resolver would otherwise run as "echo".
+    registry.setOffNotice("ECHO", "Shouting is turned off.");
+    registry.setOffNotice("echo", "never said: the tool exists");
+
+    json off = registry.executeTool("look", json::object());
+    EXPECT_EQ(off["status"], "error");
+    EXPECT_EQ(off["error"], "Looking is turned off. Turn it on in Settings.");
+    EXPECT_EQ(off["executed"], false);
+    EXPECT_EQ(registry.offNotice("look"), "Looking is turned off. Turn it on in Settings.");
+
+    EXPECT_EQ(registry.executeTool("ECHO", {{"message", "hi"}})["error"], "Shouting is turned off.");
+    EXPECT_EQ(registry.executeTool("echo", {{"message", "hi"}})["echoed"], "hi");
+    EXPECT_EQ(registry.offNotice("echo"), "");
+    EXPECT_EQ(registry.offNotice("other"), "");
+    EXPECT_EQ(registry.executeTool("other", json::object())["error"], "Tool 'other' not found");
+}
+
 TEST_F(ToolRegistryTest, DisabledToolRejectedOnExecute) {
     registerEchoTool();
     registry.setEnabled("echo", false);
@@ -511,4 +621,108 @@ TEST_F(ToolRegistryTest, ExecuteToolValidateAndConfirm) {
 
     registry.executeTool("guarded", json::object());
     EXPECT_TRUE(argsSeenByConfirm.value("sanitized", false));
+}
+
+// ---- Per-call gate ----
+
+class CallGateTest : public ToolRegistryTest {
+protected:
+    json toolArgs;
+    json confirmArgs;
+    int confirms = 0;
+    bool ran = false;
+
+    void registerWebTool() {
+        ToolInfo info;
+        info.name = "web_search";
+        info.description = "Search the web";
+        info.policy = ToolPolicy::ALLOW;
+        info.parameters = {makeParam("query", ToolParamType::STRING, true)};
+        info.callback = [this](const json& a) -> json {
+            ran = true;
+            toolArgs = a;
+            return json{{"status", "success"}};
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    void answer(ToolConfirmResult decision) {
+        registry.setConfirmCallback([this, decision](const std::string&, const json& a) {
+            ++confirms;
+            confirmArgs = a;
+            return decision;
+        });
+    }
+};
+
+TEST_F(CallGateTest, NoteSendsAnAllowedToolToTheCallback) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("private text leaves"); });
+    answer(ToolConfirmResult::ALLOW_ONCE);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs.value("_risk_note", ""), "private text leaves");
+    EXPECT_EQ(confirmArgs.value("query", ""), "q");
+    ASSERT_TRUE(ran);
+    EXPECT_FALSE(toolArgs.contains("_risk_note"));
+}
+
+TEST_F(CallGateTest, DenyStopsTheGatedCall) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::DENY);
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(result.value("status", ""), "denied");
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, AlwaysAllowSavesNoGrant) {
+    registerWebTool();
+    auto store = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(store);
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::ALWAYS_ALLOW);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(store->allAllowed().empty());
+
+    registry.executeTool("web_search", json{{"query", "q2"}});
+    EXPECT_EQ(confirms, 2);
+}
+
+TEST_F(CallGateTest, EmptyNoteLeavesAnAllowedToolUnasked) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string(); });
+    answer(ToolConfirmResult::DENY);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(confirms, 0);
+    EXPECT_TRUE(ran);
+}
+
+TEST_F(CallGateTest, NoteWithNoCallbackIsRefused) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(result.value("status", ""), "error");
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::UNATTENDED);
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_TRUE(result.value("not_executed", false));
+    EXPECT_FALSE(ran);
 }

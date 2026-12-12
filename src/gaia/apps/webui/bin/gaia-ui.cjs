@@ -28,6 +28,7 @@ const { createServer } = require("http");
 const { readFile } = require("fs/promises");
 
 const installer = require("../services/backend-installer.cjs");
+const uiToken = require("../services/ui-token.cjs");
 
 const ROOT_DIR = path.join(__dirname, "..");
 
@@ -122,6 +123,48 @@ async function waitForServer(url, timeoutMs = 30000) {
 }
 
 /**
+ * A single-use link that signs a browser in to the backend at `port`: the
+ * backend refuses the UI's API calls from a browser without its cookie.
+ */
+async function signInUrl(port, { fetchImpl = fetch, reader = uiToken.defaultReader } = {}) {
+  const base = `http://localhost:${port}`;
+  const token = reader.get();
+  if (!token) {
+    throw new Error(
+      `GAIA's API token file ${reader.path()} does not exist, so no browser can sign in. ` +
+        "The backend creates it at startup: check the [backend] lines above for why it didn't."
+    );
+  }
+  let resp;
+  try {
+    resp = await fetchImpl(`${base}/api/auth/launch-code`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "X-Gaia-UI": "1" },
+    });
+  } catch (err) {
+    throw new Error(`Could not ask GAIA at ${base} for a sign-in link: ${err.message}`, { cause: err });
+  }
+  const body = await resp.text();
+  if (!resp.ok) {
+    const hint =
+      resp.status === 401
+        ? ` The token in ${reader.path()} is not the one this backend uses; is another GAIA (with a different GAIA_HOME or GAIA_UI_TOKEN_FILE) on port ${port}?`
+        : "";
+    throw new Error(`GAIA refused a sign-in link (HTTP ${resp.status}: ${body.slice(0, 200)}).${hint}`);
+  }
+  let reply;
+  try {
+    reply = JSON.parse(body);
+  } catch (err) {
+    throw new Error(`GAIA sent an unreadable sign-in reply: ${body.slice(0, 200)}`, { cause: err });
+  }
+  if (typeof reply.path !== "string" || !reply.path.startsWith("/")) {
+    throw new Error(`GAIA's sign-in reply has no link path: ${body.slice(0, 200)}`);
+  }
+  return `${base}${reply.path}`;
+}
+
+/**
  * The program and argv that open `url` in the default browser, run without a shell.
  */
 function browserCommand(url, platform = process.platform) {
@@ -197,6 +240,42 @@ function startBackend(gaiaBin, port, exit = process.exit) {
   });
 
   return child;
+}
+
+/**
+ * Stop the backend and exit as soon as it is gone; SIGKILL it if it lingers.
+ */
+function stopBackend(child, exit = process.exit, killAfterMs = 3000) {
+  shuttingDown = true;
+  console.log("\nShutting down GAIA...");
+  if (child.exitCode !== null || child.signalCode !== null) {
+    exit(0);
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch (err) {
+      console.error(`Could not force-stop the backend: ${err.message}`);
+    }
+    exit(0);
+  }, killAfterMs);
+  child.once("exit", () => {
+    clearTimeout(killTimer);
+    exit(0);
+  });
+  child.kill("SIGTERM");
+}
+
+/**
+ * Report a frontend server that could not listen, and exit.
+ */
+function reportServeError(port, err, exit = process.exit) {
+  const reason = err.code === "EADDRINUSE" ? "another program is using it" : err.message;
+  console.error(
+    `Could not serve the GAIA Agent UI on port ${port}: ${reason}. Choose another port with --port.`
+  );
+  exit(1);
 }
 
 /**
@@ -277,6 +356,7 @@ async function serveFrontend(port) {
     }
   });
 
+  server.on("error", (err) => reportServeError(port, err));
   server.listen(port, () => {
     console.log(`GAIA Agent UI serving at http://localhost:${port}`);
   });
@@ -352,13 +432,24 @@ async function main() {
     );
 
     if (ready) {
+      let url;
+      try {
+        url = await signInUrl(PORT);
+      } catch (err) {
+        console.error("");
+        console.error(`Could not sign the browser in to GAIA: ${err.message}`);
+        shuttingDown = true;
+        backendProcess.kill("SIGTERM");
+        process.exit(1);
+      }
       console.log("Backend is ready!");
       console.log("");
-      console.log(`  Open: http://localhost:${PORT}`);
+      console.log(`  Open: ${url}`);
+      console.log("  (The link works once, within 10 minutes. Run gaia-ui again for a new one.)");
       console.log("");
 
       if (OPEN_BROWSER) {
-        openBrowser(`http://localhost:${PORT}`);
+        openBrowser(url);
       }
     } else {
       console.log("WARNING: Backend did not respond within 30 seconds.");
@@ -369,19 +460,10 @@ async function main() {
 
   // Graceful shutdown
   function cleanup() {
-    shuttingDown = true;
     if (backendProcess) {
-      console.log("\nShutting down GAIA...");
-      backendProcess.kill("SIGTERM");
-      setTimeout(() => {
-        try {
-          backendProcess.kill("SIGKILL");
-        } catch {
-          // Already dead
-        }
-        process.exit(0);
-      }, 3000);
+      stopBackend(backendProcess);
     } else {
+      shuttingDown = true;
       process.exit(0);
     }
   }
@@ -397,4 +479,13 @@ if (require.main === module) {
   });
 }
 
-module.exports = { npmDistTag, helpText, startBackend, browserCommand, openBrowser };
+module.exports = {
+  npmDistTag,
+  helpText,
+  startBackend,
+  stopBackend,
+  reportServeError,
+  browserCommand,
+  openBrowser,
+  signInUrl,
+};

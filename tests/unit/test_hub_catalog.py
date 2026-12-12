@@ -698,3 +698,9 @@ def test_describe_age_reads_like_a_person_wrote_it():
     assert catalog.describe_age(3600 * 5) == "5 hours ago"
     assert catalog.describe_age(86400 * 3) == "3 days ago"
     assert catalog.describe_age(None) == "unknown"
+
+
+def test_the_offline_cache_lives_in_gaia_home(tmp_path, monkeypatch):
+    """An isolated GAIA_HOME must not write into the user's real ~/.gaia."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    assert catalog.default_cache_path() == tmp_path / "home" / "catalog-cache.json"

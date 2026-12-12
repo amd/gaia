@@ -26,13 +26,14 @@ from fastapi import HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
-from gaia.audio.media import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from gaia.config import (
     GAIA_HOME_IS_FS_ROOT,
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
-from gaia.llm.lemonade_embedded import gaia_home
+from gaia.home import DOCUMENT_COPIES_SUBDIR
+from gaia.llm import lemonade_embedded
+from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
@@ -79,6 +80,7 @@ FOLDER_INDEX_EXTENSIONS = frozenset(
         ".markdown",
         ".rst",
         ".csv",
+        ".tsv",
         ".json",
         ".xlsx",
         ".epub",
@@ -298,6 +300,8 @@ def message_to_response(msg: dict) -> MessageResponse:
         library_notices=msg.get("library_notices"),
         stopped=bool(msg.get("stopped")),
         failed=bool(msg.get("failed")),
+        agent_program=msg.get("agent_program"),
+        failure=msg.get("failure"),
     )
 
 
@@ -319,105 +323,6 @@ def doc_to_response(doc: dict) -> DocumentResponse:
 
 
 # ── Path Sanitization / Validation ─────────────────────────────────────────────
-
-
-def sanitize_document_path(user_path: str) -> Path:
-    """Sanitize a user-provided file path for document upload.
-
-    Resolves the path, validates it is absolute, checks for null bytes,
-    and enforces an extension allowlist. Returns a safe Path object
-    that has been fully validated.
-
-    Args:
-        user_path: Raw file path string from user input.
-
-    Returns:
-        A resolved, validated Path object safe for filesystem operations.
-
-    Raises:
-        HTTPException: If the path is invalid, contains traversal, or
-            has a disallowed extension.
-    """
-    # Reject null bytes early (before any path operations)
-    if "\x00" in user_path:
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Check symlink before resolve (resolve follows symlinks silently)
-    if Path(user_path).is_symlink():
-        raise HTTPException(status_code=400, detail="Symbolic links are not supported")
-
-    # Resolve to absolute canonical path (eliminates .., etc.)
-    resolved = Path(user_path).resolve()
-
-    # Verify the path is absolute
-    if not resolved.is_absolute():
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Check file extension against allowlist
-    ext = resolved.suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        # Provide categorized feedback for common unsupported types
-        _UNSUPPORTED_CATEGORIES = {
-            "image": (
-                {".ico", ".heic", ".heif"},
-                "This image format cannot be indexed. "
-                "Tip: Convert it to PNG or JPEG — GAIA reads the text in those images.",
-            ),
-            "video": (
-                VIDEO_EXTENSIONS,
-                "Video files can't go in the document library. "
-                "Tip: Attach the video to a chat to transcribe it.",
-            ),
-            "audio": (
-                AUDIO_EXTENSIONS,
-                "Audio files can't go in the document library. "
-                "Tip: Attach the recording to a chat to transcribe it.",
-            ),
-            "archive": (
-                {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz"},
-                "Archive files must be extracted first. "
-                "Extract the archive and then index the individual files inside.",
-            ),
-            "executable": (
-                {".exe", ".msi", ".dll", ".so", ".app", ".dmg", ".bin", ".com"},
-                "Executable and binary files cannot be indexed.",
-            ),
-            "database": (
-                {".sqlite", ".db", ".mdb", ".accdb", ".dbf"},
-                "Database files are not supported for direct indexing. "
-                "Tip: Export your data to CSV or JSON format, then index those files.",
-            ),
-            "office": (
-                {".doc", ".ppt", ".xls"},
-                "Legacy Microsoft Office formats (.doc, legacy PowerPoint .ppt, "
-                "and legacy Excel .xls) are not supported — GAIA reads only the "
-                "modern XML-based Office formats. "
-                "Tip: Re-save as .docx, .pptx, or .xlsx — GAIA supports PDFs, "
-                "modern Word (.docx), PowerPoint (.pptx), and Excel (.xlsx).",
-            ),
-        }
-
-        hint = ""
-        category = ""
-        for cat, (exts, msg) in _UNSUPPORTED_CATEGORIES.items():
-            if ext in exts:
-                hint = msg
-                category = cat
-                break
-
-        if not hint:
-            hint = f"The file type '{ext}' is not supported for indexing."
-
-        detail = (
-            f"{hint} "
-            f"Supported formats: PDF, DOCX, PPTX, XLSX, EPUB, TXT, MD, CSV, JSON, "
-            f"HTML, XML, YAML, images (PNG, JPG, WEBP, ...), and 30+ code file formats. "
-            f"Want support for {category + ' files' if category else 'this file type'}? "
-            f"Request it at https://github.com/amd/gaia/issues/new?title=[Feature]%20Support%20{ext}%20file%20indexing"
-        )
-        raise HTTPException(status_code=400, detail=detail)
-
-    return resolved
 
 
 def sanitize_static_path(base_dir: Path, user_path: str) -> Optional[Path]:
@@ -453,34 +358,6 @@ def sanitize_static_path(base_dir: Path, user_path: str) -> Optional[Path]:
     return candidate
 
 
-def validate_file_path(filepath: Path) -> None:
-    """Validate that a file path is safe to access.
-
-    Checks:
-    - Path is absolute (after resolve)
-    - Path does not contain null bytes
-    - File extension is in allowed set
-
-    Raises:
-        HTTPException: If the path is invalid or unsafe.
-    """
-    # Check for null bytes (path injection)
-    if "\x00" in str(filepath):
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Verify the path is absolute (resolve() makes it absolute)
-    if not filepath.is_absolute():
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Check file extension
-    ext = filepath.suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type: {ext}",
-        )
-
-
 # Extra directories the operator declares as readable document roots, on top of
 # the user's home. os.pathsep-separated absolute paths. Exists because a service
 # account's home (e.g. a Windows CI runner's systemprofile) is not where its
@@ -502,7 +379,8 @@ def _ui_gaia_home() -> Path:
             ``uploads_dir()`` is called from ``create_app()``, where one would
             surface as a raw traceback rather than something a user can act on.
     """
-    home = gaia_home()
+    # Looked up on the module each call, so a relocated home is always seen.
+    home = lemonade_embedded.gaia_home()
     resolved = home.resolve()
     user_home = Path.home().resolve()
 
@@ -526,6 +404,15 @@ def _ui_gaia_home() -> Path:
 def managed_documents_dir() -> Path:
     """Where the Agent UI stores documents it owns (``<GAIA_HOME>/documents``)."""
     return _ui_gaia_home() / "documents"
+
+
+def document_copies_dir() -> Path:
+    """Where the Agent UI keeps its copy of each document dragged into a chat.
+
+    Outside GAIA's documents folder, which every chat may use: a chat is
+    granted only the copies attached to it.
+    """
+    return _ui_gaia_home() / DOCUMENT_COPIES_SUBDIR
 
 
 def uploads_dir() -> Path:
@@ -562,11 +449,18 @@ class UploadStaticFiles(StaticFiles):
 
 # One upload name as the browser link carries it: the characters
 # ``quote(name, safe="")`` leaves alone, or a byte escape. Mirrors
-# UPLOAD_NAME in the web UI's markdown.ts.
-_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+"
+# UPLOAD_NAME in the web UI's markdown.ts. The bound is far above any real
+# file name and keeps a missing ``)`` from backtracking across a long message.
+_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}){1,4096}"
+
+# A label may hold one level of bracketed text (a file named report[1].pdf),
+# but a bare ``[`` cannot start a scan to the end of the message.
+_UPLOAD_LABEL_PATTERN = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])*"
 
 UPLOAD_LINK_RE = re.compile(
-    r"(?P<bang>!?)\[(?P<label>[^\]\n]*)\]\("
+    r"(?P<bang>!?)\[(?P<label>"
+    + _UPLOAD_LABEL_PATTERN
+    + r")\]\("
     + re.escape(UPLOAD_URL_PREFIX)
     + rf"(?P<name>{_UPLOAD_NAME_PATTERN})\)"
 )
@@ -658,8 +552,9 @@ def attached_upload_paths(message: str) -> List[str]:
 def document_roots() -> List[Path]:
     """Return the directories documents may be read from.
 
-    Always includes the user's home directory, plus GAIA's own managed
-    documents folder when ``GAIA_HOME`` moves it outside every other root.
+    Always includes the user's home directory, plus GAIA's own documents
+    folder, its document copies and chat uploads when ``GAIA_HOME`` moves
+    them outside every other root.
     Each entry of ``GAIA_DOCUMENT_ROOTS`` adds another root; a relative or
     non-existent entry is a server misconfiguration and raises HTTP 500 rather than being
     skipped, so a typo can never silently narrow access back to home.
@@ -695,9 +590,10 @@ def document_roots() -> List[Path]:
             )
         declared.append(candidate)
 
-    managed = managed_documents_dir().resolve()
-    if not any(managed.is_relative_to(root.resolve()) for root in declared):
-        declared.append(managed)
+    for owned in (managed_documents_dir(), document_copies_dir(), uploads_dir()):
+        owned = owned.resolve()
+        if not any(owned.is_relative_to(root.resolve()) for root in declared):
+            declared.append(owned)
 
     roots: List[Path] = []
     for candidate in declared:
@@ -799,11 +695,7 @@ def format_size(size_bytes: int) -> str:
 
 def compute_file_hash(filepath: Path) -> str:
     """Compute SHA-256 hash of file contents."""
-    sha256 = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        for block in iter(lambda: f.read(8192), b""):
-            sha256.update(block)
-    return sha256.hexdigest()
+    return sha256_file(filepath)
 
 
 def compute_file_hash_from_fd(fd: int) -> str:
@@ -967,3 +859,24 @@ def list_windows_drives() -> list:
                 )
             )
     return entries
+
+
+def forget_document_cache(file_hash: str) -> int:
+    """Delete the RAG cache of a document's bytes: text, chunks and vectors.
+
+    Returns how many cache files were removed.
+
+    Vectors are named by the embedder that made them, so those of every
+    embedder GAIA uses go, whichever device the PC embeds on now.
+
+    Raises:
+        OSError: When a cache file cannot be read or removed.
+        ValueError: When *file_hash* is not a SHA-256 digest or a cached
+            chunk file is not valid JSON.
+    """
+    from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS, DEFAULT_EMBEDDING_MODEL
+    from gaia.rag.sdk import forget_cached_document
+
+    models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
+    models.add(DEFAULT_EMBEDDING_MODEL)
+    return len(forget_cached_document(file_hash, sorted(models)))

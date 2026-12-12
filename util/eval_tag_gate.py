@@ -78,14 +78,16 @@ def _git(*args: str) -> str:
     return result.stdout
 
 
-def read_tag(tag: str) -> tuple[str, str]:
+def read_tag(tag: str, shallow: bool = True) -> tuple[str, str]:
     """Return (object type, message) for ``refs/tags/<tag>``.
 
     actions/checkout may store a tag as a lightweight ref, so re-fetch it
-    with --force to get the annotated tag object if there is one.
+    with --force to get the annotated tag object if there is one. Pass
+    ``shallow=False`` in a full clone: --depth=1 would make it shallow.
     """
     ref = f"refs/tags/{tag}"
-    _git("fetch", "--force", "--no-tags", "--depth=1", "origin", f"{ref}:{ref}")
+    depth = ["--depth=1"] if shallow else []
+    _git("fetch", "--force", "--no-tags", *depth, "origin", f"{ref}:{ref}")
     object_type = _git("for-each-ref", ref, "--format=%(objecttype)").strip()
     if not object_type:
         raise RuntimeError(f"{ref} not found after fetching it from origin.")
