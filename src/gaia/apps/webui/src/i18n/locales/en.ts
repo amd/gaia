@@ -3907,6 +3907,7 @@ export const enMessages = {
     'model.restore.done': 'Restored your last model.',
     'model.restore.pick': 'Pick a model',
     'model.restore.failed': "Couldn't restore your last model, {model}: {reason}. Pick a model to continue.",
+    'model.restore.configError': "Your last model was not restored: {detail}. Pick a model.",
     // Keyed by the backend's restore.reason_code.
     'model.restore.reason.local_only': "Local only is on, so cloud models can't run",
     'model.restore.reason.no_key': 'it has no working key',

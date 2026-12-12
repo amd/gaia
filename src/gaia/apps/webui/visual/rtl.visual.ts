@@ -10537,6 +10537,28 @@ for (const locale of ['en', 'ar']) {
         await expect(notice).toHaveCount(0);
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
+
+    // A config error has no model to blame; the framing translates, the detail stays (#9189).
+    test(`a config-error restore warning renders in the UI language (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true,
+                restore: {
+                    status: 'failed',
+                    message: 'Your last model was not restored: config.json is not valid JSON. Pick a model.',
+                    model: 'Gemma-4-E4B-it-GGUF',
+                    reason: 'config.json is not valid JSON',
+                    reason_code: 'config_error',
+                    model_id: 'Gemma-4-E4B-it-GGUF',
+                },
+            } })));
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toBeVisible();
+        await expect(notice).toContainText(locale === 'ar' ? 'لم تتم استعادة آخر نموذج استخدمته' : 'Your last model was not restored: config.json is not valid JSON. Pick a model.');
+        if (locale === 'ar') await expect(notice).toContainText('config.json is not valid JSON');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `restore-config-error-${locale}`);
+    });
 }
 
 // ── Terminal panel (desktop app) ─────────────────────────────────────────

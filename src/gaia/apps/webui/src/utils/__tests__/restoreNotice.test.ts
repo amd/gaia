@@ -39,6 +39,25 @@ describe('failed restore banner', () => {
         expect(text.startsWith('تعذّرت استعادة آخر نموذج استخدمته، x · local: Lemonade reports')).toBe(true);
     });
 
+    it('words a config error in the chosen language around its detail', () => {
+        const failure = {
+            message: 'Your last model was not restored: config.json is not valid JSON. Pick a model.',
+            reason: 'config.json is not valid JSON',
+            reasonCode: 'config_error',
+            model: 'Qwen3-4B-GGUF',
+        };
+        expect(restoreFailedText(en, failure)).toBe(failure.message);
+        const arText = stripIsolates(restoreFailedText(ar, failure));
+        expect(arText).toContain('لم تتم استعادة آخر نموذج استخدمته:');
+        expect(arText).toContain('config.json is not valid JSON');
+        expect(arText).toContain('اختر نموذجًا');
+    });
+
+    it('falls back to the sent line for a config error without its detail', () => {
+        const message = 'Your last model was not restored: broken. Pick a model.';
+        expect(restoreFailedText(ar, { message, reasonCode: 'config_error' })).toBe(`⁦${message}⁩`);
+    });
+
     it('shows a line it has no parts for as sent, left to right', () => {
         const message = 'Your last model was not restored: config.json is not valid JSON. Pick a model.';
         expect(restoreFailedText(ar, { message })).toBe(`⁦${message}⁩`);

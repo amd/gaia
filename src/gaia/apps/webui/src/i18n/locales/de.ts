@@ -3740,6 +3740,7 @@ const messages: Messages = {
     'model.restore.done': 'Dein letztes Modell wurde wiederhergestellt.',
     'model.restore.pick': 'Modell auswählen',
     'model.restore.failed': 'Dein letztes Modell, {model}, konnte nicht wiederhergestellt werden: {reason}. Wähle ein Modell, um fortzufahren.',
+    'model.restore.configError': "Dein letztes Modell wurde nicht wiederhergestellt: {detail}. Wähle ein Modell.",
     'model.restore.reason.local_only': '„Nur lokal“ ist an, daher können Cloud-Modelle nicht laufen',
     'model.restore.reason.no_key': 'es hat keinen funktionierenden Schlüssel',
     'model.restore.reason.not_listed': 'das Modell wird nicht mehr aufgeführt',
