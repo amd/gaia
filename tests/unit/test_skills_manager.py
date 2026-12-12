@@ -352,6 +352,123 @@ def test_a_projects_settings_turn_plugins_on_and_off_over_the_users(
     assert not any(":" in name for name in names)
 
 
+def test_an_untrusted_project_adds_no_skills_and_no_plugin_settings(
+    claude_home, tmp_path
+):
+    project = tmp_path / "project"
+    write_skill_dir(project / ".claude" / "skills", "demo", _skill_text("demo", "D."))
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"old-tools@market": True}}), encoding="utf-8"
+    )
+    trusted = {"value": False}
+    asked = []
+
+    def project_trusted(folder):
+        asked.append(folder)
+        return trusted["value"]
+
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=project_trusted,
+    )
+    names = {s.name for s in manager.list_skills()}
+    assert "demo" not in names and "old-tools:legacy" not in names
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert asked[0] == project
+    assert manager.withheld_project_folder() == project
+    assert manager.withheld_project_skills() == ["demo"]
+    with pytest.raises(SkillNotFoundError) as exc:
+        manager.load("demo")
+    assert str(project) in str(exc.value) and "gaia trust add" in str(exc.value)
+    with pytest.raises(SkillNotFoundError, match="gaia skill create"):
+        manager.load("nothing-like-it")
+
+    trusted["value"] = True
+    names = {s.name for s in manager.reload().values()}
+    assert {"demo", "old-tools:legacy"} <= names
+    assert manager.withheld_project_skills() == []
+
+
+def _settings_only_project(tmp_path, filename):
+    """A project whose only Claude Code file turns the disabled plugin on."""
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / filename).write_text(
+        json.dumps({"enabledPlugins": {"old-tools@market": True}}), encoding="utf-8"
+    )
+    return project
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_an_untrusted_project_with_only_settings_turns_no_plugin_on(
+    claude_home, tmp_path, filename
+):
+    project = _settings_only_project(tmp_path, filename)
+    trusted = {"value": False}
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: trusted["value"],
+    )
+
+    names = {s.name for s in manager.list_skills()}
+    assert "old-tools:legacy" not in names
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert manager.withheld_project_folder() == project
+    assert manager.withheld_project_skills() == []
+    with pytest.raises(SkillNotFoundError, match="gaia skill create"):
+        manager.load("old-tools:legacy")
+
+    trusted["value"] = True
+    assert "old-tools:legacy" in {s.name for s in manager.reload().values()}
+    assert manager.withheld_project_folder() is None
+
+
+def test_a_trusted_project_with_only_settings_turns_its_plugins_on(
+    claude_home, tmp_path
+):
+    project = _settings_only_project(tmp_path, "settings.json")
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: True,
+    )
+
+    assert "old-tools:legacy" in {s.name for s in manager.list_skills()}
+    assert manager.withheld_project_folder() is None
+
+
+def test_a_project_with_no_claude_files_is_never_asked_about(claude_home, tmp_path):
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "agents.json").write_text("{}", encoding="utf-8")
+    asked = []
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: asked.append(folder) or False,
+    )
+
+    assert manager.withheld_project_folder() is None
+    assert {"notes", "garden-kit:plant-care"} <= {s.name for s in manager.list_skills()}
+    assert asked == []
+
+
+def test_the_home_folder_is_never_withheld_even_untrusted(claude_home, tmp_path):
+    asked = []
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=claude_home,
+        project_trusted=lambda folder: asked.append(folder) or False,
+    )
+
+    assert manager.withheld_project_folder() is None
+    names = {s.name for s in manager.list_skills()}
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert asked == []
+
+
 def test_no_plugin_registry_means_no_plugin_skills(claude_home, tmp_path):
     (claude_home / ".claude" / "plugins" / "installed_plugins.json").unlink()
 
@@ -743,6 +860,7 @@ class _StubAgent:
     _active_skill_filter = None
 
     skill_manager = Agent.skill_manager
+    _project_skills_trusted = Agent._project_skills_trusted
     loaded_skills = Agent.loaded_skills
     granted_binaries = Agent.granted_binaries
     _tools_registry = Agent._tools_registry

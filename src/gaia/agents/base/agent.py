@@ -6732,9 +6732,20 @@ Do NOT wrap conversational replies in JSON.
             from gaia.skills import SkillManager
 
             self._skill_manager = SkillManager(
-                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()]
+                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
+
+    def _project_skills_trusted(self, folder: Path) -> bool:
+        """Whether *folder*'s ``.claude/skills`` may reach the model.
+
+        Only once the user has trusted the folder (``gaia trust add``), as in
+        gaiacpp. Read from the store every time, so trusting it mid-chat counts.
+        """
+        from gaia.project_trust import TRUSTED, folder_trust
+
+        return folder_trust(folder) == TRUSTED
 
     #: Folder name an agent package ships its own skills in.
     _BUNDLED_SKILLS_DIRNAME: ClassVar[str] = "skills"

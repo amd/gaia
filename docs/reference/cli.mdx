@@ -2325,7 +2325,7 @@ while `GAIA_HOME` selects the state home.
 
 ## Project Trust
 
-Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt, and to start the MCP servers in the folder's own `mcp_servers.json`. Answers are saved in `~/.gaia/project_trust.json`.
+Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt, and to start the MCP servers in the folder's own `mcp_servers.json`. Answers are saved in `~/.gaia/project_trust.json`. In a folder you have not trusted, the agent cannot list or load the folder's `.claude/skills` at all.
 
 ```bash
 gaia project trust <subcommand> [OPTIONS]
@@ -3105,8 +3105,8 @@ Skills are discovered from these roots, highest precedence first:
 |------------|----------|:---------:|
 | `agent-bundled` | An agent package's own `skills/` directory | No |
 | `user` | `~/.gaia/skills/` (honors `GAIA_CONFIG_DIR`) | **Yes** — where `create` and `import` install |
-| `claude-project` | The agent's project's `.claude/skills/` | No — listed in the skill catalog like Claude Code lists them, for a model that gets the full project context (see `project_context` under [Configuration](#configuration)); its `tools.py` and CLI grants stay withheld, since cloning a repo is not consent to run its code |
-| `claude-import` | `./.claude/skills/` (when no project is known), then `~/.claude/skills/`, then the skills of enabled Claude Code plugins, named `<plugin>:<skill>` as Claude Code names them | No — read-only Claude Code import, loadable by name but not listed in the catalog |
+| `claude-project` | The agent's project's `.claude/skills/` | No — listed in the skill catalog like Claude Code lists them, for a model that gets the full project context (see `project_context` under [Configuration](#configuration)); its `tools.py` and CLI grants stay withheld, since cloning a repo is not consent to run its code. The agent loads none of them until you trust the folder (`gaia trust add`); `gaia skill` lists them either way |
+| `claude-import` | `./.claude/skills/` (when no project is known; the agent needs that folder trusted too), then `~/.claude/skills/`, then the skills of enabled Claude Code plugins, named `<plugin>:<skill>` as Claude Code names them | No — read-only Claude Code import, loadable by name but not listed in the catalog |
 
 ### Subcommands
 
