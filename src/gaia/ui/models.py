@@ -4,7 +4,7 @@
 """Pydantic models for GAIA Agent UI API."""
 
 import sys
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -112,6 +112,11 @@ class SystemStatus(BaseModel):
     # None for GAIA's own server, which GAIA starts by itself.
     start_instruction: Optional[str] = None
     start_command: Optional[str] = None
+    # Structured form of a start hint: a stable code plus its parts
+    # (address, commands, context size), so the UI words it in its own
+    # language. ``start_instruction`` remains the English fallback as sent.
+    start_hint_key: Optional[str] = None
+    start_hint_params: Dict[str, Union[str, int]] = Field(default_factory=dict)
     # Extended Lemonade info (settings modal)
     lemonade_version: Optional[str] = None
     model_size_gb: Optional[float] = None

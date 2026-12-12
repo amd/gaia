@@ -15,7 +15,7 @@ import { SaveAllLogs } from '../LogsDialog';
 import { useLogsStore } from '../../stores/logsStore';
 import type { SystemStatus } from '../../types';
 import { LemonadeServerSection } from './LemonadeServerSection';
-import { ErrorNotice, namesSetupCommand, needsLocalSetup, SetUpLocalButton, startInstructionText } from './ErrorNotice';
+import { ErrorNotice, needsLocalSetup, SetUpLocalButton, startHintText } from './ErrorNotice';
 import { customModelNote } from '../../utils/modelServer.core';
 import { ModelServerPanel } from './ModelServerPanel';
 import { SaveError } from './SaveError';
@@ -126,6 +126,9 @@ export function AdvancedSettings() {
     const smallContext = !cloudModel && !!(status?.lemonade_running && status.model_loaded && status.context_size_sufficient === false);
     const notDownloaded = !cloudModel && !!(status?.lemonade_running && !status.model_loaded && status.model_downloaded === false);
     const needsLoad    = (wrongModel || smallContext) && modelName !== null;
+    const stoppedHint  = status && !status.lemonade_running && !needsLocalSetup(status) && !status.lemonade_error
+        ? startHintText(t, status)
+        : null;
 
     return (
         <div className="settings-pane">
@@ -146,7 +149,7 @@ export function AdvancedSettings() {
                                 hint={!status.lemonade_running
                                     ? (needsLocalSetup(status) ? t('settings.advanced.notInstalledHint')
                                         : status.lemonade_error ? t('settings.advanced.queryFailed', { reason: status.lemonade_error })
-                                        : status.start_instruction && !namesSetupCommand(status.start_instruction) ? startInstructionText(t, status.start_instruction) ?? undefined : t('settings.advanced.notRunningHint'))
+                                        : stoppedHint ?? t('settings.advanced.notRunningHint'))
                                     : undefined}
                             />
                             {needsLocalSetup(status) && <SetUpLocalButton className="btn-primary" />}
