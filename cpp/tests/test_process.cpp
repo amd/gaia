@@ -987,6 +987,7 @@ TEST(BashToolsTest, AnswerExitNamesADocumentedExitOne) {
     EXPECT_EQ(BashTools::answerExit("cat log.txt | grep -i error", 1), "grep exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("/usr/bin/diff a.txt b.txt", 1), "diff exits 1 when the inputs differ");
     EXPECT_EQ(BashTools::answerExit("FINDSTR.EXE /s needle *.txt", 1), "findstr exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("rg.cmd needle src", 1), "rg exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("git diff --quiet", 1), "git diff --exit-code exits 1 when there are differences");
     EXPECT_EQ(BashTools::answerExit("git grep TODO", 1), "git grep exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("which shellcheck", 1), "not found: shellcheck (which exits 1 for that)");

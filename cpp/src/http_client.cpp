@@ -273,6 +273,8 @@ struct HttpClient::Impl {
                 tlsCancel->client = nullptr;
             }
             if (pooled_ == nullptr) return;
+            // A request that ended in an error may leave the server's side closed or half-read.
+            if (std::uncaught_exceptions() > exceptionsAtStart_) pooled_->cli->stop();
             std::lock_guard<std::mutex> lock(impl_.poolMutex);
             pooled_->busy     = false;
             pooled_->lastUsed = std::chrono::steady_clock::now();
@@ -303,6 +305,7 @@ struct HttpClient::Impl {
         }
 
         Impl&                                impl_;
+        const int                            exceptionsAtStart_ = std::uncaught_exceptions();
         Pooled*                              pooled_ = nullptr;
         std::unique_ptr<httplib::ClientImpl> own_;
     };

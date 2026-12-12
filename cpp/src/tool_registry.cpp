@@ -712,7 +712,7 @@ bool changesItsOperands(const std::string& program) {
         "rm",   "del",  "erase", "rmdir", "rd",  "unlink", "mv",    "move", "ren",  "rename", "cp", "copy",
         "xcopy", "robocopy", "touch", "mkdir", "md", "ln", "chmod", "chown", "chgrp", "tee", "truncate", "shred",
         "remove-item", "move-item", "copy-item", "rename-item", "new-item", "set-content", "add-content",
-        "out-file", "clear-content"};
+        "out-file", "clear-content", "ri", "ni", "cpi", "ac", "tee-object", "mklink"};
     return changing.count(detail::lowerAscii(program)) > 0;
 }
 

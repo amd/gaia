@@ -26,6 +26,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+
+#include "win_utf8.h"
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -38,6 +40,7 @@
 #include "gaia/process.h"
 #include "shell_quote.h"
 #include "settings.h"
+#include "utf8_encode.h"
 
 namespace gaia {
 
@@ -388,25 +391,6 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
     s = std::move(out);
 }
 
-void appendUtf8(std::string& out, uint32_t cp) {
-    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return;
-    if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-}
-
 std::string decodeHtmlEntities(std::string s) {
     for (const auto& [ent, rep] : std::initializer_list<std::pair<const char*, const char*>>{
              {"&nbsp;", " "},
@@ -448,7 +432,8 @@ std::string decodeHtmlEntities(std::string s) {
                     if (cp > 0x10FFFF) ok = false;
                 }
                 if (ok && cp > 0) {
-                    appendUtf8(out, cp);
+                    // An entity naming half of a UTF-16 pair is dropped.
+                    if (detail::isUnicodeScalar(cp)) detail::appendUtf8(out, cp);
                     i = semi + 1;
                     continue;
                 }
@@ -1267,10 +1252,8 @@ namespace {
 bool openInBrowser(const std::string& url) {
 #ifdef _WIN32
     // ShellExecute hands the URL to the browser whole: cmd.exe would read & and % in it.
-    const int wide = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    if (wide <= 0) return false;
-    std::wstring w(static_cast<size_t>(wide), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, w.data(), wide);
+    const std::wstring w = detail::widen(url);
+    if (w.empty()) return false;
     const auto started = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return started > 32;
 #elif defined(__APPLE__)
