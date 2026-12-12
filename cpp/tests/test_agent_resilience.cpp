@@ -10,6 +10,7 @@
 #include <chrono>
 
 #include <thread>
+#include <iostream>
 
 #include <atomic>
 #include <map>
@@ -3228,22 +3229,29 @@ TEST(AgentHeadlessChecks, RetriesNeverWaitPastTheTimeLimit) {
 
 namespace {
 // Moves the agent's clock to near its time limit when the first retry is announced, as a model
-// call that hung for most of the turn before failing would.
+// call that hung for most of the turn before failing would. It jumps to a fixed time left, not by a
+// fixed amount, so a slow runner's startup can't eat the margin a test leaves.
 class JumpAgent : public ResilienceAgent {
 public:
     using ResilienceAgent::ResilienceAgent;
-    void jump(int s) { advanceClockForTest(std::chrono::seconds(s)); }
+    void jumpToLeft(int s) { advanceClockForTest(*turnTimeLeft() - std::chrono::seconds(s)); }
 };
 
 struct ClockJumpConsole : SilentConsole {
     JumpAgent* agent;
-    int jumpSec;
-    explicit ClockJumpConsole(JumpAgent* a, int s) : agent(a), jumpSec(s) {}
+    int leftSec;
+    std::chrono::steady_clock::time_point jumpedAt{};
+    explicit ClockJumpConsole(JumpAgent* a, int left) : agent(a), leftSec(left) {}
     void printWarning(const std::string& m) override {
-        if (jumpSec && m.rfind("Model call failed (", 0) == 0) {
-            agent->jump(jumpSec);
-            jumpSec = 0;
+        std::cerr << "[DIAG] warning: " << m << "\n";
+        if (leftSec && m.rfind("Model call failed (", 0) == 0) {
+            agent->jumpToLeft(leftSec);
+            jumpedAt = std::chrono::steady_clock::now();
+            leftSec = 0;
         }
+    }
+    double sinceJump() const {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - jumpedAt).count();
     }
 };
 }  // namespace
@@ -3261,10 +3269,11 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     cfg.timeLimitSec = 100;
     JumpAgent agent(cfg);
     agent.initForTest();
-    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 97));
-    const auto started = std::chrono::steady_clock::now();
+    auto console = std::make_unique<ClockJumpConsole>(&agent, 8);
+    auto* jumps = console.get();
+    agent.setOutputHandler(std::move(console));
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = jumps->sinceJump();
     EXPECT_NE(r.value("status", ""), "error") << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
@@ -3287,10 +3296,31 @@ TEST(AgentHeadlessChecks, AStepsRetryNeverSleepsIntoTheClosingReserve) {
     cfg.timeLimitSec = 100;
     JumpAgent agent(cfg);
     agent.initForTest();
-    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 71));
-    const auto started = std::chrono::steady_clock::now();
+    auto console = std::make_unique<ClockJumpConsole>(&agent, 29);
+    auto* jumps = console.get();
+    agent.setOutputHandler(std::move(console));
+    const auto diagStart = std::chrono::steady_clock::now();  // DIAG
+    std::atomic<bool> diagDone{false};
+    std::thread diag([&] {
+        int seen = 0;
+        while (!diagDone) {
+            const int n = mock.requestCount();
+            if (n != seen) {
+                seen = n;
+                std::cerr << "[DIAG] request " << n << " at "
+                          << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count()
+                          << " s\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    diagDone = true;
+    diag.join();
+    std::cerr << "[DIAG] jump at "
+              << std::chrono::duration<double>(jumps->jumpedAt - diagStart).count() << " s, end at "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count() << " s\n";
+    const double took = jumps->sinceJump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
     EXPECT_EQ(mock.requestCount(), 3) << "the failed step, its one retry, then the closing request";
@@ -3311,10 +3341,31 @@ TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
     cfg.timeLimitSec = 100;
     JumpAgent agent(cfg);
     agent.initForTest();
-    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 63));
-    const auto started = std::chrono::steady_clock::now();
+    auto console = std::make_unique<ClockJumpConsole>(&agent, 37);
+    auto* jumps = console.get();
+    agent.setOutputHandler(std::move(console));
+    const auto diagStart = std::chrono::steady_clock::now();  // DIAG
+    std::atomic<bool> diagDone{false};
+    std::thread diag([&] {
+        int seen = 0;
+        while (!diagDone) {
+            const int n = mock.requestCount();
+            if (n != seen) {
+                seen = n;
+                std::cerr << "[DIAG] request " << n << " at "
+                          << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count()
+                          << " s\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
     const json r = agent.processQuery("write the parser");
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    diagDone = true;
+    diag.join();
+    std::cerr << "[DIAG] jump at "
+              << std::chrono::duration<double>(jumps->jumpedAt - diagStart).count() << " s, end at "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - diagStart).count() << " s\n";
+    const double took = jumps->sinceJump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
     EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
     EXPECT_LT(took, 5.4) << "2 s then a cut wait of 2 s, not 2 s then 4 s";
