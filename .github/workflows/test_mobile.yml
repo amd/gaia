@@ -46,19 +46,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            src/gaia/apps/mobile/package-lock.json
-            src/gaia/apps/webui/package-lock.json
 
       # Type-checking follows @webui imports into the Agent UI, which resolves its own packages.
+      # npm 11 writes both lockfiles; Node 22 bundles npm 10.
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui
-        run: npm ci
+        run: npx -y npm@11 ci
 
       - name: Install phone app dependencies
         working-directory: src/gaia/apps/mobile
-        run: npm ci
+        run: npx -y npm@11 ci
 
       - name: Check design tokens are current
         working-directory: src/gaia/apps/mobile

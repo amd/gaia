@@ -62,6 +62,14 @@ CASES = [
         "npm ci --omit=dev --ignore-scripts",
         None,
     ),
+    # The phone app type-checks against the Agent UI's source; it installs its own lockfile too.
+    (
+        ".github/workflows/test_mobile.yml",
+        "test-phone-app",
+        "22",
+        "npx -y npm@11 ci",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",
@@ -189,8 +197,14 @@ def test_agent_ui_install_matches_dependabot_npm(
         assert setup["with"]["cache"] in ("npm", RELEASE_GATED_NPM)
         assert setup["with"]["cache-dependency-path"] == cache_path
 
+    default_wd = ((job.get("defaults") or {}).get("run") or {}).get(
+        "working-directory", ""
+    )
     installs = [
-        lines for step in job["steps"] if (lines := _npm_ci_lines(step.get("run")))
+        lines
+        for step in job["steps"]
+        if (step.get("working-directory") or default_wd) == TARGET
+        and (lines := _npm_ci_lines(step.get("run")))
     ]
     assert installs == [[command]]
 
