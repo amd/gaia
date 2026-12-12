@@ -34,17 +34,29 @@ describe('contextReason', () => {
             .toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
     });
 
-    it('falls back to a generic translated note for a code it does not know', () => {
-        const unavailable = { reason: 'A future framing sentence from the backend.', code: 'some_future_code' };
-        expect(contextReason(tEn, unavailable)).toBe("GAIA couldn't measure this chat's context.");
-        const arabic = stripIsolates(contextReason(translator('ar'), unavailable));
-        expect(arabic).toContain('تعذّر على GAIA قياس سياق هذه المحادثة.');
-        expect(arabic).not.toContain('A future framing sentence');
+    it('keeps the could-not-measure wording for a failed measurement with no detail', () => {
+        expect(contextReason(tEn, { reason: "GAIA couldn't measure this chat's context: ", code: 'measurement_failed' }))
+            .toBe("GAIA couldn't measure this chat's context.");
+        expect(stripIsolates(contextReason(translator('ar'), { reason: '', code: 'measurement_failed' })))
+            .toContain('تعذّر على GAIA قياس سياق هذه المحادثة.');
     });
 
-    it('falls back to the generic note when a known code no longer matches its English', () => {
+    it('shows the backend sentence as sent in English for a code it does not know', () => {
+        const unavailable = { reason: 'A future framing sentence from the backend.', code: 'some_future_code' };
+        expect(stripIsolates(contextReason(tEn, unavailable))).toBe(unavailable.reason);
+        const arabic = stripIsolates(contextReason(translator('ar'), unavailable));
+        expect(arabic).toContain('لم يُقاس سياق هذه المحادثة بعد.');
+        expect(arabic).not.toContain('A future framing sentence');
+        expect(arabic).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
+    });
+
+    it('shows a reworded known code as sent in English and as a neutral note in Arabic', () => {
         const unavailable = { reason: 'Measured once GAIA has answered, reworded.', code: 'not_answered_yet' };
-        expect(contextReason(tEn, unavailable)).toBe("GAIA couldn't measure this chat's context.");
+        expect(stripIsolates(contextReason(tEn, unavailable))).toBe(unavailable.reason);
+        const arabic = stripIsolates(contextReason(translator('ar'), unavailable));
+        expect(arabic).toContain('لم يُقاس سياق هذه المحادثة بعد.');
+        expect(arabic).not.toContain('reworded');
+        expect(arabic).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
     });
 
     it('still translates a known code whose English matches the backend', () => {

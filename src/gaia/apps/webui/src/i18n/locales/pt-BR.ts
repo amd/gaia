@@ -2029,6 +2029,7 @@ const messages: Messages = {
     'ctx.reason.not_answered_yet': 'Medido quando o GAIA tiver respondido nesta conversa.',
     'ctx.reason.measurement_failed': 'O GAIA não conseguiu medir o contexto desta conversa: {detail}',
     'ctx.reason.unavailable': 'O GAIA não conseguiu medir o contexto desta conversa.',
+    'ctx.reason.no_figure_yet': 'Ainda não há um número de contexto para esta conversa.',
     'ctx.used': '{pct}% usado',
     'ctx.of': 'de',
     'ctx.tokensWord': 'tokens',

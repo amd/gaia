@@ -2071,6 +2071,7 @@ const messages: Messages = {
     'ctx.reason.not_answered_yet': 'سيُقاس بعد أن يجيب GAIA في هذه المحادثة.',
     'ctx.reason.measurement_failed': 'تعذّر على GAIA قياس سياق هذه المحادثة: {detail}',
     'ctx.reason.unavailable': 'تعذّر على GAIA قياس سياق هذه المحادثة.',
+    'ctx.reason.no_figure_yet': 'لم يُقاس سياق هذه المحادثة بعد.',
     'ctx.used': 'المستخدم {pct}%',
     'ctx.of': 'من',
     'ctx.tokensWord': 'رمز',

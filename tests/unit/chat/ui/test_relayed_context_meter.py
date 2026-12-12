@@ -586,6 +586,26 @@ def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
     assert "'ctx.reason.unavailable':" in en
 
 
+def test_the_native_context_error_matches_gaiacpps_message():
+    """_NATIVE_CONTEXT_ERROR copies gaiacpp's kNoContextMeasure; keep them equal.
+
+    If gaiacpp rewords its message, the relay would label the new text
+    ``measurement_failed`` instead of ``not_reported`` and the panel would
+    report a failure that never happened.
+    """
+    import re
+    from pathlib import Path
+
+    cpp = (
+        Path(__file__).resolve().parents[4] / "cpp/agents/gaiacpp/sidecar.cpp"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'kNoContextMeasure\s*=\s*"((?:[^"\\]|\\.)*)"', cpp)
+    assert (
+        match
+    ), "kNoContextMeasure declaration not found in cpp/agents/gaiacpp/sidecar.cpp"
+    assert match.group(1) == helpers._NATIVE_CONTEXT_ERROR
+
+
 def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter():
     """gaiacpp's own ``final``: ``tokens`` is output only, and the meter gets a reason."""
     h = SSEOutputHandler()

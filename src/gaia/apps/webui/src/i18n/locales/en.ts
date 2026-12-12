@@ -2072,6 +2072,7 @@ export const enMessages = {
     'ctx.reason.not_answered_yet': 'Measured once GAIA has answered in this chat.',
     'ctx.reason.measurement_failed': 'GAIA couldn\'t measure this chat\'s context: {detail}',
     'ctx.reason.unavailable': 'GAIA couldn\'t measure this chat\'s context.',
+    'ctx.reason.no_figure_yet': 'No context figure for this chat yet.',
     'ctx.used': '{pct}% used',
     'ctx.of': 'of',
     'ctx.tokensWord': 'tokens',

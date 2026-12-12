@@ -2010,6 +2010,7 @@ const messages: Messages = {
     'ctx.reason.not_answered_yet': 'Wird gemessen, sobald GAIA in diesem Chat geantwortet hat.',
     'ctx.reason.measurement_failed': 'GAIA konnte den Kontext dieses Chats nicht messen: {detail}',
     'ctx.reason.unavailable': 'GAIA konnte den Kontext dieses Chats nicht messen.',
+    'ctx.reason.no_figure_yet': 'Noch keine Kontextzahl für diesen Chat.',
     'ctx.used': '{pct} % belegt',
     'ctx.of': 'von',
     'ctx.tokensWord': 'Tokens',

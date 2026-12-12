@@ -2029,6 +2029,7 @@ const messages: Messages = {
     'ctx.reason.not_answered_yet': 'Se mide cuando GAIA haya respondido en este chat.',
     'ctx.reason.measurement_failed': 'GAIA no pudo medir el contexto de este chat: {detail}',
     'ctx.reason.unavailable': 'GAIA no pudo medir el contexto de este chat.',
+    'ctx.reason.no_figure_yet': 'Aún no hay una cifra de contexto para este chat.',
     'ctx.used': '{pct}% usado',
     'ctx.of': 'de',
     'ctx.tokensWord': 'tokens',

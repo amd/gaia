@@ -228,6 +228,16 @@ describe('ContextPanel', () => {
         expect(screen.queryByText('Measuring…')).toBeNull();
     });
 
+    it('shows a reworded known reason as sent in English', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({
+            available: false,
+            reason: 'Measured once GAIA has answered, reworded.',
+            reason_code: 'not_answered_yet',
+        });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await waitFor(() => expect(stripIsolates(document.body.textContent ?? '')).toContain('Measured once GAIA has answered, reworded.'));
+    });
+
     it('clears a failure once the next read after a reply succeeds', async () => {
         mockedApi.getChatPerformance.mockRejectedValueOnce(new Error('performance down'));
         const { rerender } = render(<ContextPanel sessionId="s1" busy onClose={() => {}} />);
@@ -458,15 +468,28 @@ describe('ContextMeter entry point', () => {
             await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
         });
 
-        it('falls back to a generic Arabic note for a code it does not know', async () => {
+        it('falls back to a neutral Arabic note for a code it does not know', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
                 reason: 'Measured once GAIA has answered, a future wording.',
                 reason_code: 'some_future_code',
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يُقاس سياق هذه المحادثة بعد.'));
             expect(text(document.body)).not.toContain('a future wording');
+            expect(text(document.body)).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
+        });
+
+        it('falls back to the neutral Arabic note when a known code was reworded', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: 'Measured once GAIA has answered, reworded.',
+                reason_code: 'not_answered_yet',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('لم يُقاس سياق هذه المحادثة بعد.'));
+            expect(text(document.body)).not.toContain('reworded');
+            expect(text(document.body)).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
         });
 
         it('shows a reason with no code as sent', async () => {
