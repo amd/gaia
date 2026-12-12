@@ -809,6 +809,8 @@ export const enMessages = {
     'media.savedTo': 'Saved to',
     'media.listeningScript': 'Script saved to',
     // Recipe, workout and calculator cards
+    'cards.try': 'Try',
+    'cards.tryGroup': 'Try an example',
     'cards.try.recipe': 'Recipe',
     'cards.try.recipePrompt': 'Give me a banana bread recipe',
     'cards.try.checklist': 'Checklist',

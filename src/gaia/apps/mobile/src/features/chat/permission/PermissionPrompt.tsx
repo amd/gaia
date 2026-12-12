@@ -182,7 +182,7 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
     const t = useT();
     const tool = prompt.tool ?? '';
     const args = prompt.toolArgs ?? {};
-    const detail = summarize(prompt);
+    const detail = summarize(prompt).text;
     const riskNote = typeof args._risk_note === 'string' ? args._risk_note : '';
     const outsidePath = outsideFolderPath(riskNote);
     const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';

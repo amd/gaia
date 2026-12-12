@@ -776,6 +776,8 @@ const messages: Messages = {
     'media.audioPlay': 'Reproducir',
     'media.savedTo': 'Guardado en',
     'media.listeningScript': 'Guion guardado en',
+    'cards.try': 'Prueba',
+    'cards.tryGroup': 'Prueba un ejemplo',
     'cards.try.recipe': 'Receta',
     'cards.try.recipePrompt': 'Dame una receta de pan de plátano',
     'cards.try.checklist': 'Lista de verificación',

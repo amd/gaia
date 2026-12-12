@@ -775,6 +775,8 @@ const messages: Messages = {
     'media.audioPlay': 'Abspielen',
     'media.savedTo': 'Gespeichert unter',
     'media.listeningScript': 'Skript gespeichert unter',
+    'cards.try': 'Ausprobieren',
+    'cards.tryGroup': 'Ein Beispiel ausprobieren',
     'cards.try.recipe': 'Rezept',
     'cards.try.recipePrompt': 'Gib mir ein Rezept für Bananenbrot',
     'cards.try.checklist': 'Checkliste',

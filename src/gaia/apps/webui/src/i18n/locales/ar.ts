@@ -808,6 +808,8 @@ const messages: Messages = {
     'media.savedTo': 'حُفظ في',
     'media.listeningScript': 'حُفظ النص في',
     // Recipe, workout and calculator cards
+    'cards.try': 'جرّب',
+    'cards.tryGroup': 'جرّب مثالًا',
     'cards.try.recipe': 'وصفة',
     'cards.try.recipePrompt': 'أعطني وصفة لخبز الموز',
     'cards.try.checklist': 'قائمة مهام',

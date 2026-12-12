@@ -17,10 +17,16 @@ export interface QueuedMessagesProps {
 
 function stateLine(item: QueuedMessage, replying: boolean, t: Translate): string {
     switch (item.state) {
-        case 'failed':
-            return item.error ? t('queue.notSentWhy', { error: item.error }) : t('queue.notSent');
+        case 'failed': {
+            // A QueueError is either error text or GAIA's own reason, kept as a key so it reads in the chosen language.
+            const { error } = item;
+            if (!error) return t('queue.notSentBare');
+            return t.compose((say) =>
+                say('queue.notSent', { error: typeof error === 'string' ? error : say(error.key, error.params) }),
+            );
+        }
         case 'queued':
-            return t(replying ? 'queue.waiting' : 'queue.sendingNext');
+            return t(replying ? 'queue.queued' : 'queue.next');
         case 'sending':
             return t('queue.sending');
         default:

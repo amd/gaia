@@ -22,7 +22,7 @@ import { ROUTE_ACCESS } from './routeAccess.gen';
 const GAIA = resolve(__dirname, '../../../..');
 const UI_DIR = join(GAIA, 'ui');
 const WEBUI_SRC = join(GAIA, 'apps/webui/src');
-const WEBUI_API = join(WEBUI_SRC, 'services/api.ts');
+const WEBUI_API_FETCH = join(WEBUI_SRC, 'services/apiFetch.ts');
 
 function pythonFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true, recursive: true })
@@ -65,9 +65,9 @@ describe('request headers', () => {
     });
 
     it("match webui's UI_HEADER", () => {
-        const api = readFileSync(WEBUI_API, 'utf-8');
+        const api = readFileSync(WEBUI_API_FETCH, 'utf-8');
         const match = /export const UI_HEADER = \{([^}]*)\}/.exec(api);
-        if (!match) throw new Error('UI_HEADER not found in webui services/api.ts; update api/constants.test.ts');
+        if (!match) throw new Error('UI_HEADER not found in webui services/apiFetch.ts; update api/constants.test.ts');
         const webui = Object.fromEntries(
             [...match[1]!.matchAll(/'([^']+)'\s*:\s*'([^']*)'/g)].map((m) => [m[1]!, m[2]!]),
         );

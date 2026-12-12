@@ -97,7 +97,7 @@ export function ChatScreen({ sessionId }: { sessionId: string }) {
     const send = (message: string): boolean | void => {
         setActionError(null);
         if (retiredAgent) {
-            setActionError(t('chat.retiredSend', { agent: retiredAgent }));
+            setActionError(t('queue.errorRetiredAgent', { agent: retiredAgent }));
             return false;
         }
         if (question) return answerQuestion(message, question);

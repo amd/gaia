@@ -15,7 +15,7 @@ export function useFirstSend(deps: NewChatDeps, initialText: string) {
     const flowDeps = (): FirstSendDeps => ({
         ...deps,
         describeError: (err) => describeError(err, t),
-        firstNotSent: t('newChat.firstNotSent'),
+        firstNotSent: t('queue.errorFirstNotSent'),
     });
     // The controller owns the box text, so it must outlive re-renders.
     const [send] = useState(() => createFirstSend(flowDeps(), initialText));

@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Not importable from webui (they live in services/api.ts and ChatView.tsx, with
-// their logger and stores); api/constants.test.ts fails if any of these drifts.
+// Not importable from webui (they live in services/apiFetch.ts, services/api.ts and
+// ChatView.tsx, with their logger and stores); api/constants.test.ts fails if any of these drifts.
 export const UI_HEADERS = {
     'X-Gaia-UI': '1',
     'X-Gaia-Client': 'agent-ui',
@@ -70,9 +70,9 @@ export const STATUS_IDLE_POLL_MS = 30_000;
 export const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set([
     'status', 'step', 'thinking', 'commentary', 'plan',
     'tool_start', 'tool_end', 'tool_result', 'tool_args', 'tool_confirm', 'skill_use', 'agent_error',
-    'permission_request', 'needs_confirmation', 'needs_input', 'policy_alert',
-    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage',
+    'permission_request', 'permission_resolved', 'needs_confirmation', 'needs_input', 'policy_alert',
+    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft', 'speed',
 ]);
 
 /** Once the run reaches one of these, a permission prompt or question before it is no longer waiting. */
-export const RESOLVES_PROMPTS: ReadonlySet<string> = new Set(['tool_start', 'tool_end', 'tool_result']);
+export const RESOLVES_PROMPTS: ReadonlySet<string> = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);

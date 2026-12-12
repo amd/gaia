@@ -776,6 +776,8 @@ const messages: Messages = {
     'media.audioPlay': 'Reproduzir',
     'media.savedTo': 'Salvo em',
     'media.listeningScript': 'Roteiro salvo em',
+    'cards.try': 'Experimente',
+    'cards.tryGroup': 'Experimente um exemplo',
     'cards.try.recipe': 'Receita',
     'cards.try.recipePrompt': 'Me dê uma receita de bolo de banana',
     'cards.try.checklist': 'Checklist',
