@@ -252,11 +252,13 @@ def test_keys_and_screen_round_trip(live_tui):
     _ready()
     view = _settled_view()
 
-    # `d` toggles the readiness screen's details pane; in chat it types a
-    # character. Either way the frame changes, which is what proves the key
+    # `d` toggles the readiness screen's details pane and types in chat; the
+    # setup step that asks where chat runs ignores it, so move its cursor
+    # instead. Either way the frame changes, which is what proves the key
     # reached the model rather than being accepted and dropped.
     before = tui_mcp._screen()["screen"]
-    sent = tui_mcp._send_keys(["d"])
+    key = "down" if "where should chat run?" in before else "d"
+    sent = tui_mcp._send_keys([key])
     assert sent.get("status") != "error", sent
     # The contract that makes "send then read" race-free: the call returns only
     # once the key has been handled AND redrawn.
