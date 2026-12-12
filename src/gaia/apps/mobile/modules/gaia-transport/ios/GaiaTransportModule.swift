@@ -305,7 +305,7 @@ private final class Pairing: @unchecked Sendable {
 
   private func finish(_ origin: String, status: Int, data: Data) {
     guard status == 200 else {
-      promise.resolve(["status": status, "origin": origin, "body": String(decoding: data, as: UTF8.self)])
+      promise.resolve(["status": status, "origin": origin, "body": String(decoding: withoutToken(data), as: UTF8.self)])
       return
     }
     guard var answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
