@@ -92,6 +92,14 @@ type CanonicalStatusEvent struct {
 	// Skills are the installed skills the user can run by typing /<name>. Sent
 	// with the model ping and after /skills; nil means "not reported".
 	Skills []SkillCommand `json:"skills,omitempty"`
+	// PermissionModes are the modes the agent can be put in, sent with the
+	// model ping. The TUI offers workspace only to an agent that lists it;
+	// nil (an older agent, or a native one) offers none of the newer modes.
+	PermissionModes []string `json:"permission_modes,omitempty"`
+	// CommandsAsk says why workspace mode's shell commands still ask on this
+	// PC ("unsupported_os", "not_installed", "blocked"); empty when they run
+	// in the sandbox, or when not reported.
+	CommandsAsk string `json:"commands_ask,omitempty"`
 }
 
 // PlanState is a plan as the agent runs it.

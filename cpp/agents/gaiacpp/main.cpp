@@ -236,6 +236,7 @@ void printUsage() {
         "                            at half and 80% of it, tools are cut to it, and the run\n"
         "                            stops for a closing answer just before (0 = none, the\n"
         "                            default; env GAIA_TIME_LIMIT)\n"
+        "  --max-minutes N           The same limit in whole minutes, as gaiacode takes it\n"
         "  --no-final-check          With -p, take the first answer as given: don't send it\n"
         "                            back once to be checked against the task (env\n"
         "                            GAIA_FINAL_CHECK=0)\n"
@@ -577,6 +578,13 @@ Cli parseArgs(int argc, char** argv) {
             const std::string v = need(i, a);
             cli.timeLimit = toInt(a, v);
             if (cli.timeLimit < 0) usageError(a + " needs a whole number of seconds, 0 for none, got '" + v + "'");
+        }
+        else if (a == "--max-minutes") {
+            const std::string v = need(i, a);
+            const int minutes = toInt(a, v);
+            if (minutes < 0 || minutes > (std::numeric_limits<int>::max)() / 60)
+                usageError(a + " needs a whole number of minutes, 0 for none, got '" + v + "'");
+            cli.timeLimit = minutes * 60;
         }
         else if (a == "--reasoning-budget") {
             const std::string v = need(i, a);

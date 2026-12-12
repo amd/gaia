@@ -31,6 +31,7 @@ import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
 import { restoreFailedText } from './utils/restoreNotice';
 import { useNotificationStore } from './stores/notificationStore';
+import { handleDeviceEvent, useDeviceStore } from './stores/deviceStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
 import { useTrayBridge } from './hooks/useTrayBridge';
@@ -50,6 +51,8 @@ import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTar
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
 import { isDesktopApp, isMacPlatform } from './utils/platform';
+import { NEW_CHAT_TITLE } from './utils/constants';
+import { requestErrorParam } from './utils/requestErrors';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
@@ -420,7 +423,7 @@ function App() {
             slowCount.current = 0;
             slowSince.current = null;
             setBackendSlow(false);
-            setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            setBackendError(getT()('banner.httpError', { status: outcome.httpStatus, message: outcome.message }));
             useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
@@ -566,6 +569,9 @@ function App() {
         };
     }, [setCurrentSession, setMessages]);
 
+    // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
+    useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
         let es: EventSource | null = null;
@@ -584,6 +590,7 @@ function App() {
                     log.api.warn('Malformed session event', err);
                     return;
                 }
+                if (handleDeviceEvent(data)) return;
                 if (data.type === 'set_active_session' && data.session_id
                     && data.session_id !== useChatStore.getState().currentSessionId) {
                     setCurrentSession(data.session_id);
@@ -628,7 +635,7 @@ function App() {
         let session;
         try {
             session = await api.createSession({
-                title: 'New chat',
+                title: NEW_CHAT_TITLE,
                 agent_type: FLAGSHIP_AGENT_ID,
                 document_ids: store.draftDocumentIds,
                 private: store.draftPrivate,
@@ -660,11 +667,11 @@ function App() {
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
-        let unset = 'permission mode';
+        let internetUnset = false;
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
             // Off before the first turn, so not even that one goes online.
-            unset = 'internet setting';
+            internetUnset = true;
             if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
@@ -679,10 +686,10 @@ function App() {
         setMessages([]);
         setDraftText('');
         if (modeError) {
-            setCreateError(
-                `The chat was created, but its ${unset} could not be set, so your message was not sent${
-                    session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
-            );
+            const key = internetUnset
+                ? (session.private ? 'newChat.internetFailed' : 'newChat.internetFailedKept')
+                : (session.private ? 'newChat.modeFailed' : 'newChat.modeFailedKept');
+            setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
         store.resetDraftPermissionMode();
@@ -893,7 +900,7 @@ function App() {
         } catch (err) {
             log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
-            setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.startFailed'));
         } finally {
             announceMobileAccess(active);
         }
@@ -908,7 +915,7 @@ function App() {
             setShowMobileAccess(false);
         } catch (err) {
             log.system.error('Could not stop mobile access', err);
-            setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.stopFailed'));
         } finally {
             announceMobileAccess(active);
         }

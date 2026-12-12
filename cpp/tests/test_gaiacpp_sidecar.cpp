@@ -4461,7 +4461,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
 }
 
 #ifndef _WIN32
-TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
+TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
     const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
@@ -4484,9 +4484,10 @@ TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWor
     auto events = t.events();
     const int idx = indexOf(events, "tool_result");
     ASSERT_GE(idx, 0) << t.describe();
-    const std::string summary = events[idx]["data"].value("summary", "");
-    EXPECT_NE(summary.find("report.docx: this PC has no unzip program"), std::string::npos) << summary;
-    EXPECT_EQ(summary.find("looks damaged"), std::string::npos) << summary;
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "ok") << data.dump();
+    ASSERT_EQ(data["indexed"].size(), 1u) << data.dump();
+    EXPECT_TRUE(data["failed"].empty()) << data.dump();
 }
 #endif
 

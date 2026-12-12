@@ -201,10 +201,6 @@ std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version)
 /// version is missing or unparseable (indeterminate, never a fake pass).
 std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum);
 
-/// Compare two Lemonade model IDs tolerating case and a leading "user." prefix
-/// (mirrors Python's _model_ids_match).
-bool modelIdsMatch(const std::string& a, const std::string& b);
-
 /// Read-only readiness probe result backing GET /v1/gaia/init.
 struct InitProbeResult {
     bool ready = false;

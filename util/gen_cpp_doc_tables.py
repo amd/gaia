@@ -7,7 +7,8 @@ The tables in cpp/README.md and docs/cpp/ are written between marker comments
 from what the code actually holds:
 
 * every ``"GAIA_*"``, ``"GAIACPP_*"``, ``"LEMONADE_*"`` or ``"FIREWORKS_*"``
-  string literal in the shipped C++ (not its tests), described by ``ENV_VARS``;
+  string literal, and ``"NO_COLOR"``, in the shipped C++ (not its tests),
+  described by ``ENV_VARS``;
 * every header under cpp/include/gaia/, summarised by its opening comment.
 
 Usage:
@@ -39,7 +40,7 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
 
 # Found by name, not by call shape, so a read moved into a settings loader or a
 # table of names is still found.
-ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+)"')
+ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+|NO_COLOR)"')
 
 # The settings table names each variable once; a read is a use of its
 # `Setting::X` id, credited to the part of the code that uses it.
@@ -273,6 +274,13 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "LEMONADE_MODEL": EnvVar(
         "-", "`LemonadeClient`'s model when its config names none"
+    ),
+    "NO_COLOR": EnvVar(
+        "-",
+        "When set and not empty, the console's progress, errors and approval prompts "
+        "carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are "
+        "coloured only on a terminal, never into a pipe or a file. The full-screen "
+        "terminal UI keeps its own colours",
     ),
 }
 

@@ -27,6 +27,7 @@ namespace gaia {
 
 using json = nlohmann::json;
 using detail::lowerAscii;
+using detail::programName;
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -584,19 +585,6 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
     }
     flush();
     return out;
-}
-
-// The program a word runs: folders and a Windows suffix dropped, lowercased.
-std::string programName(const std::string& word) {
-    std::string name = lowerAscii(word.substr(word.find_last_of("/\\") + 1));
-    for (const char* ext : {".exe", ".cmd", ".bat", ".com"}) {
-        const size_t n = std::strlen(ext);
-        if (name.size() > n && name.compare(name.size() - n, n, ext) == 0) {
-            name.resize(name.size() - n);
-            break;
-        }
-    }
-    return name;
 }
 
 // The language an interpreter runs, or "" when `name` is not one.

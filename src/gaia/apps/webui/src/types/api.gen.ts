@@ -1420,7 +1420,7 @@ export interface CustomModelRequest {
  * The mode new chats start in.
  */
 export interface DefaultPermissionModeResponse {
-  default_mode: "ask" | "auto" | "full_access";
+  default_mode: "ask" | "auto" | "workspace" | "full_access";
   [k: string]: unknown | undefined;
 }
 /**
@@ -3132,7 +3132,8 @@ export interface PermissionGrantResponse {
 }
 /**
  * ``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
- * need asking; ``full_access`` runs them all unasked.
+ * need asking; ``workspace`` runs file edits and commands in the chat's
+ * folders unasked; ``full_access`` runs them all unasked.
  */
 export interface PermissionModeRequest {
   mode: string;
@@ -3142,7 +3143,7 @@ export interface PermissionModeRequest {
  * and the grants kept for every chat.
  */
 export interface PermissionsListResponse {
-  default_mode: "ask" | "auto" | "full_access";
+  default_mode: "ask" | "auto" | "workspace" | "full_access";
   saved: SavedGrantResponse[];
   sessions: SessionPermissionsResponse[];
   [k: string]: unknown | undefined;
@@ -3161,7 +3162,7 @@ export interface SavedGrantResponse {
  */
 export interface SessionPermissionsResponse {
   grants: PermissionGrantResponse[];
-  mode: "ask" | "auto" | "full_access";
+  mode: "ask" | "auto" | "workspace" | "full_access";
   session_id: string;
   [k: string]: unknown | undefined;
 }
@@ -4128,7 +4129,7 @@ export interface SetupPlanResponse {
   memory_gb: number | null;
   memory_source: string | null;
   models: SetupPlanModel[];
-  npu: SetupNpuStatus;
+  npu: SetupNpuStatus | null;
   options: SetupOption[];
   profile: string;
   recommended_model: string | null;
@@ -4181,7 +4182,7 @@ export interface SetupRemoveModelResponse {
   memory_gb: number | null;
   memory_source: string | null;
   models: SetupPlanModel[];
-  npu: SetupNpuStatus;
+  npu: SetupNpuStatus | null;
   options: SetupOption[];
   profile: string;
   recommended_model: string | null;

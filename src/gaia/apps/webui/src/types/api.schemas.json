@@ -3085,8 +3085,8 @@
           {
             "discriminator": {
               "mapping": {
-                "False": "#/components/schemas/EstimatedTokenizer",
-                "True": "#/components/schemas/ExactTokenizer"
+                "false": "#/components/schemas/EstimatedTokenizer",
+                "true": "#/components/schemas/ExactTokenizer"
               },
               "propertyName": "exact"
             },
@@ -3911,6 +3911,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Default Mode",
@@ -10885,7 +10886,7 @@
     "type": "object"
   },
   "PermissionModeRequest": {
-    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``full_access`` runs them all unasked.",
+    "description": "``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which\nneed asking; ``workspace`` runs file edits and commands in the chat's\nfolders unasked; ``full_access`` runs them all unasked.",
     "properties": {
       "mode": {
         "title": "Mode",
@@ -10906,6 +10907,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Default Mode",
@@ -13676,6 +13678,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Mode",
@@ -15948,7 +15951,14 @@
         "type": "array"
       },
       "npu": {
-        "$ref": "#/components/schemas/SetupNpuStatus"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SetupNpuStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "options": {
         "items": {
@@ -16190,7 +16200,14 @@
         "type": "array"
       },
       "npu": {
-        "$ref": "#/components/schemas/SetupNpuStatus"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SetupNpuStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "options": {
         "items": {

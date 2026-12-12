@@ -560,6 +560,23 @@
 
 .sp-segmented button.is-risky.is-selected { color: var(--accent-yellow); }
 
+/* Four modes need the whole row once the pill wraps under its label, and
+   tighter options so the longest translations (es-419, pt-BR) fit on one line.
+   One that still doesn't fades out at its end, like other cut text; its title
+   keeps the name. */
+.sp-row-permission .sp-row-end { max-width: 100%; }
+.sp-row-permission .sp-segmented { max-width: 100%; }
+.sp-row-permission .sp-segmented button {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 2px var(--sp-space-1);
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
 .sp-toggle.is-warn { color: var(--accent-yellow); }
 
 /* ── Dialogs ────────────────────────────────────────────────────────── */
