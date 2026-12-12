@@ -542,7 +542,8 @@ def delete_knowledge(knowledge_id: str) -> Dict:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
     if is_about_user(item):
         # Copies of the same fact go too, or the deleted fact is still recalled.
-        deleted = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        deleted = gone.ids if gone else []
     elif store.delete(knowledge_id, allow_privileged=True):
         deleted = [knowledge_id]
     else:

@@ -1295,9 +1295,12 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         try {
             const auto gone = this->forget(a.value("id", ""));
             if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
-            // The Agent UI names what went; a private memory's text stays out of the result and its logs.
-            if (gone->sensitive) return {{"status", "success"}, {"sensitive", true}};
-            return {{"status", "success"}, {"erased", redactCredentials(gone->content)}};
+            // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
+            const std::string& text = gone->content;
+            if (gone->sensitive || !refusalFor(text).empty() || redactCredentials(text) != text) {
+                return {{"status", "success"}, {"sensitive", true}};
+            }
+            return {{"status", "success"}, {"erased", text}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }

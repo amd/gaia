@@ -372,6 +372,33 @@ TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
     EXPECT_EQ(m.count(), 0u);
 }
 
+// A credential kept before the save gate refused it reads as a private memory, never as a masked sentence.
+TEST(MemoryStoreTest, ForgetResultHidesACredentialLikeMemory) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path db = fs::temp_directory_path() / ("gaia-mem-" + std::to_string(rng()) + ".db");
+    {
+        MemoryStore m(db.string());
+        ToolRegistry reg;
+        m.registerTools(reg);
+        reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (const std::string secret : {"Wifi password is correct-horse-battery-staple",
+                                         "My OpenAI key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+                                         "Backup login https://alice:hunter2pass@example.com/files"}) {
+            const std::string id = m.remember("Keeps the garden tools in the shed");
+            {
+                Database raw(db.string());
+                raw.prepare("UPDATE knowledge SET content = ? WHERE id = ?").bindAll(secret, id).execute();
+            }
+            const json r = reg.executeTool("forget", json{{"id", id}});
+            EXPECT_EQ(r["status"], "success") << secret;
+            EXPECT_EQ(r.value("sensitive", false), true) << r.dump();
+            EXPECT_FALSE(r.contains("erased")) << r.dump();
+        }
+    }
+    std::error_code ec;
+    fs::remove(db, ec);
+}
+
 // Deleting or rewriting a memory asks first: unasked, declined or unattended, the memory stays as it was.
 TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     MemoryStore m(":memory:");
