@@ -85,6 +85,12 @@ describe('a cut-off turn that ran commands', () => {
         expect(document.body).not.toHaveTextContent('armada code start');
     });
 
+    it('leaves out what the buttons do on an older reply that has none', () => {
+        render(<MessageBubble message={{ ...base, content }} />);
+        expect(screen.getByRole('note')).not.toHaveTextContent('Continue picks up');
+        expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    });
+
     it('offers Continue beside Try again', () => {
         const onContinue = vi.fn();
         render(<MessageBubble message={{ ...base, content }} onTryAgain={vi.fn()} onContinue={onContinue} />);

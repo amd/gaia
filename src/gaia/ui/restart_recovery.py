@@ -123,12 +123,18 @@ def _steps_mark(steps: List[Dict[str, Any]]) -> tuple:
     A thought growing word by word doesn't change it, so a long turn's steps
     are not written out again on every save.
     """
-    last = steps[-1]
+    # A tool can finish after a later thought was added, so watch it apart.
+    tool = next((s for s in reversed(steps) if s.get("type") == "tool"), None)
     return (
         len(steps),
-        last.get("active"),
-        "result" in last,
-        last.get("detail") if last.get("type") == "tool" else None,
+        steps[-1].get("active"),
+        tool
+        and (
+            tool.get("active"),
+            "result" in tool,
+            "commandOutput" in tool,
+            tool.get("detail"),
+        ),
     )
 
 
@@ -190,6 +196,9 @@ class TurnJournal:
                 self._tools.append(event["tool"])
                 continue
             if kind in ("thinking", "status") and event.get("retracts_answer"):
+                self._text = ""
+            elif kind == "commentary" and self._steps is not None:
+                # Those words became a step; kept there, not in the reply too.
                 self._text = ""
             content = event.get("content")
             if not isinstance(content, str):

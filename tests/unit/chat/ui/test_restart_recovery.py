@@ -1074,3 +1074,65 @@ async def test_steps_are_saved_again_only_when_one_starts_or_ends(tmp_path):
     finally:
         db.close()
     assert [s is not None for s in saved] == [True, False, True]
+
+
+async def test_a_comment_before_a_command_shows_once_after_a_restart(tmp_path):
+    """The words written before a command become a step; the cut-off reply
+    showed them as its text as well."""
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    steps = []
+    try:
+        sid = db.create_session()["id"]
+        db.begin_turn(sid, "hunt for bugs")
+        journal = restart_recovery.TurnJournal(
+            db, sid, interval=0.0, steps=lambda: steps
+        )
+        journal.observe(_chunk("Let me start the run."))
+        steps.append({"type": "commentary", "detail": "Let me start the run."})
+        journal.observe(
+            'data: {"type": "commentary", "content": "Let me start the run."}\n\n'
+        )
+        steps.append(_command_step("armada code start .", "Started run u2sr"))
+        journal.observe('data: {"type": "tool_start", "tool": "run_shell_command"}\n\n')
+        journal.observe(_chunk("It started run u2sr; checking"))
+        with _new_server():
+            assert recover_interrupted_work(db)["turns"] == 1
+        reply = db.get_messages(sid)[-1]
+    finally:
+        db.close()
+    assert reply["content"].startswith("It started run u2sr; checking\n\n")
+    assert reply["content"].count("Let me start the run.") == 0
+    assert reply["agent_steps"][0]["detail"] == "Let me start the run."
+
+
+async def test_a_command_that_ends_after_a_later_thought_keeps_its_output(tmp_path):
+    """A thought added while a command ran hid its finish from the save check,
+    so a cut-off reply called a finished command still running."""
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    command = _command_step("armada code start .", stdout=None, active=True)
+    steps = [command]
+    try:
+        sid = db.create_session()["id"]
+        db.begin_turn(sid, "hunt for bugs")
+        journal = restart_recovery.TurnJournal(
+            db, sid, interval=0.0, steps=lambda: steps
+        )
+        journal.observe(_chunk("Starting"))
+        steps.append({"type": "thinking", "detail": "wait for it", "active": True})
+        journal.observe(_chunk("."))
+        command.update(
+            active=False,
+            result="done",
+            commandOutput={
+                "command": "armada code start .",
+                "stdout": "Started run u2sr",
+            },
+        )
+        journal.observe(_chunk("."))
+        with _new_server():
+            assert recover_interrupted_work(db)["turns"] == 1
+        reply = db.get_messages(sid)[-1]["content"]
+    finally:
+        db.close()
+    assert "$ armada code start .\nStarted run u2sr" in reply
+    assert "still running when GAIA closed" not in reply

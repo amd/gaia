@@ -968,7 +968,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t.compose((say) => [
                                 cutOff.tools ? say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) }) : '',
                                 say(cutOff.notice),
-                                cutOff.ranCommands ? say('msg.cutOff.ranCommands') : '',
+                                // It names the buttons, so only beside them.
+                                cutOff.ranCommands && onContinue ? say('msg.cutOff.ranCommands') : '',
                             ].filter(Boolean).join(' '))}
                         </p>
                     )}
