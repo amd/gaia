@@ -2286,6 +2286,7 @@ jobs:
           $regressed = @()
           $failedCompare = $false
           $incomplete = @()
+          $harnessMismatch = @()
 
           # Say it, do not skip quietly. With nothing to compare against, this
           # step has no verdict to give, and a green check that looks like
@@ -2357,11 +2358,30 @@ jobs:
                 Write-Host "::warning::${category}: regression detected vs $baseline (see the diff above)."
                 $regressed += $category
               }
-              # Exit 3: the baseline was measured on another agent model or
-              # eval model. A config error, never a verdict, so always fatal.
+              # Exit 3: compare refused. A harness-only refusal is not a
+              # regression and must never be diffed anyway. On a dispatched
+              # report-mode run it is reported plainly and this run's own
+              # scorecard still publishes (the upload step is always()); with
+              # enforce=true, and on every non-dispatched run, it stays a
+              # fatal config error. Any other refusal stays fatal everywhere.
               3 {
-                Write-Host "::error::${category}: refused to compare - $baseline was captured on a different agent model or eval model than this run ($env:AGENT_MODEL, $env:EVAL_MODEL). The reason is printed above."
-                $failedCompare = $true
+                $global:LASTEXITCODE = 0
+                $harnessLines = @(& $env:VENV_PY -c "import sys; from gaia.eval.runner import harness_only_mismatch; r = harness_only_mismatch(sys.argv[1], sys.argv[2]); print(' '.join(r) if r else '')" "$baseline" "$current")
+                $harnessPair = if ($harnessLines.Count -gt 0) { ($harnessLines[-1] -join ' ').Trim() } else { '' }
+                if ($harnessPair) {
+                  $harnessLabels = $harnessPair -split '\s+'
+                  $harnessMismatch += $category
+                  $harnessNote = "baseline was captured on harness '$($harnessLabels[0])' but this run recorded '$($harnessLabels[1])', so nothing was compared. This is not a baseline regression. This run's own scorecard is uploaded as the 'eval-$env:EVAL_LANE' artifact."
+                  if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:ENFORCE -ne 'true') {
+                    Write-Host "::warning::${category}: HARNESS MISMATCH - $harnessNote Report mode on a dispatch does not fail the job for this; re-dispatch with harness=$($harnessLabels[0]) to compare, or with enforce=true to make a mismatch blocking."
+                  } else {
+                    Write-Host "::error::${category}: HARNESS MISMATCH - $harnessNote Failing: enforce=true needs a verdict, and a non-dispatched run must not pass over a harness it cannot compare."
+                    $failedCompare = $true
+                  }
+                } else {
+                  Write-Host "::error::${category}: refused to compare - $baseline was captured on a different agent model or eval model than this run ($env:AGENT_MODEL, $env:EVAL_MODEL). The reason is printed above."
+                  $failedCompare = $true
+                }
               }
               default {
                 Write-Host "::error::${category}: compare failed with exit $LASTEXITCODE (not a regression verdict - a harness/IO error)."
@@ -2387,6 +2407,11 @@ jobs:
             Write-Host "INCOMPLETE (partial run, only what ran was compared, not a pass): $($incomplete -join ' ')"
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "**INCOMPLETE - partial run, only what ran was compared, not a pass:** $($incomplete -join ', ')" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          if ($harnessMismatch.Count -gt 0) {
+            Write-Host "HARNESS MISMATCH (not compared, not regressions): $($harnessMismatch -join ' ')"
+            "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "**HARNESS MISMATCH - not compared, not a regression:** $($harnessMismatch -join ', ') ran on a different harness than its baseline, so no verdict was produced for it. Its own scorecard is in the 'eval-$env:EVAL_LANE' artifact; re-dispatch with the baseline's harness to compare." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
           Write-Host "Model under test: $env:AGENT_MODEL"
           Write-Host "Baselines: $env:BASELINE_DIR (captured on the same model)"
