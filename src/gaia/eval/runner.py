@@ -3360,10 +3360,14 @@ def harness_only_mismatch(baseline_path, current_path):
     """``(baseline_harness, current_harness)`` if only the harness refuses the diff.
 
     ``None`` when the scorecards are comparable, or when any other axis (agent
-    model, eval model, a corrupt baseline meta) also refuses it. The flagship
-    workflow uses this to report a dispatched run's harness mismatch plainly
-    and publish its own scorecard instead of failing it as a regression, while
-    every other refusal keeps failing loudly. The diff itself is never run:
+    model, eval model, a corrupt baseline meta) also refuses it. An unread
+    harness (``UNKNOWN_HARNESS``) also returns ``None``: the workflow pins the
+    harness before the eval runs, so a scorecard that could not name its
+    harness is a broken measurement, not a chosen different harness, and must
+    stay on the fatal path. The flagship workflow uses this to report a
+    dispatched run's known harness mismatch plainly and publish its own
+    scorecard instead of failing it as a regression, while every other refusal
+    keeps failing loudly. The diff itself is never run:
     :func:`check_comparable` has already refused it.
     """
     baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
@@ -3371,6 +3375,8 @@ def harness_only_mismatch(baseline_path, current_path):
     try:
         check_comparable(baseline_path, baseline, current)
     except HarnessMismatchError as e:
+        if e.current_harness == UNKNOWN_HARNESS:
+            return None
         return (e.baseline_harness, e.current_harness)
     except ScorecardMismatchError:
         return None

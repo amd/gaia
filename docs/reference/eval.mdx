@@ -384,6 +384,8 @@ The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`,
 | 2 | A regression (or, with `--require-complete`, a missing or unmeasured scenario) |
 | 3 | Not comparable: the baseline was measured with a different agent model, eval model or harness (or, with `--require-same-fixtures`, on different fixtures or a different Lemonade build) |
 
+In `eval_flagship.yml`, a dispatched report-mode run that genuinely records a known different harness than its baseline is reported as a harness mismatch in the log and the job summary, and its own scorecard uploads with the lane artifact, instead of failing as if it had regressed; nothing is ever diffed across harnesses. The softening is narrow: an unread harness (`unknown`) stays fatal, a dispatch that had to compare and compared nothing because every category with a baseline mismatched fails as NOT CHECKED, and `enforce=true` dispatches plus tag and scheduled runs fail on any harness mismatch.
+
 ### Same fixtures, same Lemonade
 
 A scorecard also records a fingerprint of `tests/fixtures/gaia` and `eval/scenarios`,

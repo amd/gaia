@@ -5,13 +5,17 @@
 
 PR #9400 fixed dispatched runs recording ``unknown`` (the harness lookup now
 sends the UI token). What remained: when a dispatched run genuinely records a
-different harness than its baseline, the compare step refused with exit 3,
-the workflow reported it as a model mismatch and failed the job, even though
-the refusal is about comparability, not quality. The scorecards still must
-never be diffed across harnesses.
+known different harness than its baseline, the compare step refused with exit
+3, the workflow reported it as a model mismatch and failed the job, even
+though the refusal is about comparability, not quality. An unread harness
+(``unknown``) is a broken measurement, not a chosen harness, and stays fatal.
+The scorecards still must never be diffed across harnesses.
 """
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,11 +62,15 @@ def test_a_harness_only_difference_is_named_with_both_labels(tmp_path):
     assert harness_only_mismatch(baseline, current) == ("gaiapy", "gaiacpp")
 
 
-def test_an_unread_harness_is_a_harness_only_difference(tmp_path):
+def test_an_unread_harness_is_not_a_passable_mismatch(tmp_path):
+    # The workflow pins the harness and refuses a mismatched baseline before
+    # the eval runs, so a dispatched scorecard recording 'unknown' means the
+    # backend lookup failed: a broken measurement, not a chosen harness. It
+    # must stay on the fatal path.
     baseline = _baseline(tmp_path)
     current = _card(tmp_path / "current.json", harness="unknown")
 
-    assert harness_only_mismatch(baseline, current) == ("gaiapy", "unknown")
+    assert harness_only_mismatch(baseline, current) is None
 
 
 def test_compare_still_refuses_and_names_an_unread_harness_as_unread(tmp_path):
@@ -75,6 +83,8 @@ def test_compare_still_refuses_and_names_an_unread_harness_as_unread(tmp_path):
     assert err.value.current_harness == "unknown"
     # Still a ScorecardMismatchError, so the CLI keeps exiting 3 for it.
     assert isinstance(err.value, ScorecardMismatchError)
+    # ...but the classifier the workflow acts on excludes it.
+    assert harness_only_mismatch(baseline, current) is None
 
 
 def test_a_matching_harness_is_not_a_mismatch(tmp_path):
@@ -132,6 +142,40 @@ def test_a_corrupt_baseline_meta_is_not_harness_only(tmp_path):
     current = _card(tmp_path / "current.json", harness="gaiacpp")
 
     assert harness_only_mismatch(baseline, current) is None
+
+
+@pytest.mark.parametrize(
+    "harness, expected",
+    [("gaiapy", 0), ("gaiacpp", 3), ("unknown", 3)],
+)
+def test_the_cli_exits_3_for_a_harness_refusal_and_0_for_a_match(
+    tmp_path, harness, expected
+):
+    # The workflow softening lives above the CLI: the CLI itself never diffs
+    # across harnesses, whether the other harness is known or unread.
+    baseline = _baseline(tmp_path)
+    current = _card(tmp_path / "current.json", harness=harness)
+    env = dict(os.environ, USERPROFILE=str(tmp_path), HOME=str(tmp_path))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gaia.cli",
+            "eval",
+            "agent",
+            "--compare",
+            str(baseline),
+            str(current),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        check=False,
+        cwd=str(REPO_ROOT),
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 # --- the dispatch path records the harness it was dispatched with ------------
@@ -202,6 +246,25 @@ def test_the_mismatch_is_named_in_the_job_summary():
     run = _compare_step()
     assert "HARNESS MISMATCH - not compared, not a regression" in run
     assert "GITHUB_STEP_SUMMARY" in run
+
+
+def test_the_fatal_branch_names_harness_as_a_refusal_reason():
+    run = _compare_step()
+    assert "different agent model, eval model or harness" in run
+
+
+def test_a_dispatch_that_compared_nothing_because_of_harnesses_fails():
+    # Mirrors the no-baseline $mustCompare rule: a dispatch that must produce
+    # a verdict and compared nothing (every attempted category landed in the
+    # harness-mismatch bucket) is NOT CHECKED, not a pass. A partial mismatch
+    # (some categories really compared) keeps the warning path.
+    run = _compare_step()
+    assert "$compared += $category" in run
+    assert "$mustCompare -and $compared.Count -gt 0" in run
+    assert "$harnessMismatch.Count -eq $compared.Count" in run
+    start = run.index("if ($mustCompare -and $compared.Count -gt 0")
+    block = run[start : run.index("exit 1", start) + len("exit 1")]
+    assert "NOT CHECKED" in block
 
 
 def test_the_scorecard_upload_still_runs_always():
