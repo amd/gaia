@@ -240,6 +240,9 @@ def test_system_status_renders_the_complete_context_remedy(
 
     if source == "env":
         assert body["start_command"] == "/usr/bin/lemond"
+        assert body["start_instruction"] == "Run: /usr/bin/lemond"
+        assert body["start_hint_key"] == "run_command"
+        assert body["start_hint_params"] == {"command": "/usr/bin/lemond"}
     else:
         assert body["start_command"] is None
         assert "32768" in body["start_instruction"]
@@ -247,7 +250,10 @@ def test_system_status_renders_the_complete_context_remedy(
         # Additive structured hint for the Agent UI; the English sentence
         # above stays as the fallback for the CLI and TUI (#8080).
         assert body["start_hint_key"] == "service_context"
-        assert body["start_hint_params"] == {"context_size": 32768}
+        assert body["start_hint_params"] == {
+            "context_size": 32768,
+            "command": "systemctl --user start lemond",
+        }
 
 
 @pytest.mark.allow_network

@@ -112,8 +112,8 @@ class SystemStatus(BaseModel):
     # None for GAIA's own server, which GAIA starts by itself.
     start_instruction: Optional[str] = None
     start_command: Optional[str] = None
-    # Structured form of a no-command start hint: a stable code plus its
-    # parts (address, commands, context size), so the UI words it in its own
+    # Structured form of a start hint: a stable code plus its parts
+    # (address, commands, context size), so the UI words it in its own
     # language. ``start_instruction`` remains the English fallback as sent.
     start_hint_key: Optional[str] = None
     start_hint_params: Dict[str, Union[str, int]] = Field(default_factory=dict)

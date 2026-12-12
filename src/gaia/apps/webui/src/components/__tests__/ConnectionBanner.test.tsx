@@ -246,9 +246,22 @@ describe('the model server is down', () => {
         }
     });
 
+    it('keeps a command-bearing hint in the banner\'s command branch, once (#8080)', () => {
+        useChatStore.setState({ locale: 'ar', systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: '/usr/local/bin/lemond', start_instruction: 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond', start_hint_key: 'macos_app_or_command', start_hint_params: { command: '/usr/local/bin/lemond' } } as unknown as SystemStatus });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('لتشغيله يدويًا');
+            expect(container.querySelectorAll('code')).toHaveLength(1);
+            expect(container.querySelector('code')).toHaveAttribute('dir', 'ltr');
+            expect(container.querySelector('code')?.textContent).toBe('/usr/local/bin/lemond');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
     it('fills a structured hint\'s params in the interface language (#8080)', () => {
         const service = 'If Lemonade is stopped, run `systemctl --user start lemond`. In Lemonade\'s model settings, set the context size to 32768 and reload the model. Starting an already running service does not change its context size.';
-        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: service, start_hint_key: 'service_context', start_hint_params: { context_size: 32768 } } as unknown as SystemStatus });
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: service, start_hint_key: 'service_context', start_hint_params: { context_size: 32768, command: 'systemctl --user start lemond' } } as unknown as SystemStatus });
         const english = render(<ConnectionBanner />);
         expect(english.container).toHaveTextContent(service);
         english.unmount();
@@ -258,6 +271,7 @@ describe('the model server is down', () => {
             const { container } = render(<ConnectionBanner />);
             expect(container).toHaveTextContent('عيّن حجم السياق إلى 32768');
             expect(container).toHaveTextContent('أعد تحميل النموذج');
+            expect(container).toHaveTextContent('systemctl --user start lemond');
         } finally {
             useChatStore.setState({ locale: 'en' });
         }

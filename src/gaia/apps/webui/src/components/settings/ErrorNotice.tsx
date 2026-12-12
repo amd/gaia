@@ -33,7 +33,7 @@ export function startInstructionText(t: Translate, text: string | null | undefin
 
 type StartHintStatus = Pick<SystemStatus, 'start_instruction' | 'start_hint_key' | 'start_hint_params'>;
 
-/** The backend's no-command start hint, worded by its key with its parts; an unknown key, or missing parts, shows the English sentence as sent. */
+/** The backend's start hint, worded by its key with its parts; an unknown key, or missing parts, shows the English sentence as sent. */
 export function startHintText(t: Translate, status: StartHintStatus | null | undefined): string | null {
     if (!status) return null;
     const params = status.start_hint_params ?? {};
@@ -53,8 +53,19 @@ export function startHintText(t: Translate, status: StartHintStatus | null | und
             return t('server.startHint.notInstalled');
         case 'service_context': {
             const contextSize = params.context_size;
-            if (contextSize === undefined) break;
-            return t('server.startHint.serviceContext', { contextSize });
+            const command = params.command;
+            if (contextSize === undefined || typeof command !== 'string' || !command) break;
+            return t('server.startHint.serviceContext', { contextSize, command });
+        }
+        case 'run_command': {
+            const command = params.command;
+            if (typeof command !== 'string' || !command) break;
+            return t('server.startHint.runCommand', { command });
+        }
+        case 'macos_app_or_command': {
+            const command = params.command;
+            if (typeof command !== 'string' || !command) break;
+            return t('server.startHint.macosAppOrCommand', { command });
         }
         case 'windows_shells': {
             const { command, powershell_command: powershellCommand } = params;

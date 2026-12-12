@@ -270,6 +270,40 @@ describe('AdvancedSettings', () => {
         await waitFor(() => expect(document.body.textContent).toContain('شغّل خادم Lemonade من أيقونة Lemonade'));
     });
 
+    it.each([
+        ['en', 'Run: /usr/bin/lemond', 'Run: /usr/bin/lemond'],
+        ['ar', 'نفّذ:', '/usr/bin/lemond'],
+    ])('words a run-command start hint by its key (%s) (#8080)', async (locale, framing, command) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/bin/lemond',
+            start_instruction: 'Run: /usr/bin/lemond',
+            start_hint_key: 'run_command', start_hint_params: { command: '/usr/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain(command);
+    });
+
+    it.each([
+        ['en', 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond'],
+        ['ar', 'شغّل تطبيق Lemonade من مجلد التطبيقات'],
+    ])('words a macOS app-or-command start hint by its key (%s) (#8080)', async (locale, framing) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/local/bin/lemond',
+            start_instruction: 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond',
+            start_hint_key: 'macos_app_or_command', start_hint_params: { command: '/usr/local/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain('/usr/local/bin/lemond');
+    });
+
     it("GAIA's own server that is not answering says it starts on its own, with no command", async () => {
         // The backend sends no start hint for the server GAIA runs.
         const down = status({

@@ -503,7 +503,16 @@ def test_start_hint_modern_linux_names_systemctl_not_lemonade_server(mocker):
     # The Agent UI translates by this key, with the English sentence kept for
     # the CLI and TUI (#8080).
     assert hint.key == "service_context"
-    assert hint.params == {"context_size": 32768}
+    assert hint.params == {
+        "context_size": 32768,
+        "command": "systemctl --user start lemond",
+    }
+    assert hint.instruction == (
+        "If Lemonade is stopped, run `systemctl --user start lemond`. "
+        "In Lemonade's model settings, set the context size to 32768 "
+        "and reload the model. Starting an already running service "
+        "does not change its context size."
+    )
 
 
 @pytest.mark.usefixtures("no_chosen_server")
@@ -668,6 +677,11 @@ def test_start_hint_macos_names_the_daemon_via_real_detection(mocker):
     # The app is the normal macOS entry point, so name it alongside the CLI.
     assert "Lemonade app" in hint.instruction
     assert hint.foreground is True
+    assert hint.instruction == (
+        f"Start the Lemonade app from Applications, or run: {MACOS_DAEMON}"
+    )
+    assert hint.key == "macos_app_or_command"
+    assert hint.params == {"command": MACOS_DAEMON}
 
 
 def test_start_hint_macos_app_installed_but_no_binaries_describes_the_app(mocker):
@@ -832,6 +846,9 @@ def test_start_hint_instruction_embeds_the_command_verbatim(mocker):
     hint = describe_start_hint(ctx_size=65536)
 
     assert hint.command in hint.instruction
+    assert hint.instruction == "Run: /usr/bin/lemond"
+    assert hint.key == "run_command"
+    assert hint.params == {"command": "/usr/bin/lemond"}
 
 
 def test_start_hint_points_at_gaias_own_server_once_init_installed_it(

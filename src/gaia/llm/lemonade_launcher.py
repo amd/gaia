@@ -102,8 +102,8 @@ class StartHint:
     # True when ``command`` occupies the terminal until the server stops, so
     # a caller that needs the shell back can append " &".
     foreground: bool = False
-    # Stable code for the no-command remedies, so the Agent UI words the hint
-    # in its own language; ``instruction`` stays the English fallback.
+    # Stable code for the start remedies, so the Agent UI words the hint in
+    # its own language; ``instruction`` stays the English fallback.
     key: Optional[str] = None
     params: Dict[str, Union[str, int]] = field(default_factory=dict)
 
@@ -428,15 +428,16 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
             )
         spec = build_start_command(tooling)
         if spec.argv[0] == "systemctl" and ctx_size is not None:
+            command = _render_command(spec.argv, spec.env)
             return StartHint(
                 instruction=(
-                    "If Lemonade is stopped, run `systemctl --user start lemond`. "
+                    f"If Lemonade is stopped, run `{command}`. "
                     f"In Lemonade's model settings, set the context size to {ctx_size} "
                     "and reload the model. Starting an already running service "
                     "does not change its context size."
                 ),
                 key="service_context",
-                params={"context_size": ctx_size},
+                params={"context_size": ctx_size, "command": command},
             )
         command = _render_command(spec.argv, spec.env)
         if system == "Windows":
@@ -454,12 +455,16 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
         if system == "Darwin":
             # The app is the normal macOS path; the daemon is the CLI way.
             instruction = f"Start the Lemonade app from Applications, or run: {command}"
+            key = "macos_app_or_command"
         else:
             instruction = f"Run: {command}"
+            key = "run_command"
         return StartHint(
             instruction=instruction,
             command=command,
             foreground=spec.argv[0] != "systemctl",
+            key=key,
+            params={"command": command},
         )
 
     if system == "Darwin" and _macos_app_installed():
