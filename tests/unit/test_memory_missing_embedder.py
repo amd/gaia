@@ -10,6 +10,7 @@ restart retries it. Every test mocks Lemonade.
 
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -252,3 +253,156 @@ def test_an_unreachable_server_is_not_sent_a_pull(tmp_path):
         host = _start(tmp_path)
     client_cls.return_value.ensure_model_downloaded.assert_not_called()
     assert host._memory_unavailable_reason == MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE
+
+
+def _bare_host(reason, **attrs):
+    host = _Host()
+    host._memory_store = None
+    host._memory_unavailable_reason = reason
+    host._embedding_model = "embed-model"
+    for name, value in attrs.items():
+        setattr(host, name, value)
+    return host
+
+
+def test_failed_pull_reports_structured_parts_for_translation(tmp_path):
+    with _lemonade([NOT_FOUND], pulled=False, pull_error="disk full"):
+        host = _start(tmp_path)
+    message, key, params = host.memory_unavailable_parts()
+    assert message == host.memory_unavailable_message()
+    assert key == "chat.memoryNotPulledRetry"
+    assert params == {
+        "model": DEFAULT_EMBEDDING_MODEL,
+        "detailSuffix": (
+            f" (Embedding model '{DEFAULT_EMBEDDING_MODEL}' was not found, "
+            "and downloading it failed: disk full)"
+        ),
+        "url": "https://amd-gaia.ai/docs/reference/troubleshooting",
+    }
+
+
+def test_load_failed_reports_structured_parts():
+    from gaia.agents.base.memory import MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED
+
+    host = _bare_host(MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED)
+    message, key, params = host.memory_unavailable_parts()
+    assert message == host.memory_unavailable_message()
+    assert "would not load" in message
+    assert key == "chat.memoryLoadFailed"
+    assert params == {"model": "embed-model"}
+
+
+def test_unreachable_reports_structured_parts():
+    from gaia.agents.base.memory import MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE
+
+    host = _bare_host(
+        MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE, _memory_unavailable_detail="timed out"
+    )
+    with patch("gaia.agents.base.memory.configured_lemonade_url", return_value=None):
+        message, key, params = host.memory_unavailable_parts()
+        assert message == host.memory_unavailable_message()
+    assert key == "chat.memoryUnreachable"
+    assert params == {"detailSuffix": " (timed out)"}
+
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value="myserver:1234"),
+    ):
+        message, key, params = host.memory_unavailable_parts()
+    assert key == "chat.memoryUnreachableAt"
+    assert params == {"label": "myserver:1234", "detailSuffix": " (timed out)"}
+    assert "myserver:1234" in message
+
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value=None),
+    ):
+        _message, key, params = host.memory_unavailable_parts()
+    assert key == "chat.memoryUnreachableConfigured"
+    assert params == {"detailSuffix": " (timed out)"}
+
+
+def _en_memory_templates():
+    import json
+    import re
+
+    text = (
+        Path(__file__).resolve().parents[1].parent
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    return {
+        key: json.loads(f'"{raw}"')
+        for key, raw in re.findall(
+            r"'(chat\.memory[A-Za-z]+)':\s*\"((?:[^\"\\]|\\.)*)\"", text
+        )
+    }
+
+
+def _render(template, params):
+    import re
+
+    return re.sub(r"\{(\w+)\}", lambda m: params[m.group(1)], template)
+
+
+def test_the_english_warning_templates_render_the_backend_sentences(tmp_path):
+    """The en locale copies carry backend prose; a drift on either side fails here."""
+    templates = _en_memory_templates()
+    checked = []
+
+    def check(parts):
+        message, key, params = parts
+        assert _render(templates[key], params) == message
+        checked.append(key)
+
+    with _lemonade([NOT_FOUND], pulled=False, pull_error="disk full"):
+        host = _start(tmp_path)
+    check(host.memory_unavailable_parts())
+
+    from gaia.agents.base.memory import (
+        MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED,
+        MEMORY_UNAVAILABLE_MODEL_NOT_PULLED,
+        MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE,
+    )
+
+    # The not-registered embedder takes the download-it-yourself remedy.
+    host = _bare_host(MEMORY_UNAVAILABLE_MODEL_NOT_PULLED)
+    check(host.memory_unavailable_parts())
+
+    check(_bare_host(MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED).memory_unavailable_parts())
+
+    host = _bare_host(
+        MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE, _memory_unavailable_detail="timed out"
+    )
+    with patch("gaia.agents.base.memory.configured_lemonade_url", return_value=None):
+        check(host.memory_unavailable_parts())
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value="myserver:1234"),
+    ):
+        check(host.memory_unavailable_parts())
+    with (
+        patch(
+            "gaia.agents.base.memory.configured_lemonade_url",
+            return_value="http://myserver:1234",
+        ),
+        patch("gaia.agents.base.memory._endpoint_label", return_value=None),
+    ):
+        check(host.memory_unavailable_parts())
+
+    assert checked == [
+        "chat.memoryNotPulledRetry",
+        "chat.memoryNotPulledDownload",
+        "chat.memoryLoadFailed",
+        "chat.memoryUnreachable",
+        "chat.memoryUnreachableAt",
+        "chat.memoryUnreachableConfigured",
+    ]

@@ -756,6 +756,17 @@
         ],
         "title": "Kept"
       },
+      "key": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Key"
+      },
       "label": {
         "title": "Label",
         "type": "string"
@@ -835,6 +846,20 @@
           }
         ],
         "title": "Needsmodel"
+      },
+      "params": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Params"
       },
       "planNarrations": {
         "anyOf": [

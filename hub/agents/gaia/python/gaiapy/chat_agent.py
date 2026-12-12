@@ -872,13 +872,18 @@ _CROSS_LANGUAGE_NOTE = (
 )
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+def _mcp_failed_where_parts(names: List[str]):
+    """(connector display names, hand-added names) among failed *names*."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
     from gaia.connectors.registry import REGISTRY
 
     connectors = [REGISTRY.get(n).display_name for n in names if n in REGISTRY]
     hand_added = [n for n in names if n not in REGISTRY]
+    return connectors, hand_added
+
+
+def _where_text(connectors, hand_added, config_path: Path) -> str:
+    """The English where-to-fix sentence for already-split failed servers."""
     where = []
     if connectors:
         where.append(f"Check {', '.join(connectors)} in Settings > Connectors.")
@@ -889,6 +894,29 @@ def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
             "command and settings there."
         )
     return " ".join(where)
+
+
+def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
+    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+    connectors, hand_added = _mcp_failed_where_parts(names)
+    return _where_text(connectors, hand_added, config_path)
+
+
+def _mcp_failed_key(connectors, hand_added):
+    """The frontend key for a could-not-start notice, by where each server is fixed."""
+    if connectors and hand_added:
+        return (
+            "chat.mcpFailedBothOne"
+            if len(hand_added) == 1
+            else "chat.mcpFailedBothMany"
+        )
+    if connectors:
+        return "chat.mcpFailedConnectors"
+    return (
+        "chat.mcpFailedHandAddedOne"
+        if len(hand_added) == 1
+        else "chat.mcpFailedHandAddedMany"
+    )
 
 
 def _ensure_restore_failure_state(
@@ -970,8 +998,11 @@ class ChatAgent(
     # Why configured MCP servers are missing, and the last such notice shown,
     # so re-registering tools each turn doesn't repeat it.
     _mcp_unavailable_error: Optional[str] = None
+    _mcp_unavailable_kind: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
+    _mcp_dropped_key: Optional[str] = None
+    _mcp_dropped_params: Optional[dict] = None
     # Set once the agent has warned that search_tools is withheld.
     _search_withheld_warned: bool = False
     # Set when this agent registers search_tools; another agent's is dropped.
@@ -1200,6 +1231,12 @@ class ChatAgent(
             logger.debug("MCP not available: %s", _e)
             self._mcp_manager = None
             self._mcp_unavailable_error = str(_e) or type(_e).__name__
+            if isinstance(_e, (ImportError, ModuleNotFoundError)):
+                self._mcp_unavailable_kind = "missing"
+            elif isinstance(_e, json.JSONDecodeError) or "corrupt" in str(_e):
+                self._mcp_unavailable_kind = "corrupt"
+            else:
+                self._mcp_unavailable_kind = "generic"
 
         # Call parent constructor
         super().__init__(
@@ -2988,9 +3025,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if self._mcp_manager is None:
             if self._mcp_unavailable_error:
                 # The error is already a sentence; wrapping it doubled its brackets.
+                # The detail stays the exception text; the kind picks the
+                # translated framing around it (#7116 follow-up).
+                key = {
+                    "corrupt": "chat.mcpUnavailableCorrupt",
+                    "missing": "chat.mcpUnavailableMissing",
+                }.get(self._mcp_unavailable_kind or "", "chat.mcpUnavailable")
                 self._set_mcp_dropped_notice(
                     "Your MCP servers are unavailable this session. "
-                    f"{self._mcp_unavailable_error.rstrip()}"
+                    f"{self._mcp_unavailable_error.rstrip()}",
+                    key=key,
+                    params={"detail": self._mcp_unavailable_error.rstrip()},
                 )
             return
         try:
@@ -3018,7 +3063,15 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     f"MCP servers not loaded: {servers}. Together they add "
                     f"{total} tools, over the limit of {limit}. Turn some of "
                     "them off for this agent in Settings > Connectors so the "
-                    "rest fit."
+                    "rest fit.",
+                    key="chat.mcpOverLimit",
+                    params={
+                        "servers": ", ".join(
+                            f"{srv} ({n})" for srv, n in tool_counts.items()
+                        ),
+                        "total": str(total),
+                        "limit": str(limit),
+                    },
                 )
                 return
             before = len(_TOOL_REGISTRY)
@@ -3035,9 +3088,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             )
             if failed:
                 reasons = "; ".join(f"{srv} ({err})" for srv, err in failed.items())
+                connectors, hand_added = _mcp_failed_where_parts(list(failed))
+                where = _where_text(connectors, hand_added, _mcp_config_path)
                 self._set_mcp_dropped_notice(
-                    f"MCP servers that could not start: {reasons}. "
-                    f"{_where_mcp_servers_are_set_up(list(failed), _mcp_config_path)}"
+                    f"MCP servers that could not start: {reasons}. {where}",
+                    key=_mcp_failed_key(connectors, hand_added),
+                    params={
+                        "reasons": reasons,
+                        "connectors": ", ".join(connectors),
+                        "handAdded": ", ".join(hand_added),
+                        "configPath": str(_mcp_config_path),
+                    },
                 )
                 return
             self._set_mcp_dropped_notice(None)
@@ -3046,14 +3107,24 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             names = ", ".join(self._mcp_manager.config.get_servers())
             self._set_mcp_dropped_notice(
                 f"MCP servers not loaded{f': {names}' if names else ''}. "
-                f"Loading them failed: {e}"
+                f"Loading them failed: {e}",
+                key="chat.mcpLoadFailed",
+                params={"namesSuffix": f": {names}" if names else "", "error": str(e)},
             )
 
-    def _set_mcp_dropped_notice(self, notice: Optional[str]) -> None:
-        """Record why MCP servers are missing; ``None`` once they all load."""
+    def _set_mcp_dropped_notice(
+        self, notice: Optional[str], key=None, params=None
+    ) -> None:
+        """Record why MCP servers are missing; ``None`` once they all load.
+
+        ``key``/``params`` name the notice for the Agent UI's translation
+        (#7116); the English ``notice`` stays what the TUI and logs show.
+        """
         if notice and notice != self._mcp_dropped_notice:
             logger.warning(notice)
         self._mcp_dropped_notice = notice
+        self._mcp_dropped_key = key
+        self._mcp_dropped_params = params
         if notice is None:
             self._mcp_dropped_notice_shown = None
 
@@ -3071,7 +3142,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         target = getattr(self, "console", None)
         if target is None or isinstance(target, SilentConsole):
             return False
-        target.print_warning(notice)
+        target.print_warning(
+            notice, key=self._mcp_dropped_key, params=self._mcp_dropped_params
+        )
         self._mcp_dropped_notice_shown = notice
         return True
 

@@ -69,7 +69,7 @@ class _Host(CliSetupToolsMixin):
         self.console = self
 
     # -- console surface the sign-in handoff uses --------------------------
-    def print_warning(self, message: str) -> None:
+    def print_warning(self, message: str, key=None, params=None) -> None:
         self.warnings.append(message)
 
     def confirm_tool_execution(self, name, args) -> bool:

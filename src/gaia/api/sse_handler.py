@@ -187,9 +187,14 @@ class SSEOutputHandler(OutputHandler):
         """Print error message."""
         self._add_event("error", {"message": error_message, "recoverable": recoverable})
 
-    def print_warning(self, warning_message: str):
+    def print_warning(self, warning_message: str, key=None, params=None):
         """Print warning message."""
-        self._add_event("warning", {"message": warning_message})
+        event = {"message": warning_message}
+        if key:
+            event["key"] = key
+            if params:
+                event["params"] = params
+        self._add_event("warning", event)
 
     def print_info(self, message: str):
         """Print informational message."""

@@ -4,12 +4,13 @@
 /** A warning status the agent raises is a row of its own while the turn runs. */
 
 import { render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentActivity } from '../../components/AgentActivity';
 import { stripIsolates } from '../../i18n/registry';
 import { useChatStore } from '../../stores/chatStore';
 import type { StreamEvent } from '../../types';
 import { applyStatusEvent, selectToolStatus } from '../statusEvents';
+import { statusText } from '../streamSteps';
 
 vi.mock('../../services/api');
 
@@ -144,4 +145,52 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     } as StreamEvent, { current: 0 });
     expect(stripIsolates(useChatStore.getState().liveStatus ?? ''))
         .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
+});
+
+
+describe('structured warning statuses (#7116)', () => {
+    const warning = {
+        type: 'status', status: 'warning',
+        message: "Memory is unavailable this session: the embedding model 'embed-model' has not been pulled into Lemonade — Lemonade itself is running and reachable. Restart the agent to retry the download — a running session cannot recover memory on its own. See https://amd-gaia.ai/docs/reference/troubleshooting.",
+        key: 'chat.memoryNotPulledRetry',
+        params: { model: 'embed-model', detailSuffix: '', url: 'https://amd-gaia.ai/docs/reference/troubleshooting' },
+    } as StreamEvent;
+
+    it('renders the key with its params in English', () => {
+        expect(statusText(warning)).toBe(
+            "Memory is unavailable this session: the embedding model 'embed-model' has not been pulled into Lemonade — Lemonade itself is running and reachable. Restart the agent to retry the download — a running session cannot recover memory on its own. See https://amd-gaia.ai/docs/reference/troubleshooting."
+        );
+    });
+
+    it('renders the key in Arabic, params preserved', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const text = stripIsolates(statusText(warning));
+        expect(text).toContain('الذاكرة غير متاحة في هذه الجلسة');
+        expect(text).toContain('embed-model');
+        expect(text).toContain('https://amd-gaia.ai/docs/reference/troubleshooting');
+    });
+
+    it('falls back to the backend sentence for a key this build does not know', () => {
+        expect(statusText({ ...warning, key: 'chat.futureWarning' })).toBe(warning.message);
+    });
+
+    it('shows a structured warning as its translated row', () => {
+        const ids = { current: 0 };
+        applyStatusEvent(warning, ids);
+        const warnings = useChatStore.getState().agentSteps.filter((s) => s.success === false);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].label).toContain("embedding model 'embed-model'");
+    });
+});
+
+it('renders a saved structured warning from its key, not its English label', () => {
+    useChatStore.setState({ locale: 'ar' });
+    render(<AgentActivity isActive={false} steps={[{
+        id: 1, type: 'status', success: false,
+        label: "Memory is unavailable this session: the embedding model 'embed-model' has not been pulled into Lemonade",
+        key: 'chat.memoryNotPulledRetry',
+        params: { model: 'embed-model', detailSuffix: '', url: 'https://amd-gaia.ai/docs/reference/troubleshooting' },
+        timestamp: 1,
+    }]} />);
+    expect(screen.getByText(/الذاكرة غير متاحة في هذه الجلسة/)).toBeVisible();
 });

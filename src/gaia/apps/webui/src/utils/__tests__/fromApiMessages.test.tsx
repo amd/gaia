@@ -47,6 +47,19 @@ describe('fromApiMessages', () => {
         });
     });
 
+    it('keeps a structured warning key and params on saved steps', () => {
+        const [message] = fromApiMessages([row({ agent_steps: [{
+            id: 1, type: 'status', label: 'Memory is unavailable this session', success: false,
+            key: 'chat.memoryNotPulledRetry',
+            params: { model: 'embed-model', detailSuffix: '', url: 'https://amd-gaia.ai/docs/reference/troubleshooting' },
+        }] })]);
+        expect(message.agentSteps?.[0].key).toBe('chat.memoryNotPulledRetry');
+        expect(message.agentSteps?.[0].params).toEqual({
+            model: 'embed-model', detailSuffix: '',
+            url: 'https://amd-gaia.ai/docs/reference/troubleshooting',
+        });
+    });
+
     it('leaves a command step that is already under those names alone', () => {
         const commandOutput = { command: 'ls', stdout: 'a\n', stderr: '', returnCode: 2 };
         const [message] = fromApiMessages([row({ agentSteps: [{ id: 1, type: 'tool', label: 'x', commandOutput }] })]);

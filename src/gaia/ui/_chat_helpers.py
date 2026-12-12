@@ -30,7 +30,7 @@ import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -6274,17 +6274,24 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     and not event.get("phase")
                 ):
                     # A warning is part of the turn's record, not only its live line.
+                    # Its key/params ride along so a reopened chat renders it in
+                    # the reader's language instead of the saved English (#7116).
                     step_id += 1
-                    captured_steps.append(
-                        {
-                            "id": step_id,
-                            "type": "status",
-                            "label": event["message"],
-                            "active": False,
-                            "success": False,
-                            "timestamp": int(asyncio.get_running_loop().time() * 1000),
+                    step: Dict[str, Any] = {
+                        "id": step_id,
+                        "type": "status",
+                        "label": event["message"],
+                        "active": False,
+                        "success": False,
+                        "timestamp": int(asyncio.get_running_loop().time() * 1000),
+                    }
+                    if isinstance(event.get("key"), str):
+                        step["key"] = event["key"]
+                    if isinstance(event.get("params"), dict):
+                        step["params"] = {
+                            str(k): str(v) for k, v in event["params"].items()
                         }
-                    )
+                    captured_steps.append(step)
                 elif (
                     event_type == "status"
                     and event.get("phase") in _RECORDED_PHASES
