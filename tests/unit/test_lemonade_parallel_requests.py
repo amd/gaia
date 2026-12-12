@@ -399,6 +399,45 @@ def test_stepping_back_waits_for_the_load_and_for_room_after_it():
     gate.release()
 
 
+def test_a_load_from_a_thread_outside_keeps_newcomers_out_of_an_empty_gate():
+    gate = _ModelRequestGate()
+    gate.want_load()
+    assert gate.begin_load(0) is True
+    result = []
+    newcomer = threading.Thread(
+        target=lambda: result.append(gate.acquire(timeout=0.1, capacity=2))
+    )
+    newcomer.start()
+    newcomer.join(2.0)
+    assert result == [False]
+    gate.end_load()
+    assert gate.acquire(timeout=0.5, capacity=2)
+    gate.release()
+
+
+def test_a_load_nests_in_a_load_the_same_thread_runs():
+    """An unload and load that belong together: the inner one starts at once,
+    and the gate stays closed until the outer one ends."""
+    gate = _ModelRequestGate()
+    assert gate.acquire(capacity=2)
+    gate.want_load()
+    assert gate.begin_load(0) is True
+    gate.want_load()
+    assert gate.begin_load(0) is True
+    gate.end_load()
+    result = []
+    newcomer = threading.Thread(
+        target=lambda: result.append(gate.acquire(timeout=0.1, capacity=2))
+    )
+    newcomer.start()
+    newcomer.join(2.0)
+    assert result == [False]  # the outer load still runs
+    gate.end_load()
+    gate.release()
+    assert gate.acquire(timeout=0.5, capacity=2)
+    gate.release()
+
+
 @contextmanager
 def _resident(client, load):
     """*client* sees MODEL loaded at the window it wants; *load* stands in for
@@ -617,3 +656,141 @@ def test_unloading_after_a_corrupted_reply_waits_for_the_reply_sharing_it():
         b.join(5.0)
         a.join(5.0)
     assert events == ["B replied", "unload", "ModelOutputCorruptedError"]
+
+
+# ---------------------------------------------------------------------------
+# load_model and unload_model themselves: whoever calls them inside a request
+# sharing the model, the other replies finish first
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _reply_b_running(events):
+    """Request B holds MODEL beside another request and replies until the
+    block ends; its reply lands in *events*."""
+    b_replying, b_finish = threading.Event(), threading.Event()
+
+    def request_b():
+        with lemonade_client._holding_local_request_lock(MODEL, 2):
+            b_replying.set()
+            b_finish.wait(5.0)
+            events.append("B replied")
+
+    b = threading.Thread(target=request_b)
+    b.start()
+    assert b_replying.wait(2.0)
+    try:
+        yield
+    finally:
+        b_finish.set()
+        b.join(5.0)
+
+
+def _call_inside_a_shared_request(call, outcome):
+    def request_a():
+        try:
+            with lemonade_client._holding_local_request_lock(MODEL, 2):
+                call()
+        except Exception as e:  # pylint: disable=broad-except
+            outcome.append(e)
+
+    a = threading.Thread(target=request_a)
+    a.start()
+    return a
+
+
+def test_a_load_called_inside_a_shared_request_waits_for_the_other_reply():
+    """load_model is the one place a load reaches Lemonade; a caller already
+    inside a request sharing the model gets no shortcut past the replies."""
+    client = _client()
+    _share_two(client)
+    events, outcome = [], []
+    with (
+        patch.object(client, "cloud_model_provider", return_value=None),
+        patch.object(
+            client,
+            "_load_model_leased",
+            side_effect=lambda *a, **k: events.append("load"),
+        ),
+    ):
+        with _reply_b_running(events):
+            a = _call_inside_a_shared_request(
+                lambda: client.load_model(MODEL, prompt=False), outcome
+            )
+            time.sleep(0.4)
+            assert events == []  # the load waits for B's reply
+        a.join(5.0)
+    assert outcome == []
+    assert events == ["B replied", "load"]
+
+
+@pytest.mark.parametrize("model_name", [MODEL, None], ids=["scoped", "global"])
+def test_an_unload_called_inside_a_shared_request_waits_for_the_other_reply(
+    model_name,
+):
+    client = _client()
+    _share_two(client)
+    events, outcome = [], []
+    with patch.object(
+        client, "_send_request", side_effect=lambda *a, **k: events.append("unload")
+    ):
+        with _reply_b_running(events):
+            a = _call_inside_a_shared_request(
+                lambda: client.unload_model(model_name), outcome
+            )
+            time.sleep(0.4)
+            assert events == []  # the unload waits for B's reply
+        a.join(5.0)
+    assert outcome == []
+    assert events == ["B replied", "unload"]
+
+
+@pytest.mark.parametrize("action", ["load", "unload"])
+def test_a_load_or_unload_inside_a_shared_request_fails_at_the_wait_limit(action):
+    from gaia.daemon import broker_client
+
+    client = _client()
+    _share_two(client)
+    events, outcome = [], []
+
+    def call():
+        with broker_client.lease_wait_limit(0.3):
+            if action == "load":
+                client.load_model(MODEL, prompt=False)
+            else:
+                client.unload_model(MODEL)
+
+    with (
+        patch.object(client, "cloud_model_provider", return_value=None),
+        patch.object(
+            client, "_load_model_leased", side_effect=lambda *a, **k: events.append(a)
+        ),
+        patch.object(
+            client, "_send_request", side_effect=lambda *a, **k: events.append(a)
+        ),
+    ):
+        with _reply_b_running(events):
+            a = _call_inside_a_shared_request(call, outcome)
+            a.join(5.0)
+            assert events == []  # nothing reached Lemonade beside B's reply
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], broker_client.BrokerUnavailableError)
+    assert f"{action}ing it now would cut them off" in str(outcome[0])
+    # The failed wait left the gate as it was: a request gets in at once.
+    gate = lemonade_client._local_request_lock(MODEL)
+    assert gate.acquire(timeout=0.5, capacity=2)
+    gate.release()
+
+
+def test_an_unload_from_outside_any_request_runs_at_once():
+    """Unchanged from before sharing: an unload asked for from outside the
+    model's requests is not held back by their replies."""
+    client = _client()
+    _share_two(client)
+    events = []
+    with patch.object(
+        client, "_send_request", side_effect=lambda *a, **k: events.append("unload")
+    ):
+        with _reply_b_running(events):
+            client.unload_model(MODEL)
+            assert events == ["unload"]
