@@ -126,6 +126,116 @@ def test_control_sockets_and_the_screen_are_cut_off(fence_ok, repo):
     assert {"--unshare-pid", "--die-with-parent"} <= set(argv)
 
 
+posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX paths")
+
+
+@pytest.mark.parametrize(
+    "socket",
+    [
+        "/var/snap/lxd/common/lxd/unix.socket",
+        "/var/lib/incus/unix.socket",
+        "/run/libvirt",
+        "/var/run/libvirt",
+        "/run/dbus",
+        "/var/run/dbus",
+    ],
+)
+def test_privileged_local_sockets_are_named_to_hide(socket):
+    assert socket in ws._PRIVILEGED_SOCKETS
+
+
+def _fake_run(monkeypatch, *, dirs, links=None, var_run_is_link=True):
+    """A PC whose ``/run`` holds *dirs* and *links* (path -> target)."""
+    links = dict(links or {})
+    if var_run_is_link:
+        links["/var/run"] = "../run"
+    real_isdir, real_islink, real_readlink = (
+        ws.os.path.isdir,
+        ws.os.path.islink,
+        ws.os.readlink,
+    )
+    fake = {"/run", "/var/run", *dirs, *links}
+
+    def isdir(path):
+        path = os.fspath(path)
+        if path in links:
+            return True
+        if path in fake:
+            return True
+        return real_isdir(path)
+
+    def islink(path):
+        path = os.fspath(path)
+        if path in links:
+            return True
+        return False if path in fake else real_islink(path)
+
+    def readlink(path, *args, **kwargs):
+        path = os.fspath(path)
+        return links[path] if path in links else real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(ws.os.path, "isdir", isdir)
+    monkeypatch.setattr(ws.os.path, "islink", islink)
+    monkeypatch.setattr(ws.os, "readlink", readlink)
+
+
+@posix_only
+def test_run_is_emptied_so_no_service_socket_is_reachable(fence_ok, repo, monkeypatch):
+    _fake_run(monkeypatch, dirs={"/run/dbus", "/run/libvirt"})
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    assert argv[argv.index("/run") - 1] == "--tmpfs"
+    # /var/run is a link into /run here, so emptying /run covers it.
+    assert "/var/run" not in argv
+    # Nothing brings /run back, or a service socket in it.
+    for flag in ("--bind", "--ro-bind"):
+        for src, dest in _pairs(argv, flag):
+            assert dest != "/run", dest
+            for sock in ("/run/dbus", "/run/libvirt", "/run/incus"):
+                assert not dest.startswith(sock), dest
+
+
+@posix_only
+def test_a_var_run_of_its_own_is_emptied_too(fence_ok, repo, monkeypatch):
+    _fake_run(monkeypatch, dirs={"/var/run/dbus"}, var_run_is_link=False)
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    tmpfs = [argv[i + 1] for i, a in enumerate(argv) if a == "--tmpfs"]
+    assert {"/run", "/var/run"} <= set(tmpfs)
+
+
+@posix_only
+def test_sockets_outside_run_are_masked(fence_ok, repo, monkeypatch):
+    present = {"/var/snap/lxd/common/lxd/unix.socket", "/var/lib/incus/unix.socket"}
+    real_lexists = ws.os.path.lexists
+    monkeypatch.setattr(
+        ws.os.path, "lexists", lambda p: p in present or real_lexists(p)
+    )
+    monkeypatch.setattr(ws, "_real", lambda p: os.path.normpath(os.path.expanduser(p)))
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    masked = {dest for src, dest in _pairs(argv, "--ro-bind") if src == "/dev/null"}
+    assert present <= masked
+    unset = [argv[i + 1] for i, a in enumerate(argv) if a == "--unsetenv"]
+    assert "DBUS_SYSTEM_BUS_ADDRESS" in unset
+
+
+@posix_only
+def test_what_programs_need_from_run_comes_back_read_only(fence_ok, repo, monkeypatch):
+    _fake_run(
+        monkeypatch,
+        dirs={"/run/wrappers/bin", "/run/dbus"},
+        links={"/run/current-system": "/nix/store/abc-system"},
+    )
+    monkeypatch.setenv(
+        "PATH", "/run/wrappers/bin:/run/current-system/sw/bin:/run:/usr/bin"
+    )
+    argv = ws.command_argv("ls", str(repo), [str(repo)])
+    assert ["/nix/store/abc-system", "/run/current-system"] in _pairs(argv, "--symlink")
+    assert ["/run/wrappers/bin", "/run/wrappers/bin"] in _pairs(argv, "--ro-bind")
+    # A PATH entry of /run itself never brings the whole folder back.
+    assert all(dest != "/run" for _, dest in _pairs(argv, "--ro-bind"))
+    # Brought back after it is emptied, and before the command.
+    assert argv.index("/run/wrappers/bin") > argv.index("/run")
+
+
 def test_gaia_home_and_token_files_are_hidden(tmp_path, monkeypatch):
     home = tmp_path / "gaia-home"
     home.mkdir()

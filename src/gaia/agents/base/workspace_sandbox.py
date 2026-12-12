@@ -20,7 +20,8 @@ Today that is bubblewrap (``bwrap``) on Linux. Inside the fence:
   code only the person starts, like ``dist``;
 - files can be read, except GAIA's own state, credential files and folders,
   the secrets GAIA hands its child processes, and the sockets that would let
-  a command start a program outside the fence (the session bus, Docker);
+  a command start a program outside the fence (the session and system bus,
+  Docker, LXD, Incus, libvirt): ``/run`` is emptied;
 - there is no network, only the command's own loopback;
 - the command sees only its own processes.
 
@@ -98,6 +99,33 @@ _HOME_SECRET_FOLDERS = (
 )
 #: Sockets that start a program outside the fence when connected to.
 _CONTROL_SOCKETS = ("/run/docker.sock", "/run/podman", "/run/user/{uid}")
+#: Privileged local services that can act outside the fence for whoever
+#: connects. Those under ``/run`` go with it (:data:`_RUN_FOLDERS`); these stay
+#: hidden by name too, so a PC where ``/var/run`` is its own folder is covered.
+_PRIVILEGED_SOCKETS = (
+    "/var/snap/lxd/common/lxd/unix.socket",
+    "/var/snap/lxd/common/lxd-user/unix.socket",
+    "/var/lib/lxd/unix.socket",
+    "/var/lib/incus/unix.socket",
+    "/var/lib/incus/unix.socket.user",
+    "/run/incus",
+    "/run/libvirt",
+    "/var/run/libvirt",
+    "/run/dbus",
+    "/var/run/dbus",
+)
+#: Emptied in the fence: they hold the sockets of the PC's services.
+_RUN_FOLDERS = ("/run", "/var/run")
+#: What in ``/run`` programs need to start, and holds no socket: NixOS keeps
+#: its programs and their wrappers here; removable drives mount under ``media``.
+_RUN_KEPT = (
+    "/run/current-system",
+    "/run/booted-system",
+    "/run/wrappers",
+    "/run/opengl-driver",
+    "/run/opengl-driver-32",
+    "/run/media",
+)
 #: Environment variables that point a program at one of those, or at the screen.
 _UNSET_IN_FENCE = (
     "DBUS_SESSION_BUS_ADDRESS",
@@ -106,6 +134,7 @@ _UNSET_IN_FENCE = (
     "WAYLAND_DISPLAY",
     "XAUTHORITY",
     "DOCKER_HOST",
+    "DBUS_SYSTEM_BUS_ADDRESS",
 )
 
 #: Hidden folders and files tools regenerate, which hold caches or build output
@@ -268,6 +297,7 @@ def hidden_paths() -> List[str]:
     candidates.update(os.path.join(home, *parts) for parts in _HOME_SECRET_FOLDERS)
     uid = os.getuid() if hasattr(os, "getuid") else 0
     candidates.update(path.format(uid=uid) for path in _CONTROL_SOCKETS)
+    candidates.update(_PRIVILEGED_SOCKETS)
     for name in ("XDG_RUNTIME_DIR", "XAUTHORITY"):
         if os.environ.get(name, "").strip():
             candidates.add(os.environ[name])
@@ -710,8 +740,11 @@ def command_argv(
     ]
     # GAIA's own temp folder holds the secrets it hands its children.
     emptied = ["/tmp"]
+    run_args, run_emptied, run_kept = _run_mounts()
+    argv += run_args
+    emptied += run_emptied
     temp = _real(tempfile.gettempdir())
-    if not _inside(temp, "/tmp"):
+    if not any(_inside(temp, folder) for folder in emptied):
         argv += ["--tmpfs", temp]
         emptied.append(temp)
     opened = list(writable)
@@ -732,7 +765,7 @@ def command_argv(
         if any(_inside(path, folder) for folder in hidden_folders):
             continue
         # Gone with an emptied folder, unless a folder opened after it brought it back.
-        reopened = any(_inside(path, folder) for folder in opened)
+        reopened = any(_inside(path, folder) for folder in [*opened, *run_kept])
         if not reopened and any(_inside(path, folder) for folder in emptied):
             continue
         if os.path.isdir(path):
@@ -744,6 +777,46 @@ def command_argv(
         argv += ["--unsetenv", name]
     argv += ["--chdir", _real(cwd), "--", "/bin/sh", "-c", command]
     return argv
+
+
+def _run_mounts() -> Tuple[List[str], List[str], List[str]]:
+    """Empty ``/run`` (and ``/var/run`` where it is its own folder), then bring
+    back read-only what programs need from it: :data:`_RUN_KEPT` and each
+    ``PATH`` folder under it.
+
+    Returns ``(argv, emptied folders, folders brought back)``.
+    """
+    argv: List[str] = []
+    emptied: List[str] = []
+    for folder in _RUN_FOLDERS:
+        if os.path.isdir(folder) and not os.path.islink(folder):
+            argv += ["--tmpfs", folder]
+            emptied.append(folder)
+    kept: List[str] = []
+    wanted = list(_RUN_KEPT)
+    wanted += [
+        os.path.normpath(folder)
+        for folder in os.environ.get("PATH", "").split(os.pathsep)
+        if os.path.isabs(folder)
+    ]
+    for path in wanted:
+        # Strictly inside: bringing back a whole emptied folder would undo it.
+        if not any(_inside(path, f) and path != f for f in emptied):
+            continue
+        if any(_inside(path, folder) for folder in kept):
+            continue
+        if os.path.islink(path):
+            try:
+                argv += ["--symlink", os.readlink(path), path]
+            except OSError as exc:
+                logger.warning("Workspace sandbox left out %s (%s)", path, exc)
+                continue
+        elif os.path.isdir(path):
+            argv += ["--ro-bind", _real(path), path]
+        else:
+            continue
+        kept.append(path)
+    return argv, emptied, kept
 
 
 def reset_probe() -> None:
