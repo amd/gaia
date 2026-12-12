@@ -59,15 +59,16 @@ export default function appConfig(): ExpoConfig {
             bundleIdentifier: iosId,
             supportsTablet: true,
             infoPlist: {
-                // Every build reaches the paired PC at its home-network address; the native transport pins its certificate.
-                NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
+                // The pinned native transport reaches the PC in every build; the local-networking ATS exception is only for the dev client's plain-HTTP debugging.
+                NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: dev },
                 NSLocalNetworkUsageDescription: LOCAL_NETWORK_USE,
             },
         },
         android: { package: id },
         plugins: [
             'expo-router',
-            'expo-dev-client',
+            // Only development builds embed the Expo dev client.
+            ...(dev ? ['expo-dev-client'] : []),
             ['expo-localization', { supportsRTL: true, supportedLocales: LOCALE_CODES }],
             ['expo-camera', { cameraPermission: CAMERA_USE, microphonePermission: false, barcodeScannerEnabled: true }],
             ['expo-audio', { microphonePermission: false, enableBackgroundPlayback: true, enableBackgroundRecording: false }],

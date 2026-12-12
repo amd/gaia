@@ -49,7 +49,7 @@ describe('app config', () => {
         expect(() => readAppEnv('staging')).toThrow(/"staging"/);
     });
 
-    it('allows plain HTTP only in development, and every build reaches the home network', () => {
+    it('relaxes ATS for local networking and embeds the dev client only in development', () => {
         const dev = configFor('development');
         const prod = configFor('production');
 
@@ -58,13 +58,16 @@ describe('app config', () => {
             NSAllowsLocalNetworking: true,
         });
         expect(pluginOptions(dev, './plugins/withCleartextHosts').hosts).toEqual(['10.0.2.2', '127.0.0.1', 'localhost']);
+        expect(dev.plugins).toContain('expo-dev-client');
 
-        // The paired PC is a home-network address in production too; arbitrary loads stay off.
+        // Production reaches the PC through the pinned native transport; arbitrary loads
+        // stay off and the local-networking exception and dev client are gone.
         expect(prod.ios?.infoPlist?.NSAppTransportSecurity).toEqual({
             NSAllowsArbitraryLoads: false,
-            NSAllowsLocalNetworking: true,
+            NSAllowsLocalNetworking: false,
         });
         expect(pluginOptions(prod, './plugins/withCleartextHosts').hosts).toEqual([]);
+        expect(prod.plugins).not.toContain('expo-dev-client');
     });
 
     it('declares the web UI languages to iOS and Android', () => {
