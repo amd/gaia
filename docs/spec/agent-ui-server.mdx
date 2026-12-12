@@ -280,6 +280,7 @@ All 14 Pydantic models:
   - A device token is 256 random bits with a `gaiad_` prefix, stored only as its SHA-256, looked up by hash and compared in constant time. A new device stays pending, refused, until someone allows it on the PC; it expires after 10 minutes unallowed, and an allowed device unused for 90 days is unpaired. Unpairing ends its open requests and streams at once
   - The key, certificate and device table live in `~/.gaia/devices`, created 0700 (an owner-only, inherited ACL on Windows) with 0600 files written through a temp file and a rename. The listener refuses to start once anyone else can reach them. Agent tools can't read the folder, and `gaia diagnostics` never bundles it
   - Logs name devices by id, never a token, an invitation or any part of one; the listener writes no access log. Approvals (tool calls, folder grants, permission modes, goals, schedules, allowing a device) go to the audit log with who made them
+  - A device may give a new chat folders and documents within the PC's own limits; each grant is audited under the device and announced to the PC, and unpairing takes back what it can (documents) and lists what it can't (`grants_left`). A device must name the prompt it answers (`confirm_id`) and runs the flagship only
   - Scheduled runs and goals keep running while the listener is on: their pause is keyed on the public tunnel alone
 - **File path validation:** The `upload-path` endpoint sanitizes all user-provided paths:
   - Null byte rejection (prevents path injection)

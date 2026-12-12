@@ -46,6 +46,7 @@ export interface ApiSchemas {
   CreateSessionRequest: CreateSessionRequest;
   CustomModelRequest: CustomModelRequest;
   DeviceAccessStatus: DeviceAccessStatus;
+  DeviceGrantLeft: DeviceGrantLeft;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
   DevicePairingOffer: DevicePairingOffer;
@@ -662,6 +663,7 @@ export interface DeviceAccessStatus {
   error_code?: ("port_in_use" | "unsafe_folder" | "certificate" | "start_failed") | null;
   error_detail?: string | null;
   failed_redemptions?: FailedRedemption[];
+  grants_left?: DeviceGrantLeft[];
   idle_expiry_days: number;
   listening: boolean;
   pairing_expires_at?: string | null;
@@ -676,6 +678,17 @@ export interface FailedRedemption {
   address: string;
   at: string;
   reason: "expired" | "used" | "wrong" | "closed" | "rate_limited";
+}
+/**
+ * A folder an unpaired device gave a chat that GAIA could not take back.
+ *
+ * The chat's agent runs as its own process and keeps its folders until the
+ * chat is closed; the PC removes the chat or works on in it knowingly.
+ */
+export interface DeviceGrantLeft {
+  device_id: string;
+  folder: string;
+  session_id: string;
 }
 /**
  * A device redeeming the invitation it scanned.

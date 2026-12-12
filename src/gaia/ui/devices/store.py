@@ -52,7 +52,16 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS device_grants (
+    device_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('folder', 'document')),
+    target TEXT NOT NULL
+);
 """
+
+#: What a device gave a chat, undone when it is unpaired.
+GrantRow = Tuple[str, str, str, str]
 
 
 def token_hash(token: str) -> str:
@@ -233,6 +242,51 @@ class DeviceStore:
                 "SELECT * FROM paired_devices ORDER BY created_at"
             ).fetchall()
         return [self._device(row) for row in rows]
+
+    def record_grant(
+        self, device_id: str, session_id: str, kind: str, target: str
+    ) -> None:
+        """Note that *device_id* gave chat *session_id* a folder or document."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO device_grants (device_id, session_id, kind, target) "
+                "VALUES (?, ?, ?, ?)",
+                (device_id, session_id, kind, target),
+            )
+
+    def take_grants(self, device_ids: List[str]) -> List[GrantRow]:
+        """The grants *device_ids* made, removed from the table."""
+        if not device_ids:
+            return []
+        marks = ",".join("?" * len(device_ids))
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT device_id, session_id, kind, target FROM device_grants "
+                f"WHERE device_id IN ({marks})",
+                device_ids,
+            ).fetchall()
+            self._conn.execute(
+                f"DELETE FROM device_grants WHERE device_id IN ({marks})", device_ids
+            )
+        return [tuple(row) for row in rows]
+
+    def take_all_grants(self) -> List[GrantRow]:
+        """Every device's grants, removed from the table."""
+        with self._lock, self._conn:
+            rows = self._conn.execute(
+                "SELECT device_id, session_id, kind, target FROM device_grants"
+            ).fetchall()
+            self._conn.execute("DELETE FROM device_grants")
+        return [tuple(row) for row in rows]
+
+    def grants_left(self) -> List[GrantRow]:
+        """Grants kept by devices no longer paired: what unpairing couldn't undo."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT device_id, session_id, kind, target FROM device_grants "
+                "WHERE device_id NOT IN (SELECT id FROM paired_devices)"
+            ).fetchall()
+        return [tuple(row) for row in rows]
 
     def setting(self, key: str) -> Optional[str]:
         with self._lock:

@@ -10,8 +10,10 @@ and session-document attachments.
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -52,7 +54,12 @@ from ..models import (
     UpdateSessionRequest,
 )
 from ..run_manager import run_manager
-from ..security import flagship_only, from_local_pc
+from ..security import (
+    allowed_device,
+    audit_approval,
+    flagship_only,
+    from_local_pc,
+)
 from ..utils import (
     UPLOAD_LINK_RE,
     forget_document_cache,
@@ -251,7 +258,13 @@ async def create_session(
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
-    """Create a new chat session."""
+    """Create a new chat session.
+
+    A paired device may give it folders and documents as the PC can. Each one
+    goes to the audit log under that device, the PC is told, and unpairing the
+    device takes them back.
+    """
+    device = allowed_device(http_request)
     request.agent_type = flagship_only(http_request, request.agent_type)
     _reject_unknown_agent_type(request.agent_type)
     try:
@@ -280,6 +293,11 @@ async def create_session(
         session_permissions.seed_new_session(session["id"], start_mode)
         for folder in request.folders:
             session_environment.grant_folder(db, session["id"], folder)
+            audit_approval(
+                http_request, f"folder {folder} given to chat {session['id']}"
+            )
+        if device is not None and (request.folders or request.document_ids):
+            await _note_device_grants(http_request, device.device_id, session, request)
         return await _session_response(db, session)
     except Exception as e:
         if session is not None:
@@ -306,6 +324,33 @@ async def create_session(
                 else "Failed to create session. Check server logs for details."
             ),
         ) from e
+
+
+async def _note_device_grants(
+    http_request: Request, device_id: str, session: dict, request: CreateSessionRequest
+) -> None:
+    """Remember what a paired device gave a new chat, so unpairing takes it back,
+    and tell the PC."""
+    devices = http_request.app.state.devices
+    session_id = session["id"]
+    folders = [
+        str(Path(os.path.expanduser(folder)).resolve()) for folder in request.folders
+    ]
+    for folder in folders:
+        devices.record_grant(device_id, session_id, "folder", folder)
+    for doc_id in request.document_ids:
+        devices.record_grant(device_id, session_id, "document", doc_id)
+        audit_approval(http_request, f"document {doc_id} given to chat {session_id}")
+    await emit_pc_event(
+        {
+            "type": "device_granted",
+            "device_id": device_id,
+            "session_id": session_id,
+            "title": session.get("title"),
+            "folders": folders,
+            "documents": len(request.document_ids),
+        }
+    )
 
 
 @router.get("/api/sessions/events")

@@ -2124,8 +2124,8 @@ or unpaired token is a **401** (`code: device_unknown`), and a device token sent
 over plain http to the main server is a **401** too. What a device may call is
 in [What a paired device may call](#what-a-paired-device-may-call).
 
-Two events reach the PC's own windows on `GET /api/sessions/events`, and no one
-else's:
+These events reach the PC's own windows on `GET /api/sessions/events`, and no
+one else's:
 
 - `{"type": "device_paired", "device": PairedDevice, "actions": ["review", "deny"]}`
   when a device pairs. Review opens the device in the list; Deny unpairs it.
@@ -2133,6 +2133,10 @@ else's:
 - `{"type": "security_alert", "kind": "pairing_locked_out", "address", "at"}`
   when an address fails to pair 5 times in a minute and is locked out for 5
   minutes.
+- `{"type": "device_granted", "device_id", "session_id", "title", "folders", "documents"}`
+  when a device starts a chat with folders or documents (`documents` is a count).
+- `{"type": "device_grant_left", "device_id", "session_id", "folder"}` when an
+  unpaired device's folder can't be taken back from its chat.
 
 <AccordionGroup>
   <Accordion title="GET /api/devices/status">
@@ -4253,14 +4257,28 @@ serve a device, such as `GET /api/sessions/search` next to
 `GET /api/sessions/{session_id}`, is refused. A refused request is a **403** with `code: pc_only` that says to do it
 on the PC.
 
+A device may give a new chat folders and documents (`folders` and
+`document_ids` on `POST /api/sessions`), as the PC can and within the same
+limits: a folder too broad for the PC is a **400** from a device too. Each grant
+goes to the audit log under the device's id, and the PC's windows get a
+`device_granted` event. Unpairing the device, or resetting pairing, detaches the
+documents it gave. The flagship's process keeps a chat's folders for the chat's
+life, so a folder it can't take back is listed in `grants_left` on
+`GET /api/devices/status` and sent to the PC as `device_grant_left` until the
+chat is deleted.
+
+`POST /api/chat/confirm-tool` from a device without `confirm_id` is a **422**,
+so a late tap can't approve a newer prompt. A device may answer "Always allow"
+for its chat, never for every chat.
+
 ### Flagship only
 
 The Agent UI frontend sends `X-Gaia-Client: agent-ui` and runs the GAIA agent
-only. With that header, `POST /api/sessions` and `POST /api/chat/send` reject
-any other `agent_type` (**422**), an omitted one becomes `gaia`, and sending
-into a chat stored under another agent is a **409**. Requests without the
-header — the eval harness, the MCP bridge — may still pick any registered
-agent.
+only. With that header, and from every paired device, `POST /api/sessions`
+and `POST /api/chat/send` reject any other `agent_type` (**422**), an omitted
+one becomes `gaia`, and sending into a chat stored under another agent is a
+**409**. Requests on the PC without the header — the eval harness, the MCP
+bridge — may still pick any registered agent.
 
 ---
 

@@ -135,6 +135,8 @@ class DeviceAccess:
         self._clock = clock
         self.pairing = PairingWindow(clock=clock)
         self.requests = OpenRequests()
+        #: The backend's loop, for telling the PC from a worker thread.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._store: Optional[DeviceStore] = None
         self._listener: Optional[DeviceListener] = None
         self._pin: Optional[str] = None
@@ -175,6 +177,7 @@ class DeviceAccess:
             ListenerError: It can't start, or ``device_pairing`` is off; the
                 status says why too.
         """
+        self._loop = asyncio.get_running_loop()
         try:
             enabled = GaiaConfig.load().device_pairing
         except GaiaConfigError as e:
@@ -232,6 +235,7 @@ class DeviceAccess:
 
     async def resume(self) -> None:
         """At startup: turn the listener back on if the PC left it on."""
+        self._loop = asyncio.get_running_loop()
         try:
             if not GaiaConfig.load().device_pairing:
                 return
@@ -280,6 +284,8 @@ class DeviceAccess:
             for device_id in expired:
                 logger.info("Device %s expired and was unpaired", device_id)
                 self.requests.end(device_id)
+            if expired:
+                await asyncio.to_thread(self._take_back, store, expired)
 
     # ── What the PC sees ──────────────────────────────────────────────────
 
@@ -302,6 +308,7 @@ class DeviceAccess:
             "idle_expiry_days": DEVICE_IDLE_DAYS,
             "pending_expiry_minutes": PENDING_DEVICE_SECONDS // 60,
             "failed_redemptions": self.pairing.failures(),
+            "grants_left": self._grants_left(),
         }
 
     def devices(self) -> List[Device]:
@@ -411,7 +418,97 @@ class DeviceAccess:
             logger.info("Device %s unpaired", device_id)
             if end_requests:
                 self.requests.end(device_id)
+            self._take_back(store, [device_id])
         return gone
+
+    def record_grant(
+        self, device_id: str, session_id: str, kind: str, target: str
+    ) -> None:
+        """Note what a device gave a chat, so unpairing it takes that back."""
+        store = self._existing_store()
+        if store is None:
+            raise RuntimeError(
+                f"Device {device_id} granted chat {session_id} a {kind} with no "
+                "device table open; unpairing it could not take the grant back."
+            )
+        store.record_grant(device_id, session_id, kind, target)
+
+    def _tell_pc(self, event: dict) -> None:
+        """Send *event* to the PC's windows on the backend's loop, from any thread."""
+        from gaia.ui.routers.sessions import emit_pc_event
+
+        if self._loop is None:
+            logger.warning(
+                "No backend loop yet to tell the PC %s; status lists it", event
+            )
+            return
+        asyncio.run_coroutine_threadsafe(emit_pc_event(event), self._loop)
+
+    def _grants_left(self) -> List[dict]:
+        """What unpaired devices gave chats that GAIA couldn't take back."""
+        try:
+            store = self._existing_store()
+        except UnsafeDeviceFolderError:
+            return []  # unreadable; status's error_code already says why
+        db = getattr(self._app.state, "db", None)
+        if store is None or db is None:
+            return []
+        return [
+            {"device_id": device_id, "session_id": session_id, "folder": target}
+            for device_id, session_id, _kind, target in store.grants_left()
+            if db.get_session(session_id) is not None
+        ]
+
+    def _take_back(self, store: DeviceStore, device_ids: List[str]) -> None:
+        """Undo what *device_ids* granted; keep what can't be undone, listed."""
+        for row in self._undo_grants(store.take_grants(device_ids)):
+            store.record_grant(*row)
+
+    def _undo_grants(self, grants) -> list:
+        """Take back the folders and documents unpaired devices gave chats.
+
+        Returns the grants that could not be taken back.
+        """
+        from gaia.ui import session_environment
+
+        db = getattr(self._app.state, "db", None)
+        left = []
+        for device_id, session_id, kind, target in grants:
+            if db is None or db.get_session(session_id) is None:
+                continue  # the chat is gone, and its grants with it
+            try:
+                if kind == "folder":
+                    session_environment.remove_folder(db, session_id, target)
+                else:
+                    db.detach_document(session_id, target)
+            except session_environment.EnvironmentChangeError as e:
+                logger.error(
+                    "Unpaired device %s: could not take %s %s back from chat "
+                    "%s: %s It is listed in Settings > Phones and tablets.",
+                    device_id,
+                    kind,
+                    target,
+                    session_id,
+                    e,
+                )
+                left.append((device_id, session_id, kind, target))
+                self._tell_pc(
+                    {
+                        "type": "device_grant_left",
+                        "device_id": device_id,
+                        "session_id": session_id,
+                        "folder": target,
+                    }
+                )
+                continue
+            logger.info(
+                "Unpaired device %s: took %s %s back from chat %s",
+                device_id,
+                kind,
+                target,
+                session_id,
+            )
+        return left
 
     async def reset(self) -> None:
         """A new key and pin, every device unpaired; the listener as it was.
@@ -426,7 +523,9 @@ class DeviceAccess:
             was_listening = self.listening
             await self._stop(remember=False)
             pc_id = read_pc_id(self.folder / TABLE_NAME)
+            left = []
             if self._store is not None:
+                left = self._undo_grants(self._store.take_all_grants())
                 self._store.close()
                 self._store = None
             self.requests.end_all()
@@ -435,6 +534,8 @@ class DeviceAccess:
                 return
             reset_folder(self.folder)
             store = self._open_store()
+            for row in left:
+                store.record_grant(*row)
             if pc_id:
                 store.adopt_pc_id(pc_id)
             store.set_setting(_LISTENER_SETTING, "on" if was_listening else "off")

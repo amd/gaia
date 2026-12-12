@@ -46,6 +46,7 @@ from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from gaia.ui import api_token
+from gaia.ui.devices import DEVICE_TOKEN_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -363,11 +364,13 @@ def flagship_only(
 ) -> Optional[str]:
     """Hold Agent UI requests to the flagship; return the agent type to use.
 
-    Requests from other clients pass through unchanged. From the Agent UI, a
-    requested non-flagship agent is a 422, and a chat stored under a retired
-    agent is a 409 that says to start a new chat -- never a silent reroute.
+    Requests from other clients pass through unchanged. From the Agent UI or a
+    paired device, a requested non-flagship agent is a 422, and a chat stored
+    under a retired agent is a 409 that says to start a new chat -- never a
+    silent reroute.
     """
-    if request.headers.get(CLIENT_HEADER_NAME) != AGENT_UI_CLIENT:
+    from_app = request.headers.get(CLIENT_HEADER_NAME) == AGENT_UI_CLIENT
+    if not from_app and not on_device_listener(request):
         return agent_type
     if agent_type and agent_type != FLAGSHIP_AGENT_ID:
         raise HTTPException(
@@ -528,10 +531,7 @@ class ApiTokenMiddleware:
                 "devices, never over plain http.",
             )
             return
-        if (
-            path in TOKEN_EXEMPT_PATHS
-            or method == "OPTIONS"
-        ):
+        if path in TOKEN_EXEMPT_PATHS or method == "OPTIONS":
             await self.app(scope, receive, send)
             return
 
