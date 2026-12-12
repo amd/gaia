@@ -90,9 +90,9 @@ def end(
 
 
 def shared_loads_path() -> Path:
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "failures" / "recent-loads.json"
+    return machine_home() / "failures" / "recent-loads.json"
 
 
 def _share_load(entry: Dict[str, Any]) -> None:

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/filelock"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
@@ -62,12 +64,19 @@ func setDefaultModel(modelID string) error {
 	return nil
 }
 
-// gaiaConfigPath is the config.json Python reads (lemonade.ConfigPath).
+// gaiaConfigPath is the config.json Python reads default_model from
+// (lemonade.ConfigPath): the account's own once the PC has accounts.
 func gaiaConfigPath() (string, error) {
 	path := lemonade.ConfigPath()
 	if path == "" {
 		return "", fmt.Errorf("could not find GAIA's config folder: no home directory, " +
 			"and none of GAIA_CONFIG_FILE, GAIA_CONFIG_DIR or GAIA_HOME is set. Set GAIA_HOME and try again")
+	}
+	if own := accounts.ConfigPathFor(path); own != "" {
+		if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
+			return "", fmt.Errorf("could not create %s: %w", filepath.Dir(own), err)
+		}
+		return own, nil
 	}
 	return path, nil
 }

@@ -421,6 +421,9 @@ async def start_authorization(
     with the same id is updated in place, any other is added, and no account
     is ever overwritten by a different one.
     """
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.CONNECTORS)
     if callback_port is not None:
         if (
             not isinstance(callback_port, int)
@@ -1313,6 +1316,9 @@ async def start_device_flow(
     :func:`start_authorization`. The device-code page has no account picker
     or sign-in hint, so they only decide where the sign-in is saved.
     """
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.CONNECTORS)
     intent, _target = _sign_in_intent(provider_id, add_account, account)
     provider = get_provider(provider_id)
     device_code_url = getattr(provider, "device_code_url", None)

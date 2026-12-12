@@ -51,6 +51,7 @@ from gaia.connectors.errors import (
 )
 from gaia.connectors.providers.base import ConnectorRequirement
 from gaia.daemon.sidecars.spec import AgentSidecarSpec, spec_for
+from gaia.home import current_account_id, use_account
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -208,6 +209,12 @@ class ConnectionForwarder:
         can really be used for.
         """
         spec = self._spec(agent_id)
+        if spec.account_id is not None and current_account_id() != spec.account_id:
+            # An account's copy of the agent gets that account's sign-ins only.
+            with use_account(spec.account_id):
+                return self.forward_provider(
+                    agent_id, provider, base_url=base_url, bearer=bearer
+                )
         grant_agent_id = self._grant_agent_id(spec)
         if provider not in spec.forward_providers:
             raise NotGrantedError(
@@ -351,6 +358,9 @@ class ConnectionForwarder:
         raises loudly at use time if a needed token never arrived.
         """
         spec = self._spec(agent_id)
+        if spec.account_id is not None and current_account_id() != spec.account_id:
+            with use_account(spec.account_id):
+                return self.forward_all(agent_id, base_url=base_url, bearer=bearer)
         result = {"agent_id": agent_id, "forwarded": [], "skipped": [], "errors": []}
         # An agent that takes no forwarded connectors (the flagship) has nothing
         # to push; refusing it raised a traceback on every refresh tick.

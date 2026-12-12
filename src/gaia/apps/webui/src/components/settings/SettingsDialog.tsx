@@ -3,7 +3,7 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore } from '../../stores/chatStore';
+import { useChatStore, type SettingsSection } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
@@ -26,6 +26,8 @@ import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useDeviceStore } from '../../stores/deviceStore';
 import { searchSettings, SETTINGS_SECTIONS as SECTIONS, type SearchEntry } from './settingsSearch';
+import { useAccountStore } from '../../stores/accountStore';
+import { AccountsSettings, MyAccountSettings } from '../accounts/AccountsSettings';
 
 // The heaviest panes, and ones most people never open, load on first open.
 const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ default: m.ConnectorsPane })));
@@ -35,6 +37,13 @@ const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ defa
 const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
+/** The sections this account sees: Accounts for the administrator, My account for a guest. */
+function sectionsFor(enabled: boolean, isAdmin: boolean): SettingsSection[] {
+    if (!enabled) return SECTIONS;
+    const at = SECTIONS.indexOf('privacy');
+    return [...SECTIONS.slice(0, at), isAdmin ? 'accounts' : 'myAccount', ...SECTIONS.slice(at)];
+}
+
 /** One settings window with a section list on the left. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
     const t = useT();
@@ -42,13 +51,19 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
+    const accountsOn = useAccountStore((s) => s.enabled);
+    const isAdmin = useAccountStore((s) => s.isAdmin);
     // Paired devices stay out of sight unless device_pairing is on and this is the PC.
     const devicesAvailable = useDeviceStore((s) => s.available === true);
-    const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
+    const sections = sectionsFor(accountsOn, isAdmin).filter((id) => devicesAvailable || id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
+    // A link to Accounts (the chat's app help, say) lands a guest on My account, and back.
+    const ownSection = section === 'accounts' && !isAdmin ? 'myAccount'
+        : section === 'myAccount' && isAdmin ? 'accounts' : null;
+    useEffect(() => { if (accountsOn && ownSection) open(ownSection); }, [accountsOn, ownSection, open]);
 
     const isOpen = section !== null;
     // The next open starts with the section list, not the last search.
@@ -156,6 +171,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'advanced': return <AdvancedPane />;
             case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
+            case 'accounts': return <AccountsSettings />;
+            case 'myAccount': return <MyAccountSettings />;
         }
     })();
 

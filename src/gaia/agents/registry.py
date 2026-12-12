@@ -20,8 +20,9 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 
 import yaml
 
-from gaia.config import gaia_agents_dir, gaia_home
+from gaia.config import gaia_agents_dir
 from gaia.connectors.providers.base import ConnectorRequirement
+from gaia.home import machine_home
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL as LEMONADE_DEFAULT_EMBEDDING_MODEL,
 )
@@ -974,7 +975,7 @@ class AgentRegistry:
         raises at call time.
         """
         manifest_locations = [
-            gaia_home() / "agent-manifest.json",
+            machine_home() / "agent-manifest.json",
             gaia_agents_dir() / "agent-manifest.json",
         ]
         manifest_path = None

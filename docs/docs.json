@@ -87,6 +87,7 @@
               "guides/mobile",
               "guides/tui",
               "guides/memory",
+              "guides/accounts",
               {
                 "group": "User Guides",
                 "pages": [

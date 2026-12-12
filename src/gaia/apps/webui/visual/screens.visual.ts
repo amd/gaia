@@ -4,7 +4,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, NOW, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme } from './fixtures';
+import { ANSWER_SESSION, NOW, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, appShown } from './fixtures';
 import { SETUP_SCENES, withSetup } from './setup-scenes';
 
 let unhandled: string[] = [];
@@ -14,6 +14,7 @@ async function open(page: Page, theme: 'light' | 'dark', hash = ''): Promise<voi
     unhandled = await mockApi(page);
     await useTheme(page, theme);
     await page.goto(`/${hash}`);
+    await appShown(page);
     await page.evaluate(() => document.fonts.ready);
 }
 
@@ -93,6 +94,7 @@ for (const locale of ['en', 'ar']) {
             await useTheme(page, themeOf(info.project.name));
             await useLocale(page, locale);
             await page.goto('/');
+            await appShown(page);
             await page.evaluate(() => document.fonts.ready);
             await s.reach(page);
             await expect(page).toHaveScreenshot(`setup-${s.name}-${locale}.png`, { fullPage: true });

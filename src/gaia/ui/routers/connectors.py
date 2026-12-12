@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 
 import gaia.connectors as connections
 import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+from gaia.accounts.restrictions import CONNECTORS
 from gaia.connectors.accounts import list_accounts
 from gaia.connectors.activations import (
     ActivationsLedgerCorrupt,
@@ -103,7 +104,7 @@ from gaia.connectors.store import (
 )
 
 from ..models import WireModel
-from ..security import refuse_on_device_listener
+from ..security import refuse_on_device_listener, require_allowed
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -1096,7 +1097,11 @@ async def get_connector(connector_id: str) -> Dict[str, Any]:
 
 @router.post(
     "/{connector_id}/configure",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=ConnectorConfigureResponse,
     response_model_exclude_unset=True,
 )
@@ -1312,7 +1317,11 @@ async def _set_connector_enabled(connector_id: str, enabled: bool) -> Dict[str, 
 
 @router.post(
     "/{connector_id}/enable",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=ConnectorSummary,
     response_model_exclude_unset=True,
 )
@@ -1334,7 +1343,11 @@ async def disable_connector(connector_id: str) -> Dict[str, Any]:
 
 @router.post(
     "/{connector_id}/authorize",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=ConnectorAuthorizeResponse,
     response_model_exclude_unset=True,
 )
@@ -1376,7 +1389,11 @@ _device_poll_tasks: set = set()
 
 @router.post(
     "/{connector_id}/authorize-device",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=ConnectorDeviceAuthResponse,
     response_model_exclude_unset=True,
 )
@@ -1480,7 +1497,11 @@ class ActivationSaved(WireModel):
 
 @router.put(
     "/{connector_id}/grants/{agent_id:path}",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=GrantSaved,
     response_model_exclude_unset=True,
 )
@@ -1534,7 +1555,11 @@ async def delete_grant(connector_id: str, agent_id: str) -> Response:
 
 @router.put(
     "/{connector_id}/activations/{agent_id:path}",
-    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(_require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(CONNECTORS)),
+    ],
     response_model=ActivationSaved,
     response_model_exclude_unset=True,
 )

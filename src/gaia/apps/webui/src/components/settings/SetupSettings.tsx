@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { AdminArea } from '../accounts/Restricted';
 import { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useT } from '../../i18n/useT';
@@ -107,6 +108,7 @@ export function SetupSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.setup')}</h2>
+            <AdminArea>
             <p className="settings-hint">{t('settings.setup.lede')}</p>
             <div className="settings-setup-status">
                 <span>
@@ -151,6 +153,7 @@ export function SetupSettings() {
                     <p>{t('settings.setup.confirmBody')}</p>
                 </ConfirmSheet>
             )}
+            </AdminArea>
         </div>
     );
 }

@@ -140,6 +140,7 @@ const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
 const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs");
 const { installBackendAuth } = require("./services/ui-token.cjs");
+const { createAccountShell, registerAccountIpc } = require("./services/account-shell.cjs");
 const { resolveDevQaMode } = require("./services/dev-qa-mode.cjs");
 const { createBrowserPaneService, PANE_PARTITION } = require("./services/browser-pane/ipc.cjs");
 const { DevServerSupervisor } = require("./services/browser-pane/dev-servers.cjs");
@@ -442,6 +443,8 @@ async function startBackend() {
       env: {
         ...process.env,
         GAIA_APP_PID: String(process.pid),
+        // Other accounts' backends, started by this one, stop when this app does.
+        GAIA_UI_OWNER_PID: String(process.pid),
         [PANE_DISCOVERY_ENV]: paneDiscoveryFile(),
         // Piped stdout is block-buffered: a dying backend's last lines would never arrive.
         PYTHONUNBUFFERED: "1",
@@ -590,8 +593,32 @@ async function restartBackend() {
   return { port: backendPort };
 }
 
+// ── Accounts (#10108) ─────────────────────────────────────────────────────
+const accountShell = createAccountShell({
+  primaryPort: () => backendPort,
+  loadIndex: (port, accountId) => loadAppIndex(port, accountId),
+  onAccounts: (info) => {
+    if (trayManager && typeof trayManager.setAccounts === "function") trayManager.setAccounts(info);
+    if (notificationService && typeof notificationService.setAccount === "function") {
+      notificationService.setAccount(info.current);
+    }
+  },
+});
+registerAccountIpc(ipcMain, accountShell);
+// Updates are a machine setting: the administrator's (#10108).
+autoUpdater.setUpdateRights(() => {
+  const current = accountShell.current();
+  return !current || current.isAdmin;
+});
+
 /** What the renderer needs: the supervisor's state plus the API base to use. */
 function backendStateForRenderer(state) {
+  // The window shows another account: its own backend serves it, untouched
+  // by what happens to the one this app spawned.
+  if (accountShell.onOtherBackend()) {
+    const port = accountShell.windowPort();
+    return { ...state, status: "running", port, apiBase: buildIndexQuery(port).api };
+  }
   return { ...state, apiBase: state.port ? buildIndexQuery(state.port).api : null };
 }
 
@@ -946,7 +973,19 @@ function createWindow() {
   return mainWindow;
 }
 
-async function loadApp() {
+/** Load the window for *accountId*'s backend on *port* (#10108). */
+function loadAppIndex(port, accountId) {
+  return loadApp(port, accountId);
+}
+
+/**
+ * Load the app into the window: the account it shows now (a reload keeps it),
+ * else the app's own backend, whose account the page asks for itself.
+ */
+async function loadApp(
+  port = accountShell.windowPort(),
+  accountId = accountShell.onOtherBackend() && accountShell.current() ? accountShell.current().id : null,
+) {
   const distPath = findDistPath();
 
   if (distPath) {
@@ -959,7 +998,9 @@ async function loadApp() {
     // renderer (apiBase.ts) validates this value against an allowlist
     // before using it — keep buildIndexQuery in sync with TRUSTED_API_RE.
     const indexPath = path.join(distPath, "index.html");
-    const indexQuery = showingInstallScreen ? INSTALL_SCREEN_QUERY : buildIndexQuery(backendPort);
+    const indexQuery = showingInstallScreen
+      ? INSTALL_SCREEN_QUERY
+      : { ...buildIndexQuery(port), ...(accountId ? { account: accountId } : {}) };
     console.log("Loading app from:", indexPath, "query:", indexQuery);
     // Use pathToFileURL so the file:// URL always has forward slashes on
     // Windows — Chromium 130+ (Electron 40) rejects backslash file URLs
@@ -1262,7 +1303,9 @@ app.whenReady().then(async () => {
   // The window, and the tray that keeps a closed one reachable, come before
   // anything that can take time, so an install runs in plain sight.
   titleDownloadSaveDialogs();
-  installBackendAuth(session.defaultSession, { getPort: () => spawnedBackendPort });
+  installBackendAuth(session.defaultSession, {
+    getPort: () => [spawnedBackendPort, ...accountShell.ports()],
+  });
   for (const ses of [session.defaultSession, session.fromPartition(PANE_PARTITION)]) {
     keepSpellCheckLocal(ses, {
       platform: process.platform,

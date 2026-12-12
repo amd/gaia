@@ -69,11 +69,11 @@ def _newest_first(paths) -> List[Path]:
 
 def gaia_log_path() -> Path:
     """The log every GAIA process writes (``gaia.log``)."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
     from gaia.logger import LOG_FILE_ENV
 
     override = os.environ.get(LOG_FILE_ENV)
-    return Path(override) if override else gaia_home() / "gaia.log"
+    return Path(override) if override else machine_home() / "gaia.log"
 
 
 def log_files(source: str) -> List[LogFile]:
@@ -84,7 +84,7 @@ def log_files(source: str) -> List[LogFile]:
     """
     from gaia.config import gaia_agents_dir
     from gaia.daemon import paths as daemon_paths
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     if source not in SOURCES:
         raise UnknownLogError(
@@ -96,7 +96,9 @@ def log_files(source: str) -> List[LogFile]:
     elif source == "service":
         files.append(LogFile("daemon.log", daemon_paths.log_path()))
     elif source == "agent":
-        files.append(LogFile("gaia-agent.log", gaia_home() / "logs" / "gaia-agent.log"))
+        files.append(
+            LogFile("gaia-agent.log", machine_home() / "logs" / "gaia-agent.log")
+        )
         for agent_dir in sorted(p for p in gaia_agents_dir().glob("*") if p.is_dir()):
             sidecars = _newest_first((agent_dir / "logs").glob("*.log"))
             files += [
@@ -116,7 +118,7 @@ def log_files(source: str) -> List[LogFile]:
     elif source == "other":
         files += [
             LogFile(p.name, p)
-            for p in sorted((gaia_home() / "logs").glob("*.log"))
+            for p in sorted((machine_home() / "logs").glob("*.log"))
             if p.name != "gaia-agent.log"
         ]
     return [f for f in files if f.path.is_file()]

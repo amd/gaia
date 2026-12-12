@@ -11,6 +11,11 @@ calls ``keyring.get_password`` / ``set_password`` / ``delete_password`` directly
 
 Keyring's own exceptions pass through unchanged (``keyring_access.errors``); a
 refused backend raises ``ConnectorsError`` before keyring is touched.
+
+Every username is saved under the account in use (:func:`account_username`),
+so two accounts on one PC never read or overwrite each other's secrets. The
+account made from GAIA's data before accounts keeps its entries unprefixed, as
+they were saved.
 """
 
 from __future__ import annotations
@@ -62,10 +67,18 @@ def check_delete() -> None:
         )
 
 
+def account_username(username: str) -> str:
+    """*username* as the account in use saves it in the keyring."""
+    from gaia.accounts.restrictions import current_account
+
+    account = current_account()
+    return username if account is None else account.keyring_prefix + username
+
+
 def read(service: str, username: str) -> Optional[str]:
     """``keyring.get_password`` after the backend check."""
     _verify()
-    return keyring.get_password(service, username)
+    return keyring.get_password(service, account_username(username))
 
 
 def read_for_delete(service: str, username: str) -> Optional[str]:
@@ -75,13 +88,13 @@ def read_for_delete(service: str, username: str) -> Optional[str]:
     leave the delete path.
     """
     check_delete()
-    return keyring.get_password(service, username)
+    return keyring.get_password(service, account_username(username))
 
 
 def write(service: str, username: str, value: str) -> None:
     """``keyring.set_password`` after the backend check."""
     _verify()
-    keyring.set_password(service, username, value)
+    keyring.set_password(service, account_username(username), value)
 
 
 def delete(service: str, username: str) -> None:
@@ -90,4 +103,4 @@ def delete(service: str, username: str) -> None:
     Raises ``keyring.errors.PasswordDeleteError`` when the entry is absent.
     """
     check_delete()
-    keyring.delete_password(service, username)
+    keyring.delete_password(service, account_username(username))

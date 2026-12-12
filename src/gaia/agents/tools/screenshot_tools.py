@@ -74,7 +74,9 @@ class ScreenshotToolsMixin:
         # Determine output path
         if not output_path:
             # GAIA's own output folder, not the user's files.
-            screenshots_dir = Path.home() / ".gaia" / "screenshots"
+            from gaia.home import gaia_home
+
+            screenshots_dir = gaia_home() / "screenshots"
             screenshots_dir.mkdir(parents=True, exist_ok=True)
             prune_screenshots(screenshots_dir)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")

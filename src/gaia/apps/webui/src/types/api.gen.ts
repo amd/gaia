@@ -188,6 +188,7 @@ export interface ApiSchemas {
   LocalMemoryView: LocalMemoryView;
   LocalRestartResponse: LocalRestartResponse;
   LocalStatusResponse: LocalStatusResponse;
+  LockBody: LockBody;
   LogFileInfo: LogFileInfo;
   LogLineInfo: LogLineInfo;
   LogReadResponse: LogReadResponse;
@@ -239,8 +240,10 @@ export interface ApiSchemas {
   ModelStatus: ModelStatus;
   ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
+  NewAccountBody: NewAccountBody;
   OpenFileRequest: OpenFileRequest;
   OpenFileResponse: OpenFileResponse;
+  OrderBody: OrderBody;
   OutputItem: OutputItem;
   PageElement: PageElement;
   PairedDevice: PairedDevice;
@@ -276,9 +279,11 @@ export interface ApiSchemas {
   PutAwayContext: PutAwayContext;
   QuickLink: QuickLink;
   RateCard: RateCard;
+  RemoveBody: RemoveBody;
   RemoveModelRequest: RemoveModelRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
+  RestrictionsBody: RestrictionsBody;
   RetryChoiceRequest: RetryChoiceRequest;
   RetryStats: RetryStats;
   RetryWithRequest: RetryWithRequest;
@@ -294,6 +299,7 @@ export interface ApiSchemas {
   ScopeEntry: ScopeEntry;
   ScriptedUserRequest: ScriptedUserRequest;
   SearchSnippet: SearchSnippet;
+  SecretBody: SecretBody;
   SelectModeRequest: SelectModeRequest;
   SelectModelRequest: SelectModelRequest;
   SessionActivateResponse: SessionActivateResponse;
@@ -310,6 +316,7 @@ export interface ApiSchemas {
   SessionResponse: SessionResponse;
   SessionSearchResponse: SessionSearchResponse;
   SessionSearchResult: SessionSearchResult;
+  SetLockBody: SetLockBody;
   SettingsResponse: SettingsResponse;
   SettingsUpdateRequest: SettingsUpdateRequest;
   SetupBackend: SetupBackend;
@@ -401,6 +408,7 @@ export interface ApiSchemas {
   UnloadModelRequest: UnloadModelRequest;
   UnloadModelResponse: UnloadModelResponse;
   UntrackedWork: UntrackedWork;
+  UpdateBody: UpdateBody;
   UpdateScheduleRequest: UpdateScheduleRequest;
   UpdateSessionRequest: UpdateSessionRequest;
   UsageDay: UsageDay;
@@ -2442,6 +2450,10 @@ export interface ProviderPlacement {
   warning: string | null;
   [k: string]: unknown | undefined;
 }
+export interface LockBody {
+  kind: string;
+  secret: string;
+}
 /**
  * One log file a source offers.
  */
@@ -3021,6 +3033,24 @@ export interface NetworkUsage {
    */
   send_history: number[];
 }
+export interface NewAccountBody {
+  admin_lock?: LockBody | null;
+  color?: string | null;
+  copy_preferences_from?: string | null;
+  lock?: LockBody | null;
+  name: string;
+  restrictions?: RestrictionsBody | null;
+  ui_preferences?: {
+    [k: string]: string | undefined;
+  } | null;
+}
+export interface RestrictionsBody {
+  cloud_models?: boolean | null;
+  connectors?: boolean | null;
+  full_access?: boolean | null;
+  internet?: boolean | null;
+  skill_installs?: boolean | null;
+}
 /**
  * Request to open a file or folder in the system file explorer.
  */
@@ -3037,6 +3067,9 @@ export interface OpenFileResponse {
   path: string;
   status: "ok";
   [k: string]: unknown | undefined;
+}
+export interface OrderBody {
+  ids: string[];
 }
 /**
  * Something the chat produced, tied to the answer that made it.
@@ -3429,6 +3462,9 @@ export interface RateCard {
   model: string;
   output: number;
 }
+export interface RemoveBody {
+  confirm_name: string;
+}
 export interface RemoveModelRequest {
   model_id: string;
 }
@@ -3623,6 +3659,9 @@ export interface SearchSnippet {
   before: string;
   match: string;
 }
+export interface SecretBody {
+  secret: string;
+}
 export interface SelectModeRequest {
   chat?: string | null;
   mode: string;
@@ -3766,6 +3805,11 @@ export interface SessionSearchResult {
   session_id: string;
   snippet: SearchSnippet;
   title: string;
+}
+export interface SetLockBody {
+  current_secret?: string | null;
+  kind: string;
+  secret: string;
 }
 /**
  * Current user settings.
@@ -4713,6 +4757,12 @@ export interface UnloadModelRequest {
  */
 export interface UnloadModelResponse {
   status: string;
+}
+export interface UpdateBody {
+  color?: string | null;
+  idle_lock_minutes?: number | null;
+  name?: string | null;
+  restrictions?: RestrictionsBody | null;
 }
 /**
  * Request to update a scheduled task.

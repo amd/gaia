@@ -200,9 +200,9 @@ def _platform() -> str:
 
 
 def _state_path() -> Path:
-    from gaia.config import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "gpu_memory.json"
+    return machine_home() / "gpu_memory.json"
 
 
 def _boot_time() -> float:

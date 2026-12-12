@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
-from gaia.home import gaia_home, harden_gaia_home
+from gaia.home import harden_gaia_home, machine_home
 from gaia.log_rotation import SharedRotatingFileHandler
 from gaia.tool_cancellation import AbandonedWorkerLogFilter
 
@@ -21,7 +21,7 @@ LOG_FILE_ENV = "GAIA_LOG_FILE"
 
 
 def _home_log_file():
-    """Return ``<gaia_home>/gaia.log``, or ``None`` when the home dir is unresolvable.
+    """Return ``<machine_home>/gaia.log``, or ``None`` when the home dir is unresolvable.
 
     ``GAIA_HOME`` relocates it with the rest of GAIA's state.
 
@@ -31,7 +31,7 @@ def _home_log_file():
     ``import gaia`` at all.
     """
     try:
-        return gaia_home() / "gaia.log"
+        return machine_home() / "gaia.log"
     except RuntimeError:
         return None
 

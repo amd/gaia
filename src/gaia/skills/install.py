@@ -196,7 +196,12 @@ def install_skill(
         SkillPermissionError: a permission is un-bridged or above the ceiling.
         SkillSignatureError: a present signature does not verify.
         SkillNotFoundError: no published version satisfies the pin.
+        RestrictedError: the administrator turned skill installs off for
+            this account.
     """
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.SKILL_INSTALLS)
     if allow_experimental or assume_yes:
         # Unsigned code, or a dangerous grant nobody is asked about.
         require_user_terminal("gaia skill install")

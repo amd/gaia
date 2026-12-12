@@ -228,6 +228,10 @@ DEVICE_SCOPE_KEY = "gaia.device"
 #: Set by device auth once it has checked a listener request, so the main
 #: app's own auth can refuse one that skipped it.
 DEVICE_AUTH_SCOPE_KEY = "gaia.device_auth"
+#: Set by :class:`ApiTokenMiddleware` when it let a request in on the mobile
+#: access tunnel's own token. ``X-Forwarded-*`` headers alone prove nothing:
+#: any local caller can send them, so only this key marks mobile access.
+TUNNEL_AUTH_SCOPE_KEY = "gaia.tunnel_auth"
 
 PRINCIPAL_PC = "pc"
 PRINCIPAL_TUNNEL = "tunnel"
@@ -357,6 +361,43 @@ def audit_approval(request: Request, what: str) -> None:
 
     ensure_audit_log_handler()
     audit_logger.info("APPROVAL | %s | by %s", what, principal(request))
+
+
+def require_admin(_request: Request) -> None:
+    """Refuse a guest account: machine settings, models and accounts are the
+    administrator's. Checked on the server, not only hidden in the UI."""
+    from gaia.accounts import restrictions
+
+    if not restrictions.is_admin():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "admin_only",
+                "message": "Only the administrator can change this. Ask them, "
+                "or switch to the administrator account.",
+            },
+        )
+
+
+def require_allowed(restriction: str):
+    """A dependency refusing a guest whose administrator turned *restriction* off."""
+
+    def _check(_request: Request) -> None:
+        from gaia.accounts import restrictions
+
+        try:
+            restrictions.require(restriction)
+        except restrictions.RestrictedError as e:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": e.code,
+                    "restriction": e.restriction,
+                    "message": str(e),
+                },
+            ) from e
+
+    return _check
 
 
 def flagship_only(
@@ -555,6 +596,7 @@ class ApiTokenMiddleware:
             tunnel_token = presented or cookies.get(TUNNEL_COOKIE_NAME)
             if tunnel_token and tunnel.validate_token(tunnel_token):
                 tunnel.note_device(headers.get("user-agent", ""))
+                scope[TUNNEL_AUTH_SCOPE_KEY] = True
                 await self.app(scope, receive, send)
                 return
 

@@ -189,20 +189,58 @@ class World:
         return env
 
     # ── GAIA's settings ──
+    def _config_files(self) -> List[Path]:
+        """The PC's ``config.json``, then the open account's once accounts exist.
+
+        With accounts (#10108) a person's settings (the model, full access...)
+        live in their account's ``config.json``, and GAIA ignores those keys in
+        the PC's file. The Agent UI makes the first account on its first start.
+        """
+        from gaia.home import account_home, default_account_id
+
+        files = [self.gaia_home / "config.json"]
+        account_id = default_account_id(self.gaia_home)
+        if account_id:
+            files.append(account_home(account_id, self.gaia_home) / "config.json")
+        return files
+
+    @staticmethod
+    def _json_doc(path: Path) -> Dict[str, Any]:
+        return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+
     def configure(self, **settings: Any) -> None:
-        """Merge *settings* into ``~/.gaia/config.json``; None removes a key."""
-        path = self.gaia_home / "config.json"
-        current = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+        """Merge *settings* into GAIA's config; None removes a key.
+
+        Each key goes where GAIA reads it: the account's file for a person's
+        settings once accounts exist, the PC's file otherwise.
+        """
+        from gaia.accounts.keys import ACCOUNT_CONFIG_KEYS
+
+        files = self._config_files()
+        docs = {path: self._json_doc(path) for path in files}
         for key, value in settings.items():
+            target = files[-1] if key in ACCOUNT_CONFIG_KEYS else files[0]
             if value is None:
-                current.pop(key, None)
+                docs[target].pop(key, None)
             else:
-                current[key] = value
-        path.write_text(json.dumps(current, indent=2), encoding="utf-8")
+                docs[target][key] = value
+        for path, doc in docs.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
     def config(self) -> Dict[str, Any]:
-        path = self.gaia_home / "config.json"
-        return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+        """GAIA's config as it reads it: the account's settings over the PC's."""
+        from gaia.accounts.keys import ACCOUNT_CONFIG_KEYS
+
+        files = self._config_files()
+        merged = self._json_doc(files[0])
+        if len(files) > 1:
+            merged = {k: v for k, v in merged.items() if k not in ACCOUNT_CONFIG_KEYS}
+            account = self._json_doc(files[-1])
+            merged.update(
+                {k: v for k, v in account.items() if k in ACCOUNT_CONFIG_KEYS}
+            )
+        return merged
 
     def mark_agent_installed(self) -> None:
         """Record the GAIA agent as installed, as setup does on a real PC.
@@ -439,13 +477,28 @@ class World:
 
     # ── teardown ──
     def agent_program(self) -> Optional[str]:
-        """Which program the daemon is running as the GAIA agent, by its command line."""
+        """Which program the daemon is running as the GAIA agent, by its command line.
+
+        With accounts (#10108) the daemon runs one copy per account, as
+        ``gaia@<account id>``: the open account's copy answers, and a copy a
+        command started before the first account existed may still be running.
+        """
+        from gaia.home import default_account_id
+
+        account_id = default_account_id(self.gaia_home)
+        wanted = [f"gaia@{account_id}", "gaia"] if account_id else ["gaia"]
         ledger = _read_json(self.gaia_home / "host" / "sidecars.json")
-        for entry in ledger if isinstance(ledger, list) else []:
-            if entry.get("agent_id") != "gaia" or not psutil.pid_exists(entry["pid"]):
-                continue
-            program = Path((entry.get("argv") or [""])[0]).name.lower()
-            return "gaiacpp" if program.startswith("gaiacpp") else "gaiapy"
+        live = {
+            entry.get("agent_id"): entry
+            for entry in (ledger if isinstance(ledger, list) else [])
+            if isinstance(entry, dict)
+            and isinstance(entry.get("pid"), int)
+            and psutil.pid_exists(entry["pid"])
+        }
+        for agent_id in wanted:
+            if agent_id in live:
+                program = Path((live[agent_id].get("argv") or [""])[0]).name.lower()
+                return "gaiacpp" if program.startswith("gaiacpp") else "gaiapy"
         return None
 
     def daemon_pids(self) -> List[int]:

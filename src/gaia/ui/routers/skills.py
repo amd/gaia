@@ -18,11 +18,12 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from gaia.accounts.restrictions import SKILL_INSTALLS
 from gaia.skills.format import SECURITY_TIERS
 from gaia.skills.listing import SKILL_SOURCES
 
 from ..models import WireModel
-from ..security import refuse_on_device_listener, require_local_pc
+from ..security import refuse_on_device_listener, require_allowed, require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,10 @@ def preview_skill_link(body: SkillLinkRequest) -> Dict[str, Any]:
 
 @router.post(
     "/api/skills/link/add",
-    dependencies=[Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(refuse_on_device_listener),
+        Depends(require_allowed(SKILL_INSTALLS)),
+    ],
     response_model=SkillLinkAddResponse,
     response_model_exclude_unset=True,
 )

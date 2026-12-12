@@ -59,6 +59,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "devices": "Phones and tablets",
     "automations": "Automations",
     "memory": "Memory",
+    "accounts": "Accounts",
     "privacy": "Privacy",
     "notifications": "Notifications",
     "voice": "Read aloud",
@@ -197,6 +198,16 @@ PLACES: Dict[str, Place] = {
     "settings.devices": _tab("devices", "pair a phone", "paired device", "tablet"),
     "settings.automations": _tab("automations", "automation", "reminder", "alert"),
     "settings.memory": _tab("memory"),
+    # A guest's window opens My account instead: the same place for them.
+    "settings.accounts": _tab(
+        "accounts",
+        "account",
+        "accounts",
+        "guest",
+        "switch account",
+        "pin",
+        "passphrase",
+    ),
     "settings.privacy": _tab("privacy", "privacy", "delete all chats", "undo history"),
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"

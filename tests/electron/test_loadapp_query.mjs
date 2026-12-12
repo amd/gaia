@@ -201,6 +201,23 @@ const mainCjsPath = path.resolve(
   "main.cjs"
 );
 
+// loadApp() takes (port, accountId) parameters since #10108 (accounts), so
+// its declaration no longer matches `async function loadApp() {`. Extract
+// the body by brace-matching from the declaration instead.
+function loadAppBody(src) {
+  const decl = src.match(/async function loadApp\([\s\S]*?\)\s*\{/);
+  assert.ok(decl, "main.cjs must declare loadApp()");
+  let depth = 0;
+  for (let i = decl.index + decl[0].length - 1; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(decl.index + decl[0].length, i);
+    }
+  }
+  assert.fail("loadApp() body is never closed");
+}
+
 test("main.cjs spawn args and index query share the same backendPort", () => {
   const src = fs.readFileSync(mainCjsPath, "utf8");
 
@@ -212,21 +229,25 @@ test("main.cjs spawn args and index query share the same backendPort", () => {
     "spawn() must pass --ui-port String(backendPort) to gaia chat --ui"
   );
 
-  // The index-query call must consume the same variable, not a literal
-  // or a separate constant.
+  // The index-query call must consume the port loadApp was given, not a
+  // literal or a separate constant. loadApp defaults its port to the
+  // spawned backend's port (accountShell.windowPort() -> primaryPort).
   assert.match(
     src,
-    /buildIndexQuery\(backendPort\)/,
-    "loadApp() must call buildIndexQuery(backendPort) — not a literal"
+    /buildIndexQuery\(port\)/,
+    "loadApp() must call buildIndexQuery(port) — not a literal"
+  );
+  assert.match(
+    src,
+    /port = accountShell\.windowPort\(\)/,
+    "loadApp() must default its port to the account shell's backend port"
   );
 
   // Belt-and-braces: there must NOT be any hardcoded literal API URL
   // in loadApp() that would shadow the dynamic value.
-  const loadAppMatch = src.match(/async function loadApp\(\)\s*{([\s\S]*?)\n}/);
-  assert.ok(loadAppMatch, "main.cjs must declare loadApp()");
-  const loadAppBody = loadAppMatch[1];
+  const loadAppBodySrc = loadAppBody(src);
   assert.doesNotMatch(
-    loadAppBody,
+    loadAppBodySrc,
     /["'`]http:\/\/(127\.0\.0\.1|localhost):\d+\/api["'`]/,
     "loadApp() must not contain a hardcoded API URL literal"
   );
@@ -282,10 +303,8 @@ test("main.cjs uses pathToFileURL (not loadFile) to load the frontend", () => {
     "main.cjs must call pathToFileURL() to build the file:// URL"
   );
   // loadFile() must not be used for the main app window navigation.
-  const loadAppMatch = src.match(/async function loadApp\(\)\s*{([\s\S]*?)\n}/);
-  assert.ok(loadAppMatch, "main.cjs must declare loadApp()");
   assert.doesNotMatch(
-    loadAppMatch[1],
+    loadAppBody(src),
     /\.loadFile\(/,
     "loadApp() must not use loadFile() — use loadURL(pathToFileURL(...))"
   );

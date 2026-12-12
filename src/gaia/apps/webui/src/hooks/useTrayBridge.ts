@@ -79,6 +79,9 @@ export function useTrayBridge(actions: TrayBridgeOptions): void {
                 case 'refresh-status':
                     actionsRef.current.refreshStatus();
                     break;
+                case 'open-account':
+                    // The account gate answers this, locked or not.
+                    break;
                 default:
                     log.system.error('Unknown tray command', command);
             }

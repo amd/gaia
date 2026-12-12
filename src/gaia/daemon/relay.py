@@ -148,7 +148,13 @@ class RelayTurns:
             self._open -= 1
 
 
+def _base_id(agent_id: str) -> str:
+    """The plain agent id of an account's copy (``gaia@<account>`` -> ``gaia``)."""
+    return agent_id.partition("@")[0]
+
+
 def _agent_name(agent_id: str) -> str:
+    agent_id = _base_id(agent_id)
     return "GAIA's agent" if agent_id == "gaia" else f"GAIA's '{agent_id}' agent"
 
 
@@ -160,7 +166,7 @@ def stream_ended_unexpectedly_detail(agent_id: str) -> str:
     return (
         f"{_agent_name(agent_id)} stopped unexpectedly before it finished this "
         "reply. Send your message again. Its log is in "
-        f"{gaia_agents_dir() / agent_id / 'logs'}."
+        f"{gaia_agents_dir() / _base_id(agent_id) / 'logs'}."
     )
 
 
@@ -168,9 +174,9 @@ def _no_answer_detail(agent_id: str, exc: BaseException) -> str:
     # The TUI matches "sidecar for agent" and "did not answer" in this text.
     return (
         f"{_agent_name(agent_id)} stopped unexpectedly before it could answer: "
-        f"the sidecar for agent '{agent_id}' did not answer "
+        f"the sidecar for agent '{_base_id(agent_id)}' did not answer "
         f"({exc.__class__.__name__}: {exc}). Send your message again. Its log is "
-        f"in {gaia_agents_dir() / agent_id / 'logs'}."
+        f"in {gaia_agents_dir() / _base_id(agent_id) / 'logs'}."
     )
 
 
@@ -400,6 +406,14 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
     @router.api_route("/v1/{agent_id}/{path:path}", methods=RELAY_METHODS)
     async def relay(agent_id: str, path: str, request: Request):
+        from gaia.home import split_agent_id
+
+        # ``gaia@<account>`` routes to that account's copy, which serves the
+        # agent's own routes under its plain id.
+        try:
+            route_id = split_agent_id(agent_id)[0]
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
         body = await request.body()
         try:
             read_timeout = agent_read_timeout()
@@ -428,7 +442,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                 raise HTTPException(status_code=503, detail=str(e)) from e
 
             content = await _with_turn_window(
-                agent_id, path, request.method, body, base_url, bearer
+                route_id, path, request.method, body, base_url, bearer
             )
             upstream_headers = {
                 k: v
@@ -437,7 +451,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             }
             upstream_headers["Authorization"] = f"Bearer {bearer}"
             upstream_headers["Accept-Encoding"] = "identity"
-            url = f"{base_url}/v1/{agent_id}/{path}"
+            url = f"{base_url}/v1/{route_id}/{path}"
             client = httpx.AsyncClient(
                 timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT)
             )
@@ -500,7 +514,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                 if not watcher.terminal_seen:
                     rid = watcher.run_id
                     if rid:
-                        cancel_url = f"{base_url}/v1/{agent_id}/query/{rid}/cancel"
+                        cancel_url = f"{base_url}/v1/{route_id}/query/{rid}/cancel"
                         try:
                             resp = await client.post(
                                 cancel_url,
