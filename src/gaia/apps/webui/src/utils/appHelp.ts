@@ -23,6 +23,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.skills': { section: 'skills' },
     'settings.connectors': { section: 'connectors' },
     'settings.messaging': { section: 'messaging' },
+    'settings.devices': { section: 'devices' },
     'settings.automations': { section: 'automations' },
     'settings.memory': { section: 'memory' },
     'settings.privacy': { section: 'privacy' },
