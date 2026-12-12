@@ -4,8 +4,8 @@
 #include "gaia/document_index.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -180,20 +180,13 @@ std::string decodeXmlEntities(std::string_view s) {
 }
 
 constexpr size_t kMaxZipEntries = 4096;
-// Part reads per file: every part of a full-size archive once, so a workbook naming one sheet
-// a million times can't start a million extractions.
+// Part reads per file: every part of a full-size archive twice at most, so a workbook naming one
+// sheet a million times is refused rather than read a million times.
 constexpr size_t kMaxZipReads = 2 * kMaxZipEntries;
 constexpr size_t kMaxZipCentralDirectoryBytes = 16u * 1024u * 1024u;
-constexpr int kZipReadTimeoutMs = 60000;
-constexpr int kZipDeadlineMs = 300000;
 constexpr size_t kMaxSpreadsheetColumns = 256;
 // Parsed cells and shared strings, counted with their per-string overhead.
 constexpr size_t kMaxOfficeParsedBytes = 4 * kMaxExtractBytes;
-
-bool looksEncryptedError(const std::string& stderrText) {
-    const std::string low = detail::lowerAscii(stderrText);
-    return low.find("password") != std::string::npos || low.find("encrypted") != std::string::npos;
-}
 
 void checkOfficeZipHeader(const std::string& path, const std::string& format, const std::string& ext) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -212,19 +205,6 @@ void checkOfficeZipHeader(const std::string& path, const std::string& format, co
     if (!zipMagic) {
         throw std::runtime_error("Can't read " + format + " file " + name + ": it is not a valid " + ext + " file.");
     }
-}
-
-// Only plain part-name characters reach the extraction tool's command line.
-bool safeZipEntryName(const std::string& entry) {
-    if (entry.empty() || entry.size() > 1024 || entry[0] == '-' || entry[0] == '/') return false;
-    if (entry.find("..") != std::string::npos) return false;
-    for (unsigned char c : entry) {
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' ||
-                        c == '.' || c == '_' || c == '-' || c == ' ' || c == '(' || c == ')' || c == '+' ||
-                        c == '~';
-        if (!ok) return false;
-    }
-    return true;
 }
 
 // Office files never declare a DTD, so a part that does is refused rather than parsed:
@@ -250,6 +230,21 @@ std::uint32_t le32(const unsigned char* p) {
            (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
+std::uint32_t zipCrc32(const std::string& data) {
+    static const auto kTable = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (c >> 1) ^ 0xEDB88320u : (c >> 1);
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char b : data) crc = kTable[(crc ^ b) & 0xFFu] ^ (crc >> 8);
+    return ~crc;
+}
+
 // Text the reader may produce or hold for one file; past either limit the file is refused.
 class OfficeBudget {
 public:
@@ -272,73 +267,81 @@ private:
     size_t textLeft_ = kMaxExtractBytes;
 };
 
+// An Office file's zip, read here rather than by an unzip program: a part is one seek and an
+// inflate, so a 300-slide deck costs no processes, and every size and checksum the archive
+// declares is checked against what its parts hold.
 class ZipArchive {
 public:
     ZipArchive(const std::string& path, std::string format, std::string ext)
         : name_(fs::path(path).filename().u8string()),
-          safe_(path),
           format_(std::move(format)),
           ext_(std::move(ext)),
-          deadline_(std::chrono::steady_clock::now() + std::chrono::milliseconds(kZipDeadlineMs)) {
+          in_(fs::u8path(path), std::ios::binary) {
         checkOfficeZipHeader(path, format_, ext_);
+        if (!in_) fail("it can't be opened.");
         readCentralDirectory(path);
     }
 
     const std::vector<std::string>& entries() const { return entries_; }
 
     std::string resolve(const std::string& target) const {
-        if (sizes_.count(target)) return target;
+        if (parts_.count(target)) return target;
         auto it = entryLookup_.find(detail::lowerAscii(target));
         return it == entryLookup_.end() ? "" : it->second;
     }
 
     std::string readEntry(const std::string& entry) {
-        const auto info = sizes_.find(entry);
-        if (info == sizes_.end() || !safeZipEntryName(entry)) fail("invalid archive entry path.");
-        if (info->second.encrypted) {
-            fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
-        }
+        const auto found = parts_.find(entry);
+        if (found == parts_.end()) fail("invalid archive entry path.");
+        const Part& part = found->second;
+        if (part.encrypted) fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
         if (++reads_ > kMaxZipReads) fail("it names more parts than an Office file holds.");
-        if (totalExtracted_ >= kMaxExtractBytes || info->second.size >= kMaxExtractBytes - totalExtracted_) {
+        if (totalExtracted_ >= kMaxExtractBytes || part.size >= kMaxExtractBytes - totalExtracted_) {
             fail("decompressed content exceeds " + std::to_string(kMaxExtractBytes >> 20) + " MB.");
         }
-        const auto left =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - std::chrono::steady_clock::now()).count();
-        if (left <= 0) fail("it took too long to read.");
-        // One byte past the declared size shows a part that holds more than the archive says.
-        const size_t cap = static_cast<size_t>(info->second.size) + 1;
-#ifdef _WIN32
-        // Windows ships no unzip; its own tar reads zip archives. Named in full: a GNU tar earlier on
-        // PATH (Git's) does not read them, and takes C: for a remote host. cmd /c drops the first and
-        // last quote of a line that starts with one, so the line gets an extra pair.
-        const std::string tar = systemProgramPath("tar.exe");
-        const std::string cmd = "\"\"" + tar + "\" -xOf " + detail::shellQuote(safe_.str()) + " " +
-                                detail::shellQuote(entry) + "\"";
-        const char* tool = "tar";
-#else
-        // -P '' prevents unzip from blocking on a password prompt if an entry is encrypted.
-        const std::string cmd = "unzip -P '' -p " + detail::shellQuote(safe_.str()) + " " + detail::shellQuote(entry);
-        const char* tool = "unzip";
-#endif
-        ProcessResult r =
-            ProcessRunner::run(cmd, static_cast<int>(std::min<long long>(left, kZipReadTimeoutMs)), "", {}, cap);
-        if (r.timedOut) fail("it took too long to read.");
-        if (r.exitCode != 0) {
-            if (r.exitCode == 127 || r.exitCode == 9009) fail(std::string(tool) + " is not installed");
-            if (looksEncryptedError(r.stderr_output)) {
-                fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
-            }
+        // Stored or deflated only, and deflate never grows data by more than a few bytes per block.
+        const bool stored = part.method == 0;
+        if ((!stored && part.method != 8) || (stored && part.packed != part.size) ||
+            part.packed > part.size + part.size / 8 + 1024) {
             fail("it is not a valid " + ext_ + " file.");
         }
-        if (r.stdout_output.size() > info->second.size) fail("it is not a valid " + ext_ + " file.");
-        totalExtracted_ += r.stdout_output.size();
-        if (declaresDtd(r.stdout_output)) fail("it is not a valid " + ext_ + " file.");
-        return std::move(r.stdout_output);
+        unsigned char local[30];
+        in_.clear();
+        in_.seekg(static_cast<std::streamoff>(part.offset));
+        in_.read(reinterpret_cast<char*>(local), sizeof(local));
+        if (in_.gcount() != static_cast<std::streamsize>(sizeof(local)) || le32(local) != 0x04034B50u) {
+            fail("it is not a valid " + ext_ + " file.");
+        }
+        const std::uint64_t dataAt = part.offset + 30 + le16(local + 26) + le16(local + 28);
+        if (dataAt + part.packed > cdOffset_) fail("it is not a valid " + ext_ + " file.");
+        std::string packed(static_cast<size_t>(part.packed), '\0');
+        in_.seekg(static_cast<std::streamoff>(dataAt));
+        in_.read(packed.data(), static_cast<std::streamsize>(packed.size()));
+        if (in_.gcount() != static_cast<std::streamsize>(packed.size())) fail("it is not a valid " + ext_ + " file.");
+        std::string data;
+        if (stored) {
+            data = std::move(packed);
+        } else {
+            try {
+                data = detail::inflateRaw(packed, static_cast<size_t>(part.size));
+            } catch (const std::runtime_error&) {
+                // Corrupt deflate data, or more of it than the archive declares.
+                fail("it is not a valid " + ext_ + " file.");
+            }
+        }
+        if (data.size() != part.size || zipCrc32(data) != part.crc) fail("it is not a valid " + ext_ + " file.");
+        totalExtracted_ += data.size();
+        if (declaresDtd(data)) fail("it is not a valid " + ext_ + " file.");
+        return data;
     }
 
 private:
-    struct EntryInfo {
+    struct Part {
         std::uint64_t size = 0;
+        std::uint64_t packed = 0;
+        std::uint64_t offset = 0;
+        std::uint32_t crc = 0;
+        std::uint16_t method = 0;
         bool encrypted = false;
     };
 
@@ -346,18 +349,16 @@ private:
         throw std::runtime_error("Can't read " + format_ + " file " + name_ + ": " + why);
     }
 
-    // The entry list comes from the archive's own central directory, bounds-checked here, rather
-    // than from a tool's listing: the sizes it declares gate every read before a tool runs.
+    // The entry list comes from the archive's central directory, bounds-checked here.
     void readCentralDirectory(const std::string& path) {
         std::error_code ec;
         const std::uintmax_t fileSize = fs::file_size(fs::u8path(path), ec);
         if (ec || fileSize < 22) fail("it is not a valid " + ext_ + " file.");
-        std::ifstream in(fs::u8path(path), std::ios::binary);
         const std::uintmax_t tailSize = std::min<std::uintmax_t>(fileSize, 22 + 0xFFFF);
         std::vector<unsigned char> tail(static_cast<size_t>(tailSize));
-        in.seekg(static_cast<std::streamoff>(fileSize - tailSize));
-        in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
-        if (in.gcount() != static_cast<std::streamsize>(tail.size())) fail("it is not a valid " + ext_ + " file.");
+        in_.seekg(static_cast<std::streamoff>(fileSize - tailSize));
+        in_.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()));
+        if (in_.gcount() != static_cast<std::streamsize>(tail.size())) fail("it is not a valid " + ext_ + " file.");
         size_t eocd = std::string::npos;
         for (size_t i = tail.size() - 22 + 1; i-- > 0;) {
             if (le32(&tail[i]) == 0x06054B50u && i + 22 + le16(&tail[i + 20]) == tail.size()) {
@@ -381,40 +382,52 @@ private:
             std::uintmax_t{cdOffset} + cdSize > eocdPos) {
             fail("it is not a valid " + ext_ + " file.");
         }
+        cdOffset_ = cdOffset;
         std::vector<unsigned char> cd(cdSize);
-        in.clear();
-        in.seekg(static_cast<std::streamoff>(cdOffset));
-        in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
-        if (in.gcount() != static_cast<std::streamsize>(cd.size())) fail("it is not a valid " + ext_ + " file.");
+        in_.clear();
+        in_.seekg(static_cast<std::streamoff>(cdOffset));
+        in_.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd.size()));
+        if (in_.gcount() != static_cast<std::streamsize>(cd.size())) fail("it is not a valid " + ext_ + " file.");
         size_t p = 0;
         for (std::uint16_t n = 0; n < total; ++n) {
             if (cd.size() - p < 46 || le32(&cd[p]) != 0x02014B50u) fail("it is not a valid " + ext_ + " file.");
+            Part part;
             const std::uint16_t flags = le16(&cd[p + 8]);
-            const std::uint32_t usize = le32(&cd[p + 24]);
+            part.encrypted = (flags & 1u) != 0;
+            part.method = le16(&cd[p + 10]);
+            part.crc = le32(&cd[p + 16]);
+            const std::uint32_t packed = le32(&cd[p + 20]);
+            const std::uint32_t size = le32(&cd[p + 24]);
+            const std::uint32_t offset = le32(&cd[p + 42]);
             const size_t nameLen = le16(&cd[p + 28]);
             const size_t extra = static_cast<size_t>(le16(&cd[p + 30])) + le16(&cd[p + 32]);
             if (cd.size() - p - 46 < nameLen + extra) fail("it is not a valid " + ext_ + " file.");
             std::string name(reinterpret_cast<const char*>(&cd[p + 46]), nameLen);
             p += 46 + nameLen + extra;
-            if (usize == 0xFFFFFFFFu) fail("archive is too large or has too many entries.");
-            if (name.empty() || name.find('\0') != std::string::npos) fail("it is not a valid " + ext_ + " file.");
-            if (name.back() == '/') continue;
-            // Two parts of one name would let the tool read a different one than was checked.
-            if (!sizes_.emplace(name, EntryInfo{usize, (flags & 1u) != 0}).second) {
+            if (size == 0xFFFFFFFFu || packed == 0xFFFFFFFFu || offset == 0xFFFFFFFFu) {
+                fail("archive is too large or has too many entries.");
+            }
+            if (name.empty() || name.find('\0') != std::string::npos || offset >= cdOffset) {
                 fail("it is not a valid " + ext_ + " file.");
             }
+            if (name.back() == '/') continue;
+            part.size = size;
+            part.packed = packed;
+            part.offset = offset;
+            // One name, one part: a second copy could hold different text.
+            if (!parts_.emplace(name, part).second) fail("it is not a valid " + ext_ + " file.");
             entries_.push_back(name);
             entryLookup_.emplace(detail::lowerAscii(name), name);
         }
     }
 
     std::string name_;
-    ShellSafePath safe_;
     std::string format_;
     std::string ext_;
-    std::chrono::steady_clock::time_point deadline_;
+    std::ifstream in_;
+    std::uint64_t cdOffset_ = 0;
     std::vector<std::string> entries_;
-    std::map<std::string, EntryInfo> sizes_;
+    std::map<std::string, Part> parts_;
     std::map<std::string, std::string> entryLookup_;
     size_t totalExtracted_ = 0;
     size_t reads_ = 0;
