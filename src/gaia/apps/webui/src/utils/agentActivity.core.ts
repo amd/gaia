@@ -495,14 +495,15 @@ export function isWarning(row: ActivityRow): boolean {
     return row.type === 'status' && row.success === false && !autoApprovalMode(row);
 }
 
-export const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+export const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode|Workspace access) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+const AUTO_APPROVAL_MODES = { 'Full access': 'full', 'Accept edits': 'edits', 'Auto mode': 'auto', 'Workspace access': 'workspace' } as const;
 
 /** Which permission mode ran this call without asking, for the status the server sends before each one. */
-export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | null {
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | 'workspace' | null {
     if (row.type !== 'status') return null;
     const m = AUTO_APPROVAL.exec(row.label);
     if (!m) return null;
-    return m[1] === 'Full access' ? 'full' : m[1] === 'Auto mode' ? 'auto' : 'edits';
+    return AUTO_APPROVAL_MODES[m[1] as keyof typeof AUTO_APPROVAL_MODES];
 }
 
 /** The rows a finished timeline group shows, as the component draws them. */

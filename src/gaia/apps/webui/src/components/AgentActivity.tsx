@@ -24,6 +24,7 @@ import {
     File,
     ShieldAlert,
     ShieldHalf,
+    FolderLock,
     Brain,
     MessageCircleQuestionMark,
     Circle,
@@ -188,27 +189,35 @@ function useNow(ticking: boolean): number {
     return now;
 }
 
-/** One chip for a group's calls Full access or Auto ran without asking, instead of a line before each. */
+/** One chip for a group's calls Full access, Auto or Workspace ran without asking, instead of a line before each. */
 function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
     return (
         <>
             <AutoApprovedChip rows={rows} mode="full" />
             <AutoApprovedChip rows={rows} mode="auto" />
+            <AutoApprovedChip rows={rows} mode="workspace" />
         </>
     );
 }
 
-function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: 'full' | 'auto' }) {
+/** Each chip's look and words, by the mode that ran the calls. */
+const APPROVED_CHIP = {
+    full: { Icon: ShieldAlert, label: 'activity.autoApproved', text: 'live.fullAccessAuto' },
+    auto: { Icon: ShieldHalf, label: 'activity.autoModeApproved', text: 'live.autoModeAuto' },
+    workspace: { Icon: FolderLock, label: 'activity.workspaceApproved', text: 'live.workspaceAuto' },
+} as const;
+
+function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: keyof typeof APPROVED_CHIP }) {
     const t = useT();
     const ran = rows.filter((r) => autoApprovalMode(r) === mode);
     if (ran.length === 0) return null;
-    const full = mode === 'full';
+    const { Icon, label, text } = APPROVED_CHIP[mode];
     return (
         <QuietNote
             className="flow-auto-approved"
-            icon={full ? <ShieldAlert size={12} aria-hidden="true" /> : <ShieldHalf size={12} aria-hidden="true" />}
-            label={t.plural(full ? 'activity.autoApproved' : 'activity.autoModeApproved', ran.length)}
-            text={t(full ? 'live.fullAccessAuto' : 'live.autoModeAuto', { action: '' }).trim()}
+            icon={<Icon size={12} aria-hidden="true" />}
+            label={t.plural(label, ran.length)}
+            text={t(text, { action: '' }).trim()}
         >
             <ul>
                 {ran.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
