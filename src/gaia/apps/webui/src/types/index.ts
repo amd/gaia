@@ -380,7 +380,7 @@ export interface ContextUsage {
     tool_definitions?: number;
     /** Between turns only: whether the counts came from the model's own tokenizer. */
     tokenizer?: { exact: true; model: string } | { exact: false; reason: string };
-    /** Between turns only: the panel's categories; their tokens add up to `used`. */
+    /** The panel's categories; their tokens add up to `used`. Streamed reports carry them too. */
     categories?: Array<{ key: string; label: string; tokens: number }>;
     tool_loading?: { loaded: string[]; on_demand: string[] };
     model?: string | null;

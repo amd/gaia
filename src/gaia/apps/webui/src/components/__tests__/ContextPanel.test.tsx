@@ -123,6 +123,33 @@ describe('ContextPanel', () => {
         expect(screen.queryByText(/The last request carried/)).toBeNull();
     });
 
+    it('follows the reports a running turn streams, not only the fetch at its end', async () => {
+        const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={fetched} />);
+        await screen.findByText('10% used');
+        const streamed = usage({
+            window: 1048576, used: 430000, thinking: 120000,
+            categories: [{ key: 'messages', label: 'Messages', tokens: 310000 }, { key: 'thinking', label: 'Thinking', tokens: 120000 }],
+            measured: { source: 'lemonade', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        delete (streamed as Partial<ContextUsage>).model;
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={streamed} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        // What only the fetched panel payload carries stays.
+        expect(screen.getByText('Qwen4-35B-A3B-Loom')).toBeInTheDocument();
+        expect(mockedApi.getContextUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps its rows for a streamed report that carries none', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage({ window: 1000000, used: 100000 }) });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} />);
+        await screen.findByText('10% used');
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={usage({ window: 1000000, used: 400000, categories: undefined })} />);
+        expect(screen.getByText('10% used')).toBeInTheDocument();
+    });
+
     it('says approx. with the reason when the model tokenizer was not used', async () => {
         mockedApi.getContextUsage.mockResolvedValue({
             available: true,

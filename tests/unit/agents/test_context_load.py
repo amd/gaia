@@ -282,6 +282,50 @@ def test_every_model_call_reports_what_the_server_holds(
     assert agent._request_context["used"] == 410_050
 
 
+def test_a_calls_report_comes_before_its_tools_run(
+    clean_registry, monkeypatch, tmp_path
+):
+    """A slow tool must not hold back the meter for the call that asked for it."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        agent = _ProbeAgent(
+            silent_mode=True, skip_lemonade=True, model_id=DEFAULT_MODEL_NAME
+        )
+    console = _Recorder()
+    agent.console = console
+    agent.streaming = False
+    seen_by_tool = []
+    real_execute = agent._execute_tool
+
+    def _execute(*args, **kwargs):
+        seen_by_tool.append(len(console.reports))
+        return real_execute(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "_execute_tool", _execute)
+    replies = [_call(1), "Done."]
+    prompts = iter([120_000, 250_000])
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.effective_model = DEFAULT_MODEL_NAME
+
+    def _send(*_, **__):
+        prompt = next(prompts)
+        stats = {
+            "prompt_tokens": prompt,
+            "completion_tokens": 50,
+            "context": {"last_prompt_tokens": prompt, "capacity_tokens": 1_000_000},
+        }
+        return SimpleNamespace(text=replies.pop(0), stats=stats)
+
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    agent.process_query("read the file")
+
+    assert seen_by_tool == [1]
+    assert [r["used"] for r in console.reports] == [120_050, 250_050]
+
+
 def test_the_panel_lists_thinking_and_what_only_the_server_counted(window):
     from gaia.ui.turn_insights import context_categories
 
@@ -303,3 +347,5 @@ def test_the_agent_ui_streams_each_report_as_context_usage(window):
     event = handler.event_queue.get_nowait()
     assert event["type"] == "context_usage"
     assert event["used"] == 50100 and event["measured"]["source"] == "lemonade"
+    # The panel's rows ride along, so the session panel follows the turn too.
+    assert sum(c["tokens"] for c in event["categories"]) == event["used"]

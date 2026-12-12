@@ -268,6 +268,20 @@ def context_categories(usage: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def with_categories(usage: Dict[str, Any]) -> Dict[str, Any]:
+    """*usage* with the panel's ``categories``, when it has the parts for them.
+
+    A report streamed during a turn then fills the panel's rows as the fetched
+    one does.
+    """
+    if "categories" in usage:
+        return usage
+    try:
+        return {**usage, "categories": context_categories(usage)}
+    except (KeyError, TypeError):
+        return usage
+
+
 def tools_by_load(agent: Any) -> Dict[str, List[str]]:
     """Tools sent with every request, and the ones loaded only when needed."""
     registry = sorted(getattr(agent, "_tools_registry", None) or {})

@@ -240,10 +240,12 @@ interface ContextDetailsProps {
     busy: boolean;
     /** The measured usage, so the meter shows the same total as the details. */
     onUsage?: (usage: ContextUsage) => void;
+    /** The latest report the running turn streamed, after each model call. */
+    live?: ContextUsage | null;
 }
 
 /** What fills the context window and where each turn's time went. Fetches only while shown. */
-export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps) {
+export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetailsProps) {
     const t = useT();
     const [usage, setUsage] = useState<ContextUsage | null>(null);
     const [unavailable, setUnavailable] = useState<ContextUnavailable | null>(null);
@@ -288,6 +290,13 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
 
     // On open, and once each reply ends; never on a timer.
     useEffect(() => load(), [load]);
+    // In between, each report the turn streams: a long turn's growth shows as it
+    // happens. Its rows replace the fetched ones; the rest of the panel stays.
+    useEffect(() => {
+        if (!live?.categories) return;
+        setUsage((shown) => (shown ? { ...shown, ...live } : live));
+        setUnavailable(null);
+    }, [live]);
     const wasBusy = useRef(busy);
     useEffect(() => {
         const ended = wasBusy.current && !busy;
@@ -421,10 +430,12 @@ interface ContextPanelProps {
     onClose: () => void;
     /** The measured usage, so the meter shows the same total as the panel. */
     onUsage?: (usage: ContextUsage) => void;
+    /** The latest report the running turn streamed. */
+    live?: ContextUsage | null;
 }
 
 /** The context details as a sheet of their own, for hosts without the session panel. */
-export function ContextPanel({ sessionId, busy, onClose, onUsage }: ContextPanelProps) {
+export function ContextPanel({ sessionId, busy, onClose, onUsage, live }: ContextPanelProps) {
     const t = useT();
     const closeRef = useRef<HTMLButtonElement>(null);
     const onCloseRef = useRef(onClose);
@@ -456,7 +467,7 @@ export function ContextPanel({ sessionId, busy, onClose, onUsage }: ContextPanel
                     </button>
                 </header>
                 <div className="cp-body">
-                    <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                    <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} live={live} />
                 </div>
             </aside>
         </div>

@@ -207,7 +207,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 >
                     <div className="sp-context">
                         <ChatContextSize sessionId={sessionId} busy={busy} />
-                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} live={usage} />
                     </div>
                 </PanelSection>
                 <AgentInfoSection sessionId={sessionId} busy={busy} />

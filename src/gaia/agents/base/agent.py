@@ -16495,6 +16495,10 @@ Do NOT wrap conversational replies in JSON.
             # shape for native tool_calls, raw text otherwise — see
             # ``_build_assistant_message`` for the why).
             messages.append(self._build_assistant_message(response, parsed, reasoning))
+            # The call is over: show what it held now, before its tools run,
+            # not once the step is recorded after them.
+            if response_stats:
+                self._report_request_context(response_stats)
             if "answer" not in parsed:
                 answer_beside_tool_calls = _answer_beside_tool_calls(
                     parsed.get("content") if parsed.get("tool_calls") else None,

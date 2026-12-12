@@ -47,7 +47,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
     const [open, setOpen] = useState(false);
     const [details, setDetails] = useState(false);
     const panel = details && sessionId
-        ? <ContextPanel sessionId={sessionId} busy={busy} onUsage={onUsage} onClose={() => setDetails(false)} />
+        ? <ContextPanel sessionId={sessionId} busy={busy} onUsage={onUsage} live={usage} onClose={() => setDetails(false)} />
         : null;
     if (!usage) return null;
     const pct = Math.min(100, Math.round((usage.used / usage.window) * 100));
