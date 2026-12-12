@@ -85,7 +85,7 @@ Unit tests are built by default when building the C++ framework as a standalone 
 </Tabs>
 
 <Note>
-  If you're consuming `gaia_core` as a sub-project (via FetchContent or add_subdirectory), tests are **off** by default. Pass `-DGAIA_BUILD_TESTS=ON` to enable them.
+  If you're consuming `gaia_core` as a sub-project (via FetchContent or add_subdirectory), tests are **off** by default. Pass `-DGAIA_BUILD_TESTS=ON` to enable them. The tests link the mock LLM server library, so that also turns `GAIA_BUILD_TESTING_LIB` on. A build directory configured before with the tests off keeps it off, and the configure step then stops with an error: pass `-DGAIA_BUILD_TESTING_LIB=ON` as well.
 </Note>
 
 ### Running Unit Tests
