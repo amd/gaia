@@ -135,13 +135,16 @@ jobs:
 
   test-webui-vitest:
     # #10120: one lane per platform. The component tests read the real
-    # navigator.platform, so a macOS, Linux or Windows assumption only shows up
-    # when they run there.
+    # navigator.platform, so a Linux or Windows assumption only shows up when
+    # they run there. macOS is left out until its lane is stable: it kept
+    # failing on a different load-sensitive visual case each run (pinned
+    # scroll, top notice, auto-scroll, skill list), and a red lane would block
+    # every Agent UI PR. Restore it after two consecutive green macOS runs.
     name: Test Agent UI Components (Vitest, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
