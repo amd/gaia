@@ -485,6 +485,10 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    // The workspace a command is checked against: with the loaded skills' folders when the shell
+    // guard can follow the command, since that guard (unlike the path scan) refuses a write there.
+    // `strict` also wants nothing outside them, for the check made as the command runs.
+    std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
@@ -513,6 +517,14 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(GitTools::gitShow(), ws, {"path"}));
         const std::shared_ptr<ShellSession> shell = options_.shell;
         shellFolder = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        shellScope = [ws, shell](const std::string& command, bool strict) -> std::shared_ptr<const Workspace> {
+            if (BashTools::detectShell().empty()) return ws;
+            ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            std::shared_ptr<const Workspace> view = ws->forReading();
+            const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), view.get());
+            const bool followed = strict ? judged.inside() : judged.opaque.empty();
+            return followed ? view : std::shared_ptr<const Workspace>(ws);
+        };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
             std::string cmd = " " + command + " ";
@@ -542,7 +554,10 @@ void GaiaAgent::registerTools() {
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
         ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
-                                              !BashTools::detectShell().empty(), proven, shellFolder);
+                                              !BashTools::detectShell().empty(), proven, shellFolder,
+                                              [scope = shellScope](const std::string& command) {
+                                                  return scope(command, true);
+                                              });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
         sh.callback = [ws, shell, runShell](const json& args) -> json {
@@ -640,8 +655,8 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
-                                                                         const json& args) -> std::optional<json> {
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+                                   const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -721,8 +736,10 @@ void GaiaAgent::registerTools() {
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+                // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
-                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "");
                 });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
@@ -730,7 +747,8 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(asRun);
+                        const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
+                        judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
@@ -990,7 +1008,7 @@ std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& sess
     return at;
 }
 
-ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
+ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace* in) const {
     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
     if (BashTools::detectShell().empty()) {
         // cmd.exe: only its plain reads are understood.
@@ -998,7 +1016,7 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
         if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
         return out;
     }
-    return judgeShellCommand(command, session.cwd(), session.environment(), workspace_.get());
+    return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
 }
 
 std::string GaiaAgent::shellApprovalNote(const std::string& command) const {

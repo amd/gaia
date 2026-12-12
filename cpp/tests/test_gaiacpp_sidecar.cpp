@@ -2847,6 +2847,87 @@ TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
 }
 #endif
 
+// A skill the model opens with load_skill is read without a folder card however the path is spelled
+// (C:\, a lowercase drive, Git Bash /c/, through a variable or a cd), and never written unasked.
+TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillAsks) {
+    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "the shell forms need bash";
+    // Not under the temp folder: commands may always read system folders.
+    struct Scratch {
+        fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-sidecar-skill-" + std::to_string(std::random_device{}()));
+        ~Scratch() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } scratch;
+    const fs::path home = scratch.dir / "home";
+    const fs::path skill = home / "skills" / "deck-notes";
+    fs::create_directories(skill / "references");
+    std::ofstream(skill / "SKILL.md") << "---\nname: deck-notes\ndescription: Build decks.\n---\n\nRead references.\n";
+    std::ofstream(skill / "references" / "layout.md") << "LAYOUT_RULES_5521\n";
+
+    // As the model writes them: the system's spelling, a lowercase drive, and Git Bash's /c/.
+    const std::string native = skill.string();
+    std::string lowerDrive = native;
+    std::string bashForm = skill.generic_string();
+#ifdef _WIN32
+    lowerDrive[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(lowerDrive[0])));
+    bashForm = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(bashForm[0])))) +
+               bashForm.substr(2);
+#endif
+    const std::string readLower = (fs::path(lowerDrive) / "references" / "layout.md").string();
+    const std::vector<std::string> reads = {
+        "ls -R \"" + bashForm + "\"",
+        "SK=\"" + bashForm + "\"; cat \"$SK/references/layout.md\"",
+        "cd \"" + skill.generic_string() + "\" && cat references/layout.md",
+    };
+    const std::string write = "SK=\"" + bashForm + "\"; echo x > \"$SK/references/new.md\"";
+    mock().pushResponse(toolReply("load_skill", {{"name", "deck-notes"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", readLower}}));
+    for (const auto& c : reads) mock().pushResponse(toolReply("bash_execute", {{"command", c}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", write}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", home.string()}}));
+
+    Turn t(port_, queryBody("run-skill-files", "make a deck",
+                            {{"session_id", "chat-skill-files"}, {"allowed_paths", json::array({work_.string()})}}));
+    // Commands GAIA can't prove read-only still show their own card: approved here, as the person would.
+    std::set<std::string> answered;
+    std::vector<json> folderCards;
+    for (;;) {
+        auto card = t.waitEvent([&](const json& e) {
+            return e.value("type", "") == "needs_confirmation" && !answered.count(e.value("confirm_id", ""));
+        });
+        if (!card) break;
+        answered.insert((*card)["confirm_id"].get<std::string>());
+        if (isFolderCard(*card)) folderCards.push_back(*card);
+        auto r = decide("run-skill-files", isFolderCard(*card) ? "deny" : "allow",
+                        (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(r);
+        ASSERT_EQ(r->status, 200) << r->body;
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    std::vector<json> results;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result") results.push_back(e);
+    }
+    ASSERT_EQ(results.size(), 6u) << t.describe();
+    EXPECT_EQ(results[0]["data"].value("status", ""), "success") << results[0].dump();
+    EXPECT_NE(results[1]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
+        << "file_read, lowercase drive: " << results[1].dump();
+    EXPECT_NE(results[2]["data"].dump().find("layout.md"), std::string::npos) << reads[0] << ": " << results[2].dump();
+    for (size_t i = 3; i <= 4; ++i) {
+        EXPECT_NE(results[i]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
+            << reads[i - 2] << ": " << results[i].dump();
+    }
+    ASSERT_EQ(folderCards.size(), 1u) << "only the write asks: " << t.describe();
+    EXPECT_NE(folderCards[0]["args"].value("path", "").find("deck-notes"), std::string::npos) << folderCards[0].dump();
+    EXPECT_EQ(results[5]["data"].value("status", ""), "error") << results[5].dump();
+    EXPECT_FALSE(fs::exists(skill / "references" / "new.md")) << "a loaded skill's folder was written";
+}
+
 TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
     const fs::path secret = root_ / "outside" / "secret.txt";
     mock().pushResponse(answerReply("Hello."));
