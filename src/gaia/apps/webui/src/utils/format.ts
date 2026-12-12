@@ -22,6 +22,11 @@ export function formatSize(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
+/** Four places for a share of a cent, so it never reads as $0.00; else two. */
+export function formatUsd(n: number): string {
+  return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+}
+
 /**
  * Get a short hash for a session ID (for linking/troubleshooting).
  * Strips hyphens from the UUID and returns the first 7 characters.

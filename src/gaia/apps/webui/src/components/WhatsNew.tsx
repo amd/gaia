@@ -19,16 +19,6 @@ export const BUSY_RETRY_MS = 15_000;
 /** Someone who typed this recently is in the middle of something. */
 export const TYPING_QUIET_MS = 10_000;
 
-let pending = false;
-
-/**
- * True from the moment a due list is found until it is closed. Any other
- * once-only ask waits for it, so What's new always goes first.
- */
-export function isWhatsNewPending(): boolean {
-    return pending;
-}
-
 /** What a due status shows: each release since the last version run, newest first. */
 type Note = Pick<WhatsNewStatus, 'version' | 'earlier' | 'releases_url'> & { releases: WhatsNewHighlights[] };
 
@@ -42,7 +32,6 @@ export function WhatsNew({ ready }: { ready: boolean }) {
     const t = useT();
     const [list, setList] = useState<Note | null>(null);
     const panel = useRef<HTMLDivElement>(null);
-    const showing = useRef(false);
 
     // A setup re-check flips `ready` off and on; the server says not due once shown.
     useEffect(() => {
@@ -69,17 +58,12 @@ export function WhatsNew({ ready }: { ready: boolean }) {
             try {
                 await markWhatsNewShown();
             } catch (err) {
-                pending = false;
                 // Another window showed it first; this one stays quiet.
                 if (err instanceof ApiError && err.httpStatus === 409) return;
                 log.ui.warn("Could not record the What's new list as shown; not showing it this session", err);
                 return;
             }
-            if (stopped) {
-                pending = false;
-                return;
-            }
-            showing.current = true;
+            if (stopped) return;
             setList(note);
         };
 
@@ -88,7 +72,6 @@ export function WhatsNew({ ready }: { ready: boolean }) {
             try {
                 const status = await getWhatsNew();
                 if (stopped || !status.due || !status.releases?.length) return;
-                pending = true;
                 await show({ ...status, releases: status.releases });
             } catch (err) {
                 log.ui.warn("Could not check for a What's new list; not showing it this session", err);
@@ -98,19 +81,12 @@ export function WhatsNew({ ready }: { ready: boolean }) {
         schedule(FIRST_CHECK_MS, check);
         return () => {
             stopped = true;
-            if (!showing.current) pending = false;
             clearTimeout(timer);
             window.removeEventListener('keydown', onKey, true);
         };
     }, [ready]);
 
-    useEffect(() => () => { pending = false; }, []);
-
-    const close = useCallback(() => {
-        showing.current = false;
-        pending = false;
-        setList(null);
-    }, []);
+    const close = useCallback(() => setList(null), []);
     useEscapeToClose(!!list, close);
     useFocusTrap(panel, !!list);
 

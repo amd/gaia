@@ -650,7 +650,7 @@ func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row
 		return row
 	}
 	for _, m := range models {
-		if strings.EqualFold(strings.TrimPrefix(m.ID, "user."), strings.TrimPrefix(picked, "user.")) {
+		if lemonade.SameLocalID(m.ID, picked) {
 			row.State = StateOK
 			row.Line = "downloaded — chat uses " + picked
 			return row

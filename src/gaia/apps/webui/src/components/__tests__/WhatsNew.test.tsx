@@ -9,7 +9,7 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUSY_RETRY_MS, FIRST_CHECK_MS, isWhatsNewPending, TYPING_QUIET_MS, WhatsNew } from '../WhatsNew';
+import { BUSY_RETRY_MS, FIRST_CHECK_MS, TYPING_QUIET_MS, WhatsNew } from '../WhatsNew';
 import * as api from '../../services/api';
 import * as whatsNew from '../../services/whatsNewApi';
 import { useChatStore } from '../../stores/chatStore';
@@ -67,7 +67,6 @@ describe('WhatsNew', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
         expect(dialog()).toBeNull();
-        expect(isWhatsNewPending()).toBe(false);
     });
 
     it.each([
@@ -129,7 +128,6 @@ describe('WhatsNew', () => {
         await advance(FIRST_CHECK_MS);
         expect(dialog()).toBeNull();
         expect(warn).not.toHaveBeenCalled();
-        expect(isWhatsNewPending()).toBe(false);
     });
 
     it('does not show and logs why when the check fails', async () => {
@@ -153,7 +151,6 @@ describe('WhatsNew', () => {
         useChatStore.setState({ runningSessionIds: ['s1'] });
         render(<WhatsNew ready />);
         await advance(FIRST_CHECK_MS);
-        expect(isWhatsNewPending()).toBe(true);
         expect(mockedApi.markWhatsNewShown).not.toHaveBeenCalled();
         expect(dialog()).toBeNull();
 
@@ -209,7 +206,6 @@ describe('WhatsNew', () => {
         rerender(<WhatsNew ready />);
         await advance(FIRST_CHECK_MS);
         expect(dialog()).not.toBeNull();
-        expect(isWhatsNewPending()).toBe(true);
         expect(mockedApi.markWhatsNewShown).toHaveBeenCalledTimes(1);
     });
 

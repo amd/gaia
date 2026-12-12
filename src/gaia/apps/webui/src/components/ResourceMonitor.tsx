@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useResourceUsage } from '../hooks/useResourceUsage';
 import * as api from '../services/api';
+import { formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import { useT, type Translate } from '../i18n/useT';
 import { displayModelName } from '../stores/modelStore';
@@ -433,10 +434,6 @@ export function placeDevices(place: string | null): TileKind[] {
     return (['gpu', 'npu'] as const).filter((k) => on.split(' and ').includes(k.toUpperCase()));
 }
 
-function usd(n: number): string {
-    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
-}
-
 /** "0", "1.4", "12": one decimal under ten seconds, none for a whole zero. */
 function seconds(n: number): string {
     if (n === 0) return '0';
@@ -461,7 +458,7 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             kind: 'cost',
             tone,
             label: t('resources.cost'),
-            value: `${stats.costFloor ? '≥ ' : ''}${usd(stats.chatUsd)}`,
+            value: `${stats.costFloor ? '≥ ' : ''}${formatUsd(stats.chatUsd)}`,
             tip: [t('resources.tip.cost', { model }), ...(stats.costFloor ? [t('resources.tip.costFloor')] : [])],
             history: stats.history.cost,
             max: Math.max(...stats.history.cost, 0.0001) * 1.15,
