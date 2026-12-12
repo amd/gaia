@@ -124,24 +124,14 @@ describe('ImageSettings', () => {
         expect(await screen.findByLabelText('Model')).toBeTruthy();
     });
 
-    it('keeps the image reader on Fast and light, which reads images with it too', async () => {
+    it('loads image settings and keeps the image reader on Fast and light (gaiacpp)', async () => {
         vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
+        expect(await screen.findByLabelText('Model')).toBeTruthy();
         expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
-        expect(screen.getByRole('status').textContent).toMatch(/can't create images/);
-    });
-
-    it('tells Fast and light users to switch to Full-featured for the image settings it hides, and links to Agent & model', () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
-        render(<ImageSettings />);
-        const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light can't create images/);
-        expect(notice.textContent).toMatch(/Switch to Full-featured to choose the image model, size and steps/);
-        expect(mockedApi.getImageSettings).not.toHaveBeenCalled();
-        for (const hidden of ['Model', 'Size', 'Steps']) expect(screen.queryByLabelText(hidden)).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(mockedApi.getImageSettings).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/only apply to Full-featured/)).toBeNull();
     });
 
     it('offers to download the chosen model now, and shows its progress', async () => {
