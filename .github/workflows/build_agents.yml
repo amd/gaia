@@ -11,8 +11,8 @@
 # into a single bundle for downstream publishing (R2 / PyPI are handled by other
 # Agent Hub issues — this workflow only produces and uploads the artifacts).
 #
-# Static triplets: Windows uses the built-in x64-windows-static; Linux/macOS use
-# the overlay triplets in cpp/triplets/ (no built-in *-static there).
+# Static triplets: every leg uses an overlay in cpp/triplets/. They build
+# dependencies Release-only, since nothing here ships a debug binary.
 # Manifests + the packaging script: cpp/agents/, cpp/packaging/package_agents.py
 # Issue: https://github.com/amd/gaia/issues/1094
 
@@ -155,8 +155,7 @@ jobs:
             echo "::error::VCPKG_INSTALLATION_ROOT is not set on this runner"
             exit 1
           fi
-          # Linux/macOS have no built-in *-static triplet; cpp/triplets supplies
-          # them as overlays (Windows still uses its built-in x64-windows-static).
+          # cpp/triplets supplies each leg's static triplet as an overlay.
           "${VCPKG_INSTALLATION_ROOT}/vcpkg" install "openssl:${{ matrix.triplet }}" \
             --overlay-triplets="${GITHUB_WORKSPACE}/cpp/triplets"
 
