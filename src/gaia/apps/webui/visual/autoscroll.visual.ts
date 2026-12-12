@@ -43,9 +43,14 @@ function streamReplies(): void {
                 let n = 0;
                 timer = setInterval(() => {
                     if (w.__pauseStream) return;
-                    const word = words[n++ % words.length];
-                    const content = (n % 40 === 0 ? '\n\n' : ' ') + word;
-                    w.__chunks++;
+                    // Several words per tick: even throttled to a few ticks a
+                    // second, the reply overflows the list inside the wait.
+                    let content = '';
+                    for (let i = 0; i < 8; i++) {
+                        const word = words[n++ % words.length];
+                        content += (n % 40 === 0 ? '\n\n' : ' ') + word;
+                        w.__chunks++;
+                    }
                     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'chunk', content })}\n\n`));
                 }, 15);
             },
