@@ -3911,6 +3911,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Default Mode",
@@ -10906,6 +10907,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Default Mode",
@@ -13676,6 +13678,7 @@
         "enum": [
           "ask",
           "auto",
+          "workspace",
           "full_access"
         ],
         "title": "Mode",

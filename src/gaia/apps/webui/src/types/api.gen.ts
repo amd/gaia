@@ -1420,7 +1420,7 @@ export interface CustomModelRequest {
  * The mode new chats start in.
  */
 export interface DefaultPermissionModeResponse {
-  default_mode: "ask" | "auto" | "full_access";
+  default_mode: "ask" | "auto" | "workspace" | "full_access";
   [k: string]: unknown | undefined;
 }
 /**
@@ -3143,7 +3143,7 @@ export interface PermissionModeRequest {
  * and the grants kept for every chat.
  */
 export interface PermissionsListResponse {
-  default_mode: "ask" | "auto" | "full_access";
+  default_mode: "ask" | "auto" | "workspace" | "full_access";
   saved: SavedGrantResponse[];
   sessions: SessionPermissionsResponse[];
   [k: string]: unknown | undefined;
@@ -3162,7 +3162,7 @@ export interface SavedGrantResponse {
  */
 export interface SessionPermissionsResponse {
   grants: PermissionGrantResponse[];
-  mode: "ask" | "auto" | "full_access";
+  mode: "ask" | "auto" | "workspace" | "full_access";
   session_id: string;
   [k: string]: unknown | undefined;
 }
