@@ -604,7 +604,9 @@ returns the folders a line runs fenced in, or `()`:
   agent to ask. Before the run the roots are searched up to `MAX_SEARCHED`
   entries; past that the run doesn't start. The search after it has no limit,
   so a run can't hide what it made by making more; a folder the command made
-  unlistable is opened to its owner and searched. What still can't be searched,
+  unlistable or unenterable is opened to its owner (with the folders above
+  it) and searched, and a folder that was already unlistable before the run
+  is mounted read-only. What still can't be searched,
   or set aside, goes in `WorkspaceGuard.unverified`, and the result becomes an
   error listing it in `unverified`, never a quiet pass. A root on `PATH` is never fenced. The run is
   audited as `workspace`, is marked as started by an agent, and its result

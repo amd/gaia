@@ -360,6 +360,17 @@ class _Found(NamedTuple):
     """Folders that could not be listed, so were not searched."""
 
 
+def _missing(path: str) -> bool:
+    """True when nothing is at *path*; False when something is, or it can't be told."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _identity(path: str) -> Optional[_Mark]:
     try:
         st = os.lstat(path)
@@ -451,9 +462,10 @@ def _search(
             try:
                 with os.scandir(folder) as it:
                     entries = list(it)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
             except OSError:
-                if os.path.isdir(folder) and not os.path.islink(folder):
-                    unreadable.append(folder)
+                unreadable.append(folder)
                 continue
             searched += len(entries)
             if capped and searched > MAX_SEARCHED:
@@ -544,13 +556,16 @@ class WorkspaceGuard:
     @property
     def read_only(self) -> List[str]:
         """The paths to mount read-only: every one found, but links (their
-        targets are mounted instead) and git folders (git writes in them)."""
+        targets are mounted instead) and git folders (git writes in them), and
+        each folder that couldn't be searched, so a command can't open one up,
+        plant something in it and shut it again."""
         return _outermost(
             [
                 path
                 for path, mark in self._marks.items()
                 if mark is not None and mark.link is None and path not in self._gitdirs
             ]
+            + sorted(self._unreadable)
         )
 
     def settle(self) -> Tuple[List[str], Optional[str]]:
@@ -592,6 +607,12 @@ class WorkspaceGuard:
         for path in sorted(candidates, key=lambda p: (p.count(os.sep), p)):
             before = self._marks.get(path)
             now = _identity(path)
+            if now is None and not _missing(path):
+                self._open_to_owner(os.path.dirname(path))
+                now = _identity(path)
+                if now is None and not _missing(path):
+                    self.unverified.append(path)
+                    continue
             if now is None:
                 if before is not None:
                     restore.append(path)
@@ -634,11 +655,29 @@ class WorkspaceGuard:
                 return found
             for folder in retry:
                 opened.add(folder)
-                try:
-                    mode = os.lstat(folder).st_mode
-                    os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU)
-                except OSError as exc:
-                    logger.error("Could not open %s to check it (%s)", folder, exc)
+                self._open_to_owner(folder)
+
+    def _open_to_owner(self, folder: str) -> None:
+        """Give the owner back read, write and search on *folder* and each
+        folder above it up to its workspace folder, where the run took them."""
+        root = next((r for r in self.roots if _inside(folder, r)), None)
+        if root is None:
+            return
+        chain = [folder]
+        while chain[-1] != root:
+            parent = os.path.dirname(chain[-1])
+            if parent == chain[-1]:
+                break
+            chain.append(parent)
+        for path in reversed(chain):
+            try:
+                st = os.lstat(path)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                    return
+                os.chmod(path, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
+            except OSError as exc:
+                logger.error("Could not open %s to check it (%s)", path, exc)
+                return
 
     def _hidden(self, path: str) -> bool:
         for root in self.roots:
@@ -744,7 +783,7 @@ def command_argv(
     argv += run_args
     emptied += run_emptied
     temp = _real(tempfile.gettempdir())
-    if not any(_inside(temp, folder) for folder in emptied):
+    if not _inside(temp, "/tmp"):
         argv += ["--tmpfs", temp]
         emptied.append(temp)
     opened = list(writable)
@@ -760,13 +799,17 @@ def command_argv(
     hidden = sorted(
         {*hidden_paths(), *(_real(p) for p in withheld if os.path.lexists(p))}
     )
+    # Programs expect the runtime folder to exist: it stays, empty, as before.
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    kept_empty = {_real(runtime)} if runtime else set()
     hidden_folders: List[str] = []
     for path in hidden:
         if any(_inside(path, folder) for folder in hidden_folders):
             continue
         # Gone with an emptied folder, unless a folder opened after it brought it back.
         reopened = any(_inside(path, folder) for folder in [*opened, *run_kept])
-        if not reopened and any(_inside(path, folder) for folder in emptied):
+        emptied_with = any(_inside(path, folder) for folder in emptied)
+        if emptied_with and not reopened and path not in kept_empty:
             continue
         if os.path.isdir(path):
             argv += ["--tmpfs", path, "--remount-ro", path]
@@ -799,6 +842,8 @@ def _run_mounts() -> Tuple[List[str], List[str], List[str]]:
         for folder in os.environ.get("PATH", "").split(os.pathsep)
         if os.path.isabs(folder)
     ]
+    # Read-only stops writes, not connecting: a socket in a folder brought back
+    # stays reachable unless :func:`hidden_paths` names it, which mounts last.
     for path in wanted:
         # Strictly inside: bringing back a whole emptied folder would undo it.
         if not any(_inside(path, f) and path != f for f in emptied):

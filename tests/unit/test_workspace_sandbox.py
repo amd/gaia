@@ -595,6 +595,84 @@ def test_a_folder_shut_before_the_run_is_the_persons_own(
     assert guard.unverified == []
 
 
+real_permissions = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that bind a non-root user",
+)
+
+
+@real_permissions
+@pytest.mark.parametrize("mode", [0o000, 0o444, 0o111])
+def test_a_folder_the_run_locks_still_has_its_new_files_found(
+    repo, set_aside_home, mode
+):
+    """Listable but not enterable, enterable but not listable, or neither."""
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    locked = repo / "sub" / "a"
+    (locked / "b").mkdir(parents=True)
+    (locked / ".envrc").write_text("x")
+    (locked / "b" / ".envrc").write_text("x")
+    os.chmod(locked, mode)
+    try:
+        set_aside, _ = guard.settle()
+    finally:
+        if locked.exists():
+            os.chmod(locked, 0o755)
+    left = [
+        p for p in (locked / ".envrc", locked / "b" / ".envrc") if os.path.lexists(p)
+    ]
+    assert not left or guard.unverified, f"left in place unreported: {left}"
+    assert sorted(set_aside) == sorted(
+        os.path.join(real, "sub", "a", *rel) for rel in ((".envrc",), ("b", ".envrc"))
+    )
+
+
+@real_permissions
+def test_a_folder_shut_before_the_run_is_mounted_read_only(fence_ok, repo):
+    shut = repo / "sub" / "private"
+    shut.mkdir()
+    os.chmod(shut, 0o000)
+    try:
+        argv = ws.command_argv("make", str(repo), [str(repo)])
+    finally:
+        os.chmod(shut, 0o755)
+    assert os.path.join(os.path.realpath(repo), "sub", "private") in _protected(argv)
+
+
+@posix_only
+def test_a_temp_folder_under_run_still_exists_in_the_fence(fence_ok, repo, monkeypatch):
+    _fake_run(monkeypatch, dirs=set())
+    monkeypatch.setattr(ws.tempfile, "gettempdir", lambda: "/run/user/1000/tmp")
+    monkeypatch.setattr(ws, "_real", lambda p: os.path.normpath(os.path.expanduser(p)))
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    tmpfs = [argv[i + 1] for i, a in enumerate(argv) if a == "--tmpfs"]
+    assert "/run/user/1000/tmp" in tmpfs
+    assert tmpfs.index("/run") < tmpfs.index("/run/user/1000/tmp")
+
+
+@posix_only
+def test_the_runtime_folder_stays_as_an_empty_read_only_folder(
+    fence_ok, repo, monkeypatch, tmp_path
+):
+    _fake_run(monkeypatch, dirs=set())
+    runtime = "/run/user/4242"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+    real_lexists, real_isdir = ws.os.path.lexists, ws.os.path.isdir
+    monkeypatch.setattr(
+        ws.os.path, "lexists", lambda p: p == runtime or real_lexists(p)
+    )
+    monkeypatch.setattr(ws.os.path, "isdir", lambda p: p == runtime or real_isdir(p))
+    monkeypatch.setattr(ws, "_real", lambda p: os.path.normpath(os.path.expanduser(p)))
+    argv = ws.command_argv("make", str(repo), [str(repo)])
+    at = argv.index(runtime)
+    assert argv[at - 1] == "--tmpfs" and argv[at + 1 : at + 3] == [
+        "--remount-ro",
+        runtime,
+    ]
+    assert at > argv.index("/run")
+
+
 def test_too_many_files_to_guard_refuse_the_fence(repo, monkeypatch):
     monkeypatch.setattr(ws, "MAX_SEARCHED", 3)
     for i in range(5):
