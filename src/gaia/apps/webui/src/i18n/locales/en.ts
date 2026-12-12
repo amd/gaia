@@ -2724,6 +2724,7 @@ export const enMessages = {
     'notifications.devices.grantedDocuments.one': '{n} document from your library.',
     'notifications.devices.grantedDocuments.other': '{n} documents from your library.',
     'notifications.devices.openChat': 'Open chat',
+    'notifications.devices.denyFailed': 'Could not unpair this device. It is still paired. Try again, or remove it in Settings › Phones and tablets.',
     'settings.section.automations': 'Automations',
     'settings.automations.lede': 'Reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. To add one or change what it does, ask GAIA in chat.',
     'settings.automations.loadFailed': 'Could not load your automations: {error}',

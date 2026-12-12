@@ -2677,6 +2677,7 @@ const messages: Messages = {
     'notifications.devices.grantedDocuments.one': '{n} documento de tu biblioteca.',
     'notifications.devices.grantedDocuments.other': '{n} documentos de tu biblioteca.',
     'notifications.devices.openChat': 'Abrir chat',
+    'notifications.devices.denyFailed': 'No se pudo desvincular este dispositivo. Sigue vinculado. Inténtalo de nuevo o quítalo en Configuración › Celulares y tablets.',
     'settings.section.automations': 'Automatizaciones',
     'settings.automations.lede': 'Recordatorios, resúmenes, alertas y disparadores que GAIA ejecuta por su cuenta y envía a tus MD de Discord. Para agregar uno o cambiar lo que hace, pídeselo a GAIA en el chat.',
     'settings.automations.loadFailed': 'No se pudieron cargar tus automatizaciones: {error}',
