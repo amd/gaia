@@ -148,6 +148,18 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
 }
 
+TEST_F(GaiacppCli, ATraceReadByAPipeCarriesNoColourCodes) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check", {{"NO_COLOR", ""}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("] file_read"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find('\x1b'), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stdout_output.find('\x1b'), std::string::npos) << r.stdout_output;
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
