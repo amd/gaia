@@ -588,9 +588,12 @@ returns the folders a line runs fenced in, or `()`:
   `.git/worktrees` that isn't a git folder. Git folders themselves stay
   writable, so `git add` and `git commit` run. Not searched: `node_modules`,
   folders tagged `CACHEDIR.TAG` (before the run), and the hidden names in
-  `workspace_sandbox.REGENERATED`. It empties `/tmp`, hides GAIA's home,
-  credential files and folders, token files, withheld folders and control
-  sockets, and runs in its own PID, IPC and network namespaces: no network but
+  `workspace_sandbox.REGENERATED`. It empties `/tmp` and `/run` (and
+  `/var/run` where it is its own folder), bringing back read-only only
+  `_RUN_KEPT` (NixOS's system links, `/run/media`) and the `PATH` folders under
+  it; hides GAIA's home, credential files and folders, token files, withheld
+  folders, control sockets and `_PRIVILEGED_SOCKETS` (LXD, Incus, libvirt, the
+  system bus) by name; unsets `DBUS_SYSTEM_BUS_ADDRESS`; and runs in its own PID, IPC and network namespaces: no network but
   its own loopback. Once the command exits, however it ended,
   `WorkspaceGuard.settle` searches again and compares each such path by
   `(st_dev, st_ino)`: whatever is new there, created or swapped in after the
@@ -598,8 +601,12 @@ returns the folders a line runs fenced in, or `()`:
   `<gaia home>/workspace-set-aside/` (removed only if it can't be moved), and
   an original that moved is put back; a replaced link is recreated. The result
   then lists `set_aside` and `set_aside_to`, has errors, and its hint tells the
-  agent to ask. The roots are searched up to `MAX_SEARCHED` entries; past
-  that the run doesn't start. A root on `PATH` is never fenced. The run is
+  agent to ask. Before the run the roots are searched up to `MAX_SEARCHED`
+  entries; past that the run doesn't start. The search after it has no limit,
+  so a run can't hide what it made by making more; a folder the command made
+  unlistable is opened to its owner and searched. What still can't be searched,
+  or set aside, goes in `WorkspaceGuard.unverified`, and the result becomes an
+  error listing it in `unverified`, never a quiet pass. A root on `PATH` is never fenced. The run is
   audited as `workspace`, is marked as started by an agent, and its result
   carries `"sandbox": "workspace"`; a write the sandbox stopped gets a hint
   naming the roots, and a failure that reads like a missing network says the

@@ -1057,7 +1057,8 @@ started GAIA in:
   (`.pytest_cache`, `.next`) and `node_modules` stay writable. GAIA's own data
   (`~/.gaia`), credential files and folders (`~/.ssh`, `~/.aws`, `~/.npmrc`,
   browser profiles…) and the sockets that would start a program outside the
-  sandbox are hidden from them. A command that writes past the folder fails
+  sandbox (`/run` is emptied, and the container and VM managers' sockets are
+  hidden) are hidden from them. A command that writes past the folder fails
   there, and the agent is told where it may write.
 - **Everything else asks**, as in `ask`: a command that names a path outside
   the folder, installs into the system, pushes to a remote or reaches your local

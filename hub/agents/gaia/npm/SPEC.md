@@ -426,8 +426,10 @@ start there, inside an OS sandbox (bubblewrap, Linux) with no network that
 can read the PC but write only the folders, the agent's scratch folder and a
 private `/tmp`, and in the folders nothing that runs code on its own (hidden
 files and folders, git's hooks and config, `PATH` folders: what a command
-creates there is set aside into GAIA's home when it exits), with GAIA's data,
-credential files and folders and the session sockets hidden. A command that
+creates there is set aside into GAIA's home when it exits, and what can't be
+checked or set aside makes the result an error naming it), with GAIA's data,
+credential files and folders, the session sockets and the PC's service sockets
+(`/run` is emptied) hidden. A command that
 names a path outside the folders, installs into the system, pushes, reaches the
 local network or needs the internet (`pip install`, `git fetch`, `curl`) still
 asks, as do Python and every other gated tool; deletes stay refused. Without bubblewrap, and on Windows and macOS, the commands ask.

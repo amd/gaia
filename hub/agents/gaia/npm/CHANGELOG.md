@@ -15,8 +15,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sandbox (bubblewrap, Linux) with no network that can write only those
   folders, and in them nothing that runs code on its own: hidden files and
   folders, git's hooks and config and `PATH` folders are read-only, and what a
-  command creates there is set aside into GAIA's home when it exits. It hides
-  GAIA's data, credential files and folders and the session sockets. A command
+  command creates there is set aside into GAIA's home when it exits (what
+  can't be checked or set aside makes the result an error naming it). It hides
+  GAIA's data, credential files and folders, the session sockets and the PC's
+  service sockets (`/run` is emptied). A command
   that needs the internet asks, and so does everything else, as in ask mode. `commands_ask` says when the sandbox can't run
   on this PC (no bubblewrap, Windows, macOS), and then those commands ask.
   Over stdio the `workspace` control verb and `--workspace` do the same for
