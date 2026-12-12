@@ -433,6 +433,19 @@ def _git_folders_under(folder: str, strays: List[str]) -> Iterator[str]:
             strays.append(entry.path)
 
 
+def _outermost_shut(folder: str, root: str) -> str:
+    """The folder to name for *folder* that can't be listed: the outermost one
+    from *root* down that its owner can't list or enter, since nothing below a
+    folder that can't be entered can be found, or mounted, on its own."""
+    path = root
+    parts = os.path.relpath(folder, root).split(os.sep)
+    for part in [""] + [p for p in parts if p not in ("", ".")]:
+        path = os.path.join(path, part) if part else path
+        if not os.access(path, os.R_OK | os.X_OK):
+            return path
+    return folder
+
+
 def _search(
     roots: Sequence[str], caches: Optional[Set[str]] = None, capped: bool = True
 ) -> _Found:
@@ -465,7 +478,7 @@ def _search(
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError:
-                unreadable.append(folder)
+                unreadable.append(_outermost_shut(folder, root))
                 continue
             searched += len(entries)
             if capped and searched > MAX_SEARCHED:
@@ -501,7 +514,12 @@ def _search(
     for folder in path_folders():
         if any(_inside(folder, root) for root in roots):
             found.append(folder)
-    return _Found(found, gitdirs, caches if caches is not None else tagged, unreadable)
+    return _Found(
+        found,
+        gitdirs,
+        caches if caches is not None else tagged,
+        list(dict.fromkeys(unreadable)),
+    )
 
 
 def _outermost(paths: Sequence[str]) -> List[str]:
@@ -812,10 +830,20 @@ def command_argv(
         if emptied_with and not reopened and path not in kept_empty:
             continue
         if os.path.isdir(path):
-            argv += ["--tmpfs", path, "--remount-ro", path]
+            argv += ["--tmpfs", path]
+            # Left writable when the temp folder must be made inside it.
+            if not _inside(temp, path):
+                argv += ["--remount-ro", path]
             hidden_folders.append(path)
         else:
             argv += ["--ro-bind", "/dev/null", path]
+    # A temp folder inside a hidden one (TMPDIR under the runtime folder) is
+    # mounted again on top, with any opened folder inside it.
+    if any(_inside(temp, folder) for folder in hidden_folders):
+        argv += ["--tmpfs", temp]
+        for folder in opened:
+            if _inside(folder, temp):
+                argv += ["--bind", folder, folder]
     for name in _UNSET_IN_FENCE:
         argv += ["--unsetenv", name]
     argv += ["--chdir", _real(cwd), "--", "/bin/sh", "-c", command]

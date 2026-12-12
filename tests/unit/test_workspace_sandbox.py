@@ -640,6 +640,74 @@ def test_a_folder_shut_before_the_run_is_mounted_read_only(fence_ok, repo):
     assert os.path.join(os.path.realpath(repo), "sub", "private") in _protected(argv)
 
 
+@real_permissions
+def test_a_listable_but_unenterable_folder_is_mounted_whole(fence_ok, repo):
+    """Nothing below it can be found or mounted on its own: the folder is."""
+    shut = repo / "sub" / "a"
+    (shut / "b").mkdir(parents=True)
+    os.chmod(shut, 0o444)
+    try:
+        argv = ws.command_argv("make", str(repo), [str(repo)])
+    finally:
+        os.chmod(shut, 0o755)
+    real = os.path.realpath(repo)
+    protected = _protected(argv)
+    assert os.path.join(real, "sub", "a") in protected
+    assert os.path.join(real, "sub", "a", "b") not in protected
+
+
+@live
+@real_permissions
+def test_live_a_listable_but_unenterable_folder_still_runs(repo):
+    shut = repo / "sub" / "a"
+    (shut / "b").mkdir(parents=True)
+    os.chmod(shut, 0o444)
+    try:
+        done = _run("echo ok > out.txt", str(repo), [str(repo)])
+    finally:
+        os.chmod(shut, 0o755)
+    assert done.returncode == 0, done.stderr
+    assert (repo / "out.txt").read_text() == "ok\n"
+
+
+@posix_only
+def test_a_temp_folder_inside_the_runtime_folder_is_writable(
+    fence_ok, repo, monkeypatch
+):
+    _fake_run(monkeypatch, dirs=set())
+    runtime, temp = "/run/user/1000", "/run/user/1000/tmp"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+    monkeypatch.setenv("TMPDIR", temp)
+    monkeypatch.setattr(ws.tempfile, "gettempdir", lambda: temp)
+    real_lexists, real_isdir = ws.os.path.lexists, ws.os.path.isdir
+    monkeypatch.setattr(
+        ws.os.path, "lexists", lambda p: p == runtime or real_lexists(p)
+    )
+    monkeypatch.setattr(ws.os.path, "isdir", lambda p: p == runtime or real_isdir(p))
+    monkeypatch.setattr(ws, "_real", lambda p: os.path.normpath(os.path.expanduser(p)))
+    argv = ws.command_argv("mktemp", str(repo), [str(repo)])
+    hide = argv.index(runtime)
+    assert argv[hide - 1] == "--tmpfs"
+    # Emptied but left writable, so bubblewrap can make the temp folder in it.
+    assert argv[hide + 1 : hide + 3] != ["--remount-ro", runtime]
+    last_temp = max(i for i, a in enumerate(argv) if a == temp)
+    assert argv[last_temp - 1] == "--tmpfs"
+    assert last_temp > hide, "the temp folder is mounted over the hidden runtime folder"
+
+
+@live
+def test_live_a_temp_folder_inside_the_runtime_folder_is_writable(
+    repo, monkeypatch, tmp_path
+):
+    runtime = tmp_path / "runtime"
+    (runtime / "tmp").mkdir(parents=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("TMPDIR", str(runtime / "tmp"))
+    monkeypatch.setattr(ws.tempfile, "gettempdir", lambda: str(runtime / "tmp"))
+    done = _run("mktemp", str(repo), [str(repo)])
+    assert done.returncode == 0, done.stderr
+
+
 @posix_only
 def test_a_temp_folder_under_run_still_exists_in_the_fence(fence_ok, repo, monkeypatch):
     _fake_run(monkeypatch, dirs=set())
