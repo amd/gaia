@@ -57,12 +57,30 @@ const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch)-?[a-z0-9-
 const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9., %]+\))$/;
 const SHADOW = /^--shadow-(sm|md|lg|press)$/;
 
-// Desktop window chrome, the web's hamburger offset, and the cursor-blink easing.
+// Desktop window chrome, the web's hamburger offset, the cursor-blink easing,
+// and the desktop primary-button fill (the phone's primary button uses accentFill).
 const IGNORED = new Map([
     ['--titlebar-h', 'desktop window chrome'],
     ['--titlebar-controls-w', 'desktop window chrome'],
     ['--sidebar-toggle-clearance', "the web's hamburger offset"],
     ['--ease-step', 'cursor blink, not used on phones'],
+    ['--action-fill', 'desktop primary-button fill; the phone uses accentFill'],
+    ['--action-fill-text', 'desktop primary-button fill; the phone uses accentFill'],
+    ['--action-fill-hover', 'desktop primary-button fill; the phone uses accentFill'],
+    // The desktop SessionPanel's live slide-deck preview; the phone has no slide preview.
+    ['--slide-paper', 'desktop slide preview'],
+    ['--slide-ink', 'desktop slide preview'],
+    ['--slide-ink-dim', 'desktop slide preview'],
+    ['--slide-accent', 'desktop slide preview'],
+    ['--slide-on-accent', 'desktop slide preview'],
+    ['--slide-panel', 'desktop slide preview'],
+    ['--slide-rule', 'desktop slide preview'],
+    // Desktop split-pane and scroll-fade geometry; the phone lays out its own screens.
+    ['--browser-pane-inset', 'desktop browser pane'],
+    ['--chat-min-w', 'desktop split-pane width'],
+    ['--pane-min-w', 'desktop split-pane width'],
+    ['--fade-size', 'desktop scroll-fade mask'],
+    ['--hit-min', 'desktop ScheduleManager hit target'],
 ]);
 
 const index = stripComments(readFileSync(resolve(stylesDir, 'index.css'), 'utf8'));
