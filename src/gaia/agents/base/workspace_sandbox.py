@@ -145,8 +145,9 @@ _NOT_SEARCHED = frozenset({"node_modules"})
 _CACHE_TAG = "CACHEDIR.TAG"
 #: In a git folder, what git runs or reads the programs it runs from.
 _GIT_RUNS = ("hooks", "config", "config.worktree", "commondir", "gitdir")
-#: The workspace folders are searched before and after each fenced run; past
-#: this many entries the run is not started, rather than started unguarded.
+#: The workspace folders are searched before each fenced run; past this many
+#: entries the run is not started, rather than started unguarded. The search
+#: after the run has no limit: stopping it early would miss what the run made.
 MAX_SEARCHED = 500_000
 
 #: Why commands can't be fenced, as :func:`unavailable_code` names it.
@@ -325,6 +326,8 @@ class _Found(NamedTuple):
     """Git folders: a repository's ``.git``, a bare one, a submodule's, a worktree's."""
     caches: Set[str]
     """Folders tagged as caches, which were not searched."""
+    unreadable: List[str]
+    """Folders that could not be listed, so were not searched."""
 
 
 def _identity(path: str) -> Optional[_Mark]:
@@ -389,7 +392,9 @@ def _git_folders_under(folder: str, strays: List[str]) -> Iterator[str]:
             strays.append(entry.path)
 
 
-def _search(roots: Sequence[str], caches: Optional[Set[str]] = None) -> _Found:
+def _search(
+    roots: Sequence[str], caches: Optional[Set[str]] = None, capped: bool = True
+) -> _Found:
     """Every path in *roots* a fenced command must not change, existing or not.
 
     The rules a file edit is held to (:func:`gaia.agents.base.console.edit_is_inside`):
@@ -398,14 +403,16 @@ def _search(roots: Sequence[str], caches: Optional[Set[str]] = None) -> _Found:
     folder inside the workspace. Not searched: ``node_modules``, the hidden
     folders in :data:`REGENERATED`, and folders tagged as caches; after a run,
     *caches* are the ones found before it, so a tag the command wrote hides
-    nothing.
+    nothing. A folder that can't be listed is named in ``unreadable``.
 
     Raises:
-        FenceUnavailable: more than :data:`MAX_SEARCHED` entries to search.
+        FenceUnavailable: *capped* and more than :data:`MAX_SEARCHED` entries
+            to search.
     """
     found: List[str] = []
     gitdirs: List[str] = []
     tagged: Set[str] = set()
+    unreadable: List[str] = []
     searched = 0
     for root in roots:
         stack = [root]
@@ -415,9 +422,11 @@ def _search(roots: Sequence[str], caches: Optional[Set[str]] = None) -> _Found:
                 with os.scandir(folder) as it:
                     entries = list(it)
             except OSError:
+                if os.path.isdir(folder) and not os.path.islink(folder):
+                    unreadable.append(folder)
                 continue
             searched += len(entries)
-            if searched > MAX_SEARCHED:
+            if capped and searched > MAX_SEARCHED:
                 raise FenceUnavailable(
                     f"the workspace folders hold more than {MAX_SEARCHED:,} files, "
                     "too many to check before and after a sandboxed command for "
@@ -450,7 +459,7 @@ def _search(roots: Sequence[str], caches: Optional[Set[str]] = None) -> _Found:
     for folder in path_folders():
         if any(_inside(folder, root) for root in roots):
             found.append(folder)
-    return _Found(found, gitdirs, caches if caches is not None else tagged)
+    return _Found(found, gitdirs, caches if caches is not None else tagged, unreadable)
 
 
 def _outermost(paths: Sequence[str]) -> List[str]:
@@ -485,7 +494,12 @@ class WorkspaceGuard:
         self.roots = tuple(roots)
         found = _search(self.roots)
         self._caches = found.caches
+        self._unreadable = set(found.unreadable)
         self._gitdirs = set(found.gitdirs)
+        self.unverified: List[str] = []
+        """Set by :meth:`settle`: paths it could not check or clear, which may
+        still hold something that runs code on its own. Not empty means the
+        run is unverified and the person must be told."""
         self._marks: Dict[str, Optional[_Mark]] = {}
         for path in [*found.paths, *found.gitdirs]:
             self._marks.setdefault(path, _identity(path))
@@ -513,12 +527,11 @@ class WorkspaceGuard:
         """Set aside what the command left at a code-running path.
 
         Returns ``(paths set aside, folder they went to)``. Never raises: a path
-        that can't be moved is removed, and one that can't be either is logged.
+        that can't be moved is removed, and one that can't be either, or a
+        folder that can't be searched, goes to :attr:`unverified`.
         """
-        try:
-            found = _search(self.roots, self._caches)
-        except FenceUnavailable:
-            found = _Found([], [], self._caches)
+        self.unverified = []
+        found = self._search_after()
         # A new git folder that isn't hidden (a bare repository made by a
         # test) holds nothing the person runs by accident, as a file edit sees it.
         unhidden_new = [
@@ -559,11 +572,43 @@ class WorkspaceGuard:
                 continue  # the person's own, moved here with a renamed folder
             if self._move_away(path):
                 set_aside.append(path)
+            else:
+                self.unverified.append(path)
             if before is not None:
                 restore.append(path)
         for path in restore:
             self._put_back(path, now_at)
+        if self.unverified:
+            logger.error(
+                "Workspace sandbox could not check or clear %s after a run",
+                ", ".join(self.unverified),
+            )
         return set_aside, (self._where if set_aside else None)
+
+    def _search_after(self) -> _Found:
+        """Search every entry, however many. A folder the command made unlistable
+        is opened to its owner and searched again; one that stays shut is
+        :attr:`unverified`."""
+        opened: Set[str] = set()
+        while True:
+            try:
+                found = _search(self.roots, self._caches, capped=False)
+            except OSError as exc:
+                logger.error("Workspace sandbox search after a run failed: %s", exc)
+                self.unverified.extend(self.roots)
+                return _Found([], [], self._caches, [])
+            shut = [f for f in found.unreadable if f not in self._unreadable]
+            retry = [f for f in shut if f not in opened]
+            if not retry:
+                self.unverified.extend(shut)
+                return found
+            for folder in retry:
+                opened.add(folder)
+                try:
+                    mode = os.lstat(folder).st_mode
+                    os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU)
+                except OSError as exc:
+                    logger.error("Could not open %s to check it (%s)", folder, exc)
 
     def _hidden(self, path: str) -> bool:
         for root in self.roots:

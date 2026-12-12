@@ -9766,6 +9766,27 @@ class ShellToolsMixin:
             )
         finally:
             set_aside, where = guard.settle()
+        if guard.unverified:
+            outcome = {
+                **outcome,
+                "status": "error",
+                "unverified": list(guard.unverified),
+                "has_errors": True,
+                "error": " ".join(
+                    part
+                    for part in (
+                        outcome.get("error"),
+                        "The command ran, but GAIA could not check or clear "
+                        "everything it left in the workspace, so it may have "
+                        "left a file that runs code on its own (a hidden file "
+                        "or folder, git's hooks or config, a folder on PATH): "
+                        f"{', '.join(guard.unverified)}. Tell the user to "
+                        "check these before opening the folder in an editor "
+                        "or a shell.",
+                    )
+                    if part
+                ),
+            }
         if set_aside:
             outcome = {
                 **outcome,

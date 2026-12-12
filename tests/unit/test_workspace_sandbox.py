@@ -398,11 +398,91 @@ def test_settling_never_raises(repo, set_aside_home, monkeypatch):
     monkeypatch.setattr(ws.shutil, "move", refuse)
     monkeypatch.setattr(ws.os, "unlink", refuse)
     assert guard.settle() == ([], None)
+    assert guard.unverified == [os.path.join(real, ".envrc")], "reported, not passed"
 
 
 def test_a_workspace_on_path_is_not_usable(repo, monkeypatch):
     monkeypatch.setenv("PATH", f"{repo}{os.pathsep}{os.environ['PATH']}")
     assert ws.usable_roots([str(repo)]) == ()
+
+
+def test_a_run_past_the_search_limit_still_has_its_new_files_set_aside(
+    repo, set_aside_home, monkeypatch
+):
+    """The limit guards the start; after the run every entry is searched."""
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    monkeypatch.setattr(ws, "MAX_SEARCHED", 3)
+    for i in range(50):
+        (repo / "sub" / f"f{i}").write_text("")
+    (repo / "sub" / "deep").mkdir()
+    (repo / "sub" / "deep" / ".envrc").write_text("x")
+    (repo / ".vscode").mkdir()
+    (repo / ".vscode" / "tasks.json").write_text("{}")
+    set_aside, where = guard.settle()
+    assert sorted(set_aside) == sorted(
+        [os.path.join(real, ".vscode"), os.path.join(real, "sub", "deep", ".envrc")]
+    )
+    assert where is not None
+    assert not (repo / "sub" / "deep" / ".envrc").exists()
+    assert guard.unverified == []
+
+
+def _shut(monkeypatch, folder, *, until_chmod):
+    """Make *folder* unlistable, as a command's ``chmod 000`` would."""
+    real_scandir, real_chmod = ws.os.scandir, ws.os.chmod
+    state = {"shut": True}
+
+    def scandir(path="."):
+        if state["shut"] and os.fspath(path) == folder:
+            raise PermissionError(13, "Permission denied", folder)
+        return real_scandir(path)
+
+    def chmod(path, mode, **kwargs):
+        if until_chmod and os.fspath(path) == folder:
+            state["shut"] = False
+        return real_chmod(path, mode, **kwargs)
+
+    monkeypatch.setattr(ws.os, "scandir", scandir)
+    monkeypatch.setattr(ws.os, "chmod", chmod)
+
+
+def test_a_folder_the_run_shut_is_opened_and_searched(
+    repo, set_aside_home, monkeypatch
+):
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    shut = os.path.join(real, "sub", "locked")
+    os.makedirs(os.path.join(shut, "inner"))
+    (repo / "sub" / "locked" / "inner" / ".envrc").write_text("x")
+    _shut(monkeypatch, shut, until_chmod=True)
+    set_aside, _ = guard.settle()
+    assert set_aside == [os.path.join(shut, "inner", ".envrc")]
+    assert guard.unverified == []
+
+
+def test_a_folder_that_stays_shut_marks_the_run_unverified(
+    repo, set_aside_home, monkeypatch
+):
+    real = os.path.realpath(repo)
+    guard = ws.WorkspaceGuard((real,))
+    shut = os.path.join(real, "sub", "locked")
+    os.makedirs(shut)
+    _shut(monkeypatch, shut, until_chmod=False)
+    assert guard.settle() == ([], None)
+    assert guard.unverified == [shut]
+
+
+def test_a_folder_shut_before_the_run_is_the_persons_own(
+    repo, set_aside_home, monkeypatch
+):
+    real = os.path.realpath(repo)
+    shut = os.path.join(real, "sub", "locked")
+    os.makedirs(shut)
+    _shut(monkeypatch, shut, until_chmod=False)
+    guard = ws.WorkspaceGuard((real,))
+    assert guard.settle() == ([], None)
+    assert guard.unverified == []
 
 
 def test_too_many_files_to_guard_refuse_the_fence(repo, monkeypatch):

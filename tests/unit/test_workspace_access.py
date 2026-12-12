@@ -423,6 +423,34 @@ def test_what_runs_code_on_its_own_is_not_kept(repo, gaia_home_dir, command, pla
     assert _set_aside_copy(result, gaia_home_dir, planted), "moved, not deleted"
 
 
+def test_an_unverified_run_is_reported_not_passed(repo, monkeypatch):
+    """What the check after a run couldn't clear reaches the result as an error."""
+    left = str(repo / "sub" / ".envrc")
+
+    class _Guard:
+        def __init__(self, roots):
+            self.roots = roots
+            self.unverified = []
+
+        def settle(self):
+            self.unverified = [left]
+            return [], None
+
+    class _Runner:
+        def _run_once(self, command, cwd, *args, **kwargs):
+            return {"status": "success", "output": "ok", "has_errors": False}
+
+    monkeypatch.setattr(workspace_sandbox, "WorkspaceGuard", _Guard)
+    monkeypatch.setattr(workspace_sandbox, "usable_roots", lambda roots: tuple(roots))
+    result = ShellToolsMixin._run_approved_once(
+        _Runner(), "make", str(repo), [], 10.0, "default", 0.0, fence=(str(repo),)
+    )
+    assert result["status"] == "error"
+    assert result["has_errors"] is True
+    assert result["unverified"] == [left]
+    assert left in result["error"]
+
+
 @live
 @needs_git
 def test_a_missing_hooks_folder_is_not_made_into_one(repo, gaia_home_dir):
