@@ -299,6 +299,7 @@ cpp/
 ├── benchmarks/        # Performance benchmarks
 ├── packaging/         # Packages agent binaries and the Lemonade release archive
 ├── cmake/             # Package config, version (read from src/gaia/version.py), skill embedding
+├── prebuilt/          # Checksum pins for the prebuilt static OpenSSL
 ├── third_party/sqlite/  # Vendored SQLite amalgamation (see its README)
 └── triplets/          # vcpkg triplets
 ```
