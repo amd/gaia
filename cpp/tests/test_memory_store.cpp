@@ -345,6 +345,60 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
+// forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.
+TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string plain = m.remember("Allergic to shellfish");
+    const std::string secret = m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+
+    const json shown = reg.executeTool("forget", json{{"id", plain}});
+    EXPECT_EQ(shown["status"], "success");
+    EXPECT_EQ(shown.value("erased", ""), "Allergic to shellfish");
+    EXPECT_FALSE(shown.contains("sensitive"));
+
+    const json hidden = reg.executeTool("forget", json{{"id", secret}});
+    EXPECT_EQ(hidden["status"], "success");
+    EXPECT_EQ(hidden.value("sensitive", false), true);
+    EXPECT_FALSE(hidden.contains("erased"));
+    EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+
+    const json missing = reg.executeTool("forget", json{{"id", plain}});
+    EXPECT_EQ(missing["status"], "error");
+    EXPECT_FALSE(missing.contains("erased"));
+    EXPECT_FALSE(missing.contains("sensitive"));
+    EXPECT_EQ(m.count(), 0u);
+}
+
+// A credential kept before the save gate refused it reads as a private memory, never as a masked sentence.
+TEST(MemoryStoreTest, ForgetResultHidesACredentialLikeMemory) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path db = fs::temp_directory_path() / ("gaia-mem-" + std::to_string(rng()) + ".db");
+    {
+        MemoryStore m(db.string());
+        ToolRegistry reg;
+        m.registerTools(reg);
+        reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (const std::string secret : {"Wifi password is correct-horse-battery-staple",
+                                         "My OpenAI key is sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD",
+                                         "Backup login https://alice:hunter2pass@example.com/files"}) {
+            const std::string id = m.remember("Keeps the garden tools in the shed");
+            {
+                Database raw(db.string());
+                raw.prepare("UPDATE knowledge SET content = ? WHERE id = ?").bindAll(secret, id).execute();
+            }
+            const json r = reg.executeTool("forget", json{{"id", id}});
+            EXPECT_EQ(r["status"], "success") << secret;
+            EXPECT_EQ(r.value("sensitive", false), true) << r.dump();
+            EXPECT_FALSE(r.contains("erased")) << r.dump();
+        }
+    }
+    std::error_code ec;
+    fs::remove(db, ec);
+}
+
 // Deleting or rewriting a memory asks first: unasked, declined or unattended, the memory stays as it was.
 TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     MemoryStore m(":memory:");

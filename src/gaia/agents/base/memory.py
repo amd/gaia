@@ -7245,14 +7245,12 @@ class MemoryMixin(ProceduralMemoryMixin):
             contexts = None if ctx == "global" else (ctx, "global")
             try:
                 # forget(), not delete(): extraction must not learn it again.
-                erased_ids = mixin._memory_store.forget_with_copies(
-                    knowledge_id, contexts
-                )
+                gone = mixin._memory_store.forget_with_copies(knowledge_id, contexts)
             except ValueError as exc:
                 return {"status": "error", "message": str(exc)}
-            matches: List[Dict] = []
+            erased = [gone] if gone else []
             candidates: List[Dict] = []
-            if not erased_ids:
+            if not erased:
                 description = knowledge_id
                 try:
                     matches, candidates = mixin._forget_lookup(description)
@@ -7268,10 +7266,10 @@ class MemoryMixin(ProceduralMemoryMixin):
                         "display_message": "Couldn't search memory, so nothing was erased",
                     }
                 for item in matches:
-                    if item["id"] not in erased_ids:
-                        erased_ids += mixin._memory_store.forget_with_copies(
-                            item["id"], contexts
-                        )
+                    gone = mixin._memory_store.forget_with_copies(item["id"], contexts)
+                    if gone:
+                        erased.append(gone)
+            erased_ids = [kid for outcome in erased for kid in outcome.ids]
             if erased_ids:
                 for kid in erased_ids:
                     mixin._vector_remove(kid)
@@ -7293,11 +7291,13 @@ class MemoryMixin(ProceduralMemoryMixin):
                 }
                 if len(erased_ids) > 1:
                     result["knowledge_ids"] = erased_ids
-                if matches:
-                    # Matched from words, so say which memory went.
-                    result["erased"] = mixin._redact_credentials(matches[:1])[0][
-                        "content"
-                    ]
+                # Say which memory went; a private or credential-like one's text stays out.
+                if any(outcome.sensitive for outcome in erased) or (
+                    MemoryMixin._looks_like_credential(erased[0].content)
+                ):
+                    result["sensitive"] = True
+                else:
+                    result["erased"] = erased[0].content
                 return result
             # An error, not a status: a miss read as success tells the user it's gone.
             if candidates:

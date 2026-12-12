@@ -1087,6 +1087,7 @@ const messages: Messages = {
     'tool.update_memory.active': 'تحديث الذاكرة',
     'tool.update_memory.action': 'تحديث الذاكرة',
     'tool.forget.done': 'حذف من الذاكرة',
+    'tool.forget.doneSensitive': 'حذف ذكرى حساسة',
     'tool.forget.active': 'الحذف من الذاكرة',
     'tool.forget.action': 'الحذف من الذاكرة',
     'tool.forget_everything.done': 'محا الذاكرة كلها',

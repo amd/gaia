@@ -65,6 +65,7 @@ from gaia.ui import scripted_user
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
+    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
@@ -1128,6 +1129,10 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
+        # The row names the memory forget removed, which its arguments only identify.
+        finished = forget_result_narration(self._last_tool_name, data)
+        if finished:
+            event["narration"] = finished
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):

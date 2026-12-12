@@ -1088,6 +1088,7 @@ export const enMessages = {
     'tool.update_memory.active': 'Updating memory',
     'tool.update_memory.action': 'updating memory',
     'tool.forget.done': 'Deleted from memory',
+    'tool.forget.doneSensitive': 'Deleted a sensitive memory',
     'tool.forget.active': 'Deleting from memory',
     'tool.forget.action': 'deleting from memory',
     'tool.forget_everything.done': 'Erased all memory',

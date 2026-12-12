@@ -334,6 +334,23 @@ def sanitize_memory_result(tool: Optional[str], data: Any) -> Any:
     return cleaned
 
 
+def forget_result_narration(tool: Optional[str], data: Any) -> Optional[str]:
+    """The forget row's narration once the result says which memory went, else None.
+
+    Both agents send ``erased`` (the text) or ``sensitive`` (a private memory,
+    whose text they never send).
+    """
+    if tool != "forget" or not isinstance(data, Mapping):
+        return None
+    if data.get("sensitive") is True:
+        detail = PRIVATE_MEMORY_PLACEHOLDER
+    elif isinstance(data.get("erased"), str) and _collapse(data["erased"]):
+        detail = _clip(_collapse(data["erased"]), _ARG_MAX_CHARS)
+    else:
+        return None
+    return f"{_NARRATION_OVERRIDES['forget']}: {detail}"
+
+
 def _collapse(text: Any) -> str:
     """Flatten any value to a single line of normalized whitespace."""
     return _WHITESPACE_RUN.sub(" ", str(text)).strip()
@@ -651,6 +668,7 @@ __all__ = [
     "PRIVATE_MEMORY_PLACEHOLDER",
     "derive_narration",
     "derive_preview",
+    "forget_result_narration",
     "format_count",
     "grant_phrase",
     "is_private_memory_write",

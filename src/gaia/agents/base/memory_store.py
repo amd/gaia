@@ -54,6 +54,19 @@ from gaia.utils.sqlite_wal import enable_wal
 logger = logging.getLogger(__name__)
 
 
+class ForgetOutcome(NamedTuple):
+    """What ``MemoryStore.forget_with_copies`` erased.
+
+    ``content`` is the memory's text as it read when it was deleted.
+    ``sensitive`` is true when any erased row, a copy or an older version
+    included, was sensitive.
+    """
+
+    ids: List[str]
+    content: str
+    sensitive: bool
+
+
 class SkillOutcomeRecord(NamedTuple):
     """A procedure's record after ``MemoryStore.record_skill_outcome``.
 
@@ -2460,60 +2473,70 @@ class MemoryStore:
         """
         with self._locked():
             try:
-                if (
-                    self._conn.execute(
-                        "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
-                    ).fetchone()
-                    is None
-                ):
-                    return False
-                ids = [
-                    r[0]
-                    for r in self._conn.execute(
-                        """
-                        WITH RECURSIVE chain(id) AS (
-                            SELECT ?
-                            UNION
-                            SELECT k.id FROM knowledge k
-                            JOIN chain c ON k.superseded_by = c.id
-                        )
-                        SELECT id FROM chain
-                        """,
-                        (knowledge_id,),
-                    ).fetchall()
-                ]
-                rows = {}
-                for kid in ids:
-                    self._validate_existing_category_locked(
-                        kid, allow_privileged=allow_privileged, where="forget"
-                    )
-                    rows[kid] = self._conn.execute(
-                        "SELECT content, category, sensitive FROM knowledge "
-                        "WHERE id = ?",
-                        (kid,),
-                    ).fetchone()
-                sensitive = sensitive or any(r[2] for r in rows.values())
-                now = _now_iso()
-                for kid, (content, category, _flagged) in rows.items():
-                    if sensitive:
-                        content = " ".join(sorted(content_stems(content)))
-                    self._conn.execute(
-                        "DELETE FROM knowledge_fts WHERE rowid = "
-                        "(SELECT rowid FROM knowledge WHERE id = ?)",
-                        (kid,),
-                    )
-                    self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
-                    self._conn.execute(
-                        "INSERT INTO forgotten "
-                        "(content, category, sensitive, forgotten_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (content, category, int(bool(sensitive)), now),
-                    )
+                forgot = self._forget_locked(knowledge_id, allow_privileged, sensitive)
                 self._conn.commit()
-                return True
+                return forgot is not None
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def _forget_locked(
+        self, knowledge_id: str, allow_privileged: bool, sensitive: bool
+    ) -> Optional[bool]:
+        """``forget``'s writes, uncommitted.
+
+        None when *knowledge_id* is not found, else whether it and its older
+        versions were forgotten as sensitive.
+        """
+        if (
+            self._conn.execute(
+                "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
+            ).fetchone()
+            is None
+        ):
+            return None
+        ids = [
+            r[0]
+            for r in self._conn.execute(
+                """
+                WITH RECURSIVE chain(id) AS (
+                    SELECT ?
+                    UNION
+                    SELECT k.id FROM knowledge k
+                    JOIN chain c ON k.superseded_by = c.id
+                )
+                SELECT id FROM chain
+                """,
+                (knowledge_id,),
+            ).fetchall()
+        ]
+        rows = {}
+        for kid in ids:
+            self._validate_existing_category_locked(
+                kid, allow_privileged=allow_privileged, where="forget"
+            )
+            rows[kid] = self._conn.execute(
+                "SELECT content, category, sensitive FROM knowledge WHERE id = ?",
+                (kid,),
+            ).fetchone()
+        sensitive = sensitive or any(r[2] for r in rows.values())
+        now = _now_iso()
+        for kid, (content, category, _flagged) in rows.items():
+            if sensitive:
+                content = " ".join(sorted(content_stems(content)))
+            self._conn.execute(
+                "DELETE FROM knowledge_fts WHERE rowid = "
+                "(SELECT rowid FROM knowledge WHERE id = ?)",
+                (kid,),
+            )
+            self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
+            self._conn.execute(
+                "INSERT INTO forgotten "
+                "(content, category, sensitive, forgotten_at) "
+                "VALUES (?, ?, ?, ?)",
+                (content, category, int(bool(sensitive)), now),
+            )
+        return sensitive
 
     def copies_of(
         self, knowledge_id: str, contexts: Optional[Tuple[str, ...]] = None
@@ -2528,25 +2551,30 @@ class MemoryStore:
         None searches all. Forgetting one memory must take these with it.
         """
         with self._locked():
-            row = self._conn.execute(
-                "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
-                (knowledge_id,),
-            ).fetchone()
-            if row is None:
-                return []
-            content, entity, flagged = row
-            same_subject, params = _same_subject_sql(entity)
-            kinds = sorted(EXTRACTABLE_CATEGORIES)
-            sql = (
-                "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
-                f"AND {same_subject} AND k.superseded_by IS NULL "
-                f"AND k.category IN ({','.join('?' * len(kinds))})"
-            )
-            args: tuple = (knowledge_id, *params, *kinds)
-            if contexts is not None:
-                sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
-                args += tuple(contexts)
-            rows = self._conn.execute(sql, args).fetchall()
+            return self._copies_of_locked(knowledge_id, contexts)
+
+    def _copies_of_locked(
+        self, knowledge_id: str, contexts: Optional[Tuple[str, ...]]
+    ) -> List[str]:
+        row = self._conn.execute(
+            "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
+            (knowledge_id,),
+        ).fetchone()
+        if row is None:
+            return []
+        content, entity, flagged = row
+        same_subject, params = _same_subject_sql(entity)
+        kinds = sorted(EXTRACTABLE_CATEGORIES)
+        sql = (
+            "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
+            f"AND {same_subject} AND k.superseded_by IS NULL "
+            f"AND k.category IN ({','.join('?' * len(kinds))})"
+        )
+        args: tuple = (knowledge_id, *params, *kinds)
+        if contexts is not None:
+            sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
+            args += tuple(contexts)
+        rows = self._conn.execute(sql, args).fetchall()
         words, stems = _plain_fact_words(content), content_stems(content)
         return [
             kid
@@ -2566,31 +2594,48 @@ class MemoryStore:
         contexts: Optional[Tuple[str, ...]] = None,
         *,
         allow_privileged: bool = False,
-    ) -> List[str]:
-        """``forget`` *knowledge_id* and its ``copies_of``; the ids erased.
+    ) -> Optional[ForgetOutcome]:
+        """``forget`` *knowledge_id* and its ``copies_of`` in one transaction.
 
         If any of them is sensitive, all are forgotten as sensitive, so an
         unflagged copy can't leave the fact's words in ``forgotten``.
-        Returns [] when *knowledge_id* is not found.
+        Returns None when *knowledge_id* is not found.
         """
-        copies = self.copies_of(knowledge_id, contexts)
-        group = (knowledge_id, *copies)
         with self._locked():
-            sensitive = (
-                self._conn.execute(
-                    "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
-                    f"({','.join('?' * len(group))})",
-                    group,
+            if not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                head = self._conn.execute(
+                    "SELECT content FROM knowledge WHERE id = ?", (knowledge_id,)
                 ).fetchone()
-                is not None
-            )
-        if not self.forget(
-            knowledge_id, allow_privileged=allow_privileged, sensitive=sensitive
-        ):
-            return []
-        return [knowledge_id] + [
-            kid for kid in copies if self.forget(kid, sensitive=sensitive)
-        ]
+                if head is None:
+                    self._conn.commit()
+                    return None
+                copies = self._copies_of_locked(knowledge_id, contexts)
+                group = (knowledge_id, *copies)
+                sensitive = (
+                    self._conn.execute(
+                        "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
+                        f"({','.join('?' * len(group))})",
+                        group,
+                    ).fetchone()
+                    is not None
+                )
+                forgot = [
+                    self._forget_locked(
+                        kid, allow_privileged and kid == knowledge_id, sensitive
+                    )
+                    for kid in group
+                ]
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return ForgetOutcome(
+            ids=[kid for kid, flag in zip(group, forgot) if flag is not None],
+            content=head[0],
+            sensitive=any(forgot),
+        )
 
     def _forgotten_rows(self, said_before: Optional[str]) -> List[tuple]:
         """``(content, sensitive)`` of what was forgotten, newest first.

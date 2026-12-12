@@ -1052,6 +1052,7 @@ const messages: Messages = {
     'tool.update_memory.active': 'Actualizando la memoria',
     'tool.update_memory.action': 'actualizar la memoria',
     'tool.forget.done': 'Borró de la memoria',
+    'tool.forget.doneSensitive': 'Borró un recuerdo confidencial',
     'tool.forget.active': 'Borrando de la memoria',
     'tool.forget.action': 'borrar de la memoria',
     'tool.forget_everything.done': 'Borró toda la memoria',
