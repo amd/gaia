@@ -103,6 +103,25 @@ void throwIfErrorBody(const std::string& body) {
     }
 }
 
+// A count in a /pull event; 0 when it is absent, null or not a positive number.
+uint64_t pullCount(const json& event, const char* key) {
+    const auto it = event.find(key);
+    if (it == event.end() || !it->is_number() || it->get<double>() <= 0) return 0;
+    return it->is_number_float() ? static_cast<uint64_t>(it->get<double>()) : it->get<uint64_t>();
+}
+
+PullProgress pullProgress(const json& event) {
+    PullProgress p;
+    const auto file = event.find("file");
+    if (file != event.end() && file->is_string()) p.file = file->get<std::string>();
+    p.fileIndex = static_cast<int>(pullCount(event, "file_index"));
+    p.totalFiles = static_cast<int>(pullCount(event, "total_files"));
+    p.bytesDownloaded = pullCount(event, "bytes_downloaded");
+    p.bytesTotal = pullCount(event, "bytes_total");
+    p.totalDownloadSize = pullCount(event, "total_download_size");
+    return p;
+}
+
 // The read timeout a request gets: HttpClient takes 0 or less as its own default.
 int effectiveTimeout(int timeoutSec) {
     return timeoutSec > 0 ? timeoutSec : HttpClientConfig{}.timeoutSec;
@@ -723,7 +742,8 @@ json LemonadeClient::setParams(const json& params) {
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
-                               const std::string& recipe, int timeoutSec) {
+                               const std::string& recipe, const PullProgressCallback& onProgress,
+                               int timeoutSec) {
     if (modelName.empty()) throw std::invalid_argument("pullModel: no model named");
     const bool registers = !checkpoint.empty() || !recipe.empty();
     if (registers && modelName.rfind("user.", 0) != 0) {
@@ -731,16 +751,93 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
             "A checkpoint or recipe registers a new model, so its name must start with 'user.' "
             "(got '" + modelName + "'). To download a built-in model, pass its name alone.");
     }
-    json body = {{"model_name", modelName}};
+    json body = {{"model_name", modelName}, {"stream", true}};
     if (!checkpoint.empty()) body["checkpoint"] = checkpoint;
     if (!recipe.empty()) body["recipe"] = recipe;
-    const std::string raw = httpPost("/pull", body.dump(), timeoutSec);
-    throwIfErrorBody(raw);
+
+    // Each event is an `event: <kind>` line, then a `data: <json>` line.
+    constexpr size_t kMaxLine = 1u << 20;
+    std::string line, kind, notEvents, failure;
+    json complete;
+    bool completed = false, stopped = false;
+    const auto onLine = [&]() -> bool {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) {
+            kind.clear();
+            return true;
+        }
+        if (line.rfind("event:", 0) == 0) {
+            kind = detail::trim(line.substr(6));
+            return true;
+        }
+        if (line.rfind("data:", 0) != 0) {
+            if (line[0] != ':' && notEvents.size() < 4096) notEvents += line + "\n";
+            return true;
+        }
+        json data = parseBoundedJsonOrDiscarded(line.substr(5));
+        if (!data.is_object()) {
+            failure = "it sent an event that is not a JSON object: " + line.substr(0, 200);
+            return false;
+        }
+        if (kind == "error") {
+            failure = data.contains("error") ? describeServerError(data) : data.dump();
+            return false;
+        }
+        if (kind == "complete") {
+            complete = std::move(data);
+            completed = true;
+        } else if ((kind.empty() || kind == "progress") && onProgress) {
+            onProgress(pullProgress(data));
+        }
+        return true;
+    };
+    const auto receive = [&](const char* data, size_t len) -> bool {
+        if (abortCheck_ && abortCheck_()) {
+            stopped = true;
+            return false;
+        }
+        for (size_t i = 0; i < len; ++i) {
+            if (data[i] != '\n') {
+                line += data[i];
+                if (line.size() <= kMaxLine) continue;
+                failure = "it sent a line longer than " + std::to_string(kMaxLine) + " bytes";
+                return false;
+            }
+            const bool more = onLine();
+            line.clear();
+            if (!more) return false;
+        }
+        return true;
+    };
+
+    const std::string url = displayUrl() + "/pull";
+    const std::string again = " Run the same command again to continue it.";
     try {
-        return parseBoundedJson(raw);
-    } catch (const json::parse_error&) {
-        return json{{"status", "success"}, {"raw", raw}};
+        httpPostStreaming("/pull", body.dump(), receive, timeoutSec);
+    } catch (const HttpError&) {
+        if (abortCheck_ && abortCheck_()) stopped = true;
+        else throw;
     }
+    if (stopped) throw std::runtime_error("The download of " + modelName + " was stopped." + again);
+    if (failure.empty() && !line.empty()) onLine();
+    if (failure.empty() && !completed) {
+        // Lemonade refuses some pulls with HTTP 200 and an {"error":..} body instead of a stream.
+        const json answered = parseBoundedJsonOrDiscarded(notEvents);
+        if (answered.is_object() && answered.contains("error") && !answered["error"].is_null()) {
+            failure = describeServerError(answered);
+        }
+    }
+    if (!failure.empty()) {
+        if (failure.back() == '.') failure.pop_back();
+        throw std::runtime_error("Downloading " + modelName + " through " + url + " failed: " + failure + ".");
+    }
+    if (!completed) {
+        throw std::runtime_error(
+            "The model server at " + url + " ended the download of " + modelName +
+            " without saying it was complete, so it may not be fully downloaded." + again +
+            (notEvents.empty() ? "" : " It answered: " + notEvents.substr(0, 300)));
+    }
+    return complete;
 }
 
 std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& model,

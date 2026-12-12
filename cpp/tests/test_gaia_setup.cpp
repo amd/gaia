@@ -445,7 +445,27 @@ TEST_F(SavedKey, AKeySavedInPiecesIsNamedNotMisread) {
 const char* kCatalog = R"({"data":[
     {"id":"Have-GGUF","downloaded":true,"size":2.5},
     {"id":"Missing-GGUF","downloaded":false,"size":6.2},
+    {"id":"Two-Part-GGUF","downloaded":false,"size":2.0},
     {"id":"amd.Cloud","recipe":"cloud","downloaded":false}]})";
+
+const char* kPullDone = "event: complete\ndata: {\"percent\":100}\n\n";
+
+// Two 1 GB files, each reported in ten steps, then `complete`.
+std::string twoFilePull() {
+    std::string sse;
+    for (int file = 1; file <= 2; ++file) {
+        for (int step = 1; step <= 10; ++step) {
+            const json e = {{"file", "part" + std::to_string(file) + ".gguf"},
+                            {"file_index", file},
+                            {"total_files", 2},
+                            {"bytes_downloaded", step * 100000000ull},
+                            {"bytes_total", 1000000000ull},
+                            {"percent", step * 10}};
+            sse += "event: progress\ndata: " + e.dump() + "\n\n";
+        }
+    }
+    return sse + kPullDone;
+}
 
 class ModelCheck : public ::testing::Test {
 protected:
@@ -490,6 +510,88 @@ TEST_F(ModelCheck, EofIsANo) {
     EXPECT_NE(check("Missing-GGUF", false, true, "").find("Nothing was downloaded"), std::string::npos);
 }
 
+// Lemonade counts bytes per file; the lines count the whole model, so they never fall back.
+TEST_F(ModelCheck, WithNoTerminalProgressIsALineEveryTenPercentAcrossFiles) {
+    mock_.setPullStream(twoFilePull());
+    EXPECT_EQ(check("Two-Part-GGUF", true, false), "");
+    std::vector<int> percents;
+    std::istringstream lines(err_.str());
+    for (std::string line; std::getline(lines, line);) {
+        const std::string lead = "gaiacpp: downloading Two-Part-GGUF: ";
+        if (line.rfind(lead, 0) == 0) percents.push_back(std::stoi(line.substr(lead.size())));
+    }
+    EXPECT_EQ(percents, (std::vector<int>{10, 20, 30, 40, 50, 60, 70, 80, 90, 100})) << err_.str();
+    EXPECT_NE(err_.str().find("Two-Part-GGUF: 50% (1.0 / 2.0 GB)"), std::string::npos) << err_.str();
+    EXPECT_EQ(err_.str().find('\r'), std::string::npos) << "no bar redrawn where nobody watches";
+    EXPECT_NE(err_.str().find("gaiacpp: downloaded Two-Part-GGUF"), std::string::npos) << err_.str();
+}
+
+TEST_F(ModelCheck, AtATerminalProgressIsOneBarThatEndsFull) {
+    mock_.setPullStream(twoFilePull());
+    EXPECT_EQ(check("Two-Part-GGUF", false, true, "y\n"), "");
+    const std::string out = err_.str();
+    EXPECT_NE(out.find("\r  ["), std::string::npos) << out;
+    EXPECT_NE(out.find("] 100%  2.0 / 2.0 GB"), std::string::npos) << out;
+    EXPECT_EQ(out.find("gaiacpp: downloading Two-Part-GGUF: "), std::string::npos) << "no 10% lines on a terminal";
+    EXPECT_NE(out.find("\ngaiacpp: downloaded Two-Part-GGUF"), std::string::npos) << "the bar's line is ended";
+}
+
+TEST_F(ModelCheck, AFailedDownloadIsNeverReportedAsDownloaded) {
+    for (const std::string& stream :
+         {std::string("event: progress\ndata: {\"file\":\"a\",\"bytes_downloaded\":5,\"bytes_total\":10}\n\n"
+                      "event: error\ndata: {\"error\":\"connection reset\"}\n\n"),
+          std::string("event: progress\ndata: {\"file\":\"a\",\"bytes_downloaded\":5,\"bytes_total\":10}\n\n")}) {
+        mock_.setPullStream(stream);
+        err_.str("");
+        const std::string e = check("Missing-GGUF", true, false);
+        EXPECT_NE(e, "") << stream;
+        EXPECT_EQ(err_.str().find("downloaded Missing-GGUF"), std::string::npos) << err_.str();
+    }
+}
+
+// `gaiacpp models pull` asks the same question a run does.
+class PullAsked : public ModelCheck {
+protected:
+    std::string pull(const std::string& model, bool yes, bool tty, const std::string& answer = "") {
+        LemonadeClient client(mock_.baseUrl());
+        std::istringstream in(answer);
+        try {
+            pullModelAsked(client, model, "", "", yes, DownloadPrompt{tty, &in, &err_});
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+        return "";
+    }
+};
+
+TEST_F(PullAsked, NoTerminalAndNoYesDownloadsNothingAndNamesYesAndTheSize) {
+    const std::string e = pull("Missing-GGUF", false, false);
+    EXPECT_NE(e.find("Missing-GGUF is not downloaded (6.2 GB)"), std::string::npos) << e;
+    EXPECT_NE(e.find("Pass --yes to download it."), std::string::npos) << e;
+    EXPECT_EQ(e.find("--model"), std::string::npos) << "a run's way out isn't a pull's: " << e;
+    EXPECT_TRUE(mock_.receivedPullBodies().empty());
+}
+
+TEST_F(PullAsked, ATerminalIsAskedWithTheSizeAndANoDownloadsNothing) {
+    const std::string e = pull("Missing-GGUF", false, true, "n\n");
+    EXPECT_NE(err_.str().find("Missing-GGUF is not downloaded (6.2 GB). Download it now? [y/N]"), std::string::npos)
+        << err_.str();
+    EXPECT_NE(e.find("Nothing was downloaded"), std::string::npos) << e;
+    EXPECT_TRUE(mock_.receivedPullBodies().empty());
+}
+
+TEST_F(PullAsked, YesDownloadsWithoutAsking) {
+    EXPECT_EQ(pull("Missing-GGUF", true, true), "");
+    EXPECT_EQ(err_.str().find("[y/N]"), std::string::npos) << err_.str();
+    ASSERT_EQ(mock_.receivedPullBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock_.receivedPullBodies()[0]), json({{"model_name", "Missing-GGUF"}, {"stream", true}}));
+}
+
+TEST_F(PullAsked, AModelOnDiskIsNotAskedAbout) {
+    EXPECT_EQ(pull("Have-GGUF", false, false), "");
+    EXPECT_EQ(mock_.receivedPullBodies().size(), 1u);
+}
+
 // A yes downloads through /pull, never through a load.
 TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
     for (const bool viaFlag : {true, false}) {
@@ -502,7 +604,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         srv.Post("/api/v1/pull", [&](const httplib::Request& req, httplib::Response& res) {
             ++pulls;
             pulled = req.body;
-            res.set_content(R"({"status":"success"})", "application/json");
+            res.set_content(kPullDone, "text/event-stream");
         });
         srv.Post("/api/v1/load", [&](const httplib::Request&, httplib::Response& res) {
             ++loads;
@@ -518,7 +620,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         DownloadPrompt p{!viaFlag, &in, &err};
         EXPECT_NO_THROW(checkServerAndModel(client, "Missing-GGUF", {ServerSource::GaiaRunning, "x"}, viaFlag, p));
         EXPECT_EQ(pulls.load(), 1);
-        EXPECT_EQ(json::parse(pulled), json({{"model_name", "Missing-GGUF"}}));
+        EXPECT_EQ(json::parse(pulled), json({{"model_name", "Missing-GGUF"}, {"stream", true}}));
         EXPECT_EQ(loads.load(), 0);
         EXPECT_NE(err.str().find("downloading Missing-GGUF (6.2 GB)"), std::string::npos) << err.str();
         EXPECT_EQ(err.str().find("[y/N]") == std::string::npos, viaFlag) << "--yes asks nothing";
