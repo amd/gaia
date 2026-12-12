@@ -41,6 +41,7 @@ def _run_init(inference, config_cls=None):
     cmd = InitCommand(profile="minimal", yes=True)
     config_cls = config_cls or MagicMock()
     config_cls.load.return_value.vision_model = None
+    config_cls.load.return_value.llamacpp_backend = None
     with (
         patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
         patch.object(cmd, "_download_models", return_value=True),
