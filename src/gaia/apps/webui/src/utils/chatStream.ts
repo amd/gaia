@@ -7,16 +7,6 @@ import type { AgentStep, Message, StreamEvent } from '../types';
 import { cardsFromSteps } from './renderCards.core';
 
 /**
- * Safety-net regex to strip raw tool-call JSON from streaming content.
- *
- * Primary filtering happens server-side in sse_handler.py (see _TOOL_CALL_JSON_RE).
- * This frontend regex is a secondary safety net in case any tool-call JSON leaks
- * through the SSE stream. The canonical pattern is defined in sse_handler.py;
- * keep this in sync if the server-side pattern changes.
- */
-export const TOOL_CALL_JSON_SAFETY_RE = /\s*\{\s*"?(?:tool|thought|goal)"?\s*:\s*"[^"]*"[^}]*(?:"?tool_args"?\s*:\s*\{[^}]*\})?\s*\}/g;
-
-/**
  * Strip the LLM JSON envelope from streamed/accumulated content.
  * Handles responses like {"thought":"...", "goal":"...", "answer":"<content>"}
  * where the entire response is wrapped in a structured JSON object.
