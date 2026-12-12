@@ -53,11 +53,103 @@ def test_a_locked_account_answers_only_its_lock_screen(accounts, monkeypatch):
     assert client.get("/api/sessions").status_code == 423
 
 
-def test_mobile_access_is_not_held_by_the_pcs_lock(accounts, monkeypatch):
-    from gaia.ui.account_session import _from_tunnel
+def _tunnel_on(client, token="tunnel-secret"):
+    tunnel = client.app.state.tunnel
+    tunnel._url, tunnel._token = "https://t.ngrok-free.app", token
+    tunnel._process = type("P", (), {"poll": lambda self: None})()
 
-    assert _from_tunnel({"headers": [(b"x-forwarded-for", b"1.2.3.4")]})
-    assert not _from_tunnel({"headers": [(b"host", b"localhost")]})
+
+@pytest.mark.parametrize(
+    "header", ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"]
+)
+@pytest.mark.parametrize("tunnel_on", [False, True])
+def test_a_forwarded_header_does_not_open_a_locked_account(
+    accounts, monkeypatch, header, tunnel_on
+):
+    # Anyone at the PC can send these headers with the app token every
+    # window carries; they must not pass for mobile access.
+    client = _client(accounts["admin"], monkeypatch)
+    if tunnel_on:
+        _tunnel_on(client)
+    assert client.get("/api/sessions", headers={header: "x"}).status_code == 423
+    assert (
+        client.patch(
+            f"/api/accounts/{accounts['guest']}",
+            headers={header: "x"},
+            json={"restrictions": {"internet": True}},
+        ).status_code
+        == 423
+    )
+
+
+def test_mobile_access_is_not_held_by_the_pcs_lock(accounts, monkeypatch):
+    client = _client(accounts["admin"], monkeypatch)
+    _tunnel_on(client)
+    phone = TestClient(client.app, client=("127.0.0.1", 50001))
+    phone.headers.pop("authorization", None)
+    phone.headers.update(
+        {"x-forwarded-for": "203.0.113.7", "authorization": "Bearer tunnel-secret"}
+    )
+    assert phone.get("/api/sessions").status_code == 200
+    assert client.get("/api/sessions").status_code == 423
+
+
+def test_a_locked_account_shows_no_settings_details(accounts, monkeypatch):
+    client = _client(accounts["admin"], monkeypatch)
+    refused = client.get("/api/accounts?details=true")
+    assert refused.status_code == 423
+    assert refused.json()["code"] == "account_locked"
+    client.post("/api/accounts/unlock", json={"secret": "1234"})
+    rows = client.get("/api/accounts?details=true").json()["accounts"]
+    assert all("storage_bytes" in row for row in rows)
+
+
+def test_the_switcher_does_not_hold_up_other_requests(accounts, monkeypatch):
+    """Other accounts' status is asked off the event loop (chats keep streaming)."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from gaia.ui.account_session import AccountSession
+    from gaia.ui.routers import accounts as accounts_router
+
+    def slow_status(account_id):
+        time.sleep(0.4)
+        return {"running": True, "busy": False, "needs_approval": 0, "reminders": 0}
+
+    monkeypatch.setattr(accounts_router, "_sibling_status", slow_status)
+    session = AccountSession(accounts["guest"])
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(account_session=session))
+    )
+
+    async def scenario():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        listed = await accounts_router.list_accounts(request)
+        task.cancel()
+        return ticks, listed
+
+    ticks, listed = asyncio.run(scenario())
+    assert ticks >= 10, f"the event loop stalled while the switcher loaded ({ticks})"
+    admin_row = next(a for a in listed["accounts"] if a["id"] == accounts["admin"])
+    assert admin_row["status"]["running"] is True
+
+
+def test_restricting_a_removed_account_answers_not_found(accounts, monkeypatch):
+    client = _client(accounts["admin"], monkeypatch)
+    client.post("/api/accounts/unlock", json={"secret": "1234"})
+    r = client.patch(
+        "/api/accounts/nosuchaccount1", json={"restrictions": {"internet": False}}
+    )
+    assert r.status_code == 404, r.text
 
 
 def test_idle_time_locks_the_account(accounts):

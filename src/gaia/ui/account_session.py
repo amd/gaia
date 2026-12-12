@@ -23,10 +23,20 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from gaia.accounts import registry
 from gaia.home import account_home, current_account_id
 from gaia.logger import get_logger
+from gaia.ui.security import TUNNEL_AUTH_SCOPE_KEY
 
 logger = get_logger(__name__)
 
 LOCKED_CODE = "account_locked"
+
+
+def locked_answer() -> dict:
+    """Body of a locked account's 423; the window shows its lock screen for it."""
+    return {
+        "detail": "This account is locked. Enter its PIN or passphrase.",
+        "code": LOCKED_CODE,
+    }
+
 
 #: What answers while the account is locked: the lock screen and the switcher.
 LOCK_EXEMPT_PATHS = frozenset(
@@ -107,15 +117,20 @@ class AccountSession:
             return self._locked
 
 
-def _from_tunnel(scope: Scope) -> bool:
-    headers = {k.decode("latin-1").lower() for k, _ in scope.get("headers", [])}
-    return bool(headers & {"x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"})
+def _via_mobile_access(scope: Scope) -> bool:
+    """The token check let this request in on the mobile access tunnel's token.
+
+    Not the ``X-Forwarded-*`` headers: anyone at the PC can send those to an
+    account's backend, with the app token every window carries.
+    """
+    return scope.get(TUNNEL_AUTH_SCOPE_KEY) is True
 
 
 class AccountLockMiddleware:
     """Answer 423 to the account's screens while it is locked.
 
-    Mobile access is paired separately and not held by the PC's lock.
+    Mobile access is paired separately and not held by the PC's lock; a
+    request counts as mobile access only when it carried the tunnel's token.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -136,17 +151,12 @@ class AccountLockMiddleware:
             or not path.startswith(_GUARDED_PREFIXES)
             or path in LOCK_EXEMPT_PATHS
             or path.startswith(_LOCK_EXEMPT_PREFIXES)
-            or _from_tunnel(scope)
+            or _via_mobile_access(scope)
             or not session.is_locked()
         ):
             await self.app(scope, receive, send)
             return
-        body = json.dumps(
-            {
-                "detail": "This account is locked. Enter its PIN or passphrase.",
-                "code": LOCKED_CODE,
-            }
-        ).encode()
+        body = json.dumps(locked_answer()).encode()
         await send(
             {
                 "type": "http.response.start",

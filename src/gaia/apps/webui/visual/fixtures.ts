@@ -528,8 +528,6 @@ export async function mockApi(page: Page): Promise<string[]> {
             await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ detail: 'Device pairing is off.' }) });
             return;
         }
-            return;
-        }
         if (key === 'GET /accounts/me') {
             // A backend from before accounts (#10108): the window keeps unprefixed storage.
             // Not the 409 of a PC without accounts yet, which some scenes count as a refusal.

@@ -228,6 +228,10 @@ DEVICE_SCOPE_KEY = "gaia.device"
 #: Set by device auth once it has checked a listener request, so the main
 #: app's own auth can refuse one that skipped it.
 DEVICE_AUTH_SCOPE_KEY = "gaia.device_auth"
+#: Set by :class:`ApiTokenMiddleware` when it let a request in on the mobile
+#: access tunnel's own token. ``X-Forwarded-*`` headers alone prove nothing:
+#: any local caller can send them, so only this key marks mobile access.
+TUNNEL_AUTH_SCOPE_KEY = "gaia.tunnel_auth"
 
 PRINCIPAL_PC = "pc"
 PRINCIPAL_TUNNEL = "tunnel"
@@ -592,6 +596,7 @@ class ApiTokenMiddleware:
             tunnel_token = presented or cookies.get(TUNNEL_COOKIE_NAME)
             if tunnel_token and tunnel.validate_token(tunnel_token):
                 tunnel.note_device(headers.get("user-agent", ""))
+                scope[TUNNEL_AUTH_SCOPE_KEY] = True
                 await self.app(scope, receive, send)
                 return
 

@@ -16,14 +16,14 @@ from typing import Any, Dict, List, Optional
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from gaia.accounts import backends, locks, registry, service
 from gaia.ui import api_token
 
-from ..account_session import AccountSession, due_reminders
+from ..account_session import AccountSession, due_reminders, locked_answer
 from ..security import require_local_pc, require_ui_header
 
 router = APIRouter(tags=["accounts"])
@@ -92,6 +92,18 @@ def _sibling_status(account_id: str) -> Dict[str, Any]:
     return status
 
 
+def _sibling_statuses(account_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """:func:`_sibling_status` for each account, asked side by side.
+
+    Blocking (HTTP calls and SQLite reads): run it off the event loop, so
+    streaming chats keep going while the switcher loads.
+    """
+    if not account_ids:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(account_ids))) as pool:
+        return dict(zip(account_ids, pool.map(_sibling_status, account_ids)))
+
+
 def own_status(account_id: str) -> Dict[str, Any]:
     from .._chat_helpers import _active_sse_handlers
 
@@ -156,21 +168,27 @@ async def list_accounts(request: Request, details: bool = False) -> Dict[str, An
         _finish_removals_soon(request, me.id)
     if details and not me.is_admin:
         raise HTTPException(status_code=403, detail="Only the administrator sees this.")
-    others = [a.id for a in doc.ordered() if a.id != me.id]
+    locked = await asyncio.to_thread(session.is_locked)
+    if details and locked:
+        # The lock screen gets names and avatars only, never Settings → Accounts.
+        return JSONResponse(status_code=423, content=locked_answer())
+    ordered = doc.ordered()
+    others = [a.id for a in ordered if a.id != me.id]
     statuses: Dict[str, Dict[str, Any]] = {}
-    if others and not session.is_locked():
-        with ThreadPoolExecutor(max_workers=min(8, len(others))) as pool:
-            for account_id, status in zip(others, pool.map(_sibling_status, others)):
-                statuses[account_id] = status
+    if others and not locked:
+        statuses = await asyncio.to_thread(_sibling_statuses, others)
+    sizes: Dict[str, int] = {}
+    if details:
+        sizes = await asyncio.to_thread(
+            lambda: {a.id: registry.storage_bytes(a.id) for a in ordered}
+        )
     rows: List[Dict[str, Any]] = []
-    for account in doc.ordered():
+    for account in ordered:
         row = account.public()
         if account.id in statuses:
             row["status"] = statuses[account.id]
         if details:
-            row["storage_bytes"] = await asyncio.to_thread(
-                registry.storage_bytes, account.id
-            )
+            row["storage_bytes"] = sizes[account.id]
             if not account.is_admin:
                 row["restrictions"] = account.restrictions.to_doc()
         rows.append(row)
@@ -340,16 +358,21 @@ async def update_account(
     changes other accounts and restrictions.
     """
     session = _session(request)
-    restrictions = None
-    if body.restrictions is not None:
-        current = registry.require().get(account_id).restrictions.to_doc()
-        current.update(
-            {k: v for k, v in body.restrictions.model_dump().items() if v is not None}
-        )
-        restrictions = registry.Restrictions.from_doc(current)
-    try:
-        account = await asyncio.to_thread(
-            registry.update,
+
+    def _update() -> registry.Account:
+        restrictions = None
+        if body.restrictions is not None:
+            # Inside the try: an account that is gone answers 404, not 500.
+            current = registry.require().get(account_id).restrictions.to_doc()
+            current.update(
+                {
+                    k: v
+                    for k, v in body.restrictions.model_dump().items()
+                    if v is not None
+                }
+            )
+            restrictions = registry.Restrictions.from_doc(current)
+        return registry.update(
             session.account_id,
             account_id,
             name=body.name,
@@ -357,6 +380,9 @@ async def update_account(
             restrictions=restrictions,
             idle_lock_minutes=body.idle_lock_minutes,
         )
+
+    try:
+        account = await asyncio.to_thread(_update)
     except registry.AccountsError as e:
         _raise(e)
     return account.public()
