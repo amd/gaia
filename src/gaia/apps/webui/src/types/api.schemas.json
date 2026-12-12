@@ -3961,13 +3961,6 @@
         "title": "Failed Redemptions",
         "type": "array"
       },
-      "grants_left": {
-        "items": {
-          "$ref": "#/components/schemas/DeviceGrantLeft"
-        },
-        "title": "Grants Left",
-        "type": "array"
-      },
       "idle_expiry_days": {
         "title": "Idle Expiry Days",
         "type": "integer"
@@ -4008,30 +4001,6 @@
       "pending_expiry_minutes"
     ],
     "title": "DeviceAccessStatus",
-    "type": "object"
-  },
-  "DeviceGrantLeft": {
-    "description": "A folder an unpaired device gave a chat that GAIA could not take back.\n\nThe chat's agent runs as its own process and keeps its folders until the\nchat is closed; the PC removes the chat or works on in it knowingly.",
-    "properties": {
-      "device_id": {
-        "title": "Device Id",
-        "type": "string"
-      },
-      "folder": {
-        "title": "Folder",
-        "type": "string"
-      },
-      "session_id": {
-        "title": "Session Id",
-        "type": "string"
-      }
-    },
-    "required": [
-      "device_id",
-      "session_id",
-      "folder"
-    ],
-    "title": "DeviceGrantLeft",
     "type": "object"
   },
   "DevicePairRequest": {
