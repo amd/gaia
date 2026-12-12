@@ -18,6 +18,7 @@ export interface ShortcutEntry {
     keys: string;
     desktopKeys?: string;
     desktopOnly?: boolean;
+    accountsOnly?: boolean;
 }
 
 const NEW_CHAT_WEB_KEYS = 'Mod+Shift+O';

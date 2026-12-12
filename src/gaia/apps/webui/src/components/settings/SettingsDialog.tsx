@@ -3,7 +3,7 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore } from '../../stores/chatStore';
+import { useChatStore, type SettingsSection } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
@@ -51,16 +51,15 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
+    const accountsOn = useAccountStore((s) => s.enabled);
+    const isAdmin = useAccountStore((s) => s.isAdmin);
     // Paired devices stay out of sight unless device_pairing is on and this is the PC.
     const devicesAvailable = useDeviceStore((s) => s.available === true);
-    const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
+    const sections = sectionsFor(accountsOn, isAdmin).filter((id) => devicesAvailable || id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
-    const accountsOn = useAccountStore((s) => s.enabled);
-    const isAdmin = useAccountStore((s) => s.isAdmin);
-    const SECTIONS = sectionsFor(accountsOn, isAdmin);
     // A link to Accounts (the chat's app help, say) lands a guest on My account, and back.
     const ownSection = section === 'accounts' && !isAdmin ? 'myAccount'
         : section === 'myAccount' && isAdmin ? 'accounts' : null;
