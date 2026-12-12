@@ -3788,7 +3788,7 @@ const messages: Messages = {
     'server.startHint.serviceContext': 'Se o Lemonade estiver parado, execute `{command}`. Nas configurações do modelo do Lemonade, defina o tamanho do contexto como {contextSize} e recarregue o modelo. Iniciar um serviço que já está em execução não altera o tamanho do contexto dele.',
     'server.startHint.runCommand': 'Execute: {command}',
     'server.startHint.macosAppOrCommand': 'Inicie o app do Lemonade em Aplicativos ou execute: {command}',
-    'server.startHint.notInstalled': 'O servidor do Lemonade não está instalado. Execute `gaia init` para instalá-lo ou defina LEMONADE_SERVER_PATH como uma instalação existente.',
+    'server.startHint.notInstalled': 'O servidor do Lemonade não está instalado. Abra Configurações > Configuração inicial e refaça a configuração para instalá-lo, ou indique uma instalação existente em Configurações.',
     'banner.finishSetup': 'Configure modelos neste PC ou escolha um modelo na nuvem nas Configurações.',
     'banner.serverHung': 'O servidor de modelos não está respondendo. Ele pode estar ocupado com outro app ou carregando um modelo, então o GAIA continua verificando.',
     'banner.unreachable': 'Não é possível acessar o assistente do GAIA.',

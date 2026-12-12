@@ -5,7 +5,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as api from '../../services/api';
 import { ConnectionBanner } from '../ConnectionBanner';
-import { ErrorNotice } from '../settings/ErrorNotice';
+import { ErrorNotice, startHintText } from '../settings/ErrorNotice';
+import { tEn, translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import type { SystemStatus } from '../../types';
@@ -302,6 +303,17 @@ describe('the model server is down', () => {
         } finally {
             useChatStore.setState({ locale: 'en' });
         }
+    });
+
+    it('words not_installed for the app, not as a terminal command (#8080)', () => {
+        // The backend sentence stays CLI wording; following the surface_hints
+        // split, the UI template names the in-app remedy instead.
+        const backend = 'Lemonade Server is not installed. Run `gaia init` to install it, or set LEMONADE_SERVER_PATH to an existing install.';
+        const status = { start_instruction: backend, start_hint_key: 'not_installed', start_hint_params: {} };
+        expect(startHintText(tEn, status)).toBe('Lemonade Server is not installed. Open Settings > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.');
+        const ar = startHintText(translator('ar'), status);
+        expect(ar).toContain('خادم Lemonade غير مثبّت');
+        expect(ar).not.toContain('gaia init');
     });
 
     it('recognises a not-installed hint by its key, not by its English words (#8080)', () => {

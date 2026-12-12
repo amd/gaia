@@ -3849,7 +3849,7 @@ const messages: Messages = {
     'server.startHint.serviceContext': 'إذا كان Lemonade متوقفًا، فنفّذ `{command}`. في إعدادات النموذج في Lemonade، عيّن حجم السياق إلى {contextSize} وأعد تحميل النموذج. بدء خدمة تعمل أصلًا لا يغيّر حجم سياقها.',
     'server.startHint.runCommand': 'نفّذ: {command}',
     'server.startHint.macosAppOrCommand': 'شغّل تطبيق Lemonade من مجلد التطبيقات، أو نفّذ: {command}',
-    'server.startHint.notInstalled': 'خادم Lemonade غير مثبّت. نفّذ `gaia init` لتثبيته، أو عيّن LEMONADE_SERVER_PATH إلى تثبيت موجود.',
+    'server.startHint.notInstalled': 'خادم Lemonade غير مثبّت. افتح الإعدادات > الإعداد وشغّل الإعداد مرة أخرى لتثبيته، أو وجّه GAIA إلى تثبيت موجود في الإعدادات.',
     'banner.finishSetup': 'أعدّ النماذج على هذا الجهاز، أو اختر نموذجًا سحابيًا من الإعدادات.',
     'banner.serverHung': 'خادم النماذج لا يستجيب. قد يكون مشغولًا بتطبيق آخر أو بتحميل نموذج، لذا يواصل GAIA التحقق.',
     'banner.unreachable': 'تعذّر الوصول إلى مساعد GAIA.',
