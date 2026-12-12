@@ -678,11 +678,17 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     return true;
 }
 
-bool MemoryStore::forget(const std::string& id) {
+std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
-    const auto category = chatWritableCategory(*db_, id, "forget");
-    if (!category) return false;
+    if (!chatWritableCategory(*db_, id, "forget")) return std::nullopt;
+    MemoryEntry gone;
+    {
+        auto s = db_->prepare(std::string("SELECT ") + kEntryCols + " FROM knowledge k WHERE k.id = ?");
+        s.bindText(1, id);
+        s.step();
+        gone = rowToEntry(s);
+    }
     // Recorded so the Python agent's review of old chats doesn't learn it again.
     // A sensitive memory keeps no copy of its text.
     db_->prepare(
@@ -695,7 +701,7 @@ bool MemoryStore::forget(const std::string& id) {
         .execute();
     db_->prepare("DELETE FROM knowledge WHERE id = ?").bindAll(id).execute();
     txn.commit();
-    return true;
+    return gone;
 }
 
 size_t MemoryStore::count() {
@@ -1287,10 +1293,11 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.callback = [this](const json& a) -> json {
         try {
-            if (!this->forget(a.value("id", ""))) {
-                return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
-            }
-            return {{"status", "success"}};
+            const auto gone = this->forget(a.value("id", ""));
+            if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
+            // The Agent UI names what went; a private memory's text stays out of the result and its logs.
+            if (gone->sensitive) return {{"status", "success"}, {"sensitive", true}};
+            return {{"status", "success"}, {"erased", redactCredentials(gone->content)}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }

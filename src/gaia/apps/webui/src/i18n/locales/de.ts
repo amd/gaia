@@ -1046,6 +1046,7 @@ const messages: Messages = {
     'tool.update_memory.active': 'Aktualisiert Gedächtnis',
     'tool.update_memory.action': 'Gedächtnis aktualisieren',
     'tool.forget.done': 'Aus dem Gedächtnis gelöscht',
+    'tool.forget.doneSensitive': 'Vertrauliche Erinnerung gelöscht',
     'tool.forget.active': 'Löscht aus dem Gedächtnis',
     'tool.forget.action': 'aus dem Gedächtnis löschen',
     'tool.forget_everything.done': 'Gesamtes Gedächtnis gelöscht',

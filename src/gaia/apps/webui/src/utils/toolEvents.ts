@@ -128,6 +128,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         success: event.success !== false,
         latencyMs: event.latency_ms,
     };
+    // A forget result names the memory its call only identified by id.
+    if (event.narration) updates.narration = event.narration;
     const denied = denial(event);
     if (denied) updates[denied] = true;
     if ((event.status ?? (event.data as { status?: unknown } | undefined)?.status) === 'skipped') updates.skipped = true;

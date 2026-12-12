@@ -7243,6 +7243,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 return refused
             ctx = mixin._memory_context
             contexts = None if ctx == "global" else (ctx, "global")
+            by_id = mixin._memory_store.get_item(knowledge_id)
             try:
                 # forget(), not delete(): extraction must not learn it again.
                 erased_ids = mixin._memory_store.forget_with_copies(
@@ -7293,9 +7294,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 }
                 if len(erased_ids) > 1:
                     result["knowledge_ids"] = erased_ids
-                if matches:
-                    # Matched from words, so say which memory went.
-                    result["erased"] = mixin._redact_credentials(matches[:1])[0][
+                # Say which memory went; a private one's text stays out of the result.
+                named = matches or ([by_id] if by_id else [])
+                if any(item.get("sensitive") for item in named):
+                    result["sensitive"] = True
+                elif named:
+                    result["erased"] = mixin._redact_credentials(named[:1])[0][
                         "content"
                     ]
                 return result

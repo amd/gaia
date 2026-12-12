@@ -345,6 +345,33 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
+// forget says which memory went, so the Agent UI can name it; a private one's text never leaves the store.
+TEST(MemoryStoreTest, ForgetResultNamesTheMemoryUnlessPrivate) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string plain = m.remember("Allergic to shellfish");
+    const std::string secret = m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+
+    const json shown = reg.executeTool("forget", json{{"id", plain}});
+    EXPECT_EQ(shown["status"], "success");
+    EXPECT_EQ(shown.value("erased", ""), "Allergic to shellfish");
+    EXPECT_FALSE(shown.contains("sensitive"));
+
+    const json hidden = reg.executeTool("forget", json{{"id", secret}});
+    EXPECT_EQ(hidden["status"], "success");
+    EXPECT_EQ(hidden.value("sensitive", false), true);
+    EXPECT_FALSE(hidden.contains("erased"));
+    EXPECT_EQ(hidden.dump().find("therapist"), std::string::npos) << hidden.dump();
+
+    const json missing = reg.executeTool("forget", json{{"id", plain}});
+    EXPECT_EQ(missing["status"], "error");
+    EXPECT_FALSE(missing.contains("erased"));
+    EXPECT_FALSE(missing.contains("sensitive"));
+    EXPECT_EQ(m.count(), 0u);
+}
+
 // Deleting or rewriting a memory asks first: unasked, declined or unattended, the memory stays as it was.
 TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     MemoryStore m(":memory:");

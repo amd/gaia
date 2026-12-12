@@ -83,7 +83,8 @@ public:
     /// false when there is no such memory. Throws std::invalid_argument for a
     /// credential, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
-    bool forget(const std::string& id);
+    /// The memory as it was before it was deleted; nullopt when there is no such memory.
+    std::optional<MemoryEntry> forget(const std::string& id);
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and

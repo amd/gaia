@@ -10842,6 +10842,39 @@ for (const locale of ['en', 'ar'] as const) {
     });
 }
 
+// ── A turn that forgot a short, a long and a sensitive memory ──
+
+const LONG_FORGOTTEN = 'User\'s favourite hiking trails are the Coastal Path, the Ridge Loop, the Old Mill Trail and the…';
+
+const forgetSteps = [
+    { narration: 'Deleting from memory: Allergic to shellfish', result: 'Deleted' },
+    { narration: `Deleting from memory: ${LONG_FORGOTTEN}`, result: 'Deleted' },
+    { narration: 'Deleting from memory: [private]', result: 'Deleted' },
+].map((s, i) => ({
+    ...s, id: i + 1, type: 'tool', label: 'Using tool', tool: 'forget', detail: `id: mc46ac16e8fd9764${i}`, active: false, success: true, timestamp: i + 1,
+}));
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`each finished forget names the memory it removed, a sensitive one only as sensitive (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn(forgetSteps, 'Done. I forgot those three.'));
+        await page.locator('.flow-steps-summary').first().click();
+        const rows = page.locator('.flow-tool-label');
+        await expect(rows).toHaveCount(3);
+        await expect(rows.nth(0)).toContainText('Allergic to shellfish');
+        await expect(rows.nth(1)).toContainText('Coastal Path');
+        await expect(rows.nth(2)).toContainText(locale === 'en' ? 'Deleted a sensitive memory' : 'حذف ذكرى حساسة');
+        await expect(page.locator('.msg-assistant')).not.toContainText('[private]');
+        if (locale === 'ar') {
+            // The memory is its own left-to-right island, so a long one loses its end, not its start.
+            const memory = rows.nth(1).locator('.flow-tool-arg');
+            await expect(memory).toHaveCSS('direction', 'ltr');
+            expect(await memory.evaluate((el) => el.scrollLeft)).toBe(0);
+        }
+        await shot(page, `forget-names-memory-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 const MODEL_SERVER_EXPERIMENTAL = {
     reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia', version: '10.8.0',
     chat_model: null, embedding_model: null, loaded_models: [], embedding_note: null,

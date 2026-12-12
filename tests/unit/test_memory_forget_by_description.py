@@ -153,9 +153,28 @@ def test_a_valid_id_erases_it(store):
 
     assert result["status"] == "removed"
     assert result["knowledge_id"] == shellfish
-    assert "erased" not in result
+    assert result["erased"] == SHELLFISH
+    assert "sensitive" not in result
     assert store.get_item(shellfish) is None
     assert store.get_item(partners) is not None
+
+
+@pytest.mark.parametrize("by_words", [False, True])
+def test_a_private_memory_is_erased_without_its_text(store, by_words):
+    host = _Host(store)
+    shellfish = host.save(SHELLFISH)
+    store.update(shellfish, sensitive=True)
+
+    with _tools(host) as tools:
+        result = tools["forget"](
+            knowledge_id="allergic to shellfish" if by_words else shellfish
+        )
+
+    assert result["status"] == "removed"
+    assert result["sensitive"] is True
+    assert "erased" not in result
+    assert "shellfish" not in repr(result)
+    assert store.get_item(shellfish) is None
 
 
 def test_a_description_matching_nothing_erases_nothing(store):
