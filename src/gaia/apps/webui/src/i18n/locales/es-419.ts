@@ -3836,6 +3836,7 @@ const messages: Messages = {
     'model.restore.done': 'Se restauró tu último modelo.',
     'model.restore.pick': 'Elegir un modelo',
     'model.restore.failed': 'No se pudo restaurar tu último modelo, {model}: {reason}. Elige un modelo para continuar.',
+    'model.restore.configError': "Tu último modelo no se restauró: {detail}. Elige un modelo.",
     'model.restore.reason.local_only': 'Solo local está activado, así que los modelos en la nube no se pueden ejecutar',
     'model.restore.reason.no_key': 'no tiene una clave que funcione',
     'model.restore.reason.not_listed': 'el modelo ya no está en la lista',

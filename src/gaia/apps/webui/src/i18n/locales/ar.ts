@@ -3901,6 +3901,7 @@ const messages: Messages = {
     'model.restore.done': 'تمت استعادة آخر نموذج استخدمته.',
     'model.restore.pick': 'اختر نموذجًا',
     'model.restore.failed': 'تعذّرت استعادة آخر نموذج استخدمته، {model}: {reason}. اختر نموذجًا للمتابعة.',
+    'model.restore.configError': "لم تتم استعادة آخر نموذج استخدمته: {detail}. اختر نموذجًا.",
     'model.restore.reason.local_only': 'وضع «محلي فقط» مفعّل، لذا لا يمكن تشغيل النماذج السحابية',
     'model.restore.reason.no_key': 'لا يوجد له مفتاح صالح',
     'model.restore.reason.not_listed': 'لم يعد النموذج مدرجًا',

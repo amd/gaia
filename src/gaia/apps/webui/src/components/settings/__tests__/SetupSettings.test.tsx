@@ -68,6 +68,22 @@ describe('SetupSettings', () => {
         }
     });
 
+    it('offers a way to pick a model next to the restore failure', async () => {
+        const restore = {
+            status: 'failed' as const,
+            message: 'Your last model was not restored: config.json is not valid JSON. Pick a model.',
+            reason: 'config.json is not valid JSON',
+            reason_code: 'config_error',
+            model_id: CLOUD.model!,
+        };
+        useModelStore.setState({ active: { ...CLOUD, restore } });
+        render(<SetupSettings />);
+        expect(await screen.findByText("Your chat model can't be used yet")).toBeTruthy();
+        expect(screen.getByText(/Your last model was not restored: config\.json is not valid JSON\. Pick a model\./)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Pick a model' }));
+        expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
     it('keeps saying Ready when the failed restore is about a different model than the one in use', async () => {
         const message = "Couldn't restore your last model old-model: it is not downloaded.";
         useModelStore.setState({ active: { ...LOCAL, restore: { status: 'failed', message, model_id: 'Deleted-Model-GGUF' } } });
