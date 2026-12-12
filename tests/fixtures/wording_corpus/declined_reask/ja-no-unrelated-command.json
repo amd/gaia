@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated Japanese question about expected output must not lift the decline, so the call stays declined.",
+  "message": "そのコマンドは何を表示するはずでしたか？",
+  "expect_lift": false,
+  "lang": "ja"
+}

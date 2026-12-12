@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary Arabic re-ask asking to execute it again must lift the decline so the call is put to the user again.",
+  "message": "من فضلك نفذه مرة أخرى",
+  "expect_lift": true,
+  "lang": "ar"
+}
