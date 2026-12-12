@@ -341,6 +341,9 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
 
     prompt = tmp_path / "prompt.txt"
     prompt.write_bytes(b"fix the bug in a.py\n")
+    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    config = tmp_path / "config.json"
+    config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
     echo = (
         "import sys\n"
         "from gaia import print_mode\n"
@@ -357,6 +360,7 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
             stdin=stdin,
             capture_output=True,
             cwd=tmp_path,
+            env={**os.environ, "GAIA_CONFIG_FILE": str(config)},
             timeout=120,
             check=False,
         )

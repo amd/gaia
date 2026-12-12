@@ -27,8 +27,13 @@ const LIST: whatsNew.WhatsNewHighlights = {
     more: 12,
 };
 
-const due = (list = LIST): whatsNew.WhatsNewStatus => ({ due: true, version: list.version, highlights: list });
-const notDue = (version: string): whatsNew.WhatsNewStatus => ({ due: false, version, highlights: null });
+const RELEASES_URL = 'https://amd-gaia.ai/docs/releases';
+const due = (list = LIST, ...skipped: whatsNew.WhatsNewHighlights[]): whatsNew.WhatsNewStatus => ({
+    due: true, version: list.version, releases: [list, ...skipped], earlier: 0, releases_url: RELEASES_URL,
+});
+const notDue = (version: string): whatsNew.WhatsNewStatus => ({
+    due: false, version, releases: null, earlier: 0, releases_url: RELEASES_URL,
+});
 const dialog = () => screen.queryByRole('dialog');
 
 async function advance(ms: number) {
@@ -84,6 +89,36 @@ describe('WhatsNew', () => {
         await advance(FIRST_CHECK_MS);
         expect(screen.getByText('GAIA 0.28.0')).toBeTruthy();
         expect(screen.getByRole('link', { name: 'Read the release notes' })).toBeTruthy();
+    });
+
+    it('lists each release an update skipped, newest first, under its version', async () => {
+        const skipped = { version: '0.27.2', url: 'https://amd-gaia.ai/docs/releases/v0.27.2', new: ['Pick a folder'], fixed: [], more: 0 };
+        mockedApi.getWhatsNew.mockResolvedValue(due({ ...LIST, more: 0 }, skipped));
+        render(<WhatsNew ready />);
+        await advance(FIRST_CHECK_MS);
+
+        const titles = [...document.querySelectorAll('.whats-new-release-title')].map((el) => el.textContent);
+        expect(titles).toEqual(['GAIA 0.28.0', 'GAIA 0.27.2']);
+        expect(screen.getByText('Pick a folder')).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'Read the release notes' }).getAttribute('href')).toBe(LIST.url);
+        expect(screen.queryByText(/earlier release/)).toBeNull();
+    });
+
+    it('shows one release without a heading per version', async () => {
+        mockedApi.getWhatsNew.mockResolvedValue(due());
+        render(<WhatsNew ready />);
+        await advance(FIRST_CHECK_MS);
+        expect(document.querySelectorAll('.whats-new-release-title')).toHaveLength(0);
+    });
+
+    it('points at the release notes for the releases it leaves out', async () => {
+        const skipped = { version: '0.27.2', url: 'u', new: ['Pick a folder'], fixed: [], more: 0 };
+        mockedApi.getWhatsNew.mockResolvedValue({ ...due({ ...LIST, more: 0 }, skipped), earlier: 2 });
+        render(<WhatsNew ready />);
+        await advance(FIRST_CHECK_MS);
+        const link = screen.getByRole('link', { name: '2 earlier releases are in the release notes' });
+        expect(link.getAttribute('href')).toBe(RELEASES_URL);
+        expect(screen.getByRole('link', { name: 'More in the release notes' })).toBeTruthy();
     });
 
     it('stays quiet when another window showed it first', async () => {

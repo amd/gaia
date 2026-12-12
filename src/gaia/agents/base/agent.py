@@ -79,8 +79,6 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.context_eviction import (
     DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
     ContextEvictor,
     context_eviction_from_env,
     evict_keep_from_env,
@@ -4043,6 +4041,8 @@ class Agent(metaclass=_AgentMeta):
     _thinking_cut_offs: int = 0
     # Whether this turn's first model call has been made; outside a turn, it has.
     _first_reply_done: bool = True
+    # Whether this turn already spent its one error-recovery thinking reply.
+    _error_recovery_thought: bool = False
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4310,9 +4310,9 @@ Do NOT wrap conversational replies in JSON.
         resend_reasoning_across_requests: bool = False,
         max_output_tokens: Optional[int] = None,
         context_eviction: str = "off",
-        context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,
+        context_eviction_threshold_tokens: Optional[int] = None,
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
-        context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
+        context_eviction_min_batch_tokens: Optional[int] = None,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
@@ -4389,12 +4389,13 @@ Do NOT wrap conversational replies in JSON.
                           results older than ``context_eviction_keep_steps``
                           from the context sent to the model once the last
                           measured prompt exceeds
-                          ``context_eviction_threshold_tokens`` and the
-                          evictable results add up to
-                          ``context_eviction_min_batch_tokens``. Each evicted
-                          result is archived whole and readable through
-                          ``read_tool_output``; the conversation log is not
-                          touched. "auto" is on only for a cloud model whose
+                          ``context_eviction_threshold_tokens`` (None: half
+                          the loaded window) and the evictable results add up
+                          to ``context_eviction_min_batch_tokens`` (None: 15%
+                          of it). Each evicted result is archived whole and
+                          readable through ``read_tool_output``; the
+                          conversation log is not touched. "auto" is on for a
+                          local model, and for a cloud model only when its
                           cached/uncached input price ratio is known and high
                           enough (gaia.llm.cache_pricing). GAIA_CONTEXT_EVICTION,
                           GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
@@ -4761,11 +4762,21 @@ Do NOT wrap conversational replies in JSON.
         # Note: Context size is configured when starting Lemonade server, not here
         # Every agent resolves the same default so switching agents never evicts
         # and cold-reloads the resident model.
-        for name, value in (
-            ("context_eviction_threshold_tokens", context_eviction_threshold_tokens),
-            ("context_eviction_keep_steps", context_eviction_keep_steps),
-            ("context_eviction_min_batch_tokens", context_eviction_min_batch_tokens),
+        for name, value, optional in (
+            (
+                "context_eviction_threshold_tokens",
+                context_eviction_threshold_tokens,
+                True,
+            ),
+            ("context_eviction_keep_steps", context_eviction_keep_steps, False),
+            (
+                "context_eviction_min_batch_tokens",
+                context_eviction_min_batch_tokens,
+                True,
+            ),
         ):
+            if optional and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}.")
         # Env wins over the arguments; malformed values fail here, not mid-turn.
@@ -4779,7 +4790,7 @@ Do NOT wrap conversational replies in JSON.
         }
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
-        self.apply_context_eviction(model_id, cloud=model_is_cloud)
+        self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
         # What the last overflow shrink put away.
@@ -9854,9 +9865,10 @@ Do NOT wrap conversational replies in JSON.
     def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
         """*prompt_args*, noting when a loaded skill's command grant would run the file.
 
-        Accept edits never covers such an edit (the note keeps it off), or
-        writing a ``.py`` file and running it under the grant would take no
-        prompt at all. Not added when the user's own message names the file.
+        Accept edits and workspace access never cover such an edit (the note
+        keeps them off), or writing a ``.py`` file and running it under the
+        grant would take no prompt at all. Not added when the user's own message
+        names the file.
         """
         if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
             return prompt_args
@@ -9874,9 +9886,14 @@ Do NOT wrap conversational replies in JSON.
         )
         if user_named_file(target, str(request or "")):
             return prompt_args
+        mode = (
+            "Accept edits"
+            if getattr(console, "accept_edits", False) is True
+            else "Workspace access"
+        )
         note = (
             f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
-            "which would run this file, so Accept edits doesn't cover it."
+            f"which would run this file, so {mode} doesn't cover it."
         )
         existing = prompt_args.get(RISK_NOTE_ARG)
         logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
@@ -14912,6 +14929,8 @@ Do NOT wrap conversational replies in JSON.
             # is indistinguishable from the message being dropped.
             self.console.print_info(f"Picked up your follow-up: {text}")
             logger.info("Folded a mid-turn follow-up into the running turn")
+        if taken:
+            self._first_reply_done = False
         return taken
 
     def _with_long_message_file(
@@ -15081,6 +15100,7 @@ Do NOT wrap conversational replies in JSON.
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
         self._first_reply_done = False
+        self._error_recovery_thought = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input
@@ -15455,9 +15475,14 @@ Do NOT wrap conversational replies in JSON.
                 from gaia.agents.base.artifacts import store_for
 
                 # Only the sent list changes; ``conversation`` keeps every result.
+                from gaia.agents.base.history import context_window
+
                 with turn_metrics.span("context_evict"):
                     self._pending_eviction = self._context_evictor.evict(
-                        messages, steps_taken, store_for(self)
+                        messages,
+                        steps_taken,
+                        store_for(self),
+                        window=context_window(self),
                     )
             if self._turn_recorder is not None and self.chat is not None:
                 self.chat.turn_step = steps_taken
@@ -15751,6 +15776,9 @@ Do NOT wrap conversational replies in JSON.
                     self.console.print_state_info(
                         "ERROR RECOVERY: Handling previous error"
                     )
+                    if not self._error_recovery_thought:
+                        self._error_recovery_thought = True
+                        self._first_reply_done = False
 
                     # Truncate previous outputs if too large to avoid overwhelming the LLM.
                     # Prose call site: spliced into the recovery prompt below,

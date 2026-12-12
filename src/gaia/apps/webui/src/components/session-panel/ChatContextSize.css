@@ -1,0 +1,76 @@
+/* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.cs-box {
+    margin-block-end: 12px;
+    padding-block-end: 10px;
+    border-block-end: 1px solid var(--border);
+}
+
+.cs-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.cs-label {
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.cs-select {
+    flex: 1;
+    min-width: 0;
+    min-height: 30px;
+    padding-block: 4px;
+    padding-inline: 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.cs-select:focus-visible {
+    border-color: var(--accent-light);
+    outline: none;
+}
+
+.cs-guard-lead {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0;
+    color: var(--text-primary);
+}
+
+.cs-guard-lead svg {
+    flex-shrink: 0;
+    margin-block-start: 3px;
+}
+
+.cs-guard-text {
+    margin-block: 6px 0;
+    font-size: 12px;
+}
+
+.cs-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-block-start: 8px;
+}
+
+.cs-actions button {
+    height: auto;
+    min-height: 28px;
+    padding-block: 4px;
+    font-size: 12.5px;
+    white-space: normal;
+}
+
+.cs-ok {
+    color: var(--text-secondary);
+}

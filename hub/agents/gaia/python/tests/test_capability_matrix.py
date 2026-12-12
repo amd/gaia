@@ -80,7 +80,9 @@ _EXPECTED_TOOLS_TOTAL = 107
 # 29 with `search_file_content` and `list_files`, which a model otherwise worked
 # around in about a fifth more steps.
 # 30 with `app_help`: a question about the app never triggers the jump.
-_EXPECTED_CORE_COUNT = 30
+# 21 once each turn retrieves what it needs instead of jumping: the 19 tools
+# almost every request uses, plus `app_help` and `analyze_data_file`.
+_EXPECTED_CORE_COUNT = 21
 # 25: the `cli_setup` bundle, `shell_session` (get_shell_state,
 # reset_shell_session), plus `browser_nav` and `browser_use`.
 # 26 with `audio_generation`; 27 with `email_threads`; 28 with `speech`;
@@ -112,6 +114,7 @@ _EXPECTED_REST_OP_NAMES = {
     "query/{run_id}/followup",
     "query/{run_id}/tool_decision",
     "sessions/{session_id}/bypass",
+    "sessions/{session_id}/workspace",
     "sessions/{session_id}/internet",
     "sessions/{session_id}/grants",
     "sessions/{session_id}/tools",
@@ -120,10 +123,10 @@ _EXPECTED_REST_OP_NAMES = {
     "skills",
 }
 # One per route method: sessions/{session_id}/grants is both GET and DELETE.
-_EXPECTED_REST_FUNCTIONAL_COUNT = 13
+_EXPECTED_REST_FUNCTIONAL_COUNT = 14
 # + the init readiness probe and the three liveness/version probes
 # (/health, /version, /v1/gaia/version).
-_EXPECTED_REST_IN_CONTRACT_COUNT = 17
+_EXPECTED_REST_IN_CONTRACT_COUNT = 18
 
 _NO_EVAL_SENTINEL = "no quality eval (contract-tested only)"
 

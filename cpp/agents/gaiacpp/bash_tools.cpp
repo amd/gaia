@@ -183,22 +183,13 @@ std::vector<std::string> lastStageWords(const std::string& command) {
     if (inWord) words.push_back(word);
     return words;
 }
-
-// "C:\Git\usr\bin\grep.exe" as "grep".
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = detail::lowerAscii(std::move(word));
-    if (word.size() > 4 && word.compare(word.size() - 4, 4, ".exe") == 0) word.resize(word.size() - 4);
-    return word;
-}
 }  // namespace
 
 std::string BashTools::answerExit(const std::string& command, int exitCode) {
     if (exitCode != 1) return "";
     const std::vector<std::string> words = lastStageWords(command);
     if (words.empty()) return "";
-    const std::string name = programName(words[0]);
+    const std::string name = detail::programName(words[0]);
     // Each program's own documented exit 1 (grep(1), diff(1), findstr /?, fc /?); 2 and up still fail.
     for (const char* searcher : {"grep", "egrep", "fgrep", "rg", "findstr"}) {
         if (name == searcher) return name + " exits 1 when nothing matches";

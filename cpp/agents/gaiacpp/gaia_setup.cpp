@@ -3,6 +3,7 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/history_summary.h"
 #include "gaia/json_utils.h"
 #include "gaia/keyring.h"
 #include "gaia/model_registry.h"
@@ -272,6 +273,20 @@ fs::path gaiaConfigFile() {
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
+}
+
+bool historyCompactionEnabled() {
+    if (const std::optional<bool> forced = history_summary::envOverride()) return *forced;
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto value = cfg.find("history_compaction");
+    if (value == cfg.end() || value->is_null()) return true;
+    if (!value->is_boolean()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() + ": \"history_compaction\" must be true or "
+                                 "false, got " + value->dump() + ". Fix it with `gaia config set history_compaction "
+                                 "true`, or turn Summarize long chats on or off under Settings > Memory.");
+    }
+    return value->get<bool>();
 }
 
 std::string savedThinkingLevel(const std::string& modelId) {
@@ -675,7 +690,7 @@ std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version)
         while (pos < seg.size() && std::isdigit(static_cast<unsigned char>(seg[pos]))) {
             hasDigit = true;
             value = value * 10 + (seg[pos] - '0');
-            if (value > std::numeric_limits<int>::max()) return std::nullopt;
+            if (value > (std::numeric_limits<int>::max)()) return std::nullopt;
             ++pos;
         }
         if (!hasDigit) return std::nullopt;
@@ -691,17 +706,6 @@ std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std:
     const auto minTuple = parseLemonadeVersion(minimum);
     if (!foundTuple || !minTuple) return std::nullopt;
     return *foundTuple >= *minTuple;
-}
-
-bool modelIdsMatch(const std::string& a, const std::string& b) {
-    auto norm = [](const std::string& raw) {
-        std::string s = gaia::detail::lowerAscii(gaia::detail::trim(raw));
-        if (s.rfind("user.", 0) == 0) s.erase(0, 5);
-        return s;
-    };
-    const std::string na = norm(a);
-    const std::string nb = norm(b);
-    return !na.empty() && na == nb;
 }
 
 InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,

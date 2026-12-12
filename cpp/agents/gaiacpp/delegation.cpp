@@ -163,6 +163,8 @@ json GaiaAgent::helperStats() const {
                 {"partial", helperTotals_.partial},
                 {"failed", helperTotals_.failed},
                 {"width", helperTotals_.width},
+                {"llm_retries", helperTotals_.llmRetries},
+                {"rate_limited", helperTotals_.rateLimited},
                 {"input_tokens", helperTotals_.usage.promptTokens},
                 {"cached_tokens", helperTotals_.usage.cachedTokens},
                 {"output_tokens", helperTotals_.usage.completionTokens},
@@ -235,6 +237,10 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
+    // A helper's answer goes to the agent, which checks the work; and its time is the helper
+    // limit, not the task's limit counted again from the helper's start.
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 0;
     // The run budget is this turn's: helpers stop when its clock or tokens (theirs included) run out.
     cfg.maxTurnTokens = 0;
     cfg.maxTurnSeconds = 0;
@@ -350,7 +356,10 @@ json GaiaAgent::delegateTasks(const json& args) {
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
-        json rec = {{"id", i + 1}, {"task", utf8Clip(detail::trim(tasks[i].label()), kTaskEchoChars)}};
+        json rec = {{"id", i + 1},
+                    {"task", utf8Clip(detail::trim(tasks[i].label()), kTaskEchoChars)},
+                    {"llm_retries", 0},
+                    {"rate_limited", 0}};
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
             rec["status"] = "failed";
             rec["reason"] = reason;
@@ -361,7 +370,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 fail(why, "");
             } else {
                 HelperAgent helper(cfg, workspace_, withheld, allowed);
-                const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                // Its own limit, or the task's time limit if that comes first.
+                auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                if (const auto left = turnTimeLeft(); left && *left < deadline - t0) deadline = t0 + *left;
                 std::atomic<bool> timedOut{false};
                 // The run budget is this turn's: each helper's tokens count toward it as they are spent.
                 helper.countTokensToward(*this);
@@ -398,6 +409,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                 const std::string answer = detail::trim(stripReasoning(r.value("result", "")));
                 rec["steps"] = r.value("steps_taken", 0);
                 rec["tool_calls"] = r.value("tool_calls", 0);
+                rec["llm_retries"] = r.value("llm_retries", 0);
+                rec["rate_limited"] = r.value("rate_limited", 0);
                 if (r.contains("usage") && r["usage"].is_object()) {
                     UsageStats u;
                     u.promptTokens = r["usage"].value("prompt_tokens", 0);
@@ -445,6 +458,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                      {"input_tokens", usages[i].promptTokens},
                      {"cached_tokens", usages[i].cachedTokens},
                      {"output_tokens", usages[i].completionTokens},
+                     {"llm_retries", records[i].value("llm_retries", 0)},
+                     {"rate_limited", records[i].value("rate_limited", 0)},
                      {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
                      {"conclusion", utf8Clip(answers[i], 300)}});
             ++finished;
@@ -483,10 +498,13 @@ json GaiaAgent::delegateTasks(const json& args) {
     }
 
     int ok = 0, partial = 0, failed = 0;
+    int llmRetries = 0, rateLimited = 0;
     UsageStats total;
     for (size_t i = 0; i < records.size(); ++i) {
         const std::string s = records[i].value("status", "failed");
         (s == "ok" ? ok : s == "partial" ? partial : failed)++;
+        llmRetries += records[i].value("llm_retries", 0);
+        rateLimited += records[i].value("rate_limited", 0);
         total += usages[i];
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
@@ -497,6 +515,8 @@ json GaiaAgent::delegateTasks(const json& args) {
         helperTotals_.partial += partial;
         helperTotals_.failed += failed;
         helperTotals_.width = (std::max)(helperTotals_.width, static_cast<int>(atOnce));
+        helperTotals_.llmRetries += llmRetries;
+        helperTotals_.rateLimited += rateLimited;
         helperTotals_.usage += total;
         helperTotals_.wallSeconds += wall;
     }

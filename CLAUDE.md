@@ -694,9 +694,10 @@ gaiacpp under test:
   gaiapy scorecard.
 
 `flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one.
-Unset, the Python harness still runs (`DEFAULT_HARNESS`), and gaiacpp is still
-labelled "beta" in the apps; both change in the code when the default moves,
-not here. The list lives in one table,
+gaiacpp is the default agent program: unset, it runs wherever a gaiacpp release
+build exists (Windows x64, Linux x64, Apple-silicon macOS), else gaiapy
+(`default_harness()`). gaiapy stays selectable as the full-featured alternative,
+and a missing gaiacpp is an error with a download, never a quiet switch. The list lives in one table,
 [`src/gaia/harnesses.py`](src/gaia/harnesses.py), mirrored for the TUI in
 `tui/internal/catalog/harnesses.json` under a drift test. It also names
 `gaiacode`, a native coding harness in development: known but not yet runnable,
@@ -929,7 +930,7 @@ Browse the directory rather than a partial list here.
 **Key architectural decisions (April 2026):**
 - **GaiaAgent** rename (#696) landed, but resolved differently than planned: rather than renaming `ChatAgent`, `GaiaAgent` became the flagship (`hub/agents/gaia/python/gaiapy/agent.py`) and `ChatAgent` (`hub/agents/gaia/python/gaiapy/chat_agent.py`, folded into the flagship package in #6099) was kept as its base class — see [Agent Implementations](#agent-implementations)
 - Voice-first is P0 enabling technology (#702)
-- Context compaction folds a long chat's older turns into a summary instead of dropping them (`src/gaia/agents/base/history_compaction.py`); memory + RAG still carry facts across chats
+- Context compaction folds a long chat's older turns into a summary instead of dropping them (`src/gaia/agents/base/history_compaction.py`, and `cpp/src/history_summary.cpp` for gaiacpp); memory + RAG still carry facts across chats
 - Configuration dashboard + Observability dashboard as separate Agent UI panels
 - MCP servers primary for email/calendar (not browser automation)
 

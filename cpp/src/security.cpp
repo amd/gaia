@@ -264,16 +264,12 @@ std::vector<std::string> hardenGaiaHome() {
 
 std::optional<std::vector<std::string>> envAllowedPaths() {
     namespace fs = std::filesystem;
+    std::string value;
+    if (!readEnvVar("GAIA_ALLOWED_PATHS", value)) return std::nullopt;
 #ifdef _WIN32
-    const wchar_t* raw = _wgetenv(L"GAIA_ALLOWED_PATHS");
-    if (!raw) return std::nullopt;
-    const std::wstring value = raw;
-    const wchar_t sepChar = L';';
+    const char sepChar = ';';
     const char* sepName = ";";
 #else
-    const char* raw = std::getenv("GAIA_ALLOWED_PATHS");
-    if (!raw) return std::nullopt;
-    const std::string value = raw;
     const char sepChar = ':';
     const char* sepName = ":";
 #endif
@@ -284,7 +280,7 @@ std::optional<std::vector<std::string>> envAllowedPaths() {
         auto entry = value.substr(start, end == value.npos ? value.npos : end - start);
         while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
         while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(0, 1);
-        const fs::path p(entry);
+        const fs::path p = fs::u8path(entry);
         std::error_code ec;
         if (entry.empty()) {
             problems.push_back("entry " + std::to_string(position) + " is empty");
@@ -426,6 +422,7 @@ void AllowedToolsStore::save() const {
 }
 
 using detail::lowerAscii;
+using detail::programName;
 
 bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std::vector<std::string>>& segments) {
     segments.assign(1, {});
@@ -651,17 +648,6 @@ CredentialWords credentialWords(const std::string& command) {
     return out;
 }
 
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = lowerAscii(word);
-    for (const char* ext : {".exe", ".com", ".cmd", ".bat"}) {
-        const size_t n = std::strlen(ext);
-        if (word.size() > n && word.compare(word.size() - n, n, ext) == 0) word.resize(word.size() - n);
-    }
-    return word;
-}
-
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
 std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {
     namespace fs = std::filesystem;
@@ -679,7 +665,7 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 
 std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
     namespace fs = std::filesystem;
-    // gaiapy's _CREDENTIAL_READERS, plus what a shell sources.
+    // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
         "cat", "type", "more", "less", "head", "tail", "nl", "tac", "strings", "xxd", "od", "base64", "base32",
         "grep", "egrep", "fgrep", "rg", "findstr", "get-content", "gc", "select-string", "sls", "awk", "gawk",

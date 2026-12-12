@@ -401,7 +401,7 @@ class TestUnsupportedPlatformDoesNotFailTheRun:
             ),
             patch.object(hub_installer, "install", side_effect=exc),
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
 
     def test_no_build_for_this_platform_is_survivable(self):
         from gaia.hub.installer import CompatibilityError

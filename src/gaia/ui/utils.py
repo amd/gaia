@@ -880,3 +880,26 @@ def forget_document_cache(file_hash: str) -> int:
     models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
     models.add(DEFAULT_EMBEDDING_MODEL)
     return len(forget_cached_document(file_hash, sorted(models)))
+
+
+def refuse_while_busy(
+    status_prefix: str, setup_message: str, chat_message: str
+) -> None:
+    """Raise 409 while setup is testing the agent or a chat is answering.
+
+    For changes that restart or replace the running agent. The body's
+    ``status`` is ``<status_prefix>_setup_busy`` or ``<status_prefix>_chat_busy``.
+    """
+    from gaia.ui.run_manager import run_manager
+    from gaia.ui.setup_runner import runner as setup_runner
+
+    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_setup_busy", "message": setup_message},
+        )
+    if run_manager.active_sessions():
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_chat_busy", "message": chat_message},
+        )

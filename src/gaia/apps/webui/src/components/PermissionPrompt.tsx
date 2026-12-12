@@ -16,13 +16,23 @@ import {
     alwaysScopeText,
     type PermissionDecision,
 } from '../stores/notificationStore';
+import { useChatStore } from '../stores/chatStore';
 import type { GaiaNotification } from '../types/agent';
 import { isEscapeClaimed } from '../hooks/useEscapeToClose';
 import {
-    CalendarApproval, CALENDAR_WRITE_TOOLS, unseen, unseenCommand, unseenStrict, visibleCommand, visibleStrict, visibleText,
+    CalendarApproval, CALENDAR_WRITE_TOOLS, IsolatedRuns, unseen, unseenCommand, unseenStrict, visibleCommand, visibleStrict, visibleText,
 } from './CalendarApproval';
 import { cmdReading, decodedPowerShell } from './shownText';
-import { isWindowsPlatform } from '../utils/platform';
+import {
+    COMMAND_SUMMARY_TOOLS,
+    EXACT_SUMMARY_TOOLS,
+    PROMPT_CODE_PREVIEW_LINES,
+    SCOPE_COMMAND_CHARS,
+    formatCountdown,
+    shortScope,
+    splitCommandSummary,
+    summarize,
+} from '../utils/permissionPrompts.core';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { automationArgsPhrase } from '../utils/automationSchedule';
@@ -31,14 +41,14 @@ import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { isForwardedNote, riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
-/** One-line description of a tool call, e.g. `run_shell_command · git status`. */
-function summarize(n: GaiaNotification): { key: string; text: string } {
-    const args = n.toolArgs ?? {};
-    // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
-    const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
-        .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());
-    return key ? { key, text: args[key] as string } : { key: '', text: '' };
-}
+/** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
+const AUTO_REASONS: Record<string, MessageKey> = {
+    always_asked: 'prompt.autoWhy.alwaysAsked',
+    too_long: 'prompt.autoWhy.tooLong',
+    no_model: 'prompt.autoWhy.noModel',
+    check_failed: 'prompt.autoWhy.checkFailed',
+    flagged_blank: 'prompt.autoWhy.flagged',
+};
 
 /** A command keeps its layout, a search query reads as prose, and anything else is a name. */
 function shownField(key: string, text: string): { shown: string; coded: boolean } {
@@ -179,15 +189,8 @@ function AutomationFacts({ tool, args }: { tool: string; args: Record<string, un
     );
 }
 
-/** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
-const COMMAND_SUMMARY_TOOLS = new Set(['run_shell_command', 'wait_for_condition']);
-
 /** Tools that run code GAIA hands over whole (`CODE_SUMMARY_TOOLS` in sse_translation.py). */
 const CODE_TOOLS = new Set(['run_python', 'execute_python_file']);
-
-/** Tools whose relayed summary is the exact text being approved (`EXACT_TEXT_ARG` in call_risk.py). The flagship runs them from its send-email skill, so they also arrive namespaced. */
-const EXACT_MAIL_TOOLS = ['send_now', 'send_draft', 'reply_to_message', 'forward_message', 'discard_draft', 'update_draft'];
-const EXACT_SUMMARY_TOOLS = new Set([...EXACT_MAIL_TOOLS, ...EXACT_MAIL_TOOLS.map((tool) => `send-email/${tool}`)]);
 
 // The header lines `render_preview` in outgoing.py writes, longest label first so the regex picks it.
 const MAIL_FIELDS: ReadonlyArray<[string, MessageKey]> = [
@@ -253,30 +256,6 @@ function MailFacts({ header }: { header: MailHeader }) {
     );
 }
 
-/**
- * A relayed command prompt with no args: `command[\n…]\nin <folder>[\n(extras)]\n<risk note>`
- * (`render_command_summary` in sse_translation.py). The command keeps its own lines.
- */
-export function splitCommandSummary(summary: string): { command: string; folder: string; extras: string; note: string } | null {
-    const lines = summary.split('\n');
-    if (lines.length < 2) return null;
-    // No note when the call carries no risk worth naming: the folder is then last.
-    const hasNote = !lines[lines.length - 1].startsWith('in ');
-    const note = hasNote ? lines[lines.length - 1].trim() : '';
-    const body = hasNote ? lines.slice(0, -1) : lines;
-    let at = -1;
-    for (let i = body.length - 1; i > 0; i--) {
-        if (body[i].startsWith('in ')) { at = i; break; }
-    }
-    if (at < 0) return { command: body.join('\n'), folder: '', extras: '', note };
-    return {
-        command: body.slice(0, at).join('\n'),
-        folder: body[at].slice(3).trim(),
-        extras: body.slice(at + 1).join(' ').trim(),
-        note,
-    };
-}
-
 /** The tool whose prompt carries the file it runs (`SCRIPT_TOOL` in script_preview.py). */
 const SCRIPT_TOOL = 'execute_python_file';
 
@@ -309,9 +288,6 @@ export function shownScript(tool: string | undefined, args: Record<string, unkno
     return { text: null, hiddenLines: 0, unreadable: reason };
 }
 
-/** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
-const SCOPE_COMMAND_CHARS = 64;
-
 function shortCommand(cmd: string): string {
     if (cmd.length <= SCOPE_COMMAND_CHARS) return cmd;
     return `${cmd.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${cmd.slice(-16)}`;
@@ -323,31 +299,41 @@ function shortPath(path: string): string {
     return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-export function shortScope(scope: string): string {
-    // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
-    // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
-    // or cut where the cut shows.
-    if (scope.includes('`')) {
-        if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
-        return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
+/** Whether "Always allow" keeps the grant for every chat; the person's last choice, unticked at first. */
+const EVERYWHERE_KEY = 'gaia:always-allow-everywhere';
+
+function readEverywhere(): boolean {
+    try {
+        return localStorage.getItem(EVERYWHERE_KEY) === '1';
+    } catch (err) {
+        console.warn('[permissions] could not read the "every chat" choice; it starts unticked', err);
+        return false;
     }
-    // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
-    return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
-        const name = path.split(/[\\/]/).filter(Boolean).pop();
-        return `${lead}${name ?? path}${close}`;
-    });
+}
+
+function saveEverywhere(on: boolean): void {
+    try {
+        if (on) localStorage.setItem(EVERYWHERE_KEY, '1');
+        else localStorage.removeItem(EVERYWHERE_KEY);
+    } catch (err) {
+        console.warn('[permissions] could not save the "every chat" choice; the next prompt starts unticked', err);
+    }
 }
 
 /** Lines of code a prompt shows before "Show all". */
-export const CODE_PREVIEW_LINES = 12;
+export const CODE_PREVIEW_LINES = PROMPT_CODE_PREVIEW_LINES;
+
+export { formatCountdown, shortScope, splitCommandSummary };
 
 /** Long text, collapsed past `previewLines` lines (the code a gated call runs, a tool's output). */
-export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'perm-code', exact = false }: {
+export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'perm-code', exact = false, isolateRuns = false }: {
     code: string;
     previewLines?: number;
     testId?: string;
     /** Keep every blank line; only the final line break is dropped. */
     exact?: boolean;
+    /** Wrap RTL runs in their own `<bdi>`; approval previews only, not tool output. */
+    isolateRuns?: boolean;
 }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
@@ -356,7 +342,9 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
     const shown = (long && !expanded ? lines.slice(0, previewLines) : lines).join('\n');
     return (
         <>
-            <pre dir="ltr" className={`perm-card-pre perm-card-code${expanded ? ' is-expanded' : ''}`} data-testid={testId}>{shown}</pre>
+            <pre dir="ltr" className={`perm-card-pre perm-card-code${expanded ? ' is-expanded' : ''}`} data-testid={testId}>{isolateRuns ? shown.split('\n').map((line, i) => (
+                <Fragment key={i}>{i > 0 && '\n'}<IsolatedRuns text={line} /></Fragment>
+            )) : shown}</pre>
             {long && (
                 <button
                     type="button"
@@ -373,7 +361,8 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
 
 /**
  * The permission question for this chat, inline above the composer: allow once,
- * always allow this exact call in this chat, or deny — the TUI's choices.
+ * always allow this exact call (in this chat, or in every chat when "Keep for
+ * every chat" is ticked), or deny.
  *
  * Enter never answers it: focus moves to the card, not a button, so a keystroke
  * meant for the composer can't approve. Esc denies; Tab reaches the buttons.
@@ -385,17 +374,17 @@ export function PermissionPrompt({ sessionId }: { sessionId: string }) {
     return <PromptCard key={prompt.id} notification={prompt} />;
 }
 
-/** `45` -> "45s", `600` -> "10:00". */
-export function formatCountdown(seconds: number): string {
-    if (seconds < 60) return `${seconds}s`;
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
 function PromptCard({ notification }: { notification: GaiaNotification }) {
     const t = useT();
+    const autoKey = notification.autoReasonCode ? AUTO_REASONS[notification.autoReasonCode] : undefined;
+    const autoReason = autoKey
+        ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
+        : notification.autoReason;
     const respond = useNotificationStore((s) => s.respondToPermission);
+    // Where the command runs; until the backend has said, this device, which the desktop app shares with it.
+    const onWindows = useChatStore((s) => (s.systemStatus?.host_os
+        ? s.systemStatus.host_os === 'windows'
+        : /Win/i.test(navigator.platform)));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [showArgs, setShowArgs] = useState(false);
@@ -422,12 +411,18 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         : markedScope;
     const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
         ?? alwaysScopeRef(markedNotice, shortPath)
-        ?? shortScope(scopeText);
+        // A command grant is the command: no path in it is shortened.
+        ?? (COMMAND_SUMMARY_TOOLS.has(notification.tool ?? '') ? shortCommand(scopeText) : shortScope(scopeText));
     const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
         ?? alwaysScopeRef(markedNotice)
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
+    const [everywhere, setEverywhere] = useState(readEverywhere);
+    const onEverywhere = (on: boolean) => {
+        setEverywhere(on);
+        saveEverywhere(on);
+    };
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const hasArgs = Object.keys(args).length > 0;
@@ -472,7 +467,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const command = typeof args.command === 'string' ? args.command : relayed?.command ?? '';
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
     const decoded = command ? decodedPowerShell(command) : '';
-    const reading = isWindowsPlatform() && command.includes('^') ? cmdReading(command) : '';
+    const reading = onWindows && command.includes('^') ? cmdReading(command) : '';
     const automationHidden = showAutomationFacts && (
         [args.name, args.ref, args.say, args.prompt, args.days, args.at].some(unseen)
         || [args.every, args.quiet].some(unseenStrict)
@@ -546,6 +541,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <bdi><MarkedText text={visibleText(rerunQuestion, true)} /></bdi>
                         </p>
                     )}
+                    {autoReason && (
+                        <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
+                            {t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi>
+                        </p>
+                    )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
@@ -554,7 +554,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <bdi>{forwarded ? <MarkedText text={riskNote} /> : riskNote}</bdi>
                         </p>
                     )}
-                    {code && <CodeBlock code={visibleText(code, true)} />}
+                    {code && <CodeBlock code={visibleText(code, true)} isolateRuns />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>
                     )}
@@ -603,15 +603,27 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <ChevronRight size={13} className={showArgs ? 'is-open' : ''} aria-hidden="true" />
                         {t(fileChange(args) ? 'prompt.technicalDetails' : 'prompt.details')}
                     </button>
-                    {showArgs && <pre dir="ltr" className="perm-card-pre">{visibleText(argsText(detailArgs), true)}</pre>}
+                    {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
             {suggestAlways && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
-                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
+            )}
+            {scope && !expired && (
+                <label className="perm-card-everywhere">
+                    <input
+                        type="checkbox"
+                        checked={everywhere}
+                        onChange={(e) => onEverywhere(e.target.checked)}
+                        disabled={busy}
+                        data-testid="perm-everywhere"
+                    />
+                    <span>{t('prompt.everywhere')}</span>
+                </label>
             )}
             {expired ? (
                 <p className="perm-card-detail">{t('prompt.expired')}</p>
@@ -625,11 +637,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer('always')}
+                            onClick={() => answer(everywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
+                            data-testid="perm-always"
                         >
-                            <span className="perm-btn-label"><MarkedText text={t('prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
+                            <span className="perm-btn-label"><MarkedText text={t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
                         </button>
                     )}
                     <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>

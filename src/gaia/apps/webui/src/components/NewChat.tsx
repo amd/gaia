@@ -311,7 +311,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
             sendingRef.current = false;
             setSending(false);
         }
-    }, [attachments, onSend]);
+    }, [attachments, onSend, t]);
 
     const readingSkillsRef = useRef(false);
     const submit = useCallback(async () => {

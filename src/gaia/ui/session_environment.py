@@ -169,6 +169,48 @@ def takes_folders(agent_type: Optional[str]) -> bool:
     return scope_supported(profile, handle.api_version)
 
 
+def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
+    """Why a relayed chat's agent can't take Workspace mode, or None when it can.
+
+    Asked of the running sidecar's contract, as :func:`takes_folders` asks it.
+
+    Raises:
+        EnvironmentChangeError: The relayed agent could not be started to ask.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from ._chat_helpers import _native_flagship_chosen
+    from .sidecar import daemon_client
+    from .sidecar.profiles import workspace_supported
+
+    agent_type = agent_type or "chat"
+    profile = profile_for(agent_type)
+    if profile is None or profile.min_workspace_api_version is None:
+        return (
+            "Workspace access isn't available for this chat's agent. Use Ask or "
+            "Full access."
+        )
+    try:
+        handle = daemon_client.acquire_handle(profile.agent_id)
+    except SidecarError as e:
+        logger.error(
+            "Could not start the %s agent to check Workspace: %s", agent_type, e
+        )
+        raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
+    if workspace_supported(profile, handle.api_version):
+        return None
+    if _native_flagship_chosen():
+        return (
+            "Workspace access isn't available for the native (C++) GAIA agent "
+            "yet. Switch to the Python agent in Settings › Agent & model, or use "
+            "Ask or Full access."
+        )
+    return (
+        "The installed GAIA agent is too old for Workspace access. Update GAIA "
+        "to the latest version, or use Ask or Full access."
+    )
+
+
 def folders_refusal(agent_type: Optional[str]) -> str:
     """What to tell the user when *agent_type* can't be given folders."""
     from .sidecar.profiles import profile_for
@@ -494,6 +536,8 @@ def grant_folder(db: ChatDatabase, session_id: str, path: str) -> None:
                 validator.release_path(w)
         validator.add_allowed_path(str(target))
     logger.info("Chat %s may now use %s", session_id, target)
+    _update_workspace(session_id, folders)
+    _widen_running_relay_workspace(session_id, folders)
 
 
 def remove_folder(db: ChatDatabase, session_id: str, path: str) -> None:
@@ -515,6 +559,48 @@ def remove_folder(db: ChatDatabase, session_id: str, path: str) -> None:
     if validator is not None:
         validator.withhold_path(target)
     logger.info("Chat %s may no longer use %s", session_id, target)
+    _update_workspace(session_id, folders)
+
+
+def _update_workspace(session_id: str, folders: List[str]) -> None:
+    """Workspace access covers the chat's folders from the agent's next step."""
+    from . import permissions
+
+    perms = permissions.get(session_id)
+    if perms is not None:
+        perms.set_workspace_roots(folders)
+
+
+def _widen_running_relay_workspace(session_id: str, folders: List[str]) -> None:
+    """Give a relayed turn running in Workspace the folder just added.
+
+    Only ever a widening: a relayed chat can't have a folder taken away
+    (:func:`_require_enforceable`).
+
+    Raises:
+        RelayedSwitchError: The running agent couldn't be told; the folder is
+            covered from the next message.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from . import permissions
+    from ._chat_helpers import _active_sse_handlers
+
+    perms = permissions.get(session_id)
+    if perms is None or perms.mode != permissions.MODE_WORKSPACE:
+        return
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    sidecar_session = getattr(handler, "active_relay_workspace_session", None)
+    if proxy is None or sidecar_session is None:
+        return
+    try:
+        proxy.set_workspace(sidecar_session, list(folders))
+    except SidecarError as exc:
+        raise RelayedSwitchError(
+            f"The folder is added, but the running agent couldn't be told "
+            f"({exc}), so Workspace covers it from the next message."
+        ) from exc
 
 
 _switch_locks: Dict[str, threading.Lock] = {}

@@ -30,6 +30,22 @@ def has_hidden_part(parts: Iterable[str]) -> bool:
     return any(part.startswith(".") and part not in (".", "..") for part in parts)
 
 
+def path_folders() -> List[str]:
+    """The folders on ``PATH``, link-resolved and case-folded as the OS compares them.
+
+    A file written into one runs in place of a program the next time anything
+    calls it by name. Shared by :func:`lands_where_code_runs` and the workspace
+    sandbox, so a file edit and a fenced command are held to the same folders.
+    """
+    folders = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry:
+            folder = os.path.normcase(os.path.realpath(entry))
+            if folder not in folders:
+                folders.append(folder)
+    return folders
+
+
 def lands_where_code_runs(path: str) -> bool:
     """True when writing *path* can change what runs without an approval.
 
@@ -42,9 +58,8 @@ def lands_where_code_runs(path: str) -> bool:
     if ".git" in parts:
         return True
     parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and os.path.normcase(os.path.realpath(entry)) == parent:
-            return True
+    if parent in path_folders():
+        return True
     return shadows_a_program(path)
 
 

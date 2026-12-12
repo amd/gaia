@@ -41,10 +41,13 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--max-tokens": True,
     "--max-turn-seconds": True,
     "--no-documents": False,
+    "--no-final-check": False,
     "--no-learned-skills": False,
     "--no-memory": False,
+    "--no-resend-reasoning": False,
     "--no-vision": False,
     "--provider": True,
+    "--reasoning-budget": True,
     "--reasoning-effort": True,
     "--screenshots": False,
     "--skill-manifest": True,
@@ -69,6 +72,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--learning": "for the copy GAIA's background service runs",
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",
+    "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
 }
 
 

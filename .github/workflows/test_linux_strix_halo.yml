@@ -217,6 +217,18 @@ jobs:
             -v -s -rA --timeout=900 -p no:cacheprovider \
             --junitxml="$GAIA_HW_ARTIFACTS/gaiacpp-stress-junit.xml"
 
+      # A turn that answered can still hide a failure: #10089 shipped a
+      # Lemonade 400 and a traceback on every turn while the check stayed
+      # green. The scenarios copy their logs into GAIA_HW_ARTIFACTS.
+      - name: Check the run logs for server errors and tracebacks
+        if: ${{ !cancelled() }}
+        run: |
+          # This step runs after failures too; an unset variable must not
+          # expand to "" and let the scan fall back to the repository root.
+          : "${GAIA_HW_ARTIFACTS:?the Paths step did not set GAIA_HW_ARTIFACTS}"
+          "$VENV/bin/python" util/check_npu_agent_chat.py \
+            --check-logs "$GAIA_HW_ARTIFACTS"
+
       - name: Evidence to the job summary
         if: always()
         run: |
