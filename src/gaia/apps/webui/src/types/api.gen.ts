@@ -4128,7 +4128,7 @@ export interface SetupPlanResponse {
   memory_gb: number | null;
   memory_source: string | null;
   models: SetupPlanModel[];
-  npu: SetupNpuStatus;
+  npu: SetupNpuStatus | null;
   options: SetupOption[];
   profile: string;
   recommended_model: string | null;
@@ -4181,7 +4181,7 @@ export interface SetupRemoveModelResponse {
   memory_gb: number | null;
   memory_source: string | null;
   models: SetupPlanModel[];
-  npu: SetupNpuStatus;
+  npu: SetupNpuStatus | null;
   options: SetupOption[];
   profile: string;
   recommended_model: string | null;
