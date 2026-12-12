@@ -282,14 +282,14 @@ def test_a_fixture_requested_through_another_fixture_is_followed(graph):
     assert "tests/unit/test_chain.py" in _selected(graph, "src/gaia/tools/reader.py")
 
 
-def test_a_change_to_a_conftest_import_adds_the_smoke_test(graph, tmp_path):
-    # reader is imported only inside a non-autouse fixture body, so no static
-    # or map link reaches the smoke test; the guard adds it.
+def test_every_narrowed_run_adds_the_smoke_test(graph, tmp_path):
+    # The map drops suite-wide setup lines in any module, not only in what the
+    # root conftest imports directly, so the guard never depends on which file.
     narrow = {"src/gaia/tools/reader.py": {ANCHOR}}
     assert st.CONFTEST_SMOKE_TEST in _selected(
         graph, "src/gaia/tools/reader.py", coverage=narrow
     )
-    assert st.CONFTEST_SMOKE_TEST not in _selected(
+    assert st.CONFTEST_SMOKE_TEST in _selected(
         graph, "src/gaia/tools/sinks.py", coverage={"src/gaia/tools/sinks.py": {ANCHOR}}
     )
     (tmp_path / st.CONFTEST_SMOKE_TEST).unlink()
@@ -357,10 +357,12 @@ def test_a_test_the_map_never_ran_follows_lazy_imports(graph):
     assert "tests/unit/test_cli.py" in hit
 
 
-def test_a_source_file_the_map_never_saw_selects_by_its_imports(graph):
-    # sinks.py is new since the map, so its importers stand in for coverage.
+def test_a_source_file_the_change_adds_selects_by_its_imports(graph):
+    # sinks.py is new in this change, so its importers stand in for coverage.
     coverage = {"src/gaia/cli.py": {"tests/unit/test_cli.py"}}
-    sel = st.select(graph, ["src/gaia/tools/sinks.py"], coverage)
+    sel = st.select(
+        graph, ["src/gaia/tools/sinks.py"], coverage, added=["src/gaia/tools/sinks.py"]
+    )
     assert not sel.full and "src/gaia/tools/sinks.py" in sel.reason
     assert {"tests/unit/test_patch.py", "tests/unit/test_proc.py"} <= set(sel.tests)
     assert "tests/unit/test_unrelated.py" not in sel.tests
@@ -368,6 +370,14 @@ def test_a_source_file_the_map_never_saw_selects_by_its_imports(graph):
     assert "deleted or renamed" in _full(
         graph, "src/gaia/tools/gone.py", coverage=coverage
     )
+
+
+def test_an_existing_file_the_map_lacks_runs_the_full_suite(graph):
+    # Code run only in a child process has no map entry, and the walk from its
+    # package's __init__ never reaches it: only a new file may narrow.
+    coverage = {"src/gaia/cli.py": {"tests/unit/test_cli.py"}}
+    sel = st.select(graph, ["src/gaia/tools/sinks.py"], coverage)
+    assert sel.full and "no entry in the coverage map" in sel.reason
 
 
 def test_a_stale_map_runs_the_full_suite(graph):

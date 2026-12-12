@@ -371,9 +371,9 @@ lockfiles and manifests (`package.json`, `go.mod`, `binaries.lock.json`,
 `pyproject.toml`), skills, `util/` scripts, test helpers and fixtures, `eval/`,
 configs, workflows, any `conftest.py`, a deleted or renamed file, or a missing
 or stale map. Tests load those by path, and neither imports nor coverage can
-follow what such a script reads. A source file the map has no entry for yet
-(such as a new one) selects the tests that import it, directly or inside
-functions. Linux runs the selection; Windows runs the part of it that touches
+follow what such a script reads. A source file the change adds selects the
+tests that import it, directly or inside functions; an existing one the map has
+no entry for runs everything. Linux runs the selection; Windows runs the part of it that touches
 the OS (processes, paths, locks, permissions). On a pull request macOS runs that
 part too, but only when a changed file is OS-touching code (the daemon,
 sidecars, installer, shell and file tools, connectors and keyring, process and

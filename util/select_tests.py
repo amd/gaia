@@ -38,8 +38,9 @@ alone would run nearly everything for nearly any change.
 - Tests and tooling that list a directory (``rglob``, ``os.walk``) are affected
   by any file under a directory whose name they spell out.
 - A ``conftest.py`` below the suite root reaches every file beneath it.
-- A change to a module the root ``conftest.py`` imports always adds
-  ``CONFTEST_SMOKE_TEST``, since the map drops that conftest's suite-wide setup.
+- A narrowed run for a Python change always adds ``CONFTEST_SMOKE_TEST``: the
+  map drops the root ``conftest.py``'s suite-wide setup, whichever module that
+  setup reaches.
 - A package ``__init__`` reaches everything under it when it changes, but the
   walk never continues *through* one: ``gaia/__init__`` imports the agent base
   eagerly, and following that would make every test depend on everything.
@@ -49,8 +50,9 @@ alone would run nearly everything for nearly any change.
   Shipped code names a child only by a whole module name, never by part of a
   URL, a file name (``gaia.log``) or a logger name (``getLogger("gaia.llm")``,
   or a key of a table of logging levels).
-- A test the map never ran, or source file it has no entry for (added since
-  the nightly build), follows imports inside functions too.
+- A test the map never ran, or a source file the change adds, follows imports
+  inside functions too. An existing source file the map has no entry for (code
+  run only in a child process, say) runs everything.
 
 **The workflow's own paths filter** (``--trigger-paths-from``) decides only
 whether anything runs, as GitHub does for a pull request: a merge-queue group
@@ -269,8 +271,6 @@ class Graph:
     spawn_deps: Dict[str, Set[str]] = field(default_factory=_edges)
     imported_modules: Dict[str, Set[str]] = field(default_factory=_edges)
     sources: Dict[str, str] = field(default_factory=dict)
-    # Files the top-level conftests import, at module level or in any fixture.
-    conftest_imports: Set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -757,9 +757,6 @@ def build_graph(repo: Path = REPO_ROOT, files: Optional[List[str]] = None) -> Gr
         fixtures, autouse = _fixture_imports(graph.sources.get(conftest, ""), conftest)
         package = _module_name(conftest, "")
         package = package.rpartition(".")[0] if package else None
-        for node in ast.walk(ast.parse(graph.sources.get(conftest, ""))):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                graph.conftest_imports |= import_files(node, package)
         if not fixtures:
             continue
         patched: Set[str] = set()
@@ -1012,6 +1009,7 @@ def full_run_reason(
     coverage: Optional[Dict[str, Set[str]]] = None,
     stale: bool = False,
     test_root: str = DEFAULT_TEST_ROOT,
+    added: Iterable[str] = (),
 ) -> Optional[str]:
     """Why the whole suite must run, or None if the selection can narrow.
 
@@ -1026,6 +1024,7 @@ def full_run_reason(
         return "no coverage map"
     if stale:
         return "the coverage map is stale"
+    added = set(added)
     for path in sorted(changed):
         if forces_full_run(path):
             return f"{path} changed"
@@ -1042,6 +1041,10 @@ def full_run_reason(
             continue
         if not is_measured(path, coverage):
             return f"{path} is outside the code the coverage map measures"
+        # Only a new file is missing for want of a nightly run; an old one may
+        # run only where coverage can't see (a child process).
+        if path not in coverage and path not in added:
+            return f"{path} has no entry in the coverage map"
     return None
 
 
@@ -1185,6 +1188,7 @@ def select(
     stale: bool = False,
     trigger_paths: Optional[List[str]] = None,
     force_full: Optional[str] = None,
+    added: Iterable[str] = (),
 ) -> Selection:
     changed = sorted(set(changed))
     all_tests = sorted(p for p in graph.files if is_test_file(p, test_root))
@@ -1201,7 +1205,9 @@ def select(
             total=len(all_tests),
             triggered=False,
         )
-    reason = full_run_reason(changed, graph, graph.repo, coverage, stale, test_root)
+    reason = full_run_reason(
+        changed, graph, graph.repo, coverage, stale, test_root, added
+    )
     tests = all_tests
     if reason is None:
         hit = affected_files(graph, changed, coverage)
@@ -1209,12 +1215,12 @@ def select(
         if len(tests) > FULL_FRACTION * len(all_tests):
             reason = f"{len(tests)} of {len(all_tests)} test files affected"
             tests = all_tests
-    if reason is None and graph.conftest_imports.intersection(changed):
+    if reason is None and any(p.endswith(".py") for p in changed):
         if CONFTEST_SMOKE_TEST not in all_tests:
             raise SystemExit(
                 f"select_tests: {CONFTEST_SMOKE_TEST} is missing from {test_root}, "
-                "but a change touches a module the root conftest imports. Restore "
-                "it, or point CONFTEST_SMOKE_TEST at another fast test."
+                "but every narrowed run needs it for the root conftest's setup. "
+                "Restore it, or point CONFTEST_SMOKE_TEST at another fast test."
             )
         tests = sorted(set(tests) | {CONFTEST_SMOKE_TEST})
     if platform_only:
@@ -1238,9 +1244,12 @@ def select(
     )
 
 
-def changed_since(base: str, repo: Path = REPO_ROOT) -> List[str]:
+def changed_since(
+    base: str, repo: Path = REPO_ROOT, diff_filter: Optional[str] = None
+) -> List[str]:
+    only = [f"--diff-filter={diff_filter}"] if diff_filter else []
     result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", f"{base}...HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", *only, f"{base}...HEAD"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -1257,6 +1266,7 @@ def changed_since(base: str, repo: Path = REPO_ROOT) -> List[str]:
 
 def _cmd_select(args: argparse.Namespace) -> int:
     changed = changed_since(args.base) if args.base else args.changed
+    added = changed_since(args.base, diff_filter="A") if args.base else args.added
     coverage = None
     stale = False
     if args.map:
@@ -1281,6 +1291,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         stale,
         trigger_paths,
         args.force_full,
+        added,
     )
     kind = "full suite" if sel.full else "selected"
     summary = f"{kind}: {len(sel.tests)} of {sel.total} test files ({sel.reason})"
@@ -1377,6 +1388,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     source = sel.add_mutually_exclusive_group(required=True)
     source.add_argument("--base", help="git ref to diff HEAD against")
     source.add_argument("--changed", nargs="+", help="changed paths, repo-relative")
+    sel.add_argument(
+        "--added",
+        nargs="*",
+        default=[],
+        help="with --changed: which of them are new files (--base finds these)",
+    )
     sel.add_argument("--map", help="coverage map from build-map")
     sel.add_argument("--test-root", default=DEFAULT_TEST_ROOT)
     sel.add_argument(
