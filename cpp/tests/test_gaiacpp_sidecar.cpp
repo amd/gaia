@@ -4272,6 +4272,48 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     }
 }
 
+// A zip of stored (uncompressed) entries, as Office files are read.
+static std::string storedZip(const std::vector<std::pair<std::string, std::string>>& entries) {
+    auto crc32 = [](const std::string& data) {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (unsigned char b : data) {
+            crc ^= b;
+            for (int i = 0; i < 8; ++i) crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+        }
+        return ~crc;
+    };
+    auto put16 = [](std::string& o, std::uint16_t v) {
+        o.push_back(static_cast<char>(v & 0xFFu));
+        o.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    };
+    auto put32 = [](std::string& o, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) o.push_back(static_cast<char>((v >> (i * 8)) & 0xFFu));
+    };
+    std::string body, central;
+    for (const auto& [name, data] : entries) {
+        const std::uint32_t off = static_cast<std::uint32_t>(body.size());
+        const std::uint32_t crc = crc32(data);
+        const std::uint32_t sz = static_cast<std::uint32_t>(data.size());
+        const std::uint16_t nl = static_cast<std::uint16_t>(name.size());
+        put32(body, 0x04034B50u); put16(body, 20); put16(body, 0); put16(body, 0);
+        put16(body, 0); put16(body, 0x5C21); put32(body, crc); put32(body, sz); put32(body, sz);
+        put16(body, nl); put16(body, 0); body += name; body += data;
+        put32(central, 0x02014B50u); put16(central, 20); put16(central, 20); put16(central, 0);
+        put16(central, 0); put16(central, 0); put16(central, 0x5C21); put32(central, crc);
+        put32(central, sz); put32(central, sz); put16(central, nl); put16(central, 0);
+        put16(central, 0); put16(central, 0); put16(central, 0); put32(central, 0);
+        put32(central, off); central += name;
+    }
+    std::string eocd;
+    put32(eocd, 0x06054B50u); put16(eocd, 0); put16(eocd, 0);
+    put16(eocd, static_cast<std::uint16_t>(entries.size()));
+    put16(eocd, static_cast<std::uint16_t>(entries.size()));
+    put32(eocd, static_cast<std::uint32_t>(central.size()));
+    put32(eocd, static_cast<std::uint32_t>(body.size()));
+    put16(eocd, 0);
+    return body + central + eocd;
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     const fs::path broken = root_ / "home" / "chat" / "uploads" / "broken.docx";
@@ -4300,12 +4342,46 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput
     EXPECT_EQ(data["failed"][0].value("error", "").find('\n'), std::string::npos) << data.dump();
 }
 
+TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    const std::string cut = storedZip({{"xl/worksheets/sheet1.xml", "<worksheet/>"}});
+    std::ofstream(up / "cut.xlsx", std::ios::binary).write(cut.data(), static_cast<std::streamsize>(cut.size() - 10));
+    const std::string noSlides = storedZip({{"docProps/app.xml", "<Properties/>"}});
+    std::ofstream(up / "empty.pptx", std::ios::binary)
+        .write(noSlides.data(), static_cast<std::streamsize>(noSlides.size()));
+    std::ofstream(up / "locked.xlsx", std::ios::binary) << std::string("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1rest", 12);
+    std::ofstream(up / "memo.txt") << "Quarterly budget cap is $48,250.";
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-idx-office-damaged", "check files",
+                            {{"session_id", "chat-idx-office-damaged"},
+                             {"documents", json::array({(up / "memo.txt").string(), (up / "cut.xlsx").string(),
+                                                        (up / "empty.pptx").string(),
+                                                        (up / "locked.xlsx").string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const std::string summary = events[idx]["data"].value("summary", "");
+    EXPECT_NE(summary.find("cut.xlsx: it isn't a valid Excel workbook"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("empty.pptx: it isn't a valid PowerPoint file"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("locked.xlsx: it is password-protected"), std::string::npos) << summary;
+    for (const char* leak : {"Can't read", "/", "uploads", "\\"}) {
+        EXPECT_EQ(summary.find(leak), std::string::npos) << "leaked " << leak << ": " << summary;
+    }
+}
+
 #ifndef _WIN32
 TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
     const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
-    std::ofstream(report) << "PK";
+    const std::string docx =
+        storedZip({{"word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"}});
+    std::ofstream(report, std::ios::binary).write(docx.data(), static_cast<std::streamsize>(docx.size()));
     const char* oldPath = std::getenv("PATH");
     const std::string savedPath = oldPath ? oldPath : "";
     setenv("PATH", (root_ / "emptybin").string().c_str(), 1);
@@ -4329,47 +4405,6 @@ TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWor
 #endif
 
 TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocuments) {
-    auto crc32 = [](const std::string& data) {
-        std::uint32_t crc = 0xFFFFFFFFu;
-        for (unsigned char b : data) {
-            crc ^= b;
-            for (int i = 0; i < 8; ++i) crc = (crc & 1u) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
-        }
-        return ~crc;
-    };
-    auto storedZip = [&](const std::vector<std::pair<std::string, std::string>>& entries) {
-        auto put16 = [](std::string& o, std::uint16_t v) {
-            o.push_back(static_cast<char>(v & 0xFFu));
-            o.push_back(static_cast<char>((v >> 8) & 0xFFu));
-        };
-        auto put32 = [](std::string& o, std::uint32_t v) {
-            for (int i = 0; i < 4; ++i) o.push_back(static_cast<char>((v >> (i * 8)) & 0xFFu));
-        };
-        std::string body, central;
-        for (const auto& [name, data] : entries) {
-            const std::uint32_t off = static_cast<std::uint32_t>(body.size());
-            const std::uint32_t crc = crc32(data);
-            const std::uint32_t sz = static_cast<std::uint32_t>(data.size());
-            const std::uint16_t nl = static_cast<std::uint16_t>(name.size());
-            put32(body, 0x04034B50u); put16(body, 20); put16(body, 0); put16(body, 0);
-            put16(body, 0); put16(body, 0x5C21); put32(body, crc); put32(body, sz); put32(body, sz);
-            put16(body, nl); put16(body, 0); body += name; body += data;
-            put32(central, 0x02014B50u); put16(central, 20); put16(central, 20); put16(central, 0);
-            put16(central, 0); put16(central, 0); put16(central, 0x5C21); put32(central, crc);
-            put32(central, sz); put32(central, sz); put16(central, nl); put16(central, 0);
-            put16(central, 0); put16(central, 0); put16(central, 0); put32(central, 0);
-            put32(central, off); central += name;
-        }
-        std::string eocd;
-        put32(eocd, 0x06054B50u); put16(eocd, 0); put16(eocd, 0);
-        put16(eocd, static_cast<std::uint16_t>(entries.size()));
-        put16(eocd, static_cast<std::uint16_t>(entries.size()));
-        put32(eocd, static_cast<std::uint32_t>(central.size()));
-        put32(eocd, static_cast<std::uint32_t>(body.size()));
-        put16(eocd, 0);
-        return body + central + eocd;
-    };
-
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     const fs::path xlsx = root_ / "home" / "chat" / "uploads" / "budget_sheet.xlsx";
     const fs::path pptx = root_ / "home" / "chat" / "uploads" / "pitch_deck.pptx";

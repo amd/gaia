@@ -308,6 +308,9 @@ public:
         // One byte past the declared size shows a part that holds more than the archive says.
         const size_t cap = static_cast<size_t>(info->second.size) + 1;
 #ifdef _WIN32
+        // Windows ships no unzip; its own tar reads zip archives. Named in full: a GNU tar earlier on
+        // PATH (Git's) does not read them, and takes C: for a remote host. cmd /c drops the first and
+        // last quote of a line that starts with one, so the line gets an extra pair.
         const std::string tar = systemProgramPath("tar.exe");
         const std::string cmd = "\"\"" + tar + "\" -xOf " + detail::shellQuote(safe_.str()) + " " +
                                 detail::shellQuote(entry) + "\"";
@@ -829,7 +832,7 @@ std::string formatExcelPercent(double v) {
 std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                                                          const std::vector<std::string>& sharedStrings,
                                                          const std::vector<CellNumKind>& styleKinds,
-                                                         OfficeBudget& budget) {
+                                                         OfficeBudget& budget, bool& tooWide) {
     std::vector<std::vector<std::string>> rows;
     XmlTag tag;
     size_t pos = 0;
@@ -893,9 +896,12 @@ std::vector<std::vector<std::string>> parseWorksheetRows(std::string_view xml,
                 }
             }
 
-            // A cell past the column cap, or with no usable reference past it, is dropped.
+            // A cell past the column cap, or with no usable reference past it, is dropped and the sheet says so.
             const size_t col = parsedCol >= 0 ? static_cast<size_t>(parsedCol) : cells.size();
-            if (col >= kMaxSpreadsheetColumns) continue;
+            if (col >= kMaxSpreadsheetColumns) {
+                if (!detail::trim(value).empty()) tooWide = true;
+                continue;
+            }
             if (!detail::trim(value).empty()) hasAnyText = true;
             if (cells.size() <= col) {
                 budget.parsed((col + 1 - cells.size()) * sizeof(std::string));
@@ -1075,8 +1081,13 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
 
     std::vector<std::pair<int, std::string>> pages;
     for (const auto& sheet : sheets) {
-        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget);
-        const std::string text = formatSheetText(sheet.name, std::move(rows), budget);
+        bool tooWide = false;
+        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget, tooWide);
+        std::string text = formatSheetText(sheet.name, std::move(rows), budget);
+        if (tooWide && !text.empty()) {
+            text += "\nNote: this sheet has values past column " + std::to_string(kMaxSpreadsheetColumns) +
+                    "; those columns were not read.";
+        }
         if (!text.empty()) pages.emplace_back(0, text);
     }
     if (pages.empty()) {
@@ -1267,28 +1278,13 @@ std::string builtinPdfText(const std::string& path) {
 
 // Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
 std::string docxText(const std::string& path) {
-    const ShellSafePath safe(path);
-#ifdef _WIN32
-    // Windows ships no unzip; its own tar reads zip archives. Named in full: a GNU tar earlier on
-    // PATH (Git's) does not read them, and takes C: for a remote host.
-    const std::string tar = systemProgramPath("tar.exe");
-    // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-    const std::string extract = "\"\"" + tar + "\" -xOf " + detail::shellQuote(safe.str()) + " word/document.xml\"";
-    const char* tool = "tar";
-#else
-    const std::string extract = "unzip -P '' -p " + detail::shellQuote(safe.str()) + " word/document.xml";
-    const char* tool = "unzip";
-#endif
-    ProcessResult r = ProcessRunner::run(extract, 60000, "", {}, kMaxExtractBytes);
-    if (r.exitCode != 0) {
-        // 127 from a POSIX shell and 9009 from cmd.exe both mean the program was not found.
-        const bool missing = r.exitCode == 127 || r.exitCode == 9009;
-        throw std::runtime_error("Can't read Word file " + path + ": " +
-                                 (missing ? std::string(tool) + " is not installed"
-                                                    : "it is not a valid .docx (" +
-                                                          r.stderr_output.substr(0, 200) + ")"));
+    ZipArchive zip(path, "Word", ".docx");
+    const std::string entry = zip.resolve("word/document.xml");
+    if (entry.empty()) {
+        throw std::runtime_error("Can't read Word file " + fs::path(path).filename().u8string() +
+                                 ": it is not a valid .docx file.");
     }
-    const std::string& xml = r.stdout_output;
+    const std::string xml = zip.readEntry(entry);
     std::string out;
     size_t i = 0;
     while (i < xml.size()) {
