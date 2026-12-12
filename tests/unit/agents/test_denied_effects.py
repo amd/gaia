@@ -2176,3 +2176,11 @@ def test_the_hint_closes_the_call_not_the_task():
     assert "Carry on with the task" in DECLINED_HINT
     assert "say in your answer what you could not do" in DECLINED_HINT
     assert "then stop" not in DECLINED_HINT
+
+
+def test_shred_changes_and_deletes_the_file_it_names(tmp_path):
+    target = tmp_path / "notes.txt"
+    effects = effects_of_shell_command(f"shred -u {target}", str(tmp_path))
+    assert (
+        Effect(PATH, denied_effects._norm_path(str(target), str(tmp_path))) in effects
+    )

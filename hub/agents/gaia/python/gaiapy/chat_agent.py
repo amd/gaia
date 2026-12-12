@@ -35,6 +35,7 @@ from typing import (
 )
 
 from gaia.config import gaia_home
+from gaia.device import get_processor_name
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.logger import get_logger
 
@@ -3821,57 +3822,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 "gpu_devices": [],
                 "npu_devices": [],
             }
-            # platform.processor() is often empty on Linux and is a family/stepping
-            # identifier rather than a model name on Windows.
-            processor = platform.processor()
-            system = platform.system()
-            if system == "Windows":
-                try:
-                    import winreg
-
-                    with winreg.OpenKey(
-                        winreg.HKEY_LOCAL_MACHINE,
-                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-                    ) as cpu_key:
-                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
-                            0
-                        ]
-                except OSError as exc:
-                    logger.warning(
-                        "Could not read CPU model from Windows registry: %s", exc
-                    )
-                    processor = ""
-            elif system == "Darwin":
-                import subprocess
-
-                try:
-                    processor = subprocess.check_output(
-                        ["sysctl", "-n", "machdep.cpu.brand_string"],
-                        text=True,
-                        timeout=2,
-                    ).strip()
-                except (
-                    OSError,
-                    subprocess.CalledProcessError,
-                    subprocess.TimeoutExpired,
-                ) as exc:
-                    logger.warning("Could not read CPU model from sysctl: %s", exc)
-                    processor = ""
-            elif system == "Linux":
-                try:
-                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
-                        processor = next(
-                            (
-                                line.split(":", 1)[1].strip()
-                                for line in cpuinfo
-                                if line.startswith("model name") and ":" in line
-                            ),
-                            processor,
-                        )
-                except OSError as exc:
-                    logger.warning(
-                        "Could not read CPU model from /proc/cpuinfo: %s", exc
-                    )
+            processor = get_processor_name()
+            # Linux with no "model name" line (some ARM boards) still reports its family.
+            if not processor and platform.system() == "Linux":
+                processor = platform.processor()
             if processor:
                 info["cpu_model"] = processor
             else:

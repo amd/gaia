@@ -15,7 +15,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from typing import Iterable, List, Optional
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional
 
 
 def is_too_broad_folder(folder: str) -> bool:
@@ -85,35 +86,35 @@ def name_parts(path: str) -> List[str]:
     return parts
 
 
-#: Files a program runs by itself, by name, with why.
-_RUN_BY_NAME = {
-    "conftest.py": "pytest runs it on every test run",
-    "sitecustomize.py": "Python runs it whenever it starts",
-    "usercustomize.py": "Python runs it whenever it starts",
-    ".envrc": "direnv runs it on entering the folder",
+#: Why the startup files that are not a shell's run, by name.
+_STARTUP_FILE_REASONS = {
+    ".gitconfig": "git runs the programs it names",
+    "gitconfig": "git runs the programs it names",
+    "crontab": "cron runs the commands it lists",
     **{
-        name: "your shell runs it when it starts"
-        for name in (
-            ".bashrc",
-            ".bash_profile",
-            ".bash_login",
-            ".bash_logout",
-            ".profile",
-            ".zshrc",
-            ".zshenv",
-            ".zprofile",
-            ".zlogin",
-            ".zlogout",
-            ".kshrc",
-            ".cshrc",
-            ".tcshrc",
-            ".login",
-            "profile.ps1",
-            "microsoft.powershell_profile.ps1",
-            "microsoft.vscode_profile.ps1",
-        )
+        name: "your desktop session runs it when you sign in"
+        for name in (".xinitrc", ".xprofile", ".xsession", ".xsessionrc")
     },
 }
+
+
+@lru_cache(maxsize=1)
+def _run_by_name() -> Dict[str, str]:
+    """Files a program runs by itself, by name, with why."""
+    # Imported here: gaia.security needs a home folder, and importing gaia must not.
+    from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
+    return {
+        "conftest.py": "pytest runs it on every test run",
+        "sitecustomize.py": "Python runs it whenever it starts",
+        "usercustomize.py": "Python runs it whenever it starts",
+        ".envrc": "direnv runs it on entering the folder",
+        **{
+            name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
+            for name in STARTUP_EXECUTION_FILE_NAMES
+        },
+    }
+
 
 #: Files VS Code acts on when the folder opens, by name inside ``.vscode``.
 _VSCODE_RUNS = frozenset({"tasks.json", "settings.json"})
@@ -130,8 +131,9 @@ def runs_on_its_own(path: str) -> Optional[str]:
     if not parts:
         return None
     name = parts[-1]
-    if name in _RUN_BY_NAME:
-        return f"{name}: {_RUN_BY_NAME[name]}"
+    reason = _run_by_name().get(name)
+    if reason:
+        return f"{name}: {reason}"
     if name.endswith(".pth"):
         return f"{name}: Python runs its import lines whenever it starts"
     folders = parts[:-1]
@@ -142,8 +144,6 @@ def runs_on_its_own(path: str) -> Optional[str]:
         return "a repository's .git/config can name programs git runs"
     if folders[-1:] == [".vscode"] and name in _VSCODE_RUNS:
         return f".vscode/{name}: VS Code can run what it names when the folder opens"
-    if folders[-1:] == ["fish"] and name == "config.fish":
-        return "config.fish: your shell runs it when it starts"
     if folders[-2:] == [".config", "autostart"]:
         return f"{name}: your desktop runs it when you sign in"
     if "startup" in folders and "start menu" in folders:
