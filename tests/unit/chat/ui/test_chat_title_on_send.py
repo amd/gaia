@@ -164,23 +164,41 @@ def test_a_long_paste_without_a_question_keeps_its_first_words():
     assert title.startswith("Line 1: the quick brown fox")
 
 
+def test_a_long_request_ending_in_an_imperative_keeps_its_task_title():
+    """The closing rule is an instruction, not the question the paste asks."""
+    request = (
+        "Write a Python script that parses a CSV file and prints a summary\n"
+        "The file has columns for date, region and revenue, one row per day\n"
+        "Do not use pandas, only the standard library."
+    )
+    title = ch._title_from_question(request)
+    assert title == "Write a Python script that parses a CSV file and prints a…"
+
+
+def test_only_the_final_line_counts_as_a_question_without_a_question_mark():
+    paste = (
+        PASTE_LINES
+        + "\nWhat is the capital of France"
+        + "\nThe answer should be one word."
+    )
+    title = ch._title_from_question(paste)
+    assert title is not None
+    assert title.startswith("Line 1: the quick brown fox")
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [
         ("hi", True),
-        ("hello there", True),
-        ("good morning, how are you?", True),
-        ("thanks!", True),
-        (ESSAY, False),
+        ("hi, can you help me?", True),
+        ("I have a question", True),
+        ("can you help me with something?", True),
         (PASTE_WITH_QUESTION, False),
-        ("plan a trip to Lisbon", False),
         ("", False),
     ],
 )
-def test_only_a_greeting_first_message_lets_a_later_message_name_the_chat(
-    text, expected
-):
-    assert ch._is_greeting_only(text) is expected
+def test_only_a_short_opener_can_hand_over_to_a_later_message(text, expected):
+    assert ch._is_short_opener(text) is expected
 
 
 # ── The titler replaces the provisional name ─────────────────────────────
@@ -547,6 +565,42 @@ def test_a_greeting_waits_for_the_question_that_names_the_chat(lemonade):
     assert "User: hi" in prompt and lisbon in prompt
 
 
+@pytest.mark.parametrize(
+    "opener",
+    ["hi, can you help me?", "I have a question", "can you help me with something?"],
+)
+def test_an_opener_with_no_topic_waits_for_the_question_that_names_the_chat(
+    lemonade, opener
+):
+    """These openers are not bare greetings, so a word list for greetings alone
+    kept every later message out and the chat kept the opener for good."""
+    lisbon = "Can you help me plan a weekend trip to Lisbon?"
+    for reply in ("none", "Plan Lisbon weekend trip"):
+        lemonade.add(responses.POST, f"{LEMONADE}/chat/completions", json=_reply(reply))
+    db = ChatDatabase(":memory:")
+    sid = db.create_session(title="New Task")["id"]
+    db.begin_turn(sid, opener)
+    ch._set_provisional_title(db, sid, opener)
+
+    def _turn(question, answer):
+        with patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.get_base_url",
+            return_value=LEMONADE,
+        ):
+            asyncio.run(
+                ch._maybe_update_session_title(db, sid, question, answer, CLOUD_MODEL)
+            )
+        return db.get_session(sid)["title"]
+
+    assert _turn(opener, "Of course, what is it about?") == opener.rstrip(".!?")
+    db.add_message(sid, "assistant", "Of course, what is it about?", ends_turn=True)
+    db.begin_turn(sid, lisbon)
+    assert _turn(lisbon, "Sure, here is a plan") == "Plan Lisbon weekend trip"
+    assert len(lemonade.calls) == 2
+    prompt = json.loads(lemonade.calls[1].request.body)["messages"][0]["content"]
+    assert opener in prompt and lisbon in prompt
+
+
 def test_a_long_first_message_is_titled_from_its_end_as_well_as_its_start(lemonade):
     """Only the first 400 characters reached the model, and the question a
     paste ended with was past them, so the model found no topic in it."""
@@ -597,6 +651,24 @@ def _pasted_chat():
 def test_a_trivial_follow_up_does_not_rename_a_pasted_chat():
     db, sid = _pasted_chat()
     assert db.get_session(sid)["title"] == "What are three tips for better sleep"
+    db.begin_turn(sid, JOKE)
+    db.add_message(sid, "assistant", "A joke.", ends_turn=True)
+
+    gen = _run_titler_with(db, sid, JOKE, "A joke.", _paste_or_joke_title)
+
+    assert gen.await_args.kwargs["latest_msg"] == ""
+    assert db.get_session(sid)["title"] == "Better Sleep Tips"
+
+
+def test_a_topicless_paste_is_not_renamed_by_a_follow_up():
+    """Even when the model found no topic in the paste, a long first message
+    does not hand its title to the next turn: only a short opener does."""
+    db, sid = _pasted_chat()
+
+    async def _no_topic(**_kwargs):
+        raise ch._NoTopicYet
+
+    _run_titler_with(db, sid, PASTE_WITH_QUESTION, "Here is an answer.", _no_topic)
     db.begin_turn(sid, JOKE)
     db.add_message(sid, "assistant", "A joke.", ends_turn=True)
 
