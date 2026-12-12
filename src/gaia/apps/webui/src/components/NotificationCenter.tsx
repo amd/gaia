@@ -347,6 +347,20 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                       </button>
                     </div>
                   )}
+                  {n.sessionId && n.actions?.includes('open_chat') && (
+                    <div className="notification-actions">
+                      <button
+                        className="notification-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleClick(n);
+                          onClose();
+                        }}
+                      >
+                        {t('notifications.devices.openChat')}
+                      </button>
+                    </div>
+                  )}
                   {n.deviceId && n.response === 'deny' && (
                     <span className="notification-response-badge response-deny">{t('notifications.denied')}</span>
                   )}

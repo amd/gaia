@@ -5836,6 +5836,33 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+/** What an allowed iPad gave a new chat, as the PC's event stream sends it. */
+const DEVICE_GRANTED = {
+    type: 'device_granted', device_id: 'dev-ipad', session_id: SESSIONS[1].id, title: 'Quarterly tax receipts',
+    folders: ['C:\\Users\\sara\\Documents\\Taxes\\2026 receipts and statements'], documents: 3,
+};
+
+for (const locale of ['ar', 'en']) {
+    test(`a phone's grant shows on the PC as a notice that opens the chat (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withDevices(p, DEVICE_STATES.waiting);
+            await p.route('**/api/sessions/events', (route) => route.fulfill({
+                status: 200, headers: { 'content-type': 'text/event-stream' }, body: `data: ${JSON.stringify(DEVICE_GRANTED)}\n\n`,
+            }));
+        });
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        const item = page.locator('.notification-center .notification-item').first();
+        await expect(item.locator('.notification-title')).toContainText("Someone's iPad Pro");
+        // Open chat and the panel's own dismiss: nothing to allow, deny or review.
+        await expect(item.locator('.notification-action-btn')).toHaveCount(1);
+        await expect(item.locator('.notification-action-btn')).toContainText(locale === 'ar' ? 'فتح المحادثة' : 'Open chat');
+        await expect(page.locator('.notification-center')).toBeVisible();
+        await shot(page, `device-granted-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.notification-center', '.notification-agent, .notification-title, .notification-message, bdi')).toEqual([]);
+    });
+}
+
 const openAutomations = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await page.getByRole('dialog').locator('[data-section="automations"]').click();
@@ -6363,7 +6390,7 @@ for (const locale of ['ar', 'en']) {
                 await page.setViewportSize({ width, height: 844 });
                 await open(page, '', locale, (p) => withSchedules(p));
                 if (width < 600) await page.getByRole('button', { name: locale === 'ar' ? /فتح الشريط الجانبي/ : 'Open sidebar' }).click();
-                await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المهام المجدولة/ : /Scheduled tasks/ }).click();
+                await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
                 await expect(page.locator('.schedule-modal')).toBeVisible();
                 await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تشغيل الآن/ : /Run now/ }).click();
                 const error = page.locator('.schedule-action-error');
@@ -11045,8 +11072,8 @@ for (const locale of ['ar', 'en'] as const) {
         const waiting = page.locator('.queued-message');
         await expect(waiting).toHaveCount(1);
         await expect(waiting.locator('.queued-message-state')).toContainText(ar ? 'في قائمة الانتظار' : 'Queued. Sends when this reply ends.');
-        await expect(waiting.getByRole('button', { name: ar ? /إضافة إلى هذا الرد/ : 'Add to this reply' })).toBeVisible();
-        await expect(page.getByRole('list', { name: ar ? /رسائل بانتظار الإرسال/ : 'Messages waiting to send' })).toBeVisible();
+        await expect(waiting.getByRole('button', { name: ar ? /أضِفها إلى هذا الرد/ : 'Add to this reply' })).toBeVisible();
+        await expect(page.getByRole('list', { name: ar ? /رسائل تنتظر الإرسال/ : 'Messages waiting to send' })).toBeVisible();
         await shot(page, `reconnecting-queued-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (ar) {
