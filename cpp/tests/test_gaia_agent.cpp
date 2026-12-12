@@ -2665,8 +2665,26 @@ TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
         << "CSV queried without computation should still push back";
     const std::vector<GaiaAgent::CallSeen> indexedOnlyXlsx = {
         {"index_document", {{"path", "budget.xlsx"}}}};
-    EXPECT_TRUE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedOnlyXlsx))
-        << "indexing .xlsx without querying it should still push back";
+    const auto indexedOnlyNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedOnlyXlsx);
+    ASSERT_TRUE(indexedOnlyNote) << "indexing .xlsx without querying it should still push back";
+    EXPECT_NE(indexedOnlyNote->find("query_documents"), std::string::npos) << *indexedOnlyNote;
+    EXPECT_EQ(indexedOnlyNote->find("Compute them with a short script"), std::string::npos)
+        << "a natively indexed spreadsheet is read with query_documents, not a script: " << *indexedOnlyNote;
+    // A folder holding the spreadsheet, then a search of every document, reads it natively too.
+    const std::vector<GaiaAgent::CallSeen> folderThenOpenQuery = {
+        {"index_document", {{"path", "data/"}}}, {"query_documents", {{"query", "total budget"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", folderThenOpenQuery));
+    // An upper-case extension is the same spreadsheet.
+    const std::vector<GaiaAgent::CallSeen> upperCaseScoped = {
+        {"index_document", {{"path", "BUDGET.XLSX"}}},
+        {"query_documents", {{"query", "total"}, {"file", "BUDGET.XLSX"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", upperCaseScoped));
+    // Legacy .xls can't be indexed, so a figure from it still needs a program.
+    const std::vector<GaiaAgent::CallSeen> scopedXlsQuery = {
+        {"query_documents", {{"query", "total"}, {"file", "budget.xls"}}}};
+    const auto xlsNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsQuery);
+    ASSERT_TRUE(xlsNote);
+    EXPECT_NE(xlsNote->find("short script"), std::string::npos) << *xlsNote;
 }
 
 TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {

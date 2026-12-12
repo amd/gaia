@@ -4684,6 +4684,12 @@ std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& a
         if (readsContents(c.name) && std::regex_search(argsText(c), dataFile)) readData = true;
     }
     if (!readData && (!indexedXlsx || queriedDocs)) return std::nullopt;
+    // The spreadsheet is indexed but its cells were never read: search them, not a script.
+    if (!readData) {
+        return "Your answer gives totals or rates from a spreadsheet you indexed, but you have not read its cells "
+               "in this request. Search them with query_documents and answer from the rows it returns; write a "
+               "script only to compute across many rows.";
+    }
     return "Your answer gives totals or rates from a data file, but no program read that file in this "
            "request. Compute them with a short script that reads the file by its path (Python as named "
            "under Environment), then answer with the computed figures.";
