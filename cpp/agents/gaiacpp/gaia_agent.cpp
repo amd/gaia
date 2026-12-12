@@ -1814,7 +1814,7 @@ std::string GaiaAgent::systemContext() const {
         std::string python = pythonCommand();
 #if !defined(_WIN32) && !defined(__APPLE__)
         // Looked for again while none was found: the model may have installed it since.
-        if (python.empty() && !onPath("python3").empty()) python = "python3";
+        if (python.empty()) python = BashTools::findPython().command;
         const bool mayInstall = config().headless && options_.fullAccess;
 #else
         const bool mayInstall = false;  // the apt advice is for Linux task images
