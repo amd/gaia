@@ -65,13 +65,14 @@ export function describeFailedTurn(content: string): FailedTurn {
     return { kind, raw, sections, targets };
 }
 
-const WONT_HELP_RE = /trying again won't help|retrying (?:won't|will not) help|resending it is refused again|sending (?:the message|it) again (?:won't|will not) help|sending (?:the message|it) again will fail the same way|will fail the same way until/i;
+const WONT_HELP_RE = /trying again won't help|resending it is refused again/i;
 
 /**
  * Whether a failed turn's own text says asking again cannot succeed (#7981):
- * a model that is not there, or advice that a resend only repeats the failure.
- * Mirrors `_TURN_NOT_RETRYABLE_RE` in the chat backend, which classifies new
- * turns; this covers rows saved before that classification existed.
+ * a model that is not there. Advice to fix something and send again ("won't
+ * help until it is repaired", "will fail the same way until that is fixed")
+ * keeps Try again, matching `_TURN_NOT_RETRYABLE_RE` in the chat backend,
+ * which classifies new turns; this covers rows saved before it existed.
  */
 export function retryWontHelp(content: string): boolean {
     const text = failedTurnDetails(content);

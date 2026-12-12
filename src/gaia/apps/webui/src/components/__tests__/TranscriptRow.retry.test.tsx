@@ -84,6 +84,11 @@ describe('TranscriptRow Try again', () => {
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     });
 
+    it('stays on a fixable engine-start failure saved without a retryable flag', () => {
+        renderRow({ ...base, content: "GAIA's AI engine couldn't start. Sending the message again won't help until it is repaired. Details are in the daemon log." });
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    });
+
     it('stays on a stopped turn even when its failure flag says not retryable', () => {
         renderRow({ ...base, content: 'Partial wor', failed: undefined, retryable: false, stopState: 'stopped' });
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();

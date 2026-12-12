@@ -44,17 +44,9 @@ from gaia.llm.inference_location import InferenceLocation, resolve_inference_loc
 from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
-    LemonadeAuthRejectedError,
-    LemonadeCloudAccountError,
-    LemonadeCloudContentFilteredError,
     LemonadeCloudModelUnavailableError,
-    LemonadeContextOverflowError,
-    LemonadeEngineStartError,
-    LemonadeLocalOnlyError,
-    LemonadeModelLoadError,
     LemonadeModelNotFoundError,
     LemonadeModelUnavailableError,
-    LemonadeServerUnreachableError,
     LemonadeUnknownModelError,
     classify_lemonade_exception,
     wording_for_model,
@@ -4503,26 +4495,22 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
-#: Typed failures whose verdict is that asking again, with the same model and
-#: settings, cannot succeed (#7981). The timeout, cut-off and corrupted-reply
-#: errors are not here: their own advice is to resend, so a manual retry after
-#: them is valid even though no automatic retry ran.
+#: Typed failures that mean the model is not there, so asking again with the
+#: same model cannot succeed (#7981). Every other typed ``retryable = False``
+#: only says GAIA must not resend automatically: those failures name a fix
+#: (start the server, repair the engine, free memory, fix the key or billing)
+#: after which a manual retry works, so they stay unknown here.
 _NON_RETRYABLE_TURN_FAILURES = (
-    LemonadeAuthRejectedError,
-    LemonadeCloudAccountError,
-    LemonadeCloudContentFilteredError,
     LemonadeCloudModelUnavailableError,
-    LemonadeContextOverflowError,
-    LemonadeEngineStartError,
-    LemonadeLocalOnlyError,
-    LemonadeModelLoadError,
     LemonadeModelNotFoundError,
-    LemonadeServerUnreachableError,
     LemonadeUnknownModelError,
 )
 
 #: Wordings the typed classifier cannot reach once the error is relayed as
-#: text (a sidecar's answer), mirroring `retryWontHelp` in the web UI.
+#: text (a sidecar's answer), mirroring `retryWontHelp` in the web UI. Advice
+#: to fix something and send again ("won't help until it is repaired", "will
+#: fail the same way until that is fixed") is deliberately not matched: after
+#: the fix, asking again works.
 _TURN_NOT_RETRYABLE_RE = _re.compile(
     r"no model called"
     r"|doesn't list (?:it|this model)"
@@ -4531,11 +4519,7 @@ _TURN_NOT_RETRYABLE_RE = _re.compile(
     r"|\bmodel\b[^\n]{0,80}\bwas not found\b"
     r"|isn't available on [^\n]{0,60}\(HTTP 404\)"
     r"|trying again won't help"
-    r"|retrying (?:won't|will not) help"
-    r"|resending it is refused again"
-    r"|sending (?:the message|it) again (?:won't|will not) help"
-    r"|sending (?:the message|it) again will fail the same way"
-    r"|will fail the same way until",
+    r"|resending it is refused again",
     _re.IGNORECASE,
 )
 
@@ -4543,7 +4527,6 @@ _TURN_NOT_RETRYABLE_RE = _re.compile(
 def _turn_retryable(
     answer_event: Optional[dict],
     result: Any,
-    failure_kind: Optional[str],
     text: str,
 ) -> Optional[bool]:
     """Whether a failed turn could succeed if the user asked again (#7981).
@@ -4560,8 +4543,6 @@ def _turn_retryable(
     ):
         if isinstance(source, dict) and isinstance(source.get(key), bool):
             return source[key]
-    if failure_kind == MODEL_SERVER_DOWN:
-        return False
     if not text:
         return None
     typed = classify_lemonade_exception(RuntimeError(text))
@@ -6768,7 +6749,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 _turn_retryable(
                     answer_event,
                     result_holder.get("result"),
-                    failure_kind,
                     full_response,
                 )
                 if turn_failed and not turn_cancelled
@@ -6914,7 +6894,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     _turn_retryable(
                         None,
                         result_holder.get("result"),
-                        refusal_failure,
                         content,
                     )
                     if failed and not turn_cancelled

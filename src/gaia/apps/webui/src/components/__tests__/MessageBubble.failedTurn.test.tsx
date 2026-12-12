@@ -121,8 +121,13 @@ describe('retryWontHelp', () => {
     it('recognises a model that cannot be reached by asking again', () => {
         expect(retryWontHelp("`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't deployed there. Trying again won't help.")).toBe(true);
         expect(retryWontHelp(WORDED)).toBe(true);
-        expect(retryWontHelp("Sending the message again won't help until it is repaired.")).toBe(true);
         expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
+    });
+
+    it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
+        expect(retryWontHelp("Sending the message again won't help until it is repaired.")).toBe(false);
+        expect(retryWontHelp("Your cloud provider refused the request: the account may be out of credit. Retrying won't help, check billing in the provider's console, then send the message again.")).toBe(false);
+        expect(retryWontHelp('Cloud authentication or access was denied (HTTP 401): check the key configured as LEMONADE_API_KEY in Settings.')).toBe(false);
     });
 
     it('keeps Try again for a transient failure, including after partial output', () => {
