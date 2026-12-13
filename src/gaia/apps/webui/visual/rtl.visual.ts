@@ -3472,6 +3472,21 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`memory settings on Fast and light (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, '', locale, (p) => withAgentPrograms(p, { current: 'gaiacpp' }), theme);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="memory"]').click();
+        const notice = page.locator('.settings-pane .settings-notice').first();
+        await expect(notice).toBeVisible();
+        await expect(notice).toContainText(locale === 'ar'
+            ? 'يبحث «سريع وخفيف» في الذاكرة بالكلمات لا بالمتجهات. بدّل إلى «كامل الميزات» لاختيار نموذج التضمين وملخصات المحادثة.'
+            : 'Fast and light searches memory by words rather than vectors. Switch to Full-featured to choose the embedding model and chat summaries.');
+        await expect(page.locator('#chat-summary-title')).toHaveCount(0);
+        await expect(page.locator('#embedder-device')).toHaveCount(0);
+        await shot(page, `memory-settings-fast-agent-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`read-aloud settings (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, undefined, theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();

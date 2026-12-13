@@ -3229,7 +3229,7 @@ const messages: Messages = {
     'settings.models.unavailable': 'O servidor de modelos local não está respondendo, então o GAIA ainda não consegue listar os modelos neste PC.',
     'settings.models.downloads': 'Downloads',
     'settings.memory.lede': 'O GAIA lembra fatos, preferências e conversas anteriores entre as conversas, somente neste PC. Conversas privadas (o ícone de olho em uma conversa) nunca são lembradas.',
-    'settings.memory.fastAgentNotice': 'O Rápido e leve pesquisa a memória por palavras em vez de vetores, então as configurações do modelo de embedding só valem para a versão Completa.',
+    'settings.memory.fastAgentNotice': 'O Rápido e leve pesquisa a memória por palavras em vez de vetores. Mude para a versão Completa para escolher o modelo de embedding e os resumos da conversa.',
     'settings.memory.remember': 'Lembrar entre conversas',
     'settings.memory.dashboard': 'Abrir o painel de memória',
     'settings.memory.dashboardHint': 'Pesquise, edite e esqueça o que o GAIA lembra.',

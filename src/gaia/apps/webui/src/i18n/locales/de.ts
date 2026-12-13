@@ -3143,7 +3143,7 @@ const messages: Messages = {
     'settings.models.unavailable': 'Der lokale Modellserver antwortet nicht, daher kann GAIA die Modelle auf diesem PC noch nicht auflisten.',
     'settings.models.downloads': 'Downloads',
     'settings.memory.lede': 'GAIA merkt sich Fakten, Vorlieben und frühere Unterhaltungen chatübergreifend, nur auf diesem PC. Private Chats (das Augensymbol in einem Chat) werden nie gemerkt.',
-    'settings.memory.fastAgentNotice': '„Schnell und schlank“ durchsucht das Gedächtnis nach Wörtern statt nach Vektoren, daher gelten die Einstellungen für das Einbettungsmodell nur für „Voll ausgestattet“.',
+    'settings.memory.fastAgentNotice': '„Schnell und schlank“ durchsucht das Gedächtnis nach Wörtern statt nach Vektoren. Wechsle zu „Voll ausgestattet“, um das Einbettungsmodell und die Chat-Zusammenfassungen zu wählen.',
     'settings.memory.remember': 'Chatübergreifend merken',
     'settings.memory.dashboard': 'Gedächtnis-Dashboard öffnen',
     'settings.memory.dashboardHint': 'Durchsuchen, bearbeiten und vergessen, was GAIA sich merkt.',

@@ -3283,7 +3283,7 @@ const messages: Messages = {
 
     // Settings: the other panes
     'settings.memory.lede': 'يتذكر GAIA الحقائق والتفضيلات والمحادثات السابقة عبر المحادثات، على هذا الجهاز فقط. لا تُحفظ المحادثات الخاصة (أيقونة العين في المحادثة) أبدًا.',
-    'settings.memory.fastAgentNotice': 'يبحث «سريع وخفيف» في الذاكرة بالكلمات لا بالمتجهات، لذا تنطبق إعدادات نموذج التضمين على «كامل الميزات» فقط.',
+    'settings.memory.fastAgentNotice': 'يبحث «سريع وخفيف» في الذاكرة بالكلمات لا بالمتجهات. بدّل إلى «كامل الميزات» لاختيار نموذج التضمين وملخصات المحادثة.',
     'settings.memory.remember': 'التذكر عبر المحادثات',
     'settings.memory.dashboard': 'فتح لوحة الذاكرة',
     'settings.memory.dashboardHint': 'ابحث فيما يتذكره GAIA وعدّله وانسه.',
