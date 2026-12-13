@@ -28,6 +28,7 @@
 #include <gaia/workspace.h>
 
 #include "cli_setup.h"
+#include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "wire_util.h"
@@ -669,12 +670,19 @@ json StdioServer::runModelCommand(const std::string& arg) {
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+    resizeUnsetWindow(cfg, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
+    if (options_.unsetWindow <= 0) return;
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud);
+    if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
 json StdioServer::warmUp() {
@@ -839,10 +847,11 @@ int StdioServer::run() {
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
-            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
-                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
-                agent_.setConfig(cfg);
-            }
+            const bool autoTools = cfg.nativeToolCalls == NativeToolCalls::Auto;
+            if (autoTools) applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+            const int launchWindow = cfg.contextSize;
+            resizeUnsetWindow(cfg, /*cloud=*/true);
+            if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
         }
         write(status);
         reader_ = std::thread([this] { pumpStdin(); });
