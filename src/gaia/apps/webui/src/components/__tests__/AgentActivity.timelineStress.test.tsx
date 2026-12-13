@@ -54,7 +54,6 @@ describe('a long turn', () => {
             small = Math.min(small, turn(100), turn(100), turn(100));
             large = Math.min(large, turn(600));
         }
-        console.log("RATIO", Math.round(small), Math.round(large), (large / small).toFixed(2));
 
         expect(shown).toBeGreaterThan(0);
         expect(large, `600 steps took ${large.toFixed(0)} ms, 100 took ${small.toFixed(0)} ms`).toBeLessThan(small * 20);
