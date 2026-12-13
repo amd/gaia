@@ -244,6 +244,7 @@ class _FollowUpAgent:
 
     def __init__(self, **_kwargs):
         self.console = None
+        self.indexed_files: set = set()
         self.conversation_history = []
         self._cancel_event = None
         self._followup_queue = None
@@ -475,6 +476,9 @@ def test_gaiacpp_enables_followups_like_python_flagship(monkeypatch):
         def init(self):
             return 200, {}
 
+        def capabilities(self):
+            return {}
+
     class _Handle:
         api_version = "2.27"
 
@@ -531,6 +535,9 @@ def test_dispatch_sidecar_query_returns_unread_followup_on_tracked_sidecar(monke
 
         def init(self):
             return 200, {}
+
+        def capabilities(self):
+            return {}
 
         def followup(self, _run_id, text):
             return {"delivered": True, "tracks_taken": True, "text": text}

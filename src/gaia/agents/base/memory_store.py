@@ -48,9 +48,24 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.credential_shapes import redact_credentials, redact_credentials_in
+from gaia.home import make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
+
+
+class ForgetOutcome(NamedTuple):
+    """What ``MemoryStore.forget_with_copies`` erased.
+
+    ``content`` is the memory's text as it read when it was deleted.
+    ``sensitive`` is true when any erased row, a copy or an older version
+    included, was sensitive.
+    """
+
+    ids: List[str]
+    content: str
+    sensitive: bool
 
 
 class SkillOutcomeRecord(NamedTuple):
@@ -275,6 +290,9 @@ def check_memory_content(content: str) -> None:
 
 #: Maximum conversation turn length (chars) stored / injected into prompts.
 MAX_TURN_LENGTH: int = 4000
+
+#: How far from the end of its turn a deleted message's stored turn may be.
+TURN_MATCH_WINDOW_S: float = 120.0
 MAX_EXTRACTION_TURN_LENGTH: int = 256000
 
 #: Maximum FTS5 query length (chars).  Longer queries are pathological input.
@@ -751,7 +769,7 @@ CREATE TABLE IF NOT EXISTS procedures (
     provenance      TEXT,                       -- JSON {source:'synthesized', from_sessions:[...]}
     version         TEXT NOT NULL DEFAULT '1.0.0',
     enabled         INTEGER NOT NULL DEFAULT 1, -- disable without delete (blocks recall)
-    embedding       BLOB,                       -- over when_to_use; its OWN FAISS index
+    embedding       BLOB,                       -- over when_to_use; its OWN vector index
     superseded_by   TEXT,                       -- set on supersede (higher success rate)
     created_at      TEXT NOT NULL,
     last_used_at    TEXT
@@ -960,8 +978,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = Path.home() / ".gaia"
-    gaia_dir.mkdir(parents=True, exist_ok=True)
+    gaia_dir = make_private_dir(Path.home() / ".gaia")
     return gaia_dir / "memory.db"
 
 
@@ -992,6 +1009,8 @@ class MemoryStore:
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._db_path = db_path
+        if str(db_path) != ":memory:":
+            make_private_sqlite(db_path)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._lock = threading.Lock()
         self._closed = False
@@ -1016,6 +1035,8 @@ class MemoryStore:
             # prevents spurious errors when the dashboard REST singleton and
             # the ChatAgent instance share the same WAL file concurrently.
             self._conn.execute("PRAGMA busy_timeout=5000")
+            # Forgotten memories are zeroed in the file, not left in free pages.
+            self._conn.execute("PRAGMA secure_delete=ON")
             if self._schema_is_current_locked():
                 return
             # One write transaction, not one per statement: another process
@@ -1238,8 +1259,8 @@ class MemoryStore:
     )
 
     #: Extended column list that includes the embedding BLOB.  Only used by
-    #: methods that need to return embeddings to the caller (e.g. for FAISS
-    #: index building or reconciliation).
+    #: methods that need to return embeddings to the caller (e.g. to build the
+    #: vector index, or for reconciliation).
     _KNOWLEDGE_COLS_WITH_EMBEDDING = (
         "id, category, content, domain, source, confidence, metadata, "
         "use_count, context, sensitive, entity, created_at, updated_at, "
@@ -1248,7 +1269,7 @@ class MemoryStore:
 
     #: Procedure column list (v3).  Excludes the ``embedding`` BLOB so routine
     #: queries stay light; ``_PROCEDURE_COLS_WITH_EMBEDDING`` appends it for the
-    #: FAISS-index builder.  Order matches ``_row_to_procedure_dict``.
+    #: vector-index builder.  Order matches ``_row_to_procedure_dict``.
     _PROCEDURE_COLS = (
         "id, name, when_to_use, markdown_body, tools_required, tool_sequence, "
         "success_count, attempt_count, provenance, version, enabled, "
@@ -2084,10 +2105,13 @@ class MemoryStore:
         context: str | None,
         limit: int = 10,
         newest_first: bool = False,
+        workspace: Optional[str] = None,
     ) -> List[Dict]:
         """Get non-sensitive knowledge by category for a specific context AND global.
 
-        ``context=None`` reads every context. Single query that replaces two
+        ``context=None`` reads every context; with *workspace* set, every
+        context except another workspace's (``workspace:...``), so their rows
+        don't use up *limit*. Single query that replaces two
         sequential get_by_category() calls in _get_context_items() — avoids the
         2-round-trips-per-category overhead during system prompt construction.
         ``newest_first`` orders by when a row was last confirmed instead of by
@@ -2097,13 +2121,22 @@ class MemoryStore:
             "updated_at DESC" if newest_first else "confidence DESC, updated_at DESC"
         )
         if context is None:
+            only_this_workspace = (
+                "AND (context IS NULL OR substr(context, 1, 10) != 'workspace:'"
+                " OR context = ?)"
+                if workspace is not None
+                else ""
+            )
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
                 WHERE category = ? AND sensitive = 0 AND superseded_by IS NULL
+                      {only_this_workspace}
                 ORDER BY {order}
                 LIMIT ?
             """
-            params = (category, limit)
+            params = (
+                (category, limit) if workspace is None else (category, workspace, limit)
+            )
         elif context == "global":
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
@@ -2441,60 +2474,70 @@ class MemoryStore:
         """
         with self._locked():
             try:
-                if (
-                    self._conn.execute(
-                        "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
-                    ).fetchone()
-                    is None
-                ):
-                    return False
-                ids = [
-                    r[0]
-                    for r in self._conn.execute(
-                        """
-                        WITH RECURSIVE chain(id) AS (
-                            SELECT ?
-                            UNION
-                            SELECT k.id FROM knowledge k
-                            JOIN chain c ON k.superseded_by = c.id
-                        )
-                        SELECT id FROM chain
-                        """,
-                        (knowledge_id,),
-                    ).fetchall()
-                ]
-                rows = {}
-                for kid in ids:
-                    self._validate_existing_category_locked(
-                        kid, allow_privileged=allow_privileged, where="forget"
-                    )
-                    rows[kid] = self._conn.execute(
-                        "SELECT content, category, sensitive FROM knowledge "
-                        "WHERE id = ?",
-                        (kid,),
-                    ).fetchone()
-                sensitive = sensitive or any(r[2] for r in rows.values())
-                now = _now_iso()
-                for kid, (content, category, _flagged) in rows.items():
-                    if sensitive:
-                        content = " ".join(sorted(content_stems(content)))
-                    self._conn.execute(
-                        "DELETE FROM knowledge_fts WHERE rowid = "
-                        "(SELECT rowid FROM knowledge WHERE id = ?)",
-                        (kid,),
-                    )
-                    self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
-                    self._conn.execute(
-                        "INSERT INTO forgotten "
-                        "(content, category, sensitive, forgotten_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (content, category, int(bool(sensitive)), now),
-                    )
+                forgot = self._forget_locked(knowledge_id, allow_privileged, sensitive)
                 self._conn.commit()
-                return True
+                return forgot is not None
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def _forget_locked(
+        self, knowledge_id: str, allow_privileged: bool, sensitive: bool
+    ) -> Optional[bool]:
+        """``forget``'s writes, uncommitted.
+
+        None when *knowledge_id* is not found, else whether it and its older
+        versions were forgotten as sensitive.
+        """
+        if (
+            self._conn.execute(
+                "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
+            ).fetchone()
+            is None
+        ):
+            return None
+        ids = [
+            r[0]
+            for r in self._conn.execute(
+                """
+                WITH RECURSIVE chain(id) AS (
+                    SELECT ?
+                    UNION
+                    SELECT k.id FROM knowledge k
+                    JOIN chain c ON k.superseded_by = c.id
+                )
+                SELECT id FROM chain
+                """,
+                (knowledge_id,),
+            ).fetchall()
+        ]
+        rows = {}
+        for kid in ids:
+            self._validate_existing_category_locked(
+                kid, allow_privileged=allow_privileged, where="forget"
+            )
+            rows[kid] = self._conn.execute(
+                "SELECT content, category, sensitive FROM knowledge WHERE id = ?",
+                (kid,),
+            ).fetchone()
+        sensitive = sensitive or any(r[2] for r in rows.values())
+        now = _now_iso()
+        for kid, (content, category, _flagged) in rows.items():
+            if sensitive:
+                content = " ".join(sorted(content_stems(content)))
+            self._conn.execute(
+                "DELETE FROM knowledge_fts WHERE rowid = "
+                "(SELECT rowid FROM knowledge WHERE id = ?)",
+                (kid,),
+            )
+            self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
+            self._conn.execute(
+                "INSERT INTO forgotten "
+                "(content, category, sensitive, forgotten_at) "
+                "VALUES (?, ?, ?, ?)",
+                (content, category, int(bool(sensitive)), now),
+            )
+        return sensitive
 
     def copies_of(
         self, knowledge_id: str, contexts: Optional[Tuple[str, ...]] = None
@@ -2509,25 +2552,30 @@ class MemoryStore:
         None searches all. Forgetting one memory must take these with it.
         """
         with self._locked():
-            row = self._conn.execute(
-                "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
-                (knowledge_id,),
-            ).fetchone()
-            if row is None:
-                return []
-            content, entity, flagged = row
-            same_subject, params = _same_subject_sql(entity)
-            kinds = sorted(EXTRACTABLE_CATEGORIES)
-            sql = (
-                "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
-                f"AND {same_subject} AND k.superseded_by IS NULL "
-                f"AND k.category IN ({','.join('?' * len(kinds))})"
-            )
-            args: tuple = (knowledge_id, *params, *kinds)
-            if contexts is not None:
-                sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
-                args += tuple(contexts)
-            rows = self._conn.execute(sql, args).fetchall()
+            return self._copies_of_locked(knowledge_id, contexts)
+
+    def _copies_of_locked(
+        self, knowledge_id: str, contexts: Optional[Tuple[str, ...]]
+    ) -> List[str]:
+        row = self._conn.execute(
+            "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
+            (knowledge_id,),
+        ).fetchone()
+        if row is None:
+            return []
+        content, entity, flagged = row
+        same_subject, params = _same_subject_sql(entity)
+        kinds = sorted(EXTRACTABLE_CATEGORIES)
+        sql = (
+            "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
+            f"AND {same_subject} AND k.superseded_by IS NULL "
+            f"AND k.category IN ({','.join('?' * len(kinds))})"
+        )
+        args: tuple = (knowledge_id, *params, *kinds)
+        if contexts is not None:
+            sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
+            args += tuple(contexts)
+        rows = self._conn.execute(sql, args).fetchall()
         words, stems = _plain_fact_words(content), content_stems(content)
         return [
             kid
@@ -2547,31 +2595,48 @@ class MemoryStore:
         contexts: Optional[Tuple[str, ...]] = None,
         *,
         allow_privileged: bool = False,
-    ) -> List[str]:
-        """``forget`` *knowledge_id* and its ``copies_of``; the ids erased.
+    ) -> Optional[ForgetOutcome]:
+        """``forget`` *knowledge_id* and its ``copies_of`` in one transaction.
 
         If any of them is sensitive, all are forgotten as sensitive, so an
         unflagged copy can't leave the fact's words in ``forgotten``.
-        Returns [] when *knowledge_id* is not found.
+        Returns None when *knowledge_id* is not found.
         """
-        copies = self.copies_of(knowledge_id, contexts)
-        group = (knowledge_id, *copies)
         with self._locked():
-            sensitive = (
-                self._conn.execute(
-                    "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
-                    f"({','.join('?' * len(group))})",
-                    group,
+            if not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                head = self._conn.execute(
+                    "SELECT content FROM knowledge WHERE id = ?", (knowledge_id,)
                 ).fetchone()
-                is not None
-            )
-        if not self.forget(
-            knowledge_id, allow_privileged=allow_privileged, sensitive=sensitive
-        ):
-            return []
-        return [knowledge_id] + [
-            kid for kid in copies if self.forget(kid, sensitive=sensitive)
-        ]
+                if head is None:
+                    self._conn.commit()
+                    return None
+                copies = self._copies_of_locked(knowledge_id, contexts)
+                group = (knowledge_id, *copies)
+                sensitive = (
+                    self._conn.execute(
+                        "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
+                        f"({','.join('?' * len(group))})",
+                        group,
+                    ).fetchone()
+                    is not None
+                )
+                forgot = [
+                    self._forget_locked(
+                        kid, allow_privileged and kid == knowledge_id, sensitive
+                    )
+                    for kid in group
+                ]
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return ForgetOutcome(
+            ids=[kid for kid, flag in zip(group, forgot) if flag is not None],
+            content=head[0],
+            sensitive=any(forgot),
+        )
 
     def _forgotten_rows(self, said_before: Optional[str]) -> List[tuple]:
         """``(content, sensitive)`` of what was forgotten, newest first.
@@ -2621,6 +2686,18 @@ class MemoryStore:
             _mentions(stems, content_stems(c))
             for c, _ in self._forgotten_rows(said_before)
         )
+
+    def mentions_sensitive(self, text: str) -> bool:
+        """Whether *text*, such as a past turn, repeats a current sensitive memory."""
+        stems = content_stems(text)
+        if not stems:
+            return False
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT content FROM knowledge WHERE sensitive = 1 "
+                "AND superseded_by IS NULL"
+            ).fetchall()
+        return any(_mentions(stems, content_stems(r[0])) for r in rows)
 
     def is_current(
         self, content: str, category: str, context: Optional[str] = None
@@ -3188,7 +3265,10 @@ class MemoryStore:
         (``erase_count`` as read then).
         """
         now = _now_iso()
-        args_json = _bounded_args_json(args)
+        # Masked before truncation, so a cut can't leave part of a token behind.
+        args_json = _bounded_args_json(redact_credentials_in(args))
+        result_summary = redact_credentials(result_summary)
+        error = redact_credentials(error)
         # Truncate the text columns to MAX_FTS_QUERY_LENGTH chars. Tool args,
         # results, and error messages can all be arbitrarily large (e.g.
         # write_file called with 100 KB content).
@@ -4022,7 +4102,7 @@ class MemoryStore:
                 ``{"source": "synthesized", "from_sessions": [...]}``.
             version: SemVer string; freshly synthesized procedures are "1.0.0".
             enabled: False disables recall without deleting the row.
-            embedding: 768-float32 BLOB over ``when_to_use`` (its own FAISS index).
+            embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
@@ -4160,7 +4240,7 @@ class MemoryStore:
                 recall path passes this so a disabled procedure is never returned.
             include_superseded: when False (default) exclude superseded rows.
             with_embedding: when True include the ``embedding`` BLOB in each dict
-                (used to build the procedures FAISS index); otherwise omit it.
+                (used to build the procedures vector index); otherwise omit it.
             limit: maximum rows to return.
 
         Returns:
@@ -5319,6 +5399,8 @@ class MemoryStore:
                     self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
                 # No conversation is left to relearn from.
                 self._conn.execute("DELETE FROM forgotten")
+                # A suggestion nobody approved is still the user's own words.
+                self._conn.execute("DELETE FROM skill_deltas WHERE status = 'staged'")
                 # Session goals are the user's own first message; the marks
                 # stay so learned procedures are not distilled again.
                 self._conn.execute(
@@ -5404,10 +5486,25 @@ class MemoryStore:
                 tool_deleted = self._conn.execute(
                     "DELETE FROM tool_history WHERE session_id = ?", (session_id,)
                 ).rowcount
+                # A suggestion from this chat that nobody approved quotes it.
+                self._conn.execute(
+                    "DELETE FROM skill_deltas WHERE status = 'staged' AND "
+                    "CASE WHEN json_valid(provenance) "
+                    "THEN json_extract(provenance, '$.session') END = ?",
+                    (session_id,),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            logger.warning(
+                "[MemoryStore] the deleted chat %s may stay in %s-wal until the "
+                "next checkpoint: another connection kept the log from being cleared.",
+                session_id,
+                self._db_path,
+            )
         logger.info(
             "[MemoryStore] deleted session %s: %d conversation turns, %d tool calls",
             session_id,
@@ -5415,6 +5512,63 @@ class MemoryStore:
             tool_deleted,
         )
         return {"conversations": conv_deleted, "tool_history": tool_deleted}
+
+    def delete_turns(
+        self, session_id: str, turns: List[Tuple[str, List[str], datetime]]
+    ) -> int:
+        """Delete the stored turns matching messages deleted from a chat.
+
+        Each of *turns* is ``(role, texts, ended_at)``, *ended_at* being when
+        that message's turn finished, which is when memory stored it. A turn
+        matches only when stored within ``TURN_MATCH_WINDOW_S`` of it and its
+        content is one of *texts* (cut to the stored length), or for an answer
+        starts with one, since an answer may carry an appended note; of the
+        matches the closest in time goes. A message whose turn was never
+        stored (a private or memory-off turn) matches nothing, so an earlier
+        "yes" is never taken in its place. Returns how many were deleted.
+        """
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT id, role, content, timestamp FROM conversations "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            doomed: List[int] = []
+            for role, texts, ended_at in turns:
+                probes = [t[:MAX_TURN_LENGTH] for t in texts if t and t.strip()]
+                matches = []
+                for r in rows:
+                    if r[0] in doomed or r[1] != role:
+                        continue
+                    gap = abs((_as_datetime(r[3]) - ended_at).total_seconds())
+                    # An answer may carry an appended note; a question never does.
+                    same = (
+                        (lambda c, p: c.startswith(p))
+                        if role == "assistant"
+                        else (lambda c, p: c == p)
+                    )
+                    if gap <= TURN_MATCH_WINDOW_S and any(
+                        same(r[2], p) for p in probes
+                    ):
+                        matches.append((gap, r[0]))
+                if matches:
+                    doomed.append(min(matches)[1])
+            if not doomed:
+                return 0
+            try:
+                self._conn.executemany(
+                    "DELETE FROM conversations WHERE id = ?", [(i,) for i in doomed]
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        logger.info(
+            "[MemoryStore] deleted %d conversation turn(s) of session %s",
+            len(doomed),
+            session_id,
+        )
+        return len(doomed)
 
     def seed_bulk(self, items: List[Dict]) -> List[str]:
         """Bulk-insert knowledge rows, bypassing dedup.

@@ -30,7 +30,9 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "gaia/process.h"
+#include "gaia/shell_guard.h"
 #include "gaia/types.h"
+#include "gaia/workspace.h"
 
 using gaia::json;
 
@@ -466,6 +468,70 @@ TEST(ShellConfinementWindows, EveryCmdEscapeIsStopped) { runCorpus(cmdCases(), S
 TEST(ShellConfinementWindows, EveryGitBashEscapeIsStopped) {
     if (gitRoot().empty()) GTEST_SKIP() << "Git for Windows is not installed here";
     runCorpus(gitBashCases(), Shell::GitBash);
+}
+
+// A Windows virtual environment keeps its interpreter in Scripts, not bin. The
+// folder is matched without regard to case, as Windows does.
+TEST(ShellConfinementWindows, AVenvScriptsFolderIsMatchedWithoutRegardToCase) {
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("Scripts"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("scripts"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("SCRIPTS"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("bin"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder("Script"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder("Scripts2"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder(""));
+}
+
+// Asking about a Windows venv's python names the environment, not the interpreter
+// inside it, and opening the environment lets the interpreter run. The Linux half
+// of this check is AVenvsPythonRunsWithoutOpeningTheInterpreterOutside.
+TEST(ShellConfinementWindows, AVenvsScriptsPythonIsAskedAboutAsItsEnvironment) {
+    const fs::path base = freshBase("gaia-win-venv");
+    const fs::path ws = base / "ws";
+    const fs::path venv = base / "outside" / "venv";
+    const fs::path plain = base / "outside" / "plain";
+    fs::create_directories(ws);
+    fs::create_directories(venv / "Scripts");
+    std::ofstream(venv / "pyvenv.cfg") << "home = C:\\Python312\n";
+    std::ofstream(venv / "Scripts" / "python.exe") << "MZ";
+    std::ofstream(venv / "Scripts" / "python3.exe") << "MZ";
+    // A Scripts folder with no pyvenv.cfg beside it is not an environment.
+    fs::create_directories(plain / "Scripts");
+    std::ofstream(plain / "Scripts" / "python.exe") << "MZ";
+
+    gaia::Workspace workspace({ws.u8string()});
+    const std::string cwd = ws.u8string();
+    const std::string root = fs::canonical(venv).u8string();
+    const auto judge = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, cwd, {}, &workspace);
+    };
+    const auto run = [&](const fs::path& program) {
+        return judge(forwardSlashes(program.u8string()) + " -m pytest -q");
+    };
+
+    for (const char* exe : {"python.exe", "python3.exe"}) {
+        const auto j = run(venv / "Scripts" / exe);
+        EXPECT_FALSE(j.outsideWord.empty()) << exe;
+        EXPECT_EQ(fs::path(j.outsidePath).lexically_normal(), fs::path(root).lexically_normal()) << exe;
+        EXPECT_FALSE(j.opaque.empty()) << exe << " is still a program file GAIA cannot inspect";
+    }
+    // Windows finds the folder however the command spells its case.
+    const auto lower = run(venv / "scripts" / "python.exe");
+    EXPECT_EQ(fs::path(lower.outsidePath).lexically_normal(), fs::path(root).lexically_normal());
+
+    // Without pyvenv.cfg the place is the interpreter itself, not its parent folder.
+    const auto notVenv = run(plain / "Scripts" / "python.exe");
+    EXPECT_FALSE(notVenv.outsideWord.empty());
+    EXPECT_EQ(fs::path(notVenv.outsidePath).filename().u8string(), "python.exe") << notVenv.outsidePath;
+
+    // Opening the environment is enough for its interpreter to run.
+    workspace.addRoot(root);
+    const auto opened = run(venv / "Scripts" / "python.exe");
+    EXPECT_TRUE(opened.outsideWord.empty()) << opened.outsideWord;
+    EXPECT_FALSE(opened.opaque.empty()) << "it is still a program file GAIA cannot inspect";
+
+    std::error_code ec;
+    fs::remove_all(base, ec);
 }
 
 #endif  // _WIN32

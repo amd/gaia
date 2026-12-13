@@ -176,6 +176,7 @@ Any MCP client takes the same command:
 - Nobody can answer an approval prompt over MCP, so a tool that changes something
   is refused unless the server was started with `--dangerously-skip-permissions`.
   A command GAIA cannot check, such as `python` or `make`, also needs `--full-access`.
+- Tool results and error text are masked for credentials before your agent reads them.
 - GAIA is also an MCP client: `gaiacpp --mcp-config mcp.json` gives the agent other
   MCP servers' tools. See [MCP servers](/cpp/gaia-agent#mcp-servers).
 - The Python agent has its own HTTP bridge, `gaia mcp start`, which exposes whole

@@ -394,7 +394,7 @@ def test_cli_main_repairs_the_path_after_parsing_arguments(monkeypatch):
     class Parser:
         _actions = []  # main() reads the flags to spot a retired command
 
-        def parse_args(self):
+        def parse_args(self, args=None):
             order.append("parse")
             raise SystemExit(0)
 
@@ -420,7 +420,7 @@ def test_cli_main_reaches_the_repair_for_a_real_command(monkeypatch):
     class Parser:
         _actions = []  # main() reads the flags to spot a retired command
 
-        def parse_args(self):
+        def parse_args(self, args=None):
             return types.SimpleNamespace(action="chat")
 
     monkeypatch.setattr(cli, "build_parser", lambda: Parser())

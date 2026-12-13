@@ -420,6 +420,24 @@ def remove_local_work(check: Callable[[], Optional[str]]) -> None:
         _LOCAL_WORK.remove(check)
 
 
+def deferred_notice_still_current() -> bool:
+    """Whether the remembered deferral still describes the running daemon.
+
+    Clears it when the daemon has since been replaced (by another process,
+    or by the restart the notice itself suggests), so a long-lived backend
+    does not keep announcing an update that is no longer pending (#6002).
+    """
+    try:
+        inst = attach()
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
+        inst = None
+    if inst is None or runs_replaced_install(inst) is None:
+        _set_deferred_notice(None)
+        return False
+    return True
+
+
 def deferred_restart_notice() -> Optional[str]:
     """Why the daemon still runs the previous release, or None.
 
@@ -696,6 +714,21 @@ def _spawn_and_wait(
                 on_progress(elapsed)
         rc = proc.poll()
         if rc is not None:
+            # Code 0 is a clean bow-out: another daemon came up for this home
+            # first, e.g. one a killed launcher spawned just before releasing the lock.
+            other = read_instance() if rc == 0 else None
+            if (
+                other is not None
+                and not _is_spawned_daemon(other.pid, proc.pid)
+                and is_live(other)
+            ):
+                _check_version(other)
+                logger.info(
+                    "daemon: pid=%s port=%s already serves this home; using it",
+                    other.pid,
+                    other.port,
+                )
+                return other
             raise DaemonStartError(
                 f"the daemon process exited early (code {rc}) before registering. "
                 f"See the daemon log at {paths.log_path()}."
@@ -1093,6 +1126,7 @@ def register_lemonade_client(
     name: str = "",
     client_id: Optional[str] = None,
     host_dir: Optional[Path] = None,
+    hidden: Optional[bool] = None,
 ) -> str:
     """Tell the running daemon this process is using GAIA's Lemonade.
 
@@ -1107,6 +1141,8 @@ def register_lemonade_client(
         client_id: Repeat an earlier registration, so a daemon that restarted
             since learns of this client too. A no-op on the daemon that has it.
         host_dir: Register with another GAIA home's daemon (see :func:`attach`).
+        hidden: An app's window is in the tray or minimised. Sent only when
+            given; a daemon that predates it ignores the field.
 
     Returns:
         The client id to release with.
@@ -1131,16 +1167,14 @@ def register_lemonade_client(
             "over."
         )
     url = f"{inst.base_url}{API_PREFIX}/lemonade/clients"
+    body = {"kind": kind, "pids": list(pids), "name": name, "client_id": client_id}
+    if hidden is not None:
+        body["hidden"] = hidden
     try:
         r = requests.post(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
-            json={
-                "kind": kind,
-                "pids": list(pids),
-                "name": name,
-                "client_id": client_id,
-            },
+            json=body,
             timeout=_CLIENTS_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
@@ -1161,9 +1195,10 @@ def release_lemonade_client(
     """Release a registration from :func:`register_lemonade_client`.
 
     Returns:
-        The daemon's answer (``clients`` left, whether it ``unloaded``), or None
-        when there was nothing to release: the daemon has exited, or already
-        dropped the registration.
+        The daemon's answer (``clients`` left; the agents are stopped and the
+        models unloaded after it answers, ``unloading``), or None when there
+        was nothing to release: the daemon has exited, or already dropped the
+        registration.
 
     Raises:
         DaemonError: The daemon could not be reached or refused the release.

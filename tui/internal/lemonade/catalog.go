@@ -351,8 +351,7 @@ func (c *Client) Pull(ctx context.Context, e Entry, progress func(PullProgress))
 		// Lemonade lists no FLM model, and pulls none, until the backend is in.
 		// The install downloads a release, so like the pull only ctx bounds it.
 		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
-		body := map[string]string{"recipe": "flm", "backend": "npu"}
-		if err := installer.request(ctx, "POST", "/install", body, nil); err != nil {
+		if err := installer.installNPUBackend(ctx); err != nil {
 			return fmt.Errorf("could not install Lemonade's NPU backend for %s: %w", e.Model.ID, err)
 		}
 	}

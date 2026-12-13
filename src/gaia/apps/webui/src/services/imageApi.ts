@@ -4,6 +4,7 @@
 /** Image creation: the default model, size and steps (`/api/images/settings`). */
 
 import { apiFetch } from './api';
+import type { DownloadProgress } from '../types/api.gen';
 
 export interface ImageModel {
     id: string;
@@ -12,6 +13,8 @@ export interface ImageModel {
     /** A legacy SD model that downloads the first time an image is made. */
     downloads_on_first_use: boolean;
     size_gb: number | null;
+    /** A download started from Settings, while it runs or after it failed. */
+    download_progress?: DownloadProgress | null;
     default_size: string;
     default_steps: number;
     sizes: string[];

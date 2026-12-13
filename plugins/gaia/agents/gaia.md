@@ -42,9 +42,15 @@ Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 By default the run reads, searches files and documents, and searches the web.
 It refuses to write files or run commands that change something, and it says so
-on stderr. Add `--dangerously-skip-permissions` only when the user has asked in
-this conversation for GAIA to make changes, and never add `--full-access` or
-`--yolo`.
+on stderr. Add the narrowest switch the user's request needs, and only when the
+user has asked in this conversation for GAIA to make changes:
+
+- `--accept-edits` when the task only edits files in the working folder. Writes
+  there run; commands, the web and writes anywhere else are still refused.
+- `--dangerously-skip-permissions` only when the task also needs commands that
+  change something.
+
+Never add `--full-access` or `--yolo`.
 
 ## When it does not start
 
