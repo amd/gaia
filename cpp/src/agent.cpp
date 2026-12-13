@@ -1642,24 +1642,21 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
 }  // namespace
 
 std::string stripReasoning(const std::string& text) {
+    static const std::string kOpen = "<think>", kClose = "</think>";
     std::string out = text;
-    // A reasoning model may emit <think>…</think> inline; it is never the answer.
-    for (;;) {
-        const size_t open = out.find("<think>");
-        if (open == std::string::npos) break;
-        const size_t close = out.find("</think>", open);
-        if (close == std::string::npos) {
-            out.erase(open);
-            break;
-        }
-        out.erase(open, close + 8 - open);
+    // Some templates open the block in the prompt, so the reply starts inside it and only the close appears.
+    const size_t loneClose = out.find(kClose);
+    if (loneClose != std::string::npos && out.find(kOpen) > loneClose) out.erase(0, loneClose + kClose.size());
+    // Only a reply that opens with an unclosed block was cut off mid-thought; a later <think> is prose.
+    const size_t lead = out.find_first_not_of(" \t\r\n\f\v");
+    if (lead != std::string::npos && out.compare(lead, kOpen.size(), kOpen) == 0 &&
+        out.find(kClose, lead) == std::string::npos) {
+        return std::string();
     }
-    // Some templates open the block in the prompt, so the reply starts inside it
-    // and only the close appears; text that merely mentions the tag is kept.
-    const size_t strayClose = out.find("</think>");
-    if (strayClose != std::string::npos && text.find("<think>") == std::string::npos &&
-        out.find("</think>", strayClose + 8) == std::string::npos) {
-        out.erase(0, strayClose + 8);
+    for (size_t open = out.find(kOpen); open != std::string::npos; open = out.find(kOpen, open)) {
+        const size_t close = out.find(kClose, open + kOpen.size());
+        if (close == std::string::npos) break;
+        out.erase(open, close + kClose.size() - open);
     }
     const size_t first = out.find_first_not_of(" \t\r\n");
     return first == std::string::npos ? std::string() : out.substr(first);
@@ -1829,8 +1826,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                    std::to_string(allowed) + " in " +
                                    std::to_string((waitMs + 999) / 1000) + "s" +
                                    (retryAfter ? " (Retry-After)" : ""));
-            for (int slept = 0; slept < waitMs && !cancelRequested(); slept += 100) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            // Woken by the clock, not by counting naps: a runner that oversleeps each nap (macOS
+            // timer coalescing) turned a 2.5 s wait into 4 s.
+            const auto wakeAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+            for (auto now = std::chrono::steady_clock::now(); now < wakeAt && !cancelRequested();
+                 now = std::chrono::steady_clock::now()) {
+                std::this_thread::sleep_for((std::min)(std::chrono::steady_clock::duration(std::chrono::milliseconds(100)),
+                                                       wakeAt - now));
             }
             if (cancelRequested()) throw;
         }
@@ -1905,6 +1907,23 @@ void stripOpening(Message& m) {
         }
     }
     m.content = hs::withoutSummary(m.content);
+}
+
+// `m` opened with `block` (a summary that still stands, or nothing) and then the note that earlier
+// turns are gone. A note or summary already there is replaced, so there is never a second.
+void openWithHiddenTurnsNote(Message& m, const std::string& block) {
+    stripOpening(m);
+    openWith(m, block + hs::kHiddenTurnsNote + "\n\n");
+}
+
+// Puts the hidden-turns note on the oldest question still in view; false when none is.
+bool noteHiddenTurns(std::vector<Message>& messages) {
+    for (Message& m : messages) {
+        if (!startsTurn(m)) continue;
+        openWithHiddenTurnsNote(m, hs::blockOf(openingText(m)));
+        return true;
+    }
+    return false;
 }
 
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
@@ -1999,6 +2018,29 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     }
     if (summaryBackoff_ && used <= budget) return true;
 
+    // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
+    // for the same failed summary every turn. While the prefix that failed is still
+    // there unchanged, drop to where that attempt stopped, and retry only once the
+    // turns after it outgrow the room again.
+    if (summaryBackoff_ && failedPrefix_ && !raw.empty() && failedPrefix_->count <= turnStart &&
+        failedPrefix_->drop >= rawOffset &&
+        prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        const size_t drop = failedPrefix_->drop - rawOffset;
+        if (drop <= turnStart && failedPrefix_->drop <= failedPrefix_->count &&
+            static_cast<double>(bytesBetween(messages, drop, messages.size())) * perByte <=
+                static_cast<double>(budget)) {
+            const std::string block = failedPrefix_->block;
+            messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+            turnStart -= drop;
+            removed += drop;
+            stripOpening(messages.front());
+            openWith(messages.front(), block + hs::kHiddenTurnsNote + "\n\n");
+            foldedPrefix_.reset();
+            return true;
+        }
+        failedPrefix_.reset();  // the conversation outgrew it: try a fresh summary
+    }
+
     std::vector<size_t> starts;
     for (size_t i = 0; i < messages.size(); ++i) {
         if (startsTurn(messages[i])) starts.push_back(i);
@@ -2061,9 +2103,17 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         summaryBackoff_ = true;
         const std::string reason = utf8Clip(e.what(), 300);
         std::cerr << "gaia: could not summarize " << foldedTurns << " earlier turn(s): " << reason << std::endl;
-        if (used <= budget) return true;  // they still fit: nothing is dropped, and the next overflow tries again
+        FailedPrefix failed{rawOffset + keep, prefixHash(raw, rawOffset + keep), 0,
+                            hs::blockOf(openingText(messages.front()))};
+        if (used <= budget) {  // they still fit: nothing is dropped, and the next overflow tries again
+            failedPrefix_ = std::move(failed);
+            return true;
+        }
         const size_t drop = keepFrom(messages, starts, (budget * 3.0 / 4) / perByte, turnStart);
-        if (drop == 0 || drop >= messages.size()) return true;
+        if (drop == 0 || drop >= messages.size()) {
+            failedPrefix_ = std::move(failed);
+            return true;
+        }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
         // The summary of turns before these still holds; the note says some are missing after it.
@@ -2071,15 +2121,17 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
         turnStart -= drop;
         removed += drop;
-        stripOpening(messages.front());
-        openWith(messages.front(), oldBlock + hs::kHiddenTurnsNote + "\n\n");
+        openWithHiddenTurnsNote(messages.front(), oldBlock);
         foldedPrefix_.reset();
+        failed.drop = rawOffset + drop;
+        failedPrefix_ = std::move(failed);
         console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
                                std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
                                " no longer sent to the model. Repeat what it should still know.");
         return true;
     }
     summaryBackoff_ = false;
+    failedPrefix_.reset();
     const std::string block = hs::renderBlock(hs::composeSummary(requests, notes, cap));
     messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(keep));
     turnStart -= keep;
@@ -2259,6 +2311,11 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
     return freed;
 }
 
+bool Agent::reviewsAnswers() const {
+    const AgentConfig cfg = config();
+    return cfg.headless && cfg.finalCheck;
+}
+
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
     return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
@@ -2346,7 +2403,8 @@ namespace {
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
-    std::string text = args.dump(-1, ' ', false, json::error_handler_t::replace);
+    // Masked before clipping, so a cut can't leave a key too short to recognise.
+    std::string text = redactCredentials(maskCredentials(args.dump(-1, ' ', false, json::error_handler_t::replace)));
     if (text.size() <= kMax) return text;
     return utf8Clip(text, kMax) + "...";
 }
@@ -2441,12 +2499,15 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
-        stepLogger_({{"kind", "tool"},
+        json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
                      {"args", clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.succeeded}});
+                     {"ok", call.succeeded},
+                     {"result_chars", call.output.size()}};
+        if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        stepLogger_(line);
     }
     return result;
 }
@@ -3619,6 +3680,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
+            // A tool line after a reply with no native calls means the model wrote the call as text.
+            line["finish_reason"] = r.finishReason;
+            line["native_tool_calls"] = r.toolCalls.size();
+            line["reply_chars"] = r.content.size();
             stepLogger_(line);
         }
     };
@@ -5071,9 +5136,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
         }
     }
+    const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();
     removedLastTurn_ = removedFront;
     repairToolCallPairing(messages);
+    // Without it the model denies what the missing turns said.
+    if (cutFront && !noteHiddenTurns(messages) && !toldNoteNotPlaced_) {
+        toldNoteNotPlaced_ = true;
+        std::cerr << "gaia: older turns were left out, but no user message is in view to tell the model so; it "
+                     "may deny what they said."
+                  << std::endl;
+    }
     const bool budgetStopped = budgetStop != RunBudget::Stop::None;
     const bool stopped = !budgetStopped && userCancelRequested();
     if (stopped || budgetStopped) {

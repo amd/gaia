@@ -238,7 +238,7 @@ CJK_IDEOGRAPHS = (
 _KEYCAP_BASES = frozenset("0123456789#*")
 
 HIDDEN_NOTE = (
-    "This text holds characters that don't show. Those that hide or reorder text "
+    "This text holds characters that don't show. Those "
     "appear as [U+XXXX]; ideograph variant marks are kept as written."
 )
 

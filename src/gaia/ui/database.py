@@ -296,7 +296,9 @@ CREATE TABLE IF NOT EXISTS unfinished_turns (
     partial_content TEXT NOT NULL DEFAULT '',
     -- JSON list of the tools the turn had started, in order.
     tools_run TEXT NOT NULL DEFAULT '[]',
-    updated_at TEXT
+    updated_at TEXT,
+    -- JSON list of the steps the turn had shown, as messages.agent_steps holds them.
+    steps TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_unfinished_turns_owner
     ON unfinished_turns(session_id, owner);
@@ -421,11 +423,13 @@ _CHAT_SCHEMA_COLUMNS = {
         "library_notices",
         "model_messages",
         "page_elements",
+        "retryable",
         "search_text",
         "stopped",
         "turn_summary",
     },
     "scheduled_tasks": {"last_error"},
+    "unfinished_turns": {"steps"},
     "sessions": {
         "agent_type",
         "device",
@@ -660,6 +664,15 @@ class ChatDatabase:
         self._add_column("messages", "failed", "INTEGER NOT NULL DEFAULT 0")
         # The named cause of that failure (``model_server_down``), so a reload offers its fix.
         self._add_column("messages", "failure", "TEXT")
+        # Whether asking again could succeed (1/0), or NULL when unknown: a reload
+        # hides Try again only on a recorded no, so older rows keep offering it.
+        self._add_column("messages", "retryable", "INTEGER")
+        # A new table is created with it; only a table from before needs it added.
+        if self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'unfinished_turns'"
+        ).fetchone():
+            self._add_column("unfinished_turns", "steps", "TEXT")
         self._add_column("documents", "indexing_status", "TEXT DEFAULT 'complete'")
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
@@ -1284,6 +1297,7 @@ class ChatDatabase:
         failed: bool = False,
         agent_program: str | None = None,
         failure: str | None = None,
+        retryable: bool | None = None,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
@@ -1302,8 +1316,9 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed, agent_program, failure)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure,
+                    retryable)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1321,6 +1336,7 @@ class ChatDatabase:
                     int(failed),
                     agent_program,
                     failure if failed else None,
+                    int(retryable) if failed and retryable is not None else None,
                 ),
             )
 
@@ -1355,6 +1371,7 @@ class ChatDatabase:
         failed: bool = False,
         agent_program: str | None = None,
         failure: str | None = None,
+        retryable: bool | None = None,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1385,8 +1402,9 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed, agent_program, failure)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure,
+                    retryable)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1404,6 +1422,7 @@ class ChatDatabase:
                     int(failed),
                     agent_program,
                     failure if failed else None,
+                    int(retryable) if failed and retryable is not None else None,
                 ),
             )
 
@@ -1857,10 +1876,20 @@ class ChatDatabase:
         return row["question_id"] if row else None
 
     def save_turn_partial(
-        self, question_id: int, content: str, tools_run: List[str]
+        self,
+        question_id: int,
+        content: str,
+        tools_run: List[str],
+        steps: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
-        """Keep the reply streamed so far, and the tools it started."""
+        """Keep the reply streamed so far, the tools it started and, given, its steps."""
         with self._transaction():
+            if steps is not None:
+                self._conn.execute(
+                    "UPDATE unfinished_turns SET steps = ? "
+                    "WHERE question_id = ? AND owner = ?",
+                    (json.dumps(steps), question_id, current_owner()),
+                )
             self._conn.execute(
                 "UPDATE unfinished_turns SET partial_content = ?, tools_run = ?, "
                 "updated_at = ? WHERE question_id = ? AND owner = ?",
@@ -1905,6 +1934,7 @@ class ChatDatabase:
         owner: Optional[str] = None,
         tools_notice: Optional[Callable[[List[str]], str]] = None,
         dated_last_alive: bool = False,
+        steps_notice: Optional[Callable[[List[Dict[str, Any]]], str]] = None,
     ) -> Optional[int]:
         """Save *notice* as the reply of an unfinished turn, and end it.
 
@@ -1916,15 +1946,17 @@ class ChatDatabase:
         so one server never closes another's live turn. Whatever the turn had
         streamed is kept above the notice; an empty notice keeps it alone.
         *tools_notice*, given the tools the turn had started, adds a line
-        saying they ran. Returns the id of the reply written, or None when
+        saying they ran. The steps the turn had shown are kept on the reply,
+        and *steps_notice*, given them, adds a record of what they ran.
+        Returns the id of the reply written, or None when
         there was no such turn (it saved its own reply, or its question was
         deleted).
         """
         owner = owner or current_owner()
         with self._transaction():
             row = self._conn.execute(
-                "SELECT session_id, partial_content, tools_run, started_at, "
-                "updated_at FROM unfinished_turns "
+                "SELECT session_id, partial_content, tools_run, steps, "
+                "started_at, updated_at FROM unfinished_turns "
                 "WHERE question_id = ? AND owner = ?",
                 (question_id, owner),
             ).fetchone()
@@ -1935,8 +1967,13 @@ class ChatDatabase:
                 (question_id, owner),
             )
             tools = json.loads(row["tools_run"] or "[]")
+            steps = json.loads(row["steps"] or "[]")
+            for step in steps:
+                # Nothing runs on: a step still going when the turn was cut stops here.
+                step["active"] = False
             parts = [
                 (row["partial_content"] or "").strip(),
+                steps_notice(steps) if steps and steps_notice else "",
                 tools_notice(tools) if tools and tools_notice else "",
                 notice,
             ]
@@ -1951,9 +1988,14 @@ class ChatDatabase:
             if dated_last_alive:
                 replied_at = row["updated_at"] or row["started_at"]
             cursor = self._conn.execute(
-                "INSERT INTO messages (session_id, role, content, created_at) "
-                "VALUES (?, 'assistant', ?, ?)",
-                (row["session_id"], content, replied_at),
+                "INSERT INTO messages (session_id, role, content, created_at, "
+                "agent_steps) VALUES (?, 'assistant', ?, ?, ?)",
+                (
+                    row["session_id"],
+                    content,
+                    replied_at,
+                    json.dumps(steps) if steps else None,
+                ),
             )
             self._conn.execute(
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",

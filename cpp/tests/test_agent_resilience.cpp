@@ -525,8 +525,21 @@ TEST(AgentResilience, ReasoningIsStrippedFromTheAnswer) {
 TEST(AgentResilience, StripReasoningHandlesStrayAndUnclosedTags) {
     EXPECT_EQ(stripReasoning("plan</think>answer"), "answer");
     EXPECT_EQ(stripReasoning("a<think>b</think>c<think>d</think>e"), "ace");
-    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer");
     EXPECT_EQ(stripReasoning("no tags"), "no tags");
+    // A lone close ends reasoning the prompt opened, whatever the answer goes on to quote.
+    EXPECT_EQ(stripReasoning("plan</think>use </think> to close"), "use </think> to close");
+    EXPECT_EQ(stripReasoning("plan</think>a<think>b</think>c"), "ac");
+}
+
+// Python's split_reasoning: only a reply that opens with an unclosed <think> was cut off mid-thought.
+TEST(AgentResilience, AnUnclosedThinkTagIsReasoningOnlyWhenTheReplyOpensWithIt) {
+    EXPECT_EQ(stripReasoning("Wrap it in a <think> tag and the model reasons first."),
+              "Wrap it in a <think> tag and the model reasons first.");
+    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer<think>never closed");
+    EXPECT_EQ(stripReasoning("<think>cut off mid-thought"), "");
+    EXPECT_EQ(stripReasoning(" \n\t<think>cut off after leading space"), "");
+    EXPECT_EQ(stripReasoning("<think>plan</think>Use <think> to open one."), "Use <think> to open one.");
+    EXPECT_EQ(stripReasoning("a<think>b</think>c<think>never closed"), "ac<think>never closed");
 }
 
 namespace {
@@ -1741,6 +1754,28 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+}
+
+TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", "{}"));
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::vector<json> llm, tools;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+        if (step.value("kind", "") == "tool") tools.push_back(step);
+    });
+    agent.processQuery("go");
+    ASSERT_EQ(llm.size(), 2u);
+    EXPECT_EQ(llm[0]["native_tool_calls"], 1) << "the first reply asked for a tool";
+    EXPECT_EQ(llm[1]["native_tool_calls"], 0);
+    EXPECT_GT(llm[1]["reply_chars"].get<size_t>(), 0u);
+    EXPECT_TRUE(llm[0].contains("finish_reason"));
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_FALSE(tools[0]["ok"].get<bool>());
+    EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
 }
 
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {

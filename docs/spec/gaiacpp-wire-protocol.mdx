@@ -14,7 +14,7 @@ A program can drive `gaiacpp`, GAIA's native agent, five ways besides a person a
 | [OpenAI-compatible](#serve-openai-compatible-http) | `gaiacpp serve` | HTTP | Any OpenAI client |
 | [MCP server](#mcp-server-mcp) | `gaiacpp --mcp` | JSON-RPC 2.0 on stdin and stdout | Another agent calling gaiacpp's tools with its own model |
 
-In every mode stdout carries only the protocol; logs and progress go to stderr.
+In every mode stdout carries only the protocol; logs and progress go to stderr. That stderr text is coloured only when stderr is a terminal and `NO_COLOR` is unset or empty, so a reader that captures it gets no escape codes.
 
 ## How a turn ends
 
@@ -102,6 +102,7 @@ One message per line on stdin, `
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. Open approvals are answered `timeout`. A query read but not started ends at once with an empty `final` |
 | `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
+| `workspace` | `enabled` (boolean) | The Python agent's workspace mode. gaiacpp doesn't have it yet: nothing changes and gated tools still ask; turning it on is logged. The TUI never sends it to gaiacpp |
 | `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
 | `post_event` (experimental) | `source`, `payload` | Hands the agent an event from outside the conversation. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
 | `process_events` (experimental) | | Runs a turn on the waiting events, ending in one `final` or `error` like a query; or answers one `status` with `event_inbox` `empty` or `busy` and starts nothing |
@@ -246,7 +247,7 @@ The request carries the whole conversation; the server keeps nothing between req
 
 A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `steps_taken` and `steps_limit`. **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, and the agent's summary as `message`.
 
-With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `error`, `warning`). The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
+With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
 
 SIGTERM or Ctrl+C stops the server and cancels a run in flight; on Linux and macOS it exits 10 seconds later if it hasn't stopped.
 

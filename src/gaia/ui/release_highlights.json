@@ -1,6 +1,23 @@
 {
   "releases": [
     {
+      "version": "0.28.1",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.1",
+      "new": [
+        "Fast and light is the default GAIA agent",
+        "Auto permission mode asks only before risky actions",
+        "Keep \"Always allow\" for every chat",
+        "The Agent UI in German",
+        "Change a chat's context size from its side panel"
+      ],
+      "fixed": [
+        "Fast and light shows what you are approving",
+        "Web search keeps working when DuckDuckGo rate-limits",
+        "Replies no longer show the model's reasoning"
+      ],
+      "more": 16
+    },
+    {
       "version": "0.28.0",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
       "new": [
@@ -148,23 +165,6 @@
         "gaia init replaces a release candidate's agent build with the published one"
       ],
       "more": 40
-    },
-    {
-      "version": "0.25.1",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.1",
-      "new": [
-        "Each chat shows where it runs and what it changed",
-        "Undo a turn's file changes",
-        "A turn's work reads in plain words",
-        "See what fills the context window and where the time goes",
-        "Chats that need you come first"
-      ],
-      "fixed": [
-        "Full access opens the folders you name in the desktop app",
-        "Private and memory-off chats in the desktop app no longer save memories",
-        "A reply cut short by a restart says so"
-      ],
-      "more": 44
     }
   ]
 }

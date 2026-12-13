@@ -3,8 +3,8 @@
 
 /** Pure helpers ChatView uses to turn the chat stream into messages. */
 
-import type { AgentStep, Message, RenderCardData, StreamEvent } from '../types';
-import { addCard } from './connectCards';
+import type { AgentStep, Message, StreamEvent } from '../types';
+import { cardsFromSteps } from './renderCards.core';
 
 /**
  * Safety-net regex to strip raw tool-call JSON from streaming content.
@@ -66,14 +66,6 @@ export function isEchoOfFailedTool(event: StreamEvent, steps: AgentStep[]): bool
     return last.success === false || (!!last.active && last.success == null);
 }
 
-/** The cards a reloaded answer drew, from the steps that persisted them. */
-function cardsFromSteps(steps: AgentStep[] | undefined): RenderCardData[] | undefined {
-    const cards = (steps || [])
-        .filter((s) => typeof s.render === 'string' && s.render.length > 0)
-        .reduce<RenderCardData[]>((acc, s) => addCard(acc, { render: s.render as string, data: s.data }), []);
-    return cards.length > 0 ? cards : undefined;
-}
-
 /** A saved step's command output is stored under the stream's names (`return_code`). */
 function stepFromApi(step: any): AgentStep {
     const saved = step?.commandOutput;
@@ -107,6 +99,7 @@ export function fromApiMessages(raw: unknown[] | undefined): Message[] {
             libraryNotices: m.libraryNotices || m.library_notices || undefined,
             stopState: m.stopState ?? (m.stopped ? 'stopped' : undefined),
             agentProgram: m.agentProgram || m.agent_program || undefined,
+            retryable: typeof m.retryable === 'boolean' ? m.retryable : undefined,
         };
     });
 }
