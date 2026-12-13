@@ -525,6 +525,12 @@ TEST(ShellConfinement, OpaqueNamesTheCommandThatMadeIt) {
     EXPECT_EQ(at("ls sub || python3 r.py"), "python3 r.py") << "a fallback deep in the line";
     EXPECT_EQ(at("ls\ncat in.txt | python3 r.py"), "python3 r.py");
     EXPECT_EQ(at("X=1 python3 r.py"), "X=1 python3 r.py");
+    // Quoted text comes back quoted, so the quote never reads as an expansion it wasn't.
+    EXPECT_EQ(at("cd sub && python3 -c 'print(1)'"), "python3 -c 'print(1)'");
+    EXPECT_EQ(at("cd sub && python3 -c 'print(\"$HOME\")'"), "python3 -c 'print(\"$HOME\")'");
+    EXPECT_EQ(at("python3 -c \"print('a b')\""), "python3 -c \"print('a b')\"");
+    EXPECT_EQ(at("python3 \"$X\""), "python3 \"$X\"");
+    EXPECT_EQ(at("python3 ''"), "python3 ''");
     EXPECT_EQ(at("cd sub && unzip -o a.zip -d t"), "unzip -o a.zip -d t") << "the unpack, not the cd";
     // The first command that can't be checked is the one quoted; later ones don't replace it.
     EXPECT_EQ(at("python3 a.py; make"), "python3 a.py");

@@ -841,24 +841,33 @@ std::vector<std::string> merged(std::vector<std::string> a, const std::vector<st
     return a;
 }
 
-// A word roughly as it was written, for quoting a command back.
+// Quoted text as the shell would read it back: in single quotes, or double quotes when it holds one.
+std::string requoted(const std::string& text) {
+    if (text.find('\'') == std::string::npos) return "'" + text + "'";
+    std::string s = "\"";
+    for (const char c : text) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`') s += '\\';
+        s += c;
+    }
+    return s + "\"";
+}
+
+// A word as the shell reads it, for quoting a command back: quoted text stays quoted.
 std::string written(const Word& w) {
     std::string s;
     for (const auto& p : w.parts) {
+        std::string part;
         switch (p.kind) {
-            case Part::Lit:
-                s += p.quoted && (p.text.empty() || p.text.find_first_of(" \t") != std::string::npos)
-                         ? "\"" + p.text + "\""
-                         : p.text;
-                break;
-            case Part::Var: s += "$" + p.text; break;
-            case Part::Sub: s += "$(" + p.text + ")"; break;
+            case Part::Lit: s += p.quoted ? requoted(p.text) : p.text; continue;
+            case Part::Var: part = "$" + p.text; break;
+            case Part::Sub: part = "$(" + p.text + ")"; break;
             case Part::Unknown:
-                if (p.text.rfind("arith:", 0) == 0) s += "$((" + p.text.substr(6) + "))";
-                else if (p.text.size() == 1) s += "$" + p.text;
-                else if (!p.text.empty()) s += "${" + p.text + "}";
+                if (p.text.rfind("arith:", 0) == 0) part = "$((" + p.text.substr(6) + "))";
+                else if (p.text.size() == 1) part = "$" + p.text;
+                else if (!p.text.empty()) part = "${" + p.text + "}";
                 break;
         }
+        s += p.quoted && !part.empty() ? "\"" + part + "\"" : part;
     }
     return s;
 }
