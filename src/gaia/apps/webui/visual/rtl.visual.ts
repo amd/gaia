@@ -2847,6 +2847,25 @@ test('resource usage chooser and tip in Arabic', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-chooser.png' });
 });
 
+test('resource usage strip memory and GPU tips in Arabic show binary GB', async ({ page }) => {
+    await withPanelOpen(page);
+    await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
+    const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
+    await strip.locator('.kind-memory').hover();
+    const memoryTip = strip.locator('.kind-memory .resource-tip');
+    await expect(memoryTip).toBeVisible();
+    await expect(memoryTip).toContainText('45.0/63.6 GB');
+    await page.screenshot({ path: 'visual/test-results/resource-strip-ar-memory-tip.png' });
+    await shot(page, 'resource-strip-ar-memory-tip');
+    await strip.locator('.kind-gpu').hover();
+    const gpuTip = strip.locator('.kind-gpu .resource-tip');
+    await expect(gpuTip).toBeVisible();
+    await expect(gpuTip).toContainText('30.0 GB');
+    await page.screenshot({ path: 'visual/test-results/resource-strip-ar-gpu-tip.png' });
+    await shot(page, 'resource-strip-ar-gpu-tip');
+    expect(await audit(page)).toEqual([]);
+});
+
 /** An answer still being written, with the model's live speed every 400 ms: 30 tok/s. */
 function holdOnWriting(): void {
     const realFetch = window.fetch.bind(window);
@@ -4253,6 +4272,25 @@ test.describe('English', () => {
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en.png' });
+    });
+
+    test('resource usage strip memory and GPU tips show binary GB', async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
+        const strip = page.getByRole('region', { name: 'Resource usage on this PC' });
+        await strip.locator('.kind-memory').hover();
+        const memoryTip = strip.locator('.kind-memory .resource-tip');
+        await expect(memoryTip).toBeVisible();
+        await expect(memoryTip).toContainText('45.0/63.6 GB in use');
+        await page.screenshot({ path: 'visual/test-results/resource-strip-en-memory-tip.png' });
+        await shot(page, 'resource-strip-en-memory-tip');
+        await strip.locator('.kind-gpu').hover();
+        const gpuTip = strip.locator('.kind-gpu .resource-tip');
+        await expect(gpuTip).toBeVisible();
+        await expect(gpuTip).toContainText('30.0 GB in use');
+        await page.screenshot({ path: 'visual/test-results/resource-strip-en-gpu-tip.png' });
+        await shot(page, 'resource-strip-en-gpu-tip');
+        expect(await audit(page)).toEqual([]);
     });
 
     test('closing the resource usage strip says how to bring it back', async ({ page }) => {
