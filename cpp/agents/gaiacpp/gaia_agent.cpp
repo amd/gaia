@@ -4366,6 +4366,51 @@ bool hasTestOrCodeContext(const std::string& answer, const std::vector<GaiaAgent
     return false;
 }
 
+// Which tests a command asked its runner for: the paths after the runner (`tests/a.py::t`), and
+// whether it narrowed the run another way (`-k`, `-m`, `--lf`).
+struct RunScope {
+    std::vector<std::string> paths;
+    bool narrowed = false;
+};
+
+RunScope runScope(const std::string& command) {
+    RunScope scope;
+    const std::optional<RunnerAt> runner = runnerAt(command);
+    if (!runner) {
+        scope.narrowed = true;
+        return scope;
+    }
+    static const std::set<std::string> narrowing = {"-k", "-m", "--lf", "--last-failed", "--deselect",
+                                                    "--ignore", "--sw", "--stepwise"};
+    const size_t from = std::min(runner->at + runner->length, command.size());
+    const size_t to = std::min(std::max(runner->partTo, from), command.size());
+    std::istringstream in(command.substr(from, to - from));
+    for (std::string w; in >> w;) {
+        if (w.find('>') != std::string::npos) continue;  // a redirect
+        if (w[0] != '-') {
+            while (w.size() > 1 && (w.back() == '/' || w.back() == '\\')) w.pop_back();
+            scope.paths.push_back(w);
+        } else if (narrowing.count(w.substr(0, w.find('=')))) {
+            scope.narrowed = true;
+        }
+    }
+    return scope;
+}
+
+// Whether a run of `wide` ran every test a run of `narrow` named: the whole suite, or a folder or
+// file each of its paths sits in. A run that named no test is answered only by its own rerun.
+bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
+    if (wide.narrowed || narrow.paths.empty()) return false;
+    if (wide.paths.empty()) return true;
+    return std::all_of(narrow.paths.begin(), narrow.paths.end(), [&wide](const std::string& p) {
+        return std::any_of(wide.paths.begin(), wide.paths.end(), [&p](const std::string& w) {
+            if (w == "." || p == w) return true;
+            return p.size() > w.size() && p.compare(0, w.size(), w) == 0 &&
+                   (p[w.size()] == '/' || p[w.size()] == '\\' || p.compare(w.size(), 2, "::") == 0);
+        });
+    });
+}
+
 }  // namespace
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
@@ -4465,7 +4510,16 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         if (run.ignored) continue;
         anyCounted = true;
         const bool current = !changed || run.at > lastChange;
-        if (!run.passed && current && !hiddenFailure && runCovers(run.cwd, changedPath)) hiddenFailure = &run;
+        // A later pass in the same folder that ran those tests and more answers the failure: the
+        // one test rerun on an old commit to show it failing there, then the whole suite green.
+        const bool answered = !run.passed && std::any_of(latest.begin(), latest.end(), [&run](const auto& e) {
+            const Run& later = e.second;
+            return later.passed && !later.ignored && later.at > run.at && later.cwd == run.cwd &&
+                   scopeCovers(runScope(later.command), runScope(run.command));
+        });
+        if (!run.passed && current && !answered && !hiddenFailure && runCovers(run.cwd, changedPath)) {
+            hiddenFailure = &run;
+        }
         if (!run.passed) continue;
         anyPassed = true;
         if (!current) continue;
@@ -5161,6 +5215,15 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
     static const std::regex removal(R"(\b(removed|deleted|dropped|stripped|excluded|filtered out)\b)",
                                     std::regex::icase);
     if (std::regex_search(answer, removal)) return std::nullopt;
+    // The answer says plainly that the file leaves the figures out: what the note asks for.
+    static const std::regex leftOut(
+        R"(\b(?:does|do|did|wo|will)(?:n\S{1,3}t| not)\s+(?:contain|hold|include|have|write|add|put)\b[^.\n]{0,60})"
+        R"(\b(?:figures?|numbers?|them|those|these|file)\b)",
+        std::regex::icase);
+    if (std::regex_search(answer, leftOut)) return std::nullopt;
+    // A file holding one bare value (a hash, an id, a version) was never a report of figures.
+    static const std::regex bareValue(R"(^\s*(?=[\w.-]*\d)[\w.-]{6,}\s*$)");
+    if (std::regex_match(saved, bareValue)) return std::nullopt;
     const std::set<std::string> given = figuresIn(request, false);
     const std::set<std::string> held = figuresIn(saved, false, true);
     std::vector<std::string> absent;

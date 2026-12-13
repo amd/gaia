@@ -429,6 +429,7 @@ public:
 
     /// The answer gives two or more figures as saved, and saved (the text of the files it
     /// says it wrote) holds none of them. Figures the request itself gave don't count.
+    /// nullopt too when the answer says the file leaves them out, or the file holds one bare value.
     static std::optional<std::string> unsavedFiguresNote(const std::string& answer,
                                                          const std::string& request,
                                                          const std::string& saved);
