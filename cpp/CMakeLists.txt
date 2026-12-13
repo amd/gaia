@@ -319,6 +319,7 @@ add_library(gaia_core
     src/workspace.cpp
     src/shell_guard.cpp
     src/document_index.cpp
+    src/pdf_text.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
@@ -470,7 +471,8 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
 else()
-    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" OFF)
+    # The tests link it, so a sub-project that turns them on gets it too.
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ${GAIA_BUILD_TESTS})
 endif()
 if(GAIA_BUILD_TESTING_LIB)
     add_library(gaia_testing STATIC tests/support/mock_llm_server.cpp)
@@ -696,6 +698,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
+        tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp

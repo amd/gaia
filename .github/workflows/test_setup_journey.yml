@@ -48,6 +48,7 @@ on:
       - 'src/gaia/llm/gpu_memory.py'
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_embedded.py'
+      - 'src/gaia/llm/model_device.py'
       - 'src/gaia/llm/model_fit.py'
       - 'src/gaia/sd/mixin.py'
       - 'src/gaia/ui/routers/setup.py'

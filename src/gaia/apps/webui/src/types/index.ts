@@ -479,7 +479,7 @@ export interface RetryResult {
 /** GET /api/chat/context: the meter's numbers, or why there are none yet. */
 export type ContextUsageResult =
     | ({ available: true } & ContextUsage)
-    | { available: false; reason: string; reason_code?: string };
+    | { available: false; reason: string; reason_code?: string; reason_detail?: string };
 
 /** POST /api/chat/retry-with/choose: which answer the chat now continues from. */
 export type RetryChoice = { kept: 'original' } | {
@@ -508,7 +508,7 @@ export interface Message {
     stopState?: 'stopped' | 'unconfirmed';
     /** Error the server reported while a stopped turn was closing. */
     stopError?: string;
-    /** Client-side: this reply stands in for a turn that failed before answering. */
+    /** A model failure ended this turn (saved by the server, or on `done`), or, client-side, this reply stands in for a turn that failed before answering. */
     failed?: boolean;
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
@@ -519,6 +519,8 @@ export interface Message {
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
+    /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
+    retryable?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -716,6 +718,10 @@ export interface SystemStatus {
     start_instruction?: string | null;
     /** Shell command, or null on hosts started from a GUI (tray / app). */
     start_command?: string | null;
+    /** Structured start hint: a stable code, words it in the UI language. */
+    start_hint_key?: string | null;
+    /** Parts of the hint above (address, commands, context size). */
+    start_hint_params?: Record<string, string | number>;
     model_loaded: string | null;
     embedding_model_loaded: boolean;
     disk_space_gb: number;
@@ -927,6 +933,10 @@ export interface AgentStep {
     label: string;
     /** Detailed content shown when expanded. */
     detail?: string;
+    /** A structured warning's locale key (#7116); rendered over `label` when known. */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Tool name (for type='tool'). */
     tool?: string;
     /** Governance decision (for type='policy_alert'). */
@@ -1434,13 +1444,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'auto' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

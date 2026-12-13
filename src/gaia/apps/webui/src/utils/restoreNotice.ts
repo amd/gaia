@@ -18,6 +18,8 @@ export interface RestoreFailure {
  * Arabic page can't move its final period to the front.
  */
 export function restoreFailedText(t: Translate, { message, model, reason, reasonCode }: RestoreFailure): string {
+    // A config error names no model to blame; its detail is the exception text.
+    if (reasonCode === 'config_error' && reason) return t('model.restore.configError', { detail: reason });
     if (!model || !reason || tEn('model.restore.failed', { model, reason }) !== message) return isolate(message, 'ltr');
     const key = `model.restore.reason.${reasonCode}`;
     const why: Param = reasonCode && isMessageKey(key) && tEn(key) === reason ? ref(key) : reason;

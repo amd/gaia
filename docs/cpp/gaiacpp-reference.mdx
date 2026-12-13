@@ -31,7 +31,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `gaiacpp skills install … --allow-experimental` | Also installs an unsigned skill, or one signed by a key you don't trust |
 | `gaiacpp skills remove <name>` | Removes an installed skill. Exit 1 when there is none by that name |
 | `gaiacpp models list` | Lists the model server's models |
-| `gaiacpp models pull <name>` | Downloads a model through Lemonade. `--checkpoint C --recipe R` register a new `user.*` model |
+| `gaiacpp models pull <name>` | Downloads a model through Lemonade, showing its progress. It gives the size and asks first; `--yes` (`-y`) downloads without asking, and with no terminal to ask at it exits 1 without downloading. A model already on disk isn't asked about. `--checkpoint C --recipe R` register a new `user.*` model |
 
 `models` takes `--base-url`, `--provider`, `--api-key-env` and `--config`, and reaches the same server a run would. Skills are covered in [Skills](/cpp/gaia-agent#skills).
 
@@ -67,7 +67,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--continue` | | `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
 | `--no-session-persistence` | | `-p` | Doesn't save this run's session; the record has no `session_id` |
 | `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
-| `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
+| `-y`, `--yes` | | Interactive, `-p`, `models pull` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
 | `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
 | `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
 | `--max-turn-seconds S` | 0 to 1e9, decimals allowed; 0 for no limit | All but daemon | Wall-clock limit per turn; overrides the settings file's `maxTurnSeconds`. The `-p` JSON record then carries `stop_reason` `time_limit_reached`. In the daemon, send `time_limit` with each request |
@@ -240,6 +240,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
+| `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
@@ -281,6 +282,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
 | `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |
+| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file. The full-screen terminal UI keeps its own colours |
 {/* END cpp-env-vars */}
 
 A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over an embedder's `AgentConfig` too.

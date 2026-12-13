@@ -144,6 +144,8 @@ constexpr int kSchemaVersion = 8;
 constexpr int kOldestShared = 2;
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH
+constexpr const char* kCredentialTurnWithheld =
+    "[redacted: this memory looks like a credential. Use /memory to review or remove it.]";
 constexpr size_t kMaxToolField = 500;  // MAX_FTS_QUERY_LENGTH in Python
 constexpr double kConfidenceBumpPerRecall = 0.02;  // CONFIDENCE_BUMP_PER_RECALL in Python
 constexpr const char* kImportedKey = "gaiacpp_memory_cpp_imported";
@@ -239,6 +241,20 @@ std::string firstChars(const std::string& text, size_t n) {
         if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80 && chars++ == n) return text.substr(0, i);
     }
     return text;
+}
+
+// True when a stored turn still shows a credential. "API_KEY=[secret removed]"
+// reads as an assignment, but its value is already the mask.
+bool holdsUnmaskedCredential(const std::string& text) {
+    for (const auto& [begin, end] : credentialSpans(text)) {
+        bool masked = false;
+        for (const std::string mark : {"[secret removed]", "[redacted]"}) {
+            const size_t at = end == 0 ? std::string::npos : text.rfind(mark, end - 1);
+            masked = masked || (at != std::string::npos && at >= begin && end <= at + mark.size());
+        }
+        if (!masked) return true;
+    }
+    return false;
 }
 
 // `text` on one line: every break Python's str.splitlines() honours becomes a space.
@@ -640,6 +656,8 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
 
 namespace {
 
+std::set<std::string> contentStems(const std::string& text);
+
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
 std::optional<std::string> chatWritableCategory(Database& db, const std::string& id, const char* doing) {
     auto s = db.prepare("SELECT category FROM knowledge WHERE id = ?");
@@ -651,6 +669,126 @@ std::optional<std::string> chatWritableCategory(Database& db, const std::string&
                                     "' memory from a chat: the user manages those under Memory › Profile setup.");
     }
     return category;
+}
+
+// Python's _plain_fact_words: _dedup_tokens without bracketed asides, filler words dropped.
+// A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
+std::vector<std::string> plainFactWords(const std::string& text) {
+    std::string stripped;
+    stripped.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == '(') {
+            const size_t close = text.find(')', i + 1);
+            const size_t nested = text.find('(', i + 1);
+            if (close != std::string::npos && (nested == std::string::npos || close < nested)) {
+                stripped.push_back(' ');
+                i = close + 1;
+                continue;
+            }
+        }
+        stripped.push_back(text[i++]);
+    }
+    const std::string low = gaia::detail::lowerAscii(stripped);
+    static const std::set<std::string> filler = {"a",  "an", "the", "is",   "are", "was", "were", "am",
+                                                 "be", "been", "s",  "my",   "i",   "me",  "user", "users"};
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto wordChar = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+    };
+    std::vector<std::string> out;
+    for (size_t i = 0; i < low.size();) {
+        const unsigned char c = static_cast<unsigned char>(low[i]);
+        if (digit(low[i])) {
+            size_t j = i;
+            while (j < low.size() &&
+                   (digit(low[j]) || low[j] == '.' || low[j] == ',' || low[j] == ':' || low[j] == '/' || low[j] == '-'))
+                ++j;
+            size_t end = j;
+            while (end > i && !digit(low[end - 1])) --end;
+            // Python's number alternative needs a second digit; a lone digit joined to letters is one word.
+            if (end - i < 2 && j < low.size() && wordChar(static_cast<unsigned char>(low[i + 1]))) {
+                size_t w = i + 1;
+                while (w < low.size() && wordChar(static_cast<unsigned char>(low[w]))) ++w;
+                const std::string word = low.substr(i, w - i);
+                if (!filler.count(word)) out.push_back(word);
+                i = w;
+                continue;
+            }
+            out.push_back(low.substr(i, end - i));
+            i = end;
+        } else if (wordChar(c)) {
+            size_t j = i + 1;
+            while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
+            const std::string word = low.substr(i, j - i);
+            if (!filler.count(word)) out.push_back(word);
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
+// Python's _same_memory over two content_stems sets.
+bool sameMemoryStems(const std::set<std::string>& a, const std::set<std::string>& b) {
+    if (a.empty() || b.empty()) return false;
+    size_t shared = 0;
+    for (const auto& w : a) {
+        if (b.count(w)) ++shared;
+    }
+    const size_t need = (std::min)(std::min(a.size(), b.size()), size_t{2});
+    const size_t larger = (std::max)(a.size(), b.size());
+    return shared > 0 && shared >= need && static_cast<double>(shared) / static_cast<double>(larger) >= 0.7;
+}
+
+// Python's _negated: a negation word, or n't with either apostrophe form.
+bool negatedText(const std::string& text) {
+    const std::string low = gaia::detail::lowerAscii(text);
+    const auto wordChar = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+    };
+    const auto boundaryAfter = [&](size_t at, size_t len) {
+        return at + len >= low.size() || !wordChar(static_cast<unsigned char>(low[at + len]));
+    };
+    for (const char* word : {"not", "no", "never", "none", "neither", "nor", "without"}) {
+        const std::string w(word);
+        for (size_t at = low.find(w); at != std::string::npos; at = low.find(w, at + 1)) {
+            const bool before = at == 0 || !wordChar(static_cast<unsigned char>(low[at - 1]));
+            if (before && boundaryAfter(at, w.size())) return true;
+        }
+    }
+    for (const char* pattern : {"n't", "n\xE2\x80\x99t"}) {
+        const std::string p(pattern);
+        for (size_t at = low.find(p); at != std::string::npos; at = low.find(p, at + 1)) {
+            if (boundaryAfter(at, p.size())) return true;
+        }
+    }
+    return false;
+}
+
+bool userTagName(const std::string& name) {
+    return name == "user" || name == "me" || name == "self" || name == "myself";
+}
+
+// Python's _is_user_tag for a present entity value.
+bool isUserTagEntity(const std::string& entity) {
+    const std::string low = gaia::detail::lowerAscii(entity);
+    const size_t colon = low.find(':');
+    if (colon == std::string::npos) return true;
+    if (low.compare(0, colon, "user") == 0) return true;
+    return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
+}
+
+// Python's _same_subject_sql, decided per row: a tagged subject matches only itself,
+// an untagged (user) subject matches untagged or user-tagged rows.
+bool sameSubjectEntity(const std::optional<std::string>& target, const std::optional<std::string>& candidate) {
+    if (target && !isUserTagEntity(*target)) return candidate && *candidate == *target;
+    if (!candidate) return true;
+    const std::string low = gaia::detail::lowerAscii(*candidate);
+    const size_t colon = low.find(':');
+    if (colon == std::string::npos) return true;
+    if (gaia::detail::startsWith(low, "user:")) return true;
+    return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
 }
 
 }  // namespace
@@ -681,19 +819,128 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
 bool MemoryStore::forget(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
-    const auto category = chatWritableCategory(*db_, id, "forget");
-    if (!category) return false;
+    if (!chatWritableCategory(*db_, id, "forget")) return false;
+
+    struct Member {
+        std::string id;
+        std::string content;
+        std::string category;
+        std::optional<std::string> entity;
+        bool sensitive = false;
+    };
+    const auto readMember = [this](const std::string& mid) -> std::optional<Member> {
+        auto s = db_->prepare("SELECT id, content, category, sensitive, entity FROM knowledge WHERE id = ?");
+        s.bindText(1, mid);
+        if (!s.step()) return std::nullopt;
+        Member m;
+        m.id = s.columnText(0);
+        m.content = s.columnText(1);
+        m.category = s.columnText(2);
+        m.sensitive = !s.isNull(3) && s.columnInt(3) != 0;
+        if (!s.isNull(4)) m.entity = s.columnText(4);
+        return m;
+    };
+    const auto target = readMember(id);
+    if (!target) return false;
+
+    // The whole group first, inside this transaction: the target, every older version
+    // reachable downward through superseded_by, and every current copy of the target
+    // (with each copy's own older versions). A visited set keeps a corrupt cycle finite,
+    // and a row reached twice is collected once.
+    std::vector<Member> members;
+    std::set<std::string> seen;
+    const auto addMember = [&](const std::string& mid) {
+        if (seen.count(mid)) return;
+        const auto m = readMember(mid);
+        if (!m) return;
+        seen.insert(mid);
+        // Python validates each chain member's category, so a privileged older version or
+        // copy fails the forget (and this transaction rolls back) rather than being erased.
+        if (!chatWritableCategory(*db_, mid, "forget")) return;
+        members.push_back(*m);
+    };
+    const auto collectChain = [&](const std::string& start) {
+        std::vector<std::string> pending{start};
+        for (size_t i = 0; i < pending.size(); ++i) {
+            const std::string current = pending[i];
+            addMember(current);
+            std::vector<std::string> children;
+            {
+                auto s = db_->prepare("SELECT id FROM knowledge WHERE superseded_by = ?");
+                s.bindText(1, current);
+                while (s.step()) children.push_back(s.columnText(0));
+            }
+            for (const auto& child : children) {
+                if (!seen.count(child)) pending.push_back(child);
+            }
+        }
+    };
+
+    // Python's copies_of for the target: a current row about the same subject in an
+    // extractable category whose plain words match, or, when either side is sensitive,
+    // whose stems match without a negation change. This store has no context argument,
+    // so (like Python's global call) every context is searched.
+    std::vector<std::string> copyIds;
+    {
+        const auto& kinds = categories();
+        std::string sql =
+            "SELECT id, content, category, sensitive, entity FROM knowledge WHERE id != ? "
+            "AND superseded_by IS NULL AND category IN (";
+        for (size_t i = 0; i < kinds.size(); ++i) sql += i ? ", ?" : "?";
+        sql += ")";
+        auto s = db_->prepare(sql);
+        s.bindText(1, id);
+        int param = 2;
+        for (const auto& kind : kinds) s.bindText(param++, kind);
+        std::vector<Member> candidates;
+        while (s.step()) {
+            Member c;
+            c.id = s.columnText(0);
+            c.content = s.columnText(1);
+            c.category = s.columnText(2);
+            c.sensitive = !s.isNull(3) && s.columnInt(3) != 0;
+            if (!s.isNull(4)) c.entity = s.columnText(4);
+            candidates.push_back(std::move(c));
+        }
+        const std::vector<std::string> words = plainFactWords(target->content);
+        const std::set<std::string> stems = contentStems(target->content);
+        const bool targetNegated = negatedText(target->content);
+        for (const auto& c : candidates) {
+            if (!sameSubjectEntity(target->entity, c.entity)) continue;
+            const bool plainCopy = !words.empty() && plainFactWords(c.content) == words;
+            const bool sensitiveCopy = (target->sensitive || c.sensitive) && targetNegated == negatedText(c.content) &&
+                                       sameMemoryStems(stems, contentStems(c.content));
+            if (plainCopy || sensitiveCopy) copyIds.push_back(c.id);
+        }
+    }
+
+    collectChain(id);
+    for (const auto& copyId : copyIds) collectChain(copyId);
+
+    bool groupSensitive = false;
+    for (const auto& m : members) groupSensitive = groupSensitive || m.sensitive;
+
     // Recorded so the Python agent's review of old chats doesn't learn it again.
-    // A sensitive memory keeps no copy of its text.
-    db_->prepare(
-           "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
-           "SELECT content, category, 0, ? FROM knowledge WHERE id = ? AND COALESCE(sensitive, 0) = 0")
-        .bindAll(nowIso(), id)
-        .execute();
-    db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
-        .bindAll(id)
-        .execute();
-    db_->prepare("DELETE FROM knowledge WHERE id = ?").bindAll(id).execute();
+    // A sensitive group member keeps no copy of its text, only the stems Python blocks on.
+    const std::string now = nowIso();
+    for (const auto& m : members) {
+        std::string tombstone = m.content;
+        if (groupSensitive) {
+            tombstone.clear();
+            for (const auto& stem : contentStems(m.content)) {
+                if (!tombstone.empty()) tombstone.push_back(' ');
+                tombstone += stem;
+            }
+        }
+        db_->prepare(
+               "INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES (?, ?, ?, ?)")
+            .bindAll(tombstone, m.category, groupSensitive ? 1 : 0, now)
+            .execute();
+        db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
+            .bindAll(m.id)
+            .execute();
+        db_->prepare("DELETE FROM knowledge WHERE id = ?").bindAll(m.id).execute();
+    }
     txn.commit();
     return true;
 }
@@ -707,8 +954,8 @@ size_t MemoryStore::count() {
 
 void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
     if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
-    // Python masks turns at write time; its readers don't mask again.
-    const std::string masked = redactCredentials(content);
+    // As Python's _mask_credentials does before store_turn; URL credentials go too.
+    const std::string masked = redactCredentials(maskCredentials(content));
     std::lock_guard<std::mutex> lock(mutex_);
     db_->prepare(
            "INSERT INTO conversations (session_id, role, content, context, timestamp) "
@@ -996,9 +1243,14 @@ std::set<std::string> contentStems(const std::string& text) {
             while (j < low.size() && alnum(low[j])) ++j;
             std::size_t k = j;
             while (k < low.size() && (low[k] == '+' || low[k] == '#')) ++k;
-            if (k > j && !(k < low.size() && (alnum(low[k]) || low[k] == '_'))) {
-                add(low.substr(i, k - i));
-                i = k;
+            std::size_t end = k;
+            if (end < low.size() && (alnum(low[end]) || low[end] == '_') && k - j >= 2) {
+                // Python's regex gives back one suffix char so its lookahead passes.
+                end = k - 1;
+            }
+            if (k > j && !(end < low.size() && (alnum(low[end]) || low[end] == '_'))) {
+                add(low.substr(i, end - i));
+                i = end;
                 continue;
             }
         }
@@ -1319,8 +1571,11 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         }
         json results = json::array();
         for (const auto& t : searchConversations(query, days, a.value("limit", 10), from, to)) {
-            results.push_back({{"session_id", t.sessionId}, {"role", t.role},
-                               {"content", redactCredentials(t.content)}, {"timestamp", t.timestamp}});
+            // A turn stored before turns were masked is withheld whole, as Python's _redact_credentials does.
+            const std::string content =
+                holdsUnmaskedCredential(t.content) ? kCredentialTurnWithheld : redactCredentials(t.content);
+            results.push_back(
+                {{"session_id", t.sessionId}, {"role", t.role}, {"content", content}, {"timestamp", t.timestamp}});
         }
         if (!results.empty()) return {{"status", "found"}, {"count", results.size()}, {"results", results}};
         return {{"status", "empty"}, {"count", 0}, {"results", results},

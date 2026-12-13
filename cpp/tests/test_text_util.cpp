@@ -15,6 +15,7 @@
 using gaia::detail::endsWith;
 using gaia::detail::join;
 using gaia::detail::lowerAscii;
+using gaia::detail::programName;
 using gaia::detail::splitLines;
 using gaia::detail::splitNonEmpty;
 using gaia::detail::startsWith;
@@ -157,4 +158,29 @@ TEST(TextUtilAffixes, CaseAndNulCount) {
     EXPECT_TRUE(endsWith("/API/v1", "/v1"));
     EXPECT_FALSE(endsWith(withNul("x", "/api/v1"), std::string("/api/v1\0", 8)));
     EXPECT_TRUE(startsWith(withNul("a", "b"), withNul("a", "")));
+}
+
+TEST(TextUtilProgramName, DropsFoldersCaseAndWindowsSuffixes) {
+    EXPECT_EQ(programName("grep"), "grep");
+    EXPECT_EQ(programName("/usr/bin/Curl"), "curl");
+    EXPECT_EQ(programName("C:\\Git\\usr\\bin\\grep.EXE"), "grep");
+    for (const char* ext : {".exe", ".cmd", ".bat", ".com"}) {
+        EXPECT_EQ(programName(std::string("dir/Tool") + ext), "tool") << ext;
+    }
+    EXPECT_EQ(programName("python3.12"), "python3.12");
+    EXPECT_EQ(programName("run.sh"), "run.sh");
+    EXPECT_EQ(programName("dir.exe/tool"), "tool");
+}
+
+TEST(TextUtilProgramName, DropsStackedSuffixesInAnyOrder) {
+    EXPECT_EQ(programName("curl.com.exe"), "curl");
+    EXPECT_EQ(programName("curl.exe.com"), "curl");
+    EXPECT_EQ(programName("curl.cmd.bat.exe"), "curl");
+}
+
+TEST(TextUtilProgramName, KeepsANameThatIsOnlyASuffix) {
+    EXPECT_EQ(programName(""), "");
+    EXPECT_EQ(programName("bin/"), "");
+    EXPECT_EQ(programName(".exe"), ".exe");
+    EXPECT_EQ(programName("a.exe"), "a");
 }

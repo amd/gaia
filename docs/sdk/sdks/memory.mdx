@@ -585,7 +585,7 @@ Three tables in a single SQLite file. Schema version 2 adds vector embedding sup
 
 - **`conversations`** -- every conversation turn, persistent across sessions, with FTS5 index. v2 adds `consolidated_at TEXT` column for tracking which turns have been distilled to knowledge.
 - **`knowledge`** -- persistent facts, preferences, errors, skills with FTS5 index, confidence scoring, context scoping, entity linking, temporal fields (`due_at`, `reminded_at`). v2 adds `embedding BLOB` (768-dim float32 vector) and `superseded_by TEXT` (fact lineage — ID of newer item that replaced this one).
-- **`tool_history`** -- every tool call the agent makes, auto-logged with success/failure, duration, error messages
+- **`tool_history`** -- every tool call the agent makes, auto-logged with success/failure, duration, error messages. Provider tokens, a URL's `user:password@` and secret query values in the arguments, result summary and error are masked as `[redacted]`, and a PEM private key block as `[redacted private key]`, before the row is written
 
 **Schema migrations** run automatically in `MemoryStore.__init__()`. v1 → v2 adds:
 ```sql

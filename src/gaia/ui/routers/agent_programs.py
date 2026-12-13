@@ -27,6 +27,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.logger import get_logger
 from gaia.ui.security import FLAGSHIP_AGENT_ID, require_local_pc, require_ui_header
+from gaia.ui.utils import refuse_while_busy
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -275,31 +276,13 @@ def _require_gaiacpp(program_id: str) -> None:
 
 def _refuse_while_agent_is_busy() -> None:
     """An update stops the running gaiacpp; refuse while it is answering or under test."""
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_setup_busy",
-                "message": (
-                    "GAIA is still setting up and testing the agent. Update gaiacpp "
-                    "once setup has finished."
-                ),
-            },
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                    "that answer off. Let it finish or stop it, then update."
-                ),
-            },
-        )
+    refuse_while_busy(
+        "gaiacpp_update",
+        "GAIA is still setting up and testing the agent. Update gaiacpp "
+        "once setup has finished.",
+        "GAIA is answering in a chat, and updating gaiacpp now would cut "
+        "that answer off. Let it finish or stop it, then update.",
+    )
 
 
 def _start_download() -> Dict[str, Any]:
