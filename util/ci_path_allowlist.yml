@@ -77,6 +77,13 @@ dependencies:
     docs/cpp/gaia-agent.mdx: >-
       Same reason as installer/headless/fake_model_server.py.
 
+  build_openssl_prebuilt.yml:
+    cpp/prebuilt/openssl.json: >-
+      The pin file is this workflow's output, not its input: it builds OpenSSL
+      from vcpkg and prints checksums for a maintainer to commit. A pin change
+      is tested where it is read, by build_agents.yml, which triggers on cpp/**
+      and downloads and checks the pinned archives.
+
   test_unit.yml:
     cpp/packaging/package_agents.py: >-
       tests/unit/test_gaiacpp_ci_coverage.py looks for the build_agents.yml
