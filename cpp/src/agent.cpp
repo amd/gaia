@@ -305,6 +305,7 @@ Agent::Agent(const AgentConfig& config)
             int val = std::stoi(envCtx);
             if (val > 0) {
                 config_.contextSize = val;
+                config_.contextSizeChosen = true;
                 lemonade_.setContextSize(config_.contextSize);
             } else {
                 std::cerr << "[GAIA] GAIA_CONTEXT_SIZE must be > 0; ignoring value " << val << "\n";
@@ -2334,9 +2335,9 @@ bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
 }
 
-int Agent::turnWindow(const AgentConfig& cfg, bool hosted) const {
+int Agent::turnWindow(const AgentConfig& cfg, bool hosted) {
     // A hosted model has its provider's window, not a local one.
-    return hosted ? std::max(cfg.servedWindow(), 131072) : cfg.servedWindow();
+    return hosted && !cfg.contextSizeChosen ? hostedContextWindow(cfg) : cfg.servedWindow();
 }
 
 void Agent::registerBuiltinTools() {
@@ -3357,34 +3358,18 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
             }
         }
         info.toolCalling = info.cloud || hasLabel("tool-calling");
+        info.contextWindow = catalogContextWindow(model);
         return info;
     };
+    const std::optional<json> entry = catalogEntry(lemonade_, cfg.modelId, "[agent]");
     std::optional<ServerModelInfo> found;
-    // One model's entry first: the server builds the whole catalog one request at a time,
-    // which many agents starting together would queue on.
     try {
-        const json model = lemonade_.getModelDetails(cfg.modelId);
-        if (model.is_object() && model.value("id", "") == cfg.modelId) found = parseEntry(model);
-    } catch (const std::exception& e) {
-        // No such route on this server, or an id it cannot take in a path: the catalog answers instead.
-        if (cfg.debug) std::cerr << "[agent] no model details at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what() << "\n";
-    }
-    if (!found) {
-        try {
-            const json catalog = lemonade_.listModels(true);
-            if (catalog.is_object() && catalog.contains("data") && catalog["data"].is_array()) {
-                found = ServerModelInfo{};
-                for (const auto& model : catalog["data"]) {
-                    if (!model.is_object() || model.value("id", "") != cfg.modelId) continue;
-                    found = parseEntry(model);
-                    break;
-                }
-            }
-        } catch (const std::exception& e) {
-            if (cfg.debug) {
-                std::cerr << "[agent] no model catalog at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what()
-                          << "\n";
-            }
+        if (entry) found = entry->is_object() ? parseEntry(*entry) : ServerModelInfo{};
+    } catch (const json::exception& e) {
+        // An entry with a field of the wrong type says nothing this agent can use; asked again next turn.
+        if (cfg.debug) {
+            std::cerr << "[agent] unreadable model entry at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what()
+                      << "\n";
         }
     }
     if (found) {
@@ -3400,6 +3385,23 @@ std::string Agent::cachedCloudProvider(const AgentConfig& cfg) const {
     const auto it = serverModelInfo_.find(key);
     if (it != serverModelInfo_.end() && it->second.cloud) return it->second.cloudProvider;
     return "";
+}
+
+int Agent::hostedContextWindow(const AgentConfig& cfg) {
+    const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
+    std::optional<int> listed;
+    {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        if (auto it = hostedWindows_.find(key); it != hostedWindows_.end()) listed = it->second;
+    }
+    if (!listed) {
+        // Once per model: a server that could not say is not asked again each step.
+        const auto info = lookupServerModel(cfg);
+        listed = info ? info->contextWindow : 0;
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        hostedWindows_[key] = *listed;
+    }
+    return hostedWindowFor(*listed, savedContextCap());
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
@@ -5138,8 +5140,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         // Asked again: the first model call can reveal a hosted provider.
-        int window = cfg.budgetWindow();
-        if (hostedModel()) window = std::max(window, 131072);
+        int window = hostedModel() ? turnWindow(cfg, true) : cfg.budgetWindow();
         // A chat that summarizes folds its older turns at the next turn's start instead.
         if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.

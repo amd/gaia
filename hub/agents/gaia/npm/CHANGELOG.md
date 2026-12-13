@@ -37,6 +37,14 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
   names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
   those skills.
 
+### Fixed
+
+- **gaiacpp gives a hosted model its provider's context window.** A cloud model
+  (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
+  window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K
+  model gets 32K instead of a flat 131,072. 131,072 is used only when the catalogue
+  lists none, and `max_context_tokens` caps it. A window you set still wins.
+
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.

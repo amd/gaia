@@ -42,8 +42,9 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
 }
 
-int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud) {
-    if (cloud || isHostedModel(modelId, baseUrl)) return (std::max)(base, kHostedContextWindow);
+int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud,
+                   const std::function<int()>& hostedWindow) {
+    if (cloud || isHostedModel(modelId, baseUrl)) return hostedWindow();
     return (std::max)(base, knownMinContext(modelId));
 }
 

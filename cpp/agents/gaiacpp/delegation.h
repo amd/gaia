@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,13 +32,11 @@ inline constexpr int kMaxSharedHelpers = 64;
 /// True when modelId at baseUrl is served by a hosted provider, read off the names alone.
 bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
 
-/// The window a hosted model starts at when nobody set one: its provider's.
-inline constexpr int kHostedContextWindow = 131072;
-
-/// The window `modelId` starts at when nobody set one, from `base`: at least kHostedContextWindow
-/// for a hosted model (or one `cloud` says Lemonade routes to a provider), else at least the
-/// model's listed floor.
-int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud = false);
+/// The window `modelId` starts at when nobody set one, from `base`: `hostedWindow()` (its
+/// provider's, as Agent::hostedContextWindow reads it) for a hosted model or one `cloud` says
+/// Lemonade routes to a provider, else at least the model's listed floor.
+int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud,
+                   const std::function<int()>& hostedWindow);
 
 /// The width for a model: one on the NPU, whatever was asked; else `fixed` above 0; else
 /// kCloudHelperWidth for a hosted model; else a local model's slot count, at most

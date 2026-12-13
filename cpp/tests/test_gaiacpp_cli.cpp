@@ -1705,6 +1705,40 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
     }
 }
 
+TEST_F(GaiacppCli, AHostedModelGetsTheWindowItsCatalogueListsCappedByTheUser) {
+    std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
+    auto windowIn = [](const bench::MockLlmServer& mock) {
+        const json body = json::parse(mock.receivedBodies().back());
+        const std::string asked = body["messages"].back()["content"].get<std::string>();
+        const std::string marker = "Your context window holds ";
+        const size_t at = asked.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : asked.substr(at + marker.size(), 7);
+    };
+    const char* kCatalogue = R"({"data":[
+        {"id":"fireworks.big","recipe":"cloud","max_context_window":200000,"context_length":4096},
+        {"id":"fireworks.small","recipe":"cloud","max_context_window":32768},
+        {"id":"fireworks.broken","recipe":"cloud","max_context_window":-1}]})";
+    const auto windowFor = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kCatalogue);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        return windowIn(mock);
+    };
+    EXPECT_EQ(windowFor(" -m fireworks.big"), "200000 ");
+    EXPECT_EQ(windowFor(" -m fireworks.small"), "32768 t") << "a provider's 32K is not raised to 131072";
+    EXPECT_EQ(windowFor(" -m fireworks.broken"), "131072 ") << "a window that is not one is none";
+    EXPECT_EQ(windowFor(" -m fireworks.unlisted"), "131072 ");
+    EXPECT_EQ(windowFor(" -m fireworks.big --ctx-size 20000"), "20000 t") << "a window that was asked for wins";
+
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << R"({"max_context_tokens": 65536})";
+    EXPECT_EQ(windowFor(" -m fireworks.big"), "65536 t") << "max_context_tokens caps it";
+    EXPECT_EQ(windowFor(" -m fireworks.small"), "32768 t");
+    EXPECT_EQ(windowFor(" -m fireworks.big --ctx-size 100000"), "100000 ") << "a chosen window is not capped";
+}
+
 TEST_F(GaiacppCli, AModelGaiaListsStartsAtItsOwnSmallestWindowUnlessOneIsGiven) {
     std::ofstream(dir_ / "work" / "second.txt") << "another file, so the run states how much there is to read";
     auto windowIn = [](const bench::MockLlmServer& mock) {
