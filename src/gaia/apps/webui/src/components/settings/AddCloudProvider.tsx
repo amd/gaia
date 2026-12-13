@@ -77,7 +77,7 @@ export function AddCloudProvider({ taken, onAdded }: { taken: readonly string[];
                 onChange={(e) => { setChoice(e.target.value); setError(null); }}
             >
                 {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                <option value={OTHER}>{t('settings.providers.other')}</option>
+                <option value={OTHER}>{t.bare('settings.providers.other')}</option>
             </select>
             {preset ? (
                 <p className="settings-hint">

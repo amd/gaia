@@ -848,6 +848,15 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        // Another provider's form opens below the key form, above the footer.
+        name: 'key-another-provider',
+        reach: async (page) => {
+            await toKey(page);
+            await page.locator('.setup-disclosure > summary').last().click();
+            await expect(page.locator('.setup-disclosure[open] input').first()).toBeVisible();
+        },
+    },
+    {
         // Memory and document search turned off: the row says what stays off and where to add it.
         name: 'key-memory-off',
         reach: async (page) => {
@@ -1090,7 +1099,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-another-provider', 'key-memory-off', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);
