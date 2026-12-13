@@ -201,7 +201,7 @@ These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill r
      "powerful", "unlock", "Here's the good stuff", "makes X effortless", "no more
      crashes", invented benchmarks.
    - **The bold clause is what the app shows.** The first five `What's New` and first three
-     `Bug Fixes` bold clauses appear in the Agent UI's What's new list after the update, so
+     `Bug Fixes` bold clauses appear in the What's new list (Agent UI and Terminal UI) after the update, so
      each must read on its own and the most-used items come first.
    - **Order by what users run.** Agents and commands first (`gaia-tui`, `gaia slack`, …);
      SDK, CI, and refactor work last, or omitted when it has no user-visible effect.
@@ -238,7 +238,7 @@ These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill r
    - the Terminal UI's hub manifest `version` (`hub/components/terminal-hub/gaia-agent.yaml`). Its six raw binaries publish to the Agent Hub R2 catalog because the flagship's `binaries.lock.json` pins them there, and `release_components.yml` gates the tag against the manifest. R2 paths are immutable, so a mismatch **fails the release** by design. `hub/components/agent-ui/` is no longer published and needs no bump;
    - the `docs.json` navbar label, `v<version> · Lemonade <LEMONADE_VERSION>`. It can lag `LEMONADE_VERSION`, because Lemonade bumps land outside release PRs;
    - the flagship agent's `amd-gaia>=` floor and `min_gaia_version`, and the minimum core the flagship's npm `README.md` and `SKILL.md` quote.
-   - the Agent UI's What's new list (`src/gaia/ui/release_highlights.json`), from this release's notes: the bold clause of the first five `What's New` bullets and the first three `Bug Fixes` bullets, plus a link to the notes. The app shows it once, on the first start after an update to a final release. Write the notes first; a later edit to those bullets needs a fresh `--stamp`, and lint's `--check` says so.
+   - the What's new list (`src/gaia/ui/release_highlights.json`, and its identical Terminal UI copy `tui/internal/whatsnew/release_highlights.json`), from this release's notes: the bold clause of the first five `What's New` bullets and the first three `Bug Fixes` bullets, plus a link to the notes. The stamp adds this release to the file and keeps the earlier ones (the last ten finals), so an update that skipped releases lists each of them; restore a broken file from git rather than deleting it, or that history is lost. Both apps show it once, on the first start after an update to a final release. Write the notes first; a later edit to those bullets needs a fresh `--stamp`, and lint's `--check` says so.
 
    Two consequences of the floors moving. The flagship's next `npm/CHANGELOG.md` entry must quote the new minimum (``Python CLI <version>+ on `PATH` ``): `test_npm_doc_min_version.py` reads the first such line, and the stamp never edits a past entry. And the floors live in files the flagship binary is frozen from, so a final needs a flagship release cut from this commit (Phase 3, step 4).
 

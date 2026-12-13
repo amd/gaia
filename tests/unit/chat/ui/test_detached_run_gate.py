@@ -27,7 +27,7 @@ def runtime():
     manager = RunManager()
     queue = TurnQueue()
     state = SimpleNamespace(session_locks={})
-    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={}, scope={})
     server = SimpleNamespace(_stream_chat_response=helpers._stream_chat_response)
     with (
         patch.object(chat, "run_manager", manager),

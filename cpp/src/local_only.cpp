@@ -218,7 +218,7 @@ bool localOnly() { return localOnlyAt(policyPath()); }
 bool isLocalRecipe(const std::string& recipe) {
     // Python's LOCAL_RECIPES. A new local recipe is refused until it is listed: a loud error, never a leak.
     static const std::set<std::string> local = {
-        "llamacpp", "llamacpp-hrx", "flm", "ryzenai-llm", "vllm", "onnxruntime", "sd-cpp", "whispercpp",
+        "llamacpp", "llamacpp-hrx", "flm", "gufo", "loom", "ryzenai-llm", "vllm", "onnxruntime", "sd-cpp", "whispercpp",
         "moonshine", "kokoro", "thenoise", "openmoss", "thinksound", "acestep", "trellis", "ds4"};
     return local.count(recipe) != 0;
 }

@@ -4,6 +4,7 @@
 import { getUpdaterBridge } from '../../hooks/useUpdateStatus';
 import { ref, translate, type MessageKey, type Params } from '../../i18n/registry';
 import type { SettingsSection } from '../../stores/chatStore';
+import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
 
@@ -24,10 +25,12 @@ export interface SearchEntry {
 }
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 const inDesktopApp = () => !!window.gaiaAPI;
+// Phones and tablets is a section only on the PC with device pairing on.
+const devicesAvailable = () => useDeviceStore.getState().available === true;
 const hasTray = () => !!window.gaiaAPI?.tray;
 const hasUpdater = () => !!getUpdaterBridge();
 const tray = () => ({ tray: ref(isMacPlatform() ? 'settings.desktop.menuBar' : 'settings.desktop.tray') });
@@ -86,6 +89,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'setup.job.vision', section: 'images', target: '#vision-model', words: 'settings.search.words.vision' },
 
     { label: 'settings.permissions.fullAccess', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.warning'], words: 'settings.search.words.fullAccess' },
+    { label: 'settings.permissions.startIn', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.autoOn', 'perm.autoNote'], words: 'settings.search.words.fullAccess' },
     { label: 'settings.permissions.chats', section: 'permissions', also: ['settings.permissions.revoke'], words: 'settings.search.words.fullAccess' },
 
     { label: 'settings.skills.link.title', section: 'skills', words: 'settings.search.words.skills' },
@@ -134,16 +138,19 @@ const SETTINGS: SearchEntry[] = [
 const sectionLabel = (section: SettingsSection) => `settings.section.${section}` as MessageKey;
 
 export const SEARCH_ENTRIES: SearchEntry[] = [
-    ...SETTINGS_SECTIONS.map((section) => ({ label: sectionLabel(section), section, ...SECTION_EXTRA[section] })),
+    ...SETTINGS_SECTIONS.map((section) => ({
+        label: sectionLabel(section), section, ...SECTION_EXTRA[section], ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+    })),
     ...SETTINGS,
 ];
 
-/** Lower case, no accents or vowel marks, and only letters and digits: what a match compares. */
+/** Lower case, no accents or vowel marks, ß as ss, and only letters and digits: what a match compares. */
 export function fold(text: string, locale: string): string {
     return text
         .normalize('NFKD')
         .replace(/\p{M}+/gu, '')
         .toLocaleLowerCase(locale)
+        .replace(/ß/g, 'ss')
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim();
 }

@@ -15,6 +15,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "win_utf8.h"
 #endif
 
 namespace gaia {
@@ -351,8 +353,7 @@ CliSetupHost realCliSetupHost() {
         }
         const char sep = ':';
 #endif
-        const char* current = std::getenv("PATH");
-        std::string path = current ? current : "";
+        std::string path = getEnvVar("PATH");
         std::set<std::string> seen;
         std::istringstream have(path);
         for (std::string part; std::getline(have, part, sep);) seen.insert(part);
@@ -367,7 +368,7 @@ CliSetupHost realCliSetupHost() {
             path += (path.empty() ? "" : std::string(1, sep)) + entry;
         }
 #ifdef _WIN32
-        _putenv_s("PATH", path.c_str());
+        _wputenv_s(L"PATH", detail::widen(path).c_str());
 #else
         setenv("PATH", path.c_str(), 1);
 #endif

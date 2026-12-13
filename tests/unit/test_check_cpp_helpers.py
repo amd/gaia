@@ -24,9 +24,11 @@ def _helpers(src: str) -> list[str]:
     "src",
     [
         "static std::string lower(std::string s) {\n    return s;\n}\n",
+        "std::string programName(std::string word) {\n    return word;\n}\n",
         "inline bool endsWith(const std::string& a, const std::string& b) { return a.size() >= b.size(); }\n",
         "std::vector<std::string> splitLines(const std::string& s)\n{\n    return {};\n}\n",
         "    auto trim = [](std::string s) { return s; };\n",
+        "std::string strip(const std::string& s) {\n    return s;\n}\n",
         "std::transform(s.begin(), s.end(), s.begin(), ::tolower);\n",
         "std::transform(\n    name.begin(),\n    name.end(),\n    name.begin(),\n"
         "    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });\n",
@@ -52,6 +54,8 @@ def test_flags_a_local_copy(src):
         "std::string ToolRegistry::toLower(const std::string& s) { return s; }\n",
         # A name that only starts like a helper.
         "static std::string lowerBound(int x) { return {}; }\n",
+        "std::string rstrip(std::string s) {\n    return s;\n}\n",
+        "std::string stripUnicode(const std::string& s) {\n    return s;\n}\n",
         # Transform into a different string: not an in-place whole-string lower.
         "std::transform(a.begin(), a.end(), b.begin(), ::tolower);\n",
         "",
@@ -65,6 +69,25 @@ def test_flags_a_setting_read_by_name():
     src = 'auto m = getEnvVar("GAIA_MODEL_ID", "");\nauto s = std::getenv("GAIA_MAX_STEPS");\n'
     found = chk.scan_settings("cpp/src/x.cpp", src, NAMES)
     assert [f.line for f in found] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        'getEnvVar("GAIA_MODEL_ID")',
+        'readEnvVar("GAIA_MODEL_ID", value)',
+        'std::getenv("GAIA_MODEL_ID")',
+        '_wgetenv(L"GAIA_MODEL_ID")',
+        'paths::readEnv("GAIA_MODEL_ID", value)',
+        'paths::envValue("GAIA_MODEL_ID")',
+        'paths::isSet("GAIA_MODEL_ID")',
+    ],
+)
+def test_every_way_to_read_a_variable_by_name_is_flagged(read):
+    src = f"const auto v = {read};\n"
+    assert [f.line for f in chk.scan_settings("cpp/src/x.cpp", src, NAMES)] == [1]
+    other = src.replace("MODEL_ID", "HOME")
+    assert not chk.scan_settings("cpp/src/x.cpp", other, NAMES)
 
 
 def test_ignores_variables_outside_the_table():
@@ -96,10 +119,11 @@ def _tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_homes_allowlist_and_public_headers_are_exempt(tmp_path):
+def test_homes_allowlist_and_public_headers_are_exempt(tmp_path, monkeypatch):
     root = _tree(tmp_path)
+    monkeypatch.setattr(chk, "ALLOWLIST", {"cpp/src/allowed.cpp"})
     copy = "static std::string trim(std::string s) {\n    return s;\n}\n"
-    (root / sorted(chk.ALLOWLIST)[0]).write_text(
+    (root / "cpp/src/allowed.cpp").write_text(
         copy + 'getEnvVar("GAIA_MODEL_ID", "");\n', encoding="utf-8"
     )
     (root / "cpp/include/gaia_pub.h").write_text(

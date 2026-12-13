@@ -65,7 +65,8 @@ class AgentResponse:
 A reasoning model (Gemma-4, Qwen3) can spend the whole `max_tokens` budget
 thinking. The reply then has empty `text`, `finish_reason == "length"`, and the
 partial thought in `reasoning`. `send()` and `send_messages()` also log a warning
-naming the budget; the streaming methods report it on the final chunk. Raise
+naming the budget, and `send_stream()` raises `ReasoningOnlyReplyError`
+(`gaia.llm.reasoning`) instead of ending with an empty answer. Raise
 `max_tokens` when that happens.
 
 ### SimpleChat
@@ -150,6 +151,12 @@ for chunk in chat.send_stream("Tell me a story"):
         print(chunk.text, end="", flush=True)
 print()
 ```
+
+`send_stream()` yields only the answer: a thinking model's reasoning is left out
+of `chunk.text` and the history, and arrives on the final chunk's `reasoning`.
+While the model reasons, chunks arrive with empty `text`. The lower-level
+`send_messages_stream()` passes the provider's stream through as it came, with
+reasoning wrapped in `<think>` … `</think>`.
 
 ---
 

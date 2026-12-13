@@ -249,6 +249,24 @@ Switching back needs GAIA's own server installed, and waits until it answers: if
 isn't installed or won't start, the switch is refused or undone and nothing changes. Run `gaia init --gaia-lemonade` to install it and switch in one
 step.
 
+### Try backends GAIA hasn't tested
+
+GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
+FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
+the rest: Lemonade engines such as gufo and Loom, and llama.cpp on ROCm, Metal or the
+CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
+under **Run on** when you Customize setup, or from a terminal:
+
+```bash
+gaia config set experimental_backends true
+```
+
+GAIA asks before it turns on. Then the backend list and every model picker also offer
+those backends and their models, each tagged **Untested backend**. Models on them may
+fail to load, and tools, documents or images may not work well; when a load fails,
+the error names the backend. Turning it off hides them again, but a backend or model
+you already chose keeps working. Setup's own choice of backend stays Vulkan either way.
+
 ### A Lemonade on another computer
 
 GAIA can use a Lemonade Server on another computer on your network, such as a

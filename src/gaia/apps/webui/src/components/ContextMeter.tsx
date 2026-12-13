@@ -1,21 +1,18 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { Popover } from './Popover';
 import { ContextPanel } from './ContextPanel';
 import { pluralKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { formatTokens } from '../utils/format';
 import { formatWindow } from './modelMeta';
+import * as api from '../services/api';
+import { log } from '../utils/logger';
 import type { ContextUsage } from '../types';
 import './ContextMeter.css';
-
-export function formatTokens(n: number): string {
-    if (n < 1000) return String(n);
-    if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
-    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-}
 
 const PARTS = [
     { key: 'system', label: 'ctx.meter.part.system' },
@@ -114,6 +111,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                     <p className="context-meter-note">
                         {t.compose((say) => [
                             say(pluralKey('ctx.meter.inView', usage.turns_in_view), { n: usage.turns_in_view }),
+                            usage.turns_summarized ? say(pluralKey('ctx.meter.summarized', usage.turns_summarized), { n: usage.turns_summarized }) : '',
                             usage.turns_hidden > 0 ? say(pluralKey('ctx.meter.hidden', usage.turns_hidden), { n: usage.turns_hidden }) : '',
                             '. ',
                             say(usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
@@ -122,17 +120,32 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                         ].join(''))}
                     </p>
                     {sessionId && (
-                        <button
-                            type="button"
-                            className="context-meter-details"
-                            onClick={() => {
-                                setOpen(false);
-                                if (onDetails) onDetails();
-                                else setDetails(true);
-                            }}
-                        >
-                            {t('ctx.meter.details')}
-                        </button>
+                        <div className="context-meter-links">
+                            <button
+                                type="button"
+                                className="context-meter-details"
+                                onClick={() => {
+                                    setOpen(false);
+                                    if (onDetails) onDetails();
+                                    else setDetails(true);
+                                }}
+                            >
+                                {t('ctx.meter.details')}
+                            </button>
+                            {/* The size control sits at the top of the session panel's context section. */}
+                            {onDetails && (
+                                <button
+                                    type="button"
+                                    className="context-meter-details"
+                                    onClick={() => {
+                                        setOpen(false);
+                                        onDetails();
+                                    }}
+                                >
+                                    {t('ctx.meter.changeSize')}
+                                </button>
+                            )}
+                        </div>
                     )}
                 </div>
             </Popover>
@@ -141,27 +154,43 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
     );
 }
 
-/** One line above the composer when older turns are about to leave the model's view; details on request. */
-export function ContextWarning({ usage }: { usage: ContextUsage | null }) {
+/**
+ * One line above the composer when older turns are about to leave the model's
+ * view; details on request. Where the chat summarizes, it says they fold into
+ * the summary instead.
+ */
+export function ContextWarning({ usage, sessionId }: { usage: ContextUsage | null; sessionId: string }) {
     const t = useT();
     const [open, setOpen] = useState(false);
     // Dismissed for these turns only; another turn coming up to the edge shows it again.
     const [dismissed, setDismissed] = useState<string | null>(null);
-    if (!usage || usage.at_risk.length === 0) return null;
-    const key = usage.at_risk.join('\n');
-    if (dismissed === key) return null;
+    const [summarized, setSummarized] = useState(false);
+    const key = usage && usage.at_risk.length > 0 ? usage.at_risk.join('\n') : null;
+
+    // The same check the session panel's size picker uses.
+    useEffect(() => {
+        setSummarized(false);
+        if (key == null) return;
+        let stale = false;
+        Promise.resolve(api.getContextFit(sessionId))
+            .then((fit) => { if (!stale) setSummarized(fit?.summaries?.available === true); })
+            .catch((err) => log.chat.error(`Could not read whether session=${sessionId} summarizes; the warning says turns drop`, err));
+        return () => { stale = true; };
+    }, [sessionId, key]);
+
+    if (!usage || key == null || dismissed === key) return null;
     const n = usage.at_risk.length;
     return (
         <div className="context-warning" role="status">
             <AlertTriangle size={13} aria-hidden="true" />
             <div className="context-warning-body">
-                <span>{t('ctx.warning.short')}</span>{' '}
+                <span>{summarized ? t('ctx.warning.shortSummarized') : t('ctx.warning.short')}</span>{' '}
                 <button type="button" className="link-btn" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
                     {open ? t('ctx.warning.hideDetails') : t('ctx.warning.details')}
                 </button>
                 {open && (
                     <p className="context-warning-details">
-                        {t.plural('ctx.meter.warning', n)}{' '}
+                        {summarized ? t.plural('ctx.meter.warningSummarized', n) : t.plural('ctx.meter.warning', n)}{' '}
                         {usage.at_risk.map((q, i) => (
                             <span key={i}>{i > 0 && ', '}<q>{q}</q></span>
                         ))}

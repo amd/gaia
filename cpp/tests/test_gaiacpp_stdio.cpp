@@ -324,13 +324,18 @@ struct Release {
 class SlowStreamServer {
 public:
     SlowStreamServer() {
-        server_.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
-            res.set_content(bench::kHealthOk, "application/json");
+        server_.Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            res.set_content(loaded_.load() ? bench::kHealthOk : bench::kHealthNoModel, "application/json");
         });
         server_.Get("/api/v1/models", [](const httplib::Request&, httplib::Response& res) {
             res.set_content(bench::kModelsList, "application/json");
         });
-        server_.Post("/api/v1/load", [](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(false);
+            res.set_content(R"({"status":"ok"})", "application/json");
+        });
+        server_.Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
+            loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
         server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
@@ -361,6 +366,7 @@ private:
     httplib::Server server_;
     std::thread thread_;
     int port_ = 0;
+    std::atomic<bool> loaded_{true};
     std::atomic<int> sent_{0};
 };
 
@@ -384,6 +390,7 @@ struct Start {
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
+    int unsetWindow = 0;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -443,6 +450,7 @@ protected:
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
         so.launchEffort = s.launchEffort;
+        so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -551,6 +559,18 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
 }
 
 // ---- turns ----
+
+TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
+    mock_.pushResponse(answer("Hello."));
+    start();
+    ask("why is the sky blue?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+    EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
+        << system.substr(0, 400);
+}
 
 TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     mock_.pushResponse(answer("Hello."));
@@ -1553,6 +1573,25 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
+// Workspace mode is the Python agent's (its commands run in an OS sandbox).
+// gaiacpp knows the verb so the shared contract holds, but changes nothing.
+TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-edits-" + std::to_string(rng()));
@@ -2370,6 +2409,44 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchSizesAnUnsetWindowToTheModel) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "a switch back to a local model drops the hosted window";
+
+    ask("/model venice.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072) << "a cloud model Lemonade routes is hosted too";
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchKeepsAWindowSetAtLaunch) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    start();  // unsetWindow 0: the launch named a window
+    ASSERT_TRUE(waitFor("status").is_object());
+    const int launch = agent_->config().contextSize;
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, launch);
+    finish();
+}
+
 TEST_F(GaiacppStdio, ModelSwitchFailsLoudlyWhenTheServerIsGone) {
     Start s;
     s.baseUrl = deadUrl();
@@ -2975,6 +3052,52 @@ TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACal
     EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
+TEST_F(GaiacppStdioBinary, StartupStatusListsClaudePluginSkillsAndRunsSlashCommand) {
+    const fs::path fakeHome = dir_ / "fake-home";
+    const fs::path pluginDir = fakeHome / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(fakeHome / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nSTDIO_PSTACK_SENTINEL\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(fakeHome / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(fakeHome / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done recalling."));
+
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(fakeHome.u8string());
+    profileEnv.set(fakeHome.u8string());
+
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r =
+        run(mock.baseUrl(), flags, {json{{"gaia_query", "/pstack:recall check status"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    bool listed = false;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") != "status" || !e.contains("skills") || !e["skills"].is_array()) continue;
+        for (const auto& s : e["skills"]) {
+            if (s.value("name", "") == "pstack:recall") {
+                listed = true;
+                EXPECT_EQ(s.value("description", ""), "Rebuild recent working context.");
+            }
+        }
+    }
+    EXPECT_TRUE(listed) << r.stdout_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u) << r.stdout_output;
+    EXPECT_NE(bodies[0].find("STDIO_PSTACK_SENTINEL"), std::string::npos);
+    EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
 }
 
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.

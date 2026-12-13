@@ -399,7 +399,7 @@ def test_forgetting_either_copy_of_an_rc18_pair_erases_both(
     store._conn.commit()
     assert len(_rows(store)) == 2
 
-    erased = store.forget_with_copies(visible if forget_visible else hidden)
+    erased = store.forget_with_copies(visible if forget_visible else hidden).ids
 
     assert set(erased) == {hidden, visible}
     assert _rows(store) == []
@@ -432,7 +432,7 @@ def test_forgetting_a_sensitive_fact_keeps_its_negation(store):
     )
     store.store(category="fact", content="User is not allergic to mango.")
 
-    erased = store.forget_with_copies(sensitive)
+    erased = store.forget_with_copies(sensitive).ids
 
     assert erased == [sensitive]
     assert [r[1] for r in _rows(store)] == ["User is not allergic to mango."]
