@@ -626,6 +626,7 @@ export interface AgentStepResponse {
   fileList?: FileListResponse | null;
   id: number;
   kept?: boolean | null;
+  key?: string | null;
   label: string;
   latencyMs?: number | null;
   mcpOutput?: McpOutputResponse | null;
@@ -634,6 +635,9 @@ export interface AgentStepResponse {
   mcpTool?: string | null;
   narration?: string | null;
   needsModel?: string | null;
+  params?: {
+    [k: string]: string | undefined;
+  } | null;
   planNarrations?: string[] | null;
   planSteps?: string[] | null;
   policyVersion?: string | null;
@@ -1276,6 +1280,8 @@ export interface ContextRequest {
 export interface ContextUnavailable {
   available: false;
   reason: string;
+  reason_code?: string | null;
+  reason_detail?: string | null;
   [k: string]: unknown | undefined;
 }
 export interface CpuUsage {
@@ -2860,6 +2866,7 @@ export interface MessageResponse {
   library_notices?: string[] | null;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retryable?: boolean | null;
   role: string;
   session_id: string;
   stats?: InferenceStatsResponse | null;
@@ -4540,6 +4547,10 @@ export interface SystemStatus {
   processor_name?: string | null;
   setup_error?: string | null;
   start_command?: string | null;
+  start_hint_key?: string | null;
+  start_hint_params?: {
+    [k: string]: string | number | undefined;
+  };
   start_instruction?: string | null;
   time_to_first_token?: number | null;
   tokens_per_second?: number | null;

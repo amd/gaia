@@ -385,6 +385,57 @@ def test_a_secret_query_param_is_masked_and_guarded(tmp_path):
     assert refusal is not None and refusal["error_type"] == "redacted_secret"
 
 
+# The key body and BEGIN/END lines are assembled so scanners skip the fixture.
+KEY_BODY = _fake("MIIEowIBAAKCAQEA", "q7x9FAKEKEYBODY")
+RSA_BEGIN = _fake("-----BEGIN RSA PRIVATE", " KEY-----")
+RSA_END = _fake("-----END RSA PRIVATE", " KEY-----")
+KEY_FIXTURE = f'TEST_KEY = """\n{RSA_BEGIN}\n{KEY_BODY}\n{RSA_END}\n"""\nname = demo\n'
+
+
+def test_a_private_key_in_file_text_is_masked():
+    assert redact_file_text(KEY_FIXTURE) == (
+        'TEST_KEY = """\n[redacted private key]\n"""\nname = demo\n'
+    )
+    cut_short = f"{RSA_BEGIN}\n{KEY_BODY}"
+    assert redact_file_text(f"key:\n{cut_short}") == "key:\n[redacted private key]"
+    assert holds_credentials(KEY_FIXTURE) and holds_credentials(cut_short)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePublicKeyBody alice@host\n",
+    ],
+)
+def test_certificates_and_public_keys_in_file_text_are_left_alone(text):
+    assert redact_file_text(text) == text
+    assert not holds_credentials(text)
+
+
+def test_read_file_masks_a_private_key_and_leaves_the_file(agent, tmp_path):
+    path = tmp_path / "fixtures.py"
+    path.write_bytes(KEY_FIXTURE.encode("utf-8"))
+
+    result = _read(agent, path)
+
+    assert KEY_BODY not in str(result)
+    assert "[redacted private key]" in result["content"]
+    assert path.read_bytes() == KEY_FIXTURE.encode("utf-8")
+
+
+def test_the_marker_is_not_written_into_a_file_holding_a_private_key(tmp_path):
+    path = tmp_path / "fixtures.py"
+    path.write_text(KEY_FIXTURE, encoding="utf-8")
+
+    refusal = masked_secret_refusal(
+        path, {"old_content": "name = demo", "new_content": f"name = {REDACTED}"}
+    )
+
+    assert refusal is not None and refusal["error_type"] == "redacted_secret"
+
+
 def test_file_content_masking_never_hides_lines():
     value = {"content": f".env:3:KEY=1\nurl = {REMOTE}\n", "lines": [GHP, 3]}
 

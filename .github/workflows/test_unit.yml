@@ -398,7 +398,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -444,6 +444,13 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache while network is allowed here: the
+          # unit network guard blocks that download in-process, so token-cost
+          # tests would fail and history fitting would use an approximate count.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Check no test file skips wholesale
         # A file that skips at collection runs none of its tests; each one must
@@ -544,9 +551,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run CLI tool-confirmation integration tests
@@ -836,7 +842,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -855,6 +861,12 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         run: |
@@ -889,9 +901,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Check no GAIA daemon outlived the tests
@@ -919,7 +930,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -940,6 +951,12 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         shell: bash
@@ -976,9 +993,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run daemon lifetime integration tests (Windows)
