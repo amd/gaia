@@ -18,6 +18,12 @@ describe('fromApiMessages', () => {
         expect(fromApiMessages([row({ stopped: true })])[0].stopState).toBe('stopped');
     });
 
+    it('keeps whether a failed reply can be retried', () => {
+        expect(fromApiMessages([row({ failed: true, retryable: false })])[0].retryable).toBe(false);
+        expect(fromApiMessages([row({ failed: true, retryable: true })])[0].retryable).toBe(true);
+        expect(fromApiMessages([row({ failed: true })])[0].retryable).toBeUndefined();
+    });
+
     it('leaves a finished reply unmarked', () => {
         expect(fromApiMessages([row({ stopped: false })])[0].stopState).toBeUndefined();
         expect(fromApiMessages([row()])[0].stopState).toBeUndefined();

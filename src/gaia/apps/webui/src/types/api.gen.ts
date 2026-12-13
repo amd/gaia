@@ -2860,6 +2860,7 @@ export interface MessageResponse {
   library_notices?: string[] | null;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retryable?: boolean | null;
   role: string;
   session_id: string;
   stats?: InferenceStatsResponse | null;

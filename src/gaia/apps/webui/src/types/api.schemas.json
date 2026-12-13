@@ -10015,6 +10015,17 @@
         ],
         "title": "Rag Sources"
       },
+      "retryable": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Retryable"
+      },
       "role": {
         "title": "Role",
         "type": "string"
