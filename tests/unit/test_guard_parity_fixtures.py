@@ -40,6 +40,8 @@ def guarded_home(tmp_path, monkeypatch):
     """A temporary home with the fixture's relocations, and the guard's lists rebuilt for it."""
     home = tmp_path / "home"
     home.mkdir()
+    # macOS's temp folder sits behind the /var -> /private/var link; a real home doesn't.
+    home = home.resolve()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
