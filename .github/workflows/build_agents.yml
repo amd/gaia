@@ -197,8 +197,11 @@ jobs:
           # OpenSSL is optional to CMake, so a release must refuse to ship without it.
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaiacpp would ship without HTTPS"; exit 1; }
           if [ -n "${OPENSSL_INSTALLED}" ]; then
-            found=$(sed -n 's/^OPENSSL_INCLUDE_DIR:[A-Z]*=//p' cpp/build/CMakeCache.txt | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
-            pinned=$(printf '%s' "${OPENSSL_INSTALLED}" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
+            found=$(sed -n 's/^OPENSSL_INCLUDE_DIR:[A-Z]*=//p' cpp/build/CMakeCache.txt)
+            pinned="${OPENSSL_INSTALLED}"
+            # Compare as forward-slash, lower-case paths: Windows mixes both.
+            found=$(printf '%s' "${found//\\//}" | tr '[:upper:]' '[:lower:]')
+            pinned=$(printf '%s' "${pinned//\\//}" | tr '[:upper:]' '[:lower:]')
             case "${found}" in
               "${pinned}"/*) echo "OpenSSL from the pinned archive: ${found}" ;;
               *) echo "::error::CMake found OpenSSL at '${found}', not in the pinned archive at '${OPENSSL_INSTALLED}'"; exit 1 ;;
