@@ -248,7 +248,12 @@ def test_a_cloud_failure_logs_its_status_but_never_the_providers_body():
     text = logged[0] % logged[1:]
     assert "venice.some-model" in text and "HTTP 400" in text
     assert type(error).__name__ in text
-    for leaked in ("chat_template_kwargs", "hunter2", "Invalid request", "sk-reflected"):
+    for leaked in (
+        "chat_template_kwargs",
+        "hunter2",
+        "Invalid request",
+        "sk-reflected",
+    ):
         assert leaked not in text
 
 
