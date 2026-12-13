@@ -656,6 +656,8 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
 
 namespace {
 
+std::set<std::string> contentStems(const std::string& text);
+
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
 std::optional<std::string> chatWritableCategory(Database& db, const std::string& id, const char* doing) {
     auto s = db.prepare("SELECT category FROM knowledge WHERE id = ?");
@@ -699,13 +701,34 @@ bool MemoryStore::forget(const std::string& id) {
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     const auto category = chatWritableCategory(*db_, id, "forget");
     if (!category) return false;
+    std::string content;
+    bool sensitive = false;
+    {
+        auto s = db_->prepare("SELECT content, sensitive FROM knowledge WHERE id = ?");
+        s.bindText(1, id);
+        if (!s.step()) return false;
+        content = s.columnText(0);
+        sensitive = !s.isNull(1) && s.columnInt(1) != 0;
+    }
     // Recorded so the Python agent's review of old chats doesn't learn it again.
-    // A sensitive memory keeps no copy of its text.
-    db_->prepare(
-           "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
-           "SELECT content, category, 0, ? FROM knowledge WHERE id = ? AND COALESCE(sensitive, 0) = 0")
-        .bindAll(nowIso(), id)
-        .execute();
+    // A sensitive memory keeps no copy of its text, only the stems Python blocks on.
+    if (sensitive) {
+        std::string stems;
+        for (const auto& stem : contentStems(content)) {
+            if (!stems.empty()) stems.push_back(' ');
+            stems += stem;
+        }
+        db_->prepare(
+               "INSERT INTO forgotten (content, category, sensitive, forgotten_at) VALUES (?, ?, 1, ?)")
+            .bindAll(stems, *category, nowIso())
+            .execute();
+    } else {
+        db_->prepare(
+               "INSERT INTO forgotten (content, category, sensitive, forgotten_at) "
+               "SELECT content, category, 0, ? FROM knowledge WHERE id = ? AND COALESCE(sensitive, 0) = 0")
+            .bindAll(nowIso(), id)
+            .execute();
+    }
     db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
         .bindAll(id)
         .execute();
@@ -1012,9 +1035,14 @@ std::set<std::string> contentStems(const std::string& text) {
             while (j < low.size() && alnum(low[j])) ++j;
             std::size_t k = j;
             while (k < low.size() && (low[k] == '+' || low[k] == '#')) ++k;
-            if (k > j && !(k < low.size() && (alnum(low[k]) || low[k] == '_'))) {
-                add(low.substr(i, k - i));
-                i = k;
+            std::size_t end = k;
+            if (end < low.size() && (alnum(low[end]) || low[end] == '_') && k - j >= 2) {
+                // Python's regex gives back one suffix char so its lookahead passes.
+                end = k - 1;
+            }
+            if (k > j && !(end < low.size() && (alnum(low[end]) || low[end] == '_'))) {
+                add(low.substr(i, end - i));
+                i = end;
                 continue;
             }
         }

@@ -467,7 +467,60 @@ fs::path freshDir() {
     return dir;
 }
 
+struct ForgottenRow {
+    std::string content;
+    std::string category;
+    int sensitive = 0;
+};
+
+std::vector<ForgottenRow> forgottenRows(const fs::path& db) {
+    Database raw(db.string());
+    std::vector<ForgottenRow> rows;
+    auto s = raw.prepare("SELECT content, category, sensitive FROM forgotten ORDER BY id");
+    while (s.step()) {
+        rows.push_back({s.columnText(0), s.columnText(1), static_cast<int>(s.columnInt64(2))});
+    }
+    return rows;
+}
+
 }  // namespace
+
+TEST(MemoryStoreTest, ForgettingASensitiveMemoryKeepsOnlyItsWordStems) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        // Synthetic fixtures only. The expected strings are Python's content_stems joined sorted.
+        const std::string secret =
+            m.remember("User's bank PIN hint is the dog's birthday", "fact", "", "", true);
+        const std::string suffix =
+            m.remember("User's laptop runs C++17 code and uses -5 volt setting", "fact", "", "", true);
+        const std::string plain = m.remember("Prefers answers as short bullet lists", "preference");
+        EXPECT_TRUE(m.forget(secret));
+        EXPECT_TRUE(m.forget(suffix));
+        EXPECT_TRUE(m.forget(plain));
+        EXPECT_EQ(m.count(), 0u);
+    }
+    const auto rows = forgottenRows(db);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_EQ(rows[0].content, "bank birt dog' hint pin");
+    EXPECT_EQ(rows[0].category, "fact");
+    EXPECT_EQ(rows[0].sensitive, 1);
+    EXPECT_EQ(rows[1].content, "+17 -5 c+ code lapt runs sett uses volt");
+    EXPECT_EQ(rows[1].category, "fact");
+    EXPECT_EQ(rows[1].sensitive, 1);
+    EXPECT_EQ(rows[2].content, "Prefers answers as short bullet lists");
+    EXPECT_EQ(rows[2].category, "preference");
+    EXPECT_EQ(rows[2].sensitive, 0);
+    {
+        MemoryStore again(db.string());
+        EXPECT_EQ(again.count(), 0u);
+        EXPECT_TRUE(again.recall("birthday", "", 10, true).empty());
+        EXPECT_EQ(forgottenRows(db).size(), 3u) << "the tombstones survive reopening the store";
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
 
 TEST(MemoryStoreTest, DefaultPathTrimsWhitespaceAroundGaiaMemoryDb) {
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
