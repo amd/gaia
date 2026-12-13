@@ -7010,13 +7010,15 @@ for (const locale of ['ar', 'en']) {
 
 const SERVER_DOWN_REPLY = 'The model call failed at step 1, so this request is unfinished. The local model server at 127.0.0.1:13305 '
     + "isn't answering, so the message never reached Fireworks AI.\n\nNothing had run yet.\n\nStart the model server, then send the message again.";
+const SERVER_DOWN_TOOLS_REPLY = 'The model call failed at step 1, so this request is unfinished. The local model server at 127.0.0.1:13305 '
+    + "isn't answering, so the message never reached Fireworks AI.\n\nDone before it stopped: 3 tool calls (read_file 2x, run_shell_command 1x); what they changed is kept.\n\nStart the model server, then send the message again.";
 
 /** The send fails on a stopped model server, and the server's saved copy of the chat then holds that reply. */
-async function withServerDown(page: Page): Promise<void> {
+async function withServerDown(page: Page, reply: string = SERVER_DOWN_REPLY): Promise<void> {
     let sent = false;
     await page.route('**/api/chat/send', (route) => {
         sent = true;
-        const done = { type: 'done', message_id: 42, content: SERVER_DOWN_REPLY, failed: true, failure: 'model_server_down' };
+        const done = { type: 'done', message_id: 42, content: reply, failed: true, failure: 'model_server_down' };
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(done)}\n\n` });
     });
     await page.route(new RegExp(`/api/sessions/${ANSWER_SESSION}/messages(\\?|$)`), (route) => (sent
@@ -7024,7 +7026,7 @@ async function withServerDown(page: Page): Promise<void> {
             json: {
                 messages: [
                     { id: 41, session_id: ANSWER_SESSION, role: 'user', content: 'Summarize the minutes', created_at: NOW.toISOString(), rag_sources: null },
-                    { id: 42, session_id: ANSWER_SESSION, role: 'assistant', content: SERVER_DOWN_REPLY, created_at: NOW.toISOString(), rag_sources: null },
+                    { id: 42, session_id: ANSWER_SESSION, role: 'assistant', content: reply, created_at: NOW.toISOString(), rag_sources: null, failed: true, failure: 'model_server_down' },
                 ],
                 total: 2,
             },
@@ -7050,7 +7052,59 @@ for (const locale of ['ar', 'en']) {
         await expect(notice).toHaveCount(1);
         await expect(notice.getByRole('button', { name: locale === 'ar' ? /تشغيل خادم النماذج/ : /Start the model server/ })).toBeVisible();
         await expect(notice).not.toContainText('gaia ');
+        const reply = page.locator('.msg-assistant').last();
+        const replyRaw = await reply.innerText();
+        const replyText = stripIsolates(replyRaw);
+        if (locale === 'en') {
+            expect(replyText).toContain(SERVER_DOWN_REPLY);
+        } else {
+            expect(replyText).toContain('فشل استدعاء النموذج عند الخطوة 1، لذلك هذا الطلب غير مكتمل.');
+            expect(replyText).toContain('خادم النماذج المحلي على 127.0.0.1:13305 لا يستجيب، لذلك لم تصل الرسالة إلى Fireworks AI');
+            expect(replyText).toContain('لم يعمل شيء بعد.');
+            expect(replyText).toContain('شغّل خادم النماذج، ثم أرسل رسالتك مرة أخرى.');
+            // The address rides in its own left-to-right isolate, in reading order.
+            expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
+            const addressBox = await reply.evaluate((el) => {
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                    const at = node.textContent?.indexOf('127.0.0.1:13305') ?? -1;
+                    if (at < 0) continue;
+                    const range = document.createRange();
+                    range.setStart(node, at);
+                    range.setEnd(node, at + '127.0.0.1:13305'.length);
+                    const rect = range.getBoundingClientRect();
+                    return { left: rect.left, right: rect.right, width: rect.width };
+                }
+                return null;
+            });
+            expect(addressBox).not.toBeNull();
+            expect(addressBox!.width).toBeGreaterThan(0);
+            expect(addressBox!.right).toBeGreaterThan(addressBox!.left);
+        }
         await shot(page, `server-down-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a turn the stopped model server ended after tools ran, in the UI language (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withServerDown(p, SERVER_DOWN_TOOLS_REPLY));
+        const box = page.getByRole('textbox').first();
+        await box.fill('Summarize the minutes');
+        await box.press('Enter');
+        const notice = page.locator('.server-down-notice');
+        await expect(notice).toHaveCount(1);
+        const reply = page.locator('.msg-assistant').last();
+        const replyRaw = await reply.innerText();
+        const replyText = stripIsolates(replyRaw);
+        if (locale === 'en') {
+            expect(replyText).toContain(SERVER_DOWN_TOOLS_REPLY);
+        } else {
+            expect(replyText).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
+            expect(replyRaw).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
+            expect(replyRaw).toContain('\u2068127.0.0.1:13305\u2069');
+        }
+        await shot(page, `server-down-tools-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 }

@@ -58,6 +58,7 @@ import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { localizeServerDownReply } from '../utils/serverDownReply';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
 import {
@@ -357,6 +358,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         },
         [message.content, userParts, isStreaming, cutOff, endedBy],
     );
+    // A reply the model server's outage ended reads in the interface language;
+    // unmatched wording stays as the backend sent it.
+    const serverDownContent = useMemo(
+        () => (message.role === 'assistant' && !isStreaming
+            ? localizeServerDownReply(t, cleanedContent, message.failure)
+            : cleanedContent),
+        [cleanedContent, isStreaming, message.failure, message.role, t],
+    );
     // What the user typed marks the skill command it ran; an answer is left as written.
     const namesSkill = userParts !== null && namesASkill(userParts.text);
     const installed = useInstalledSkills(namesSkill);
@@ -604,7 +613,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}

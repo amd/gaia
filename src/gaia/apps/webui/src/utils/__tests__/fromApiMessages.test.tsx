@@ -18,6 +18,16 @@ describe('fromApiMessages', () => {
         expect(fromApiMessages([row({ stopped: true })])[0].stopState).toBe('stopped');
     });
 
+    it('keeps the named cause of a failed reply reloaded from the server', () => {
+        const [message] = fromApiMessages([row({
+            failed: true, failure: 'model_server_down',
+            content: "The local model server at 127.0.0.1:13305 isn't answering. Start the model server, then send the message again.",
+        })]);
+        expect(message.failed).toBe(true);
+        expect(message.failure).toBe('model_server_down');
+        expect(message.content).toContain('127.0.0.1:13305');
+    });
+
     it('keeps whether a failed reply can be retried', () => {
         expect(fromApiMessages([row({ failed: true, retryable: false })])[0].retryable).toBe(false);
         expect(fromApiMessages([row({ failed: true, retryable: true })])[0].retryable).toBe(true);
