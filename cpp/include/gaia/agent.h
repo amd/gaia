@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -58,6 +59,13 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// What kind of failure a model call's exception is, as `gaiacpp -p` reports it in
+/// `error_kind`: "model_unreachable" (no answer from the server), "model_missing"
+/// (the server lists no such model), "auth" (HTTP 401 or 403), "refused" (Local only
+/// blocked a cloud model), "limit" (the reply or time limit, or HTTP 429), or "" when
+/// it is none of those. Read from the exception's type and HTTP status, never its text.
+GAIA_API std::string errorKindOf(const std::exception& e);
 
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
