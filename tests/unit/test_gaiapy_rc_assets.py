@@ -173,12 +173,22 @@ def test_the_rc_real_engine_check_installs_this_runs_flagship():
 
 
 def test_every_rc_core_build_waits_for_and_gets_the_flagship():
-    desktop = _jobs("publish.yml")["build-desktop-installers"]
-    assert "rc-flagship" in desktop["needs"]
-    assert "needs.rc-flagship.result == 'success'" in desktop["if"]
-    assert desktop["with"]["flagship"].startswith(
+    publish = _jobs("publish.yml")
+    # The freeze needs no flagship; only its real-engine check installs one.
+    freeze, check = publish["core"], publish["core-check"]
+    assert freeze["needs"] == "validate"
+    assert freeze["with"]["stage"] == "freeze"
+    assert check["with"]["stage"] == "check"
+    assert set(check["needs"]) == {"validate", "core", "rc-flagship"}
+    assert "needs.core.result == 'success'" in check["if"]
+    assert "needs.rc-flagship.result == 'success'" in check["if"]
+    assert check["with"]["flagship"].startswith(
         "${{ needs.validate.outputs.is_rc == 'true' && 'artifact'"
     )
+    # Nothing packs a core before that check passed.
+    desktop = publish["build-desktop-installers"]
+    assert "core-check" in desktop["needs"]
+    assert "needs.core-check.result == 'success'" in desktop["if"]
     assert _jobs("build-installers.yml")["core"]["with"]["flagship"] == (
         "${{ inputs.flagship }}"
     )
@@ -186,9 +196,12 @@ def test_every_rc_core_build_waits_for_and_gets_the_flagship():
         assert _jobs(name)["core"]["with"]["flagship"] == (
             "${{ inputs.sidecar == 'artifact' && 'artifact' || '' }}"
         )
-    ui_rc = _jobs("release_train_dryrun.yml")["ui-rc"]
-    assert "sidecar" in ui_rc["needs"]
-    assert ui_rc["with"]["flagship"] == "artifact"
+    dry = _jobs("release_train_dryrun.yml")
+    assert "sidecar" in dry["core-rc-check"]["needs"]
+    assert "needs.sidecar.result == 'success'" in dry["core-rc-check"]["if"]
+    assert dry["core-rc-check"]["with"]["flagship"] == "artifact"
+    assert "core-rc-check" in dry["ui-rc"]["needs"]
+    assert "needs.core-rc-check.result == 'success'" in dry["ui-rc"]["if"]
 
 
 def test_flagship_releases_freeze_through_the_same_workflow():

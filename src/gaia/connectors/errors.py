@@ -5,7 +5,7 @@ Exception hierarchy for ``gaia.connectors``.
 
 Every error names what failed, what the caller should do, and where to look —
 the three things CLAUDE.md "fail loudly" rule requires for actionable errors.
-The router in ``src/gaia/ui/routers/connections.py`` maps each type to a
+The router in ``src/gaia/ui/routers/connectors.py`` maps each type to a
 specific HTTP response; the CLI prints them to stderr; the SDK lets callers
 catch and react programmatically.
 
@@ -147,7 +147,7 @@ class AuthRequiredError(ConnectorsError):
                 f"No {prov} connection. Connect via Settings → Connectors in "
                 "AgentUI, or run `gaia connectors connect "
                 f"{pid}`. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.AGENT_NOT_GRANTED:
             agent = self.agent_id or "this agent"
@@ -171,7 +171,7 @@ class AuthRequiredError(ConnectorsError):
             return (
                 f"Agent '{agent}' has no grant for {prov}. Grant the required "
                 f"scopes in Settings → Connectors, or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES:
             scopes = ", ".join(self.missing_scopes) or "<unknown>"
@@ -192,7 +192,7 @@ class AuthRequiredError(ConnectorsError):
                 f"The {prov} connection lacks required scopes ({scopes}). "
                 "Reconnect with the missing scopes from Settings → Connectors, "
                 f"or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.REAUTH_REQUIRED:
             return (
@@ -344,7 +344,7 @@ class ScopeMismatchError(ConnectorsError):
             f"Connectors, or run `gaia connectors connect "
             f"{pid} --scopes "
             f"{' '.join(full_scopes) or '<none>'}`. "
-            "See docs/sdk/infrastructure/connections.mdx."
+            "See docs/sdk/infrastructure/connectors.mdx."
         )
 
 

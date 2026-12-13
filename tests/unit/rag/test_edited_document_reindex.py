@@ -370,14 +370,6 @@ def test_reindex_of_a_touched_unchanged_file_does_not_reembed(tmp_path, doc):
 # --- the agent's index_document tool -------------------------------------
 
 
-@pytest.fixture
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(RAGToolsMixin):
     def __init__(self, rag):
         self.rag = rag
@@ -387,7 +379,7 @@ class _RagHost(RAGToolsMixin):
         self.rebuild_system_prompt = MagicMock()
 
 
-def test_tool_reindexes_an_edited_document(tmp_path, doc, _clean_registry):
+def test_tool_reindexes_an_edited_document(tmp_path, doc):
     sdk = _make(tmp_path)
     _RagHost(sdk).register_rag_tools()
     index = _TOOL_REGISTRY["index_document"]["function"]

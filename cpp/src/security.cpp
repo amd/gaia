@@ -422,6 +422,7 @@ void AllowedToolsStore::save() const {
 }
 
 using detail::lowerAscii;
+using detail::programName;
 
 bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std::vector<std::string>>& segments) {
     segments.assign(1, {});
@@ -645,17 +646,6 @@ CredentialWords credentialWords(const std::string& command) {
     }
     endWord();
     return out;
-}
-
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = lowerAscii(word);
-    for (const char* ext : {".exe", ".com", ".cmd", ".bat"}) {
-        const size_t n = std::strlen(ext);
-        if (word.size() > n && word.compare(word.size() - n, n, ext) == 0) word.resize(word.size() - n);
-    }
-    return word;
 }
 
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.

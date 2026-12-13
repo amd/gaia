@@ -20,6 +20,10 @@ func TestInstalledFlagshipRejectsFullAccessBeforeReadiness(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(installed, ".installed"), []byte(`{"id":"gaia","version":"0.1.1","artifact_kind":"binary"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// The installed flagship above is gaiapy's; an unset choice would run gaiacpp, absent here.
+	if err := os.WriteFile(filepath.Join(home, ".gaia", "config.json"), []byte(`{"flagship_agent":"gaiapy"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// A hub-installed daemon sidecar other than the flagship.
 	sidecar := filepath.Join(home, ".gaia", "agents", sidecarID)
 	if err := os.MkdirAll(sidecar, 0700); err != nil {

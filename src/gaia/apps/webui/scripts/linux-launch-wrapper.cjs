@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The `gaia-desktop` shell script after-pack.cjs writes in front of the real
+ * The `gaia-ui` shell script after-pack.cjs writes in front of the real
  * Linux binary.
  *
  * It passes --no-sandbox (issue #782), and first checks that the system

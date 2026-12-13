@@ -12,6 +12,7 @@
 #include <thread>
 
 #include <gaia/file_tools.h>
+#include <gaia/model_registry.h>
 #include <gaia/security.h>
 #include <gaia/utf8.h>
 
@@ -39,6 +40,11 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }
     return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
+}
+
+int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud) {
+    if (cloud || isHostedModel(modelId, baseUrl)) return (std::max)(base, kHostedContextWindow);
+    return (std::max)(base, knownMinContext(modelId));
 }
 
 HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
@@ -237,6 +243,10 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
+    // A helper's answer goes to the agent, which checks the work; and its time is the helper
+    // limit, not the task's limit counted again from the helper's start.
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 0;
     // The run budget is this turn's: helpers stop when its clock or tokens (theirs included) run out.
     cfg.maxTurnTokens = 0;
     cfg.maxTurnSeconds = 0;
@@ -366,7 +376,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 fail(why, "");
             } else {
                 HelperAgent helper(cfg, workspace_, withheld, allowed);
-                const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                // Its own limit, or the task's time limit if that comes first.
+                auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                if (const auto left = turnTimeLeft(); left && *left < deadline - t0) deadline = t0 + *left;
                 std::atomic<bool> timedOut{false};
                 // The run budget is this turn's: each helper's tokens count toward it as they are spent.
                 helper.countTokensToward(*this);

@@ -495,6 +495,16 @@ class SkillLibraryToolsMixin:
                     "skipped — they are listed under 'invalid'. Tell the user; "
                     "a broken skill is missing, not absent."
                 )
+            folder = manager.withheld_project_folder()
+            withheld = manager.withheld_project_skills(folder) if folder else []
+            if withheld:
+                from gaia.skills.manager import untrusted_project_remedy
+
+                payload["project_skills_withheld"] = (
+                    f"{len(withheld)} skill(s) in {folder} are not listed: the "
+                    "user has not trusted that folder. If they ask for one, "
+                    f"tell them so; {untrusted_project_remedy(folder)}"
+                )
             hub_offered = getattr(agent, "model_features", FULL).skill_hub
             if not skills and hub_offered:
                 payload["hint"] = (
