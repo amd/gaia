@@ -1,7 +1,11 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#if SWIFT_PACKAGE
+import ExpoModulesCoreTestSupport
+#else
 import ExpoModulesCore
+#endif
 import Foundation
 import Security
 
