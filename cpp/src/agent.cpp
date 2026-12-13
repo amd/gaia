@@ -2379,10 +2379,34 @@ std::optional<std::string> toolFailure(const json& r);  // defined with the loop
 }  // namespace
 
 namespace {
+// Clipped first so a long file body doesn't make masking slow; the traces show less than this anyway.
+json maskedStrings(json v) {
+    constexpr size_t kMaskedChars = 4000;
+    if (v.is_string()) {
+        const std::string& text = v.get_ref<const std::string&>();
+        return maskCredentials(text.size() > kMaskedChars ? utf8Clip(text, kMaskedChars) + "..." : text);
+    }
+    if (v.is_object() || v.is_array()) {
+        for (auto& e : v) e = maskedStrings(std::move(e));
+    }
+    return v;
+}
+
+// A tool call's arguments as a trace may show them: credentials masked, or withheld when masking fails.
+std::string maskedArgsText(const json& args) {
+    try {
+        return redactToolOutput(maskedStrings(args)).dump(-1, ' ', false, json::error_handler_t::replace);
+    } catch (const std::exception& e) {
+        return std::string("[arguments withheld: they could not be checked for secrets (") + e.what() + ")]";
+    }
+}
+} // namespace
+
+namespace {
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
-    std::string text = args.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::string text = maskedArgsText(args);
     if (text.size() <= kMax) return text;
     return utf8Clip(text, kMax) + "...";
 }
@@ -5145,7 +5169,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = call.args.dump(-1, ' ', false, json::error_handler_t::replace);
+        std::string args = maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
             args = utf8Clip(args, kMaxLoggedArgs) + "... (" + std::to_string(args.size()) + " bytes)";
@@ -5154,7 +5178,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                {"name", call.name},
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
-                               {"ok", call.succeeded}});
+                               {"ok", call.succeeded},
+                               {"refused", !call.executed}});
         if (call.approvalWaitSeconds > 0) {
             toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;
         }

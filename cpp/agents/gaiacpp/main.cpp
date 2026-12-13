@@ -1901,6 +1901,9 @@ int runPrint(const Cli& cli) {
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
+    // Each call with its masked arguments, so a run can be audited from stdout alone.
+    out["tool_calls"] = result.contains("telemetry") ? result["telemetry"].value("tool_calls", gaia::json::array())
+                                                     : gaia::json::array();
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
