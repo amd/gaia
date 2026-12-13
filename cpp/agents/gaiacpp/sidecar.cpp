@@ -34,6 +34,7 @@
 #include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
@@ -2298,7 +2299,7 @@ private:
                             {"model_calls", tally->modelCalls}, {"tool_calls", tally->toolCalls},
                             {"tool_failures", tally->toolFailures}, {"input_tokens", tally->inputTokens},
                             {"output_tokens", tally->outputTokens}};
-                if (!why.empty()) end["why"] = why.substr(0, 600);
+                if (!why.empty()) end["why"] = redactCredentials(maskCredentials(why)).substr(0, 600);
                 logLine("turn " + run->id + " end " + end.dump(-1, ' ', false, json::error_handler_t::replace));
             }
             if (s->console) s->console->detach();

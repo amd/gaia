@@ -2382,7 +2382,8 @@ namespace {
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
-    std::string text = args.dump(-1, ' ', false, json::error_handler_t::replace);
+    // Masked before clipping, so a cut can't leave a key too short to recognise.
+    std::string text = redactCredentials(maskCredentials(args.dump(-1, ' ', false, json::error_handler_t::replace)));
     if (text.size() <= kMax) return text;
     return utf8Clip(text, kMax) + "...";
 }

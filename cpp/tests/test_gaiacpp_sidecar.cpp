@@ -2851,6 +2851,35 @@ TEST_F(GaiacppSidecar, EachTurnLogsItsModelAndToolCallsAndHowItEnded) {
     EXPECT_EQ(end["tool_failures"], 0);
 }
 
+TEST_F(GaiacppSidecar, TheTurnLogMasksATokenInAToolsArguments) {
+    const std::string token = std::string("ghp_") + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / token).string()}}));
+    mock().pushResponse(answerReply("No such file."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-steplog-mask", "read it",
+                            {{"session_id", "chat-steplog-mask"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    std::string log;
+    for (int i = 0; i < 100 && log.find("turn run-steplog-mask end") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        log = readFile(root_ / "sidecar.stderr");
+    }
+    json tool;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        const bool turnLine = line.rfind("step run-steplog-mask ", 0) == 0 || line.rfind("turn run-steplog-mask ", 0) == 0;
+        if (!turnLine) continue;
+        EXPECT_EQ(line.find(token), std::string::npos) << "the token reached the log unmasked: " << line;
+        if (line.rfind("step ", 0) != 0) continue;
+        const json step = json::parse(line.substr(22));
+        if (step.value("kind", "") == "tool") tool = step;
+    }
+    ASSERT_TRUE(tool.is_object()) << log;
+    EXPECT_EQ(tool["name"], "file_read");
+    EXPECT_NE(tool.value("args", "").find("path"), std::string::npos) << tool.dump();
+}
+
 TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {

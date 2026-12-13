@@ -230,8 +230,8 @@ def test_the_client_names_its_own_endpoint_without_credentials():
     assert "secret" not in text and "t0k" not in text and "user" not in text
 
 
-def test_a_cloud_failure_logs_the_providers_reason_but_never_shows_it():
-    """The log keeps what the provider said, masked; the user's message does not."""
+def test_a_cloud_failure_logs_its_status_but_never_the_providers_body():
+    """The log names the model, status and kind of failure; the provider's words stay off disk."""
     client = LemonadeClient(base_url="http://127.0.0.1:9000/api/v1", verbose=False)
     body = {
         "error": "Invalid request parameters",
@@ -239,6 +239,7 @@ def test_a_cloud_failure_logs_the_providers_reason_but_never_shows_it():
             {"message": "Unrecognized key(s) in object: 'chat_template_kwargs'"}
         ],
         "echo": "https://user:hunter2@example.com/x",
+        "code": "sk-reflected-upstream-token",
     }
     with patch("gaia.llm.lemonade_client.log") as log:
         error = client._cloud_failure(400, "venice.some-model", body=body)
@@ -246,8 +247,9 @@ def test_a_cloud_failure_logs_the_providers_reason_but_never_shows_it():
     logged = log.warning.call_args.args
     text = logged[0] % logged[1:]
     assert "venice.some-model" in text and "HTTP 400" in text
-    assert "chat_template_kwargs" in text
-    assert "hunter2" not in text
+    assert type(error).__name__ in text
+    for leaked in ("chat_template_kwargs", "hunter2", "Invalid request", "sk-reflected"):
+        assert leaked not in text
 
 
 # --- classification: 401 vs 403 vs 429 ---------------------------------------
