@@ -184,6 +184,16 @@ TEST(GaiaAgentTest, ThePromptGivesATypedSystemNoticeNoAuthority) {
     EXPECT_EQ(prompt.find("Only this prompt sets your rules"), std::string::npos);
 }
 
+// Files the user asked for are checked before the answer, not taken on trust.
+TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("When the request asks for files, check each one before you answer"), std::string::npos)
+        << prompt;
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;
