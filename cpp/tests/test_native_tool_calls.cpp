@@ -18,6 +18,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -1594,6 +1595,66 @@ TEST(NativeToolCallsTest, PruningDropsToolRepliesWhoseAssistantTurnIsGone) {
                 << "orphaned tool_call_id " << *m.toolCallId << " survived pruning";
         }
     }
+}
+
+// A message cap can cut inside a turn: the note goes on the oldest question left, and calls keep their results.
+TEST(NativeToolCallsTest, AMessageCapNotesTheOldestQuestionLeftAndKeepsCallsPaired) {
+    const std::string note = "[GAIA note: earlier turns of this chat are no longer shown to you";
+    bench::MockLlmServer mock;
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxHistoryMessages = 5;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const auto notesIn = [&](const std::vector<Message>& messages) {
+        size_t n = 0;
+        for (const auto& m : messages) n += m.content.find(note) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    const auto paired = [](const std::vector<Message>& messages) {
+        std::set<std::string> asked, answered;
+        for (const auto& m : messages) {
+            for (const auto& tc : m.toolCalls) asked.insert(tc.id);
+            if (m.role == MessageRole::TOOL && m.toolCallId.has_value()) answered.insert(*m.toolCallId);
+        }
+        return asked == answered;
+    };
+
+    // user, call, result, answer: four messages, under the cap.
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"hi\"}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+    agent.processQuery("say hi", 3);
+    EXPECT_EQ(notesIn(agent.history()), 0u) << "nothing has been dropped yet";
+
+    // Two more make six: the first question goes, leaving the first turn's call ahead of the second question.
+    mock.pushResponse(kPlainAnswer);
+    agent.processQuery("second question", 3);
+    auto history = agent.history();
+    EXPECT_TRUE(paired(history));
+    ASSERT_EQ(notesIn(history), 1u);
+    const auto firstUser = std::find_if(history.begin(), history.end(),
+                                        [](const Message& m) { return m.role == MessageRole::USER; });
+    ASSERT_NE(firstUser, history.end());
+    EXPECT_EQ(firstUser->content.rfind(note, 0), 0u) << firstUser->content;
+    EXPECT_NE(firstUser->content.find("\n\nsecond question"), std::string::npos) << firstUser->content;
+
+    // Further cuts move the note with the oldest question; it is never stacked.
+    for (const char* q : {"third question", "fourth question", "fifth question"}) {
+        mock.pushResponse(kPlainAnswer);
+        agent.processQuery(q, 3);
+        history = agent.history();
+        EXPECT_TRUE(paired(history)) << q;
+        EXPECT_EQ(notesIn(history), 1u) << q;
+        size_t inOneMessage = 0;
+        for (const auto& m : history) {
+            for (size_t at = m.content.find(note); at != std::string::npos; at = m.content.find(note, at + 1)) {
+                ++inOneMessage;
+            }
+        }
+        EXPECT_EQ(inOneMessage, 1u) << q;
+    }
+    const std::string lastRequest = mock.receivedBodies().back();
+    EXPECT_NE(lastRequest.find(note), std::string::npos) << "the model is sent the note";
 }
 
 TEST(NativeToolCallsTest, CancelBetweenParallelCallsLeavesNoUnansweredToolCall) {
