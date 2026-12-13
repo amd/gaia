@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import re
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
@@ -38,6 +37,7 @@ from gaia.agents.base.tool_grants import (
     PATH_TOOLS,
     PROJECT_TRUST_PROMPT_TOOL,
 )
+from gaia.llm.reasoning import strip_reasoning
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -109,8 +109,6 @@ _SECOND_PASS = (
     '{"decision": "allow" or "ask", "reason": "<one short sentence to the user '
     'saying what could go wrong, empty when allowed>"}'
 )
-
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 class AutoCheckError(Exception):
@@ -305,8 +303,14 @@ class AutoReviewer:
         )
 
 
+_THINK_TAG = re.compile(r"<(/?)think>", re.IGNORECASE)
+
+
 def _reply_text(text: str) -> str:
-    return _THINK_BLOCK.sub("", text or "").strip()
+    # All reasoning leaves "": no verdict, so the call is asked about.
+    # Tags are lowered first: the shared rule is case-sensitive.
+    lowered = _THINK_TAG.sub(lambda m: f"<{m.group(1)}think>", text or "")
+    return strip_reasoning(lowered)
 
 
 def _first_word(text: str) -> str:
@@ -343,60 +347,38 @@ def model_asker(model_id: str) -> AskModel:
     Through the model client, under the model lease, on the model's side slot
     when it has one, with thinking off, one attempt, and a bound on the wait.
     """
-    from gaia.daemon.broker_client import (
-        BrokerUnavailableError,
-        lease_wait_limit,
-        model_lease,
-    )
+    from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_client import (
-        SIDE_SLOT,
-        LemonadeClient,
         LemonadeClientError,
-        _model_ids_match,
         cloud_model_provider,
         is_cloud_model,
-        no_thinking_kwargs,
-        reasoning_headroom,
         resolve_lemonade_base_url,
     )
     from gaia.llm.lemonade_manager import LemonadeManager
-    from gaia.llm.retry import RetryPolicy
+    from gaia.ui.side_call import ask_resident_model
 
+    # Unlike the title's _ui_cloud_provider, a bare "hybrid" id reads as local.
     local = not cloud_model_provider(
         model_id, {"recipe": "cloud"} if is_cloud_model(model_id) else None
     )
 
     def ask(prompt: str, max_tokens: int) -> str:
         base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-        client = LemonadeClient(base_url=base_url, verbose=False)
-        client.retry_policy = RetryPolicy(max_attempts=1)
-        kwargs: Dict[str, Any] = dict(no_thinking_kwargs(model_id))
-        if local and not kwargs and model_id.upper().endswith("GGUF"):
-            # Gemma 4 registers no switch, yet reasons on a short prompt.
-            kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
-        budget = max_tokens + (reasoning_headroom(model_id) if local else 512)
-        lease = model_lease(model_id) if local else nullcontext()
         try:
-            with lease_wait_limit(CHECK_TIMEOUT_SECONDS), lease:
-                if local:
-                    loaded = client.health_check().get("all_models_loaded", [])
-                    if not any(
-                        _model_ids_match(m.get("model_name"), model_id) for m in loaded
-                    ):
-                        raise AutoCheckError(f"{model_id} isn't loaded")
-                    if client.slot_count(model_id) > SIDE_SLOT:
-                        kwargs["id_slot"] = SIDE_SLOT
-                data = client.chat_completions(
-                    model_id,
-                    [{"role": "user", "content": prompt}],
-                    max_tokens=budget,
-                    temperature=0,
-                    timeout=CHECK_TIMEOUT_SECONDS,
-                    auto_download=False,
-                    **kwargs,
-                )
+            data = ask_resident_model(
+                model_id,
+                prompt,
+                base_url=base_url,
+                local=local,
+                max_tokens=max_tokens,
+                cloud_max_tokens=max_tokens + 512,
+                temperature=0,
+                timeout=CHECK_TIMEOUT_SECONDS,
+            )
         except (LemonadeClientError, BrokerUnavailableError, OSError) as exc:
             raise AutoCheckError(str(exc) or type(exc).__name__) from exc
+        if data is None:
+            raise AutoCheckError(f"{model_id} isn't loaded")
         try:
             return str(data["choices"][0]["message"].get("content") or "")
         except (LookupError, TypeError, AttributeError) as exc:

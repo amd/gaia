@@ -538,6 +538,46 @@ TEST(GitToolsTest, AnIncludedFileIsJudgedByWhatItSets) {
 
 // Full access answers yes for every approval, so in a repository whose settings name a program the git
 // calls still run without a card: "never an always grant" only stops a saved grant.
+// A long diff once came back cut at 32768 bytes with nothing to say so and its end lost.
+TEST(GitToolsTest, ALongDiffIsMarkedWhereItIsCutAndKeepsItsEnd) {
+    if (!gitAvailable()) GTEST_SKIP() << "git is not on PATH";
+    TempRepo repo("[core]\n\tautocrlf = false\n");
+    if (!repo.ok()) GTEST_SKIP() << "git could not make a test repository";
+    {
+        std::ofstream file(repo.path() / "file.txt", std::ios::binary);
+        for (int i = 0; i < 40000; ++i) file << "changed line " << i << "\n";
+        file << "FINAL-DIFF-LINE\n";
+    }
+    ToolRegistry reg;
+    GitTools::registerAll(reg);
+
+    const json diff = reg.executeTool("git_diff", {{"ref", "HEAD"}, {"path", "file.txt"}});
+    ASSERT_FALSE(diff.contains("error")) << diff.dump().substr(0, 300);
+    std::string text = diff.value("diff", "");
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    EXPECT_NE(text.find("diff --git"), std::string::npos) << text.substr(0, 200);
+    EXPECT_NE(text.find(" bytes of output left out here: this is the first 131072 and the last 131072 of "),
+              std::string::npos)
+        << "about 750 KB of diff is more than the tool keeps";
+    ASSERT_GE(text.size(), 16u);
+    EXPECT_EQ(text.substr(text.size() - 16), "+FINAL-DIFF-LINE") << text.substr(text.size() - 100);
+    EXPECT_TRUE(diff.value("output_truncated", false));
+    EXPECT_EQ(diff.value("files_changed", 0), 1);
+
+    // One that fits comes back whole and unmarked.
+    {
+        std::ofstream file(repo.path() / "file.txt", std::ios::binary);
+        for (int i = 0; i < 4000; ++i) file << "changed line " << i << "\n";
+        file << "FINAL-DIFF-LINE\n";
+    }
+    const json fits = reg.executeTool("git_diff", {{"ref", "HEAD"}, {"path", "file.txt"}});
+    const std::string whole = fits.value("diff", "");
+    EXPECT_GT(whole.size(), 32768u * 2);
+    EXPECT_NE(whole.find("+changed line 3999\n+FINAL-DIFF-LINE"), std::string::npos);
+    EXPECT_EQ(whole.find("left out"), std::string::npos);
+    EXPECT_FALSE(fits.contains("output_truncated"));
+}
+
 TEST(GitToolsTest, AnApprovalThatAlwaysSaysYesRunsEveryGitCallWithoutACard) {
     if (!gitAvailable()) GTEST_SKIP() << "git is not on PATH";
     TempRepo repo("[core]\n\teditor = true\n");

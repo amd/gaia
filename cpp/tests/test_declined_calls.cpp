@@ -204,6 +204,61 @@ TEST(DeclinedCalls, ADeniedWriteIsNotRetriedThroughTheShell) {
     EXPECT_EQ(agent.asked[1], "shell curl example.com");
 }
 
+// dev-tr-7998: a no to running a script is not a no to fixing it, and a new way to run it is asked again.
+TEST(DeclinedCalls, ADeclinedRunLeavesEditingTheScriptOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "cd /work/repo && python test_tools/determine_deps.py --check"));
+    mock.pushResponse(call("c2", "write", {{"path", "/work/repo/test_tools/determine_deps.py"}, {"content", "x"}}));
+    mock.pushResponse(shell("c3", "python3 test_tools/determine_deps.py"));
+    mock.pushResponse(answer("Fixed and ran it."));
+
+    agent.processQuery("fix the dependency script");
+
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /work/repo/test_tools/determine_deps.py",
+                                                   "python3 test_tools/determine_deps.py"}));
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+}
+
+// pc-06: a no to listing a folder leaves the files in it open.
+TEST(DeclinedCalls, ADeclinedListingLeavesTheFolderOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "ls -la \"/c/runs/pc-06-cfo-daily-setup\" 2>&1"));
+    mock.pushResponse(call("c2", "write", {{"path", "/c/runs/pc-06-cfo-daily-setup/outputs/history.tsv"}, {"content", "x"}}));
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("set up the brief");
+
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"write /c/runs/pc-06-cfo-daily-setup/outputs/history.tsv"}));
+}
+
+// kw-07: names in a declined probe's code are not files, so later code that mentions them still asks.
+TEST(DeclinedCalls, ADeclinedProbeLeavesOtherCodeOpen) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE, ToolConfirmResult::DENY};
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c1", "python -c \"import pptx; print(pptx.__version__)\""));
+    mock.pushResponse(shell("c2", "python -c \"import pptx; print(pptx.__version__, 'deck ok')\""));
+    mock.pushResponse(shell("c3", "python -c \"import os; os.remove('old.csv')\""));
+    mock.pushResponse(shell("c4", "rm old.csv"));
+    mock.pushResponse(answer("done"));
+
+    agent.processQuery("build the deck");
+
+    // The quoted file name in declined code is still off-limits to other commands.
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"python -c \"import pptx; print(pptx.__version__, 'deck ok')\""}));
+    EXPECT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+}
+
 TEST(DeclinedCalls, OtherWorkStillAsksAfterOneNo) {
     bench::MockLlmServer mock;
     DeclineAgent agent(cfgFor(mock));
@@ -256,6 +311,52 @@ TEST(DeclinedCalls, AWordThatOnlyContainsAgainIsNotARetry) {
 
     EXPECT_EQ(agent.asked.size(), 1u) << json(agent.asked).dump();
     EXPECT_TRUE(agent.ran.empty());
+}
+
+// A negated re-ask does not lift the decline, including the "not to" forms:
+// only a negator, an optional "to", then a negatable verb is a negation.
+TEST(DeclinedCalls, NotToNegationsDoNotLiftADecline) {
+    for (const char* message :
+         {"I said not to do it", "I told you not to run it", "do not proceed", "please don't proceed"}) {
+        bench::MockLlmServer mock;
+        DeclineAgent agent(cfgFor(mock));
+        agent.initForTest();
+        mock.pushResponse(shell("c1", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("clean up");
+        ASSERT_EQ(agent.asked.size(), 1u) << message;
+
+        agent.reply = ToolConfirmResult::ALLOW_ONCE;
+        mock.pushResponse(shell("c2", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery(message);
+
+        EXPECT_EQ(agent.asked.size(), 1u) << message;
+        EXPECT_TRUE(agent.ran.empty()) << message;
+    }
+}
+
+// Ordinary re-asks still lift; "why not" is a question, not a negation, and a
+// verb the negation list does not name ("worry") does not negate a re-ask.
+TEST(DeclinedCalls, OrdinaryReasksStillLiftADecline) {
+    for (const char* message :
+         {"run it again", "go ahead", "why not run it again?", "not to worry, run it again"}) {
+        bench::MockLlmServer mock;
+        DeclineAgent agent(cfgFor(mock));
+        agent.initForTest();
+        mock.pushResponse(shell("c1", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("clean up");
+        ASSERT_EQ(agent.asked.size(), 1u) << message;
+
+        agent.reply = ToolConfirmResult::ALLOW_ONCE;
+        mock.pushResponse(shell("c2", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery(message);
+
+        EXPECT_EQ(agent.asked.size(), 2u) << message;
+        EXPECT_EQ(agent.ran, (std::vector<std::string>{"rm old.log"})) << message;
+    }
 }
 
 TEST(DeclinedCalls, AClearedChatForgetsThem) {

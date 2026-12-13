@@ -525,8 +525,21 @@ TEST(AgentResilience, ReasoningIsStrippedFromTheAnswer) {
 TEST(AgentResilience, StripReasoningHandlesStrayAndUnclosedTags) {
     EXPECT_EQ(stripReasoning("plan</think>answer"), "answer");
     EXPECT_EQ(stripReasoning("a<think>b</think>c<think>d</think>e"), "ace");
-    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer");
     EXPECT_EQ(stripReasoning("no tags"), "no tags");
+    // A lone close ends reasoning the prompt opened, whatever the answer goes on to quote.
+    EXPECT_EQ(stripReasoning("plan</think>use </think> to close"), "use </think> to close");
+    EXPECT_EQ(stripReasoning("plan</think>a<think>b</think>c"), "ac");
+}
+
+// Python's split_reasoning: only a reply that opens with an unclosed <think> was cut off mid-thought.
+TEST(AgentResilience, AnUnclosedThinkTagIsReasoningOnlyWhenTheReplyOpensWithIt) {
+    EXPECT_EQ(stripReasoning("Wrap it in a <think> tag and the model reasons first."),
+              "Wrap it in a <think> tag and the model reasons first.");
+    EXPECT_EQ(stripReasoning("answer<think>never closed"), "answer<think>never closed");
+    EXPECT_EQ(stripReasoning("<think>cut off mid-thought"), "");
+    EXPECT_EQ(stripReasoning(" \n\t<think>cut off after leading space"), "");
+    EXPECT_EQ(stripReasoning("<think>plan</think>Use <think> to open one."), "Use <think> to open one.");
+    EXPECT_EQ(stripReasoning("a<think>b</think>c<think>never closed"), "ac<think>never closed");
 }
 
 namespace {
@@ -1149,6 +1162,34 @@ TEST(AgentTelemetry, ResultCountsCallsCachedTokensAndPeakContext) {
     EXPECT_EQ(tools[1]["ok"], false);
 }
 
+TEST(AgentTelemetry, ToolCallArgumentsAreMaskedInTheTelemetryAndTheStepLog) {
+    const std::string token = "sk-ant-api03-TELEMETRYSECRET0123456789";
+    bench::MockLlmServer mock;
+    // Nested in an array, and placed past where long strings are clipped.
+    const json args = {{"a", 1}, {"b", 2}, {"notes", json::array({"plain words", "key " + token})},
+                       {"zlong", std::string(5000, 'y') + " " + token}};
+    mock.pushResponse(call("c1", "add", args.dump()));
+    mock.pushResponse(answer("done"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::string stepArgs;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "tool") stepArgs = step.value("args", "");
+    });
+    json r = agent.processQuery("go");
+
+    const json& tools = r["telemetry"]["tool_calls"];
+    ASSERT_EQ(tools.size(), 1u);
+    const std::string logged = tools[0]["args"].get<std::string>();
+    EXPECT_EQ(logged.find("TELEMETRYSECRET"), std::string::npos) << logged;
+    EXPECT_NE(logged.find("plain words"), std::string::npos) << "masking hid more than the credential: " << logged;
+    EXPECT_EQ(tools[0]["refused"], false);
+    const std::string sent = "(" + std::to_string(args.dump().size()) + " bytes)";
+    EXPECT_NE(logged.find(sent), std::string::npos) << "the cut names the size sent, not the clipped size: " << logged;
+    EXPECT_FALSE(stepArgs.empty());
+    EXPECT_EQ(stepArgs.find("TELEMETRYSECRET"), std::string::npos) << stepArgs;
+}
+
 TEST(AgentTelemetry, UsageWithoutCacheDetailsReportsZeroCached) {
     bench::MockLlmServer mock;
     json body = json::parse(answer("hi"));
@@ -1741,6 +1782,28 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+}
+
+TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", "{}"));
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::vector<json> llm, tools;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+        if (step.value("kind", "") == "tool") tools.push_back(step);
+    });
+    agent.processQuery("go");
+    ASSERT_EQ(llm.size(), 2u);
+    EXPECT_EQ(llm[0]["native_tool_calls"], 1) << "the first reply asked for a tool";
+    EXPECT_EQ(llm[1]["native_tool_calls"], 0);
+    EXPECT_GT(llm[1]["reply_chars"].get<size_t>(), 0u);
+    EXPECT_TRUE(llm[0].contains("finish_reason"));
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_FALSE(tools[0]["ok"].get<bool>());
+    EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
 }
 
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {
@@ -2577,11 +2640,11 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     }
     EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
     // A small budget stays as set too.
-    bench::MockLlmServer small;
-    small.enableSseStreaming(true);
-    for (int i = 0; i < 3; ++i) small.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
-    small.pushSseStream(reasoningThen(0, "Acted."));
-    AgentConfig smallCfg = cfgFor(small);
+    bench::MockLlmServer smallMock;
+    smallMock.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) smallMock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    smallMock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig smallCfg = cfgFor(smallMock);
     smallCfg.streaming = true;
     smallCfg.headless = true;
     smallCfg.reasoningBudget = 8192;
@@ -2591,8 +2654,8 @@ TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     ResilienceAgent smallAgent(smallCfg);
     smallAgent.initForTest();
     smallAgent.processQuery("go");
-    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 8192 tokens"), std::string::npos)
-        << lastUserText(small.receivedBodies()[3]);
+    EXPECT_NE(lastUserText(smallMock.receivedBodies()[3]).find("ran past 8192 tokens"), std::string::npos)
+        << lastUserText(smallMock.receivedBodies()[3]);
 }
 
 namespace {

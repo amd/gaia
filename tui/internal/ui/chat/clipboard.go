@@ -15,6 +15,8 @@ import (
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/amd/gaia/tui/internal/textutil"
 )
 
 // The whole point of a terminal answer is to use it somewhere else — paste the
@@ -265,17 +267,7 @@ func pasteImageHint(path string, size int, err error) string {
 	if err != nil {
 		return fmt.Sprintf("could not paste the clipboard image: %v", err)
 	}
-	return fmt.Sprintf("pasted image saved to %s (%s)", path, formatByteSize(size))
-}
-
-func formatByteSize(n int) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	if n < 1024*1024 {
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	}
-	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	return fmt.Sprintf("pasted image saved to %s (%s)", path, textutil.FormatBytes(int64(size)))
 }
 
 // quotePathForComposer wraps path in double quotes when it contains

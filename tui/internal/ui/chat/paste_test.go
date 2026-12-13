@@ -312,7 +312,7 @@ func TestFailedImagePasteSaysSo(t *testing.T) {
 	}
 }
 
-// --- pure helpers: writeClipboardImageToTemp, formatByteSize, quotePathForComposer --
+// --- pure helpers: writeClipboardImageToTemp, quotePathForComposer --
 
 func TestWriteClipboardImageToTempWritesARealFile(t *testing.T) {
 	png := []byte{0x89, 'P', 'N', 'G', 1, 2, 3, 4}
@@ -342,22 +342,6 @@ func TestQuotePathForComposer(t *testing.T) {
 	for _, c := range cases {
 		if got := quotePathForComposer(c.in); got != c.want {
 			t.Errorf("quotePathForComposer(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
-func TestFormatByteSize(t *testing.T) {
-	cases := []struct {
-		n    int
-		want string
-	}{
-		{500, "500 B"},
-		{2048, "2.0 KB"},
-		{5 * 1024 * 1024, "5.0 MB"},
-	}
-	for _, c := range cases {
-		if got := formatByteSize(c.n); got != c.want {
-			t.Errorf("formatByteSize(%d) = %q, want %q", c.n, got, c.want)
 		}
 	}
 }
