@@ -4,7 +4,7 @@
 """Pydantic models for GAIA Agent UI API."""
 
 import sys
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -112,6 +112,11 @@ class SystemStatus(BaseModel):
     # None for GAIA's own server, which GAIA starts by itself.
     start_instruction: Optional[str] = None
     start_command: Optional[str] = None
+    # Structured form of a start hint: a stable code plus its parts
+    # (address, commands, context size), so the UI words it in its own
+    # language. ``start_instruction`` remains the English fallback as sent.
+    start_hint_key: Optional[str] = None
+    start_hint_params: Dict[str, Union[str, int]] = Field(default_factory=dict)
     # Extended Lemonade info (settings modal)
     lemonade_version: Optional[str] = None
     model_size_gb: Optional[float] = None
@@ -796,6 +801,10 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # A structured warning's locale key and params (#7116), so a reopened chat
+    # renders the saved warning in the reader's language, not its English label.
+    key: Optional[str] = None
+    params: Optional[Dict[str, str]] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
@@ -962,6 +971,8 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
+    # Whether asking again could succeed, when the failure was classified; None is unknown.
+    retryable: Optional[bool] = None
 
 
 class MessageListResponse(BaseModel):

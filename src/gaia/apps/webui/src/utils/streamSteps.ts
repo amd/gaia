@@ -3,9 +3,18 @@
 
 import { getT } from '../i18n/useT';
 import type { StreamEvent, AgentStep } from '../types';
-import { agentEventToStep as buildStep, statusText as buildStatusText } from './streamSteps.core';
+import { agentEventToStep as buildStep, statusText as buildStatusText, warningText as warningTextFor } from './streamSteps.core';
 
 export { isProgressTick } from './streamSteps.core';
+
+/** A structured warning's text in the chosen language; see streamSteps.core. */
+export function warningText(
+    key: string | undefined,
+    params: Record<string, string> | undefined,
+    fallback: string,
+): string {
+    return warningTextFor(key, params, fallback, getT());
+}
 
 /** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent): string {

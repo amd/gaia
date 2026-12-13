@@ -538,6 +538,10 @@ def _dispatch_one(
             )
         if event.get("level") == "warning":
             status["status"] = "warning"
+            if isinstance(event.get("key"), str):
+                status["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    status["params"] = event["params"]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
