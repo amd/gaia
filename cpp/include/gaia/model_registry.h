@@ -69,6 +69,10 @@ GAIA_API int knownMinContext(const std::string& modelId);
 /// whose template has no such switch, so the request carries none.
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
 
+/// Whether ``modelId`` thinks on the first reply of a turn (and after a
+/// mid-turn follow-up) even when ``knownThinking`` is false. Mirrors
+/// ``think_first_reply`` in Python's ``MODELS``.
+GAIA_API bool knownThinkFirstReply(const std::string& modelId);
 /// Whether ``modelId`` runs with thinking on when ``reasoningEffort`` is sent
 /// on the request, mirroring Python's ``requested_thinking``. Models without
 /// the ``enable_thinking`` switch still return nothing; for models with the

@@ -346,6 +346,8 @@ export interface ContextUsage {
     history_used: number;
     turns_in_view: number;
     turns_hidden: number;
+    /** Earlier turns a stored summary stands in for; neither in view nor hidden. */
+    turns_summarized?: number;
     /** Oldest turns the next overflow drops, by their question. */
     at_risk: string[];
     at_risk_tokens: number;
@@ -471,7 +473,7 @@ export interface RetryResult {
 /** GET /api/chat/context: the meter's numbers, or why there are none yet. */
 export type ContextUsageResult =
     | ({ available: true } & ContextUsage)
-    | { available: false; reason: string; reason_code?: string };
+    | { available: false; reason: string; reason_code?: string; reason_detail?: string };
 
 /** POST /api/chat/retry-with/choose: which answer the chat now continues from. */
 export type RetryChoice = { kept: 'original' } | {
@@ -500,7 +502,7 @@ export interface Message {
     stopState?: 'stopped' | 'unconfirmed';
     /** Error the server reported while a stopped turn was closing. */
     stopError?: string;
-    /** Client-side: this reply stands in for a turn that failed before answering. */
+    /** A model failure ended this turn (saved by the server, or on `done`), or, client-side, this reply stands in for a turn that failed before answering. */
     failed?: boolean;
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
@@ -511,6 +513,8 @@ export interface Message {
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
+    /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
+    retryable?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -612,6 +616,8 @@ export interface AgentProgram {
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
+    /** The program the GAIA agent runs on right now; null when it isn't running. Can differ from `current`. */
+    running?: string | null;
     programs: AgentProgram[];
     download: AgentDownload;
 }
@@ -708,6 +714,10 @@ export interface SystemStatus {
     start_instruction?: string | null;
     /** Shell command, or null on hosts started from a GUI (tray / app). */
     start_command?: string | null;
+    /** Structured start hint: a stable code, words it in the UI language. */
+    start_hint_key?: string | null;
+    /** Parts of the hint above (address, commands, context size). */
+    start_hint_params?: Record<string, string | number>;
     model_loaded: string | null;
     embedding_model_loaded: boolean;
     disk_space_gb: number;
@@ -761,6 +771,8 @@ export interface SystemStatus {
     probe_warnings?: string[];
     /** The folder that holds the chat database. */
     data_dir?: string | null;
+    /** The system the backend runs on, which is where a command runs. */
+    host_os?: 'windows' | 'macos' | 'linux';
 }
 
 /**
@@ -917,6 +929,10 @@ export interface AgentStep {
     label: string;
     /** Detailed content shown when expanded. */
     detail?: string;
+    /** A structured warning's locale key (#7116); rendered over `label` when known. */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Tool name (for type='tool'). */
     tool?: string;
     /** Governance decision (for type='policy_alert'). */
@@ -1142,6 +1158,8 @@ export interface ProviderModel {
     tokens_per_second?: number | null;
     /** Setup's tag: covered by GAIA's evals, or not; null for a model with no such tag. Local models only. */
     support?: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
+    backend_untested?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */
@@ -1229,6 +1247,35 @@ export interface ContextChoice {
     note: string | null;
     /** On PUT for a loaded model: whether GAIA started reloading it at the new size. */
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
+}
+
+/** Why a chat's older turns can't be summarized before its window shrinks. */
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
+
+/** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
+    model: string;
+    local: true;
+    window: number;
+    turns: number;
+    history_tokens: number;
+    history_budget: number;
+    /** False until the chat's agent has measured its prompt and tools since GAIA started. */
+    overhead_measured: boolean;
+    summaries: { available: boolean; blocker: SummaryBlocker | null };
+    /** With `ctx_size`: whether that window holds the history. */
+    fit?: { ctx_size: number; history_budget: number; fits: boolean; turns_hidden: number };
+};
+
+/** POST /api/chat/compact/{id}: older turns folded into the chat's summary. */
+export interface ChatCompacted {
+    ctx_size: number;
+    history_budget: number;
+    turns_folded: number;
+    tokens_before: number;
+    tokens_after: number;
+    summary_tokens: number;
+    fits: boolean;
 }
 
 /** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
@@ -1393,13 +1440,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

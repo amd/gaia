@@ -40,6 +40,8 @@
 #include <sys/locking.h>
 #include <sys/stat.h>
 #include <windows.h>
+
+#include "win_utf8.h"
 #else
 #include <csignal>
 #include <fcntl.h>
@@ -837,15 +839,6 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
 
 #ifdef _WIN32
 
-std::wstring utf8ToWide(const std::string& s) {
-    if (s.empty()) return L"";
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return L"";
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
 std::wstring quoteWindowsArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out(1, L'"');
@@ -935,11 +928,11 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     si.hStdOutput = outW;
     si.hStdError = errW;
 
-    const std::wstring appW = utf8ToWide(program);
+    const std::wstring appW = detail::widen(program);
     std::wstring cmdLine = quoteWindowsArg(appW);
     for (size_t i = 1; i < argv.size(); ++i) {
         cmdLine.push_back(L' ');
-        cmdLine += quoteWindowsArg(utf8ToWide(argv[i]));
+        cmdLine += quoteWindowsArg(detail::widen(argv[i]));
     }
 
     PROCESS_INFORMATION pi{};
@@ -1717,6 +1710,24 @@ json AutomationStore::describe(const Automation& item) {
 }
 
 void AutomationStore::registerTools(ToolRegistry& registry) {
+    // A ref that names no automation fails before the user is asked to approve it.
+    const auto knownRef = [this](const std::vector<ToolParameter>& params) -> ToolValidateCallback {
+        return [this, params](const std::string&, const json& args) -> json {
+            json checked = ToolRegistry::coerceArgsToSchema(params, args);
+            const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
+            if (!invalid.empty()) throw std::invalid_argument(invalid);
+            const std::string ref = checked.value("ref", std::string());
+            std::vector<Automation> items;
+            try {
+                items = this->list();
+            } catch (const std::exception& e) {
+                throw std::invalid_argument(std::string("The automations could not be read: ") + e.what());
+            }
+            if (findIndex(items, ref) < 0) throw missingError(ref, items);
+            return checked;
+        };
+    };
+
     ToolInfo listTool;
     listTool.name = "list_automations";
     listTool.description =
@@ -1793,7 +1804,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo editTool;
     editTool.name = "edit_automation";
     editTool.description =
-        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change.";
+        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change. "
+        "It changes automations only, never a file: edit files with the file tools.";
     editTool.parameters = {
         {"ref", ToolParamType::STRING, true, "The automation's id or exact name."},
         {"name", ToolParamType::STRING, false, "New name."},
@@ -1833,6 +1845,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    editTool.validateArgs = knownRef(editTool.parameters);
     registry.registerTool(std::move(editTool));
 
     ToolInfo pauseTool;
@@ -1853,6 +1866,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    pauseTool.validateArgs = knownRef(pauseTool.parameters);
     registry.registerTool(std::move(pauseTool));
 
     ToolInfo resumeTool;
@@ -1873,6 +1887,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    resumeTool.validateArgs = knownRef(resumeTool.parameters);
     registry.registerTool(std::move(resumeTool));
 
     ToolInfo removeTool;
@@ -1896,6 +1911,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    // No knownRef here: a reminder that already ran is out of the list, yet its waiting message is removed by name.
     registry.registerTool(std::move(removeTool));
 }
 

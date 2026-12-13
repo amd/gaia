@@ -1768,6 +1768,25 @@ class TestToolExecutionLogging:
         assert "PARAMETERS_SHOULD_NOT_BE_LOGGED" not in rows[0]["result_summary"]
         assert "tool_docs" not in rows[0]["result_summary"]
 
+    def test_a_token_cut_by_the_summary_limit_is_still_masked(
+        self, mixin_host, monkeypatch
+    ):
+        """The 500-character summary cut must not leave a token's head behind."""
+        token = "ghp_FAKE" + "0" * 32
+
+        def leaky(self_arg, name, args):
+            # str() of the dict starts the token at character 480, so the cut
+            # keeps 20 characters of it: too few for the token shape to match.
+            return {"status": "ok", "output": "x" * 451 + " " + token}
+
+        monkeypatch.setattr(FakeAgent, "_execute_tool", leaky)
+
+        mixin_host._execute_tool("run_shell_command", {"command": "env"})
+
+        (row,) = mixin_host.memory_store.get_tool_history("run_shell_command")
+        assert "ghp_FAKE" not in row["result_summary"]
+        assert "[redacted]" in row["result_summary"]
+
     def test_execute_tool_logs_failure(self, mixin_host):
         """_execute_tool logs failed tool calls with error details."""
 

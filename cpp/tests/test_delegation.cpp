@@ -39,6 +39,7 @@ public:
         std::string body;
         int status = 200;
         int delayMs = 0;
+        std::string retryAfter;  // sent as the Retry-After header when set
     };
     using Responder = std::function<Reply(const json& request)>;
 
@@ -73,6 +74,7 @@ public:
             --inFlight_;
             res.status = reply.status;
             res.set_content(reply.body, "application/json");
+            if (!reply.retryAfter.empty()) res.set_header("Retry-After", reply.retryAfter);
         };
         server_.Post("/api/v1/chat/completions", chat);
         server_.Post("/v1/chat/completions", chat);
@@ -221,6 +223,33 @@ TEST(HelperWidth, AHostedModelGetsTheCloudWidth) {
     ModelCapacity cloud;
     cloud.recipe = "cloud";
     EXPECT_EQ(helperWidth("some-id", "http://localhost:13305/api/v1", cloud, -1).source, "cloud");
+}
+
+// ---- Unset window ----
+
+TEST(UnsetWindow, AHostedModelStartsAtItsProvidersWindow) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    EXPECT_EQ(unsetWindowFor("fireworks.deepseek-v4p1-flash", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("amd.DeepSeek-V4.1-Flash", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("accounts/fireworks/models/x", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("some-id", "https://api.fireworks.ai/inference/v1", 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("venice.fast", lemonade, 32768, /*cloud=*/true), kHostedContextWindow);
+}
+
+TEST(UnsetWindow, ALocalModelGetsTheBaseOrItsOwnFloor) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    EXPECT_EQ(unsetWindowFor("mock-model", lemonade, 32768), 32768);
+    EXPECT_EQ(unsetWindowFor("Gemma-4-E4B-it-GGUF", lemonade, 32768), 65536);
+}
+
+TEST(UnsetWindow, LookalikeNamesAndLargerBasesAreNotTakenForHosted) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    // Only a prefix names a provider: these are local models.
+    for (const std::string id : {"my-fireworks.model", "xamd.model", "fireworks-local-GGUF", "AMD-Llama-GGUF"}) {
+        EXPECT_EQ(unsetWindowFor(id, lemonade, 32768), 32768) << id;
+    }
+    // A hosted model never shrinks a window that is already larger.
+    EXPECT_EQ(unsetWindowFor("fireworks.x", lemonade, 262144), 262144);
 }
 
 TEST(HelperWidth, ALocalModelGetsItsSlotsUpToFour) {
@@ -387,6 +416,43 @@ TEST(DelegateTask, HelpersRunSideBySideAndTheirConclusionsComeBack) {
     EXPECT_EQ(stats["runs"], 4);
     EXPECT_EQ(stats["ok"], 4);
     EXPECT_EQ(stats["input_tokens"], 800);
+}
+
+TEST(DelegateTask, AHelpersRetriesAreCountedInItsRecordAndTheTotals) {
+    Workdir w;
+    std::atomic<int> helperCalls{0};
+    RoutedServer server([&](const json& req) {
+        if (!isHelper(req)) return RoutedServer::Reply{answer("parent")};
+        if (++helperCalls > 1) return RoutedServer::Reply{answer("the note says hello")};
+        RoutedServer::Reply slowDown;
+        slowDown.body = R"({"error":{"message":"slow down"}})";
+        slowDown.status = 429;
+        slowDown.retryAfter = "0";  // retry at once: the test is about the count, not the wait
+        return slowDown;
+    });
+    AgentConfig c = cfgFor(server.lemonadeUrl());
+    c.llmRetries = 1;
+    GaiaAgent agent(c, optionsFor(w));
+
+    const json r = delegate(agent, tasksFor({"what does note.txt say"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 1u);
+    EXPECT_EQ(r["helpers"][0]["status"], "ok");
+    EXPECT_EQ(r["helpers"][0]["llm_retries"], 1);
+    EXPECT_EQ(r["helpers"][0]["rate_limited"], 1) << "the 429 was the retried attempt";
+    EXPECT_EQ(helperCalls.load(), 2) << "one 429, then the answer";
+
+    const json stats = agent.helperStats();
+    EXPECT_EQ(stats["runs"], 1);
+    EXPECT_EQ(stats["llm_retries"], 1);
+    EXPECT_EQ(stats["rate_limited"], 1);
+
+    // A later helper that was not rate limited adds to the runs, not to the counters.
+    ASSERT_EQ(delegate(agent, tasksFor({"read it again"})).value("status", ""), "success");
+    const json after = agent.helperStats();
+    EXPECT_EQ(after["runs"], 2);
+    EXPECT_EQ(after["llm_retries"], 1);
+    EXPECT_EQ(after["rate_limited"], 1);
 }
 
 TEST(DelegateTask, AHelperIsNeverOfferedDelegateTaskOrAWriteTool) {

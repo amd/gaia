@@ -169,7 +169,7 @@ See [eval-scorecard docs](https://amd-gaia.ai/docs/reference/eval-scorecard) and
 
 ## Performance
 
-_Measured on the run environment above (model / hardware / gaia_commit / corpus size); the perf gate is report-only, so these are observed values, not pass/fail bars (see `tests/fixtures/email/perf_gate_thresholds.json`)._
+_Measured on the run environment above (model / hardware / gaia_commit / corpus size); the perf gate is report-only, so these are observed values, not pass/fail bars (see `tests/fixtures/gaia/perf_gate_thresholds.json`)._
 
 | Metric | Value |
 |--------|-------|

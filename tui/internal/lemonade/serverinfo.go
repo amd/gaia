@@ -119,6 +119,8 @@ func describeEntry(e loadedEntry, defaultBackend string) *LoadedModel {
 		}
 	case strings.Contains(strings.ToLower(e.Device), "npu"):
 		m.Backend = "npu"
+	case e.Recipe != "":
+		m.Backend = e.Recipe
 	}
 	return m
 }
