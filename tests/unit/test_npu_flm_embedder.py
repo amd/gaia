@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 
 # ---------------------------------------------------------------------------
 # Device -> embedder resolution
@@ -41,6 +40,57 @@ class TestDeviceEmbedderResolution:
         embedder = get_embedding_model_for_device(device)
         assert embedder == "user.embeddinggemma-300m-GGUF"
         assert embedder in INIT_PROFILES["gaia"]["models"]
+
+    @pytest.mark.parametrize(
+        "keys, embedder",
+        [
+            # The NPU build's search isn't proven, so an NPU PC embeds on the GPU.
+            ({"default_device": "npu"}, "user.embeddinggemma-300m-GGUF"),
+            ({"default_device": "gpu"}, "user.embeddinggemma-300m-GGUF"),
+            # A saved choice from before it was withdrawn still loads.
+            ({"embedding_device": "npu"}, "embed-gemma-300m-FLM"),
+        ],
+    )
+    def test_one_embedder_per_pc(self, keys, embedder, tmp_path, monkeypatch):
+        """One per PC: a chat on the other device must not change it (#6008)."""
+        import json
+
+        from gaia import config as config_mod
+        from gaia.agents.registry import machine_embedding_model
+
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps(keys), encoding="utf-8")
+        monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", config_file)
+        assert machine_embedding_model() == embedder
+
+    @pytest.mark.parametrize(
+        "before, profile, after",
+        [
+            ("npu", "gaia", "npu"),  # the app's own setup on an NPU PC
+            ("gpu", "gaia", "gpu"),
+            ("npu", "npu", "npu"),
+            ("gpu", "npu", "npu"),
+            ("npu", "chat", "gpu"),  # a GPU-only profile chosen on purpose
+        ],
+    )
+    def test_setup_keeps_an_npu_pcs_device(
+        self, before, profile, after, tmp_path, monkeypatch
+    ):
+        """The app's own setup leaves an NPU PC's chat on the NPU."""
+        import json
+
+        from gaia import config as config_mod
+        from gaia.config import GaiaConfig
+        from gaia.installer.init_command import InitCommand
+
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({"default_device": before}), encoding="utf-8")
+        monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", config_file)
+        init = InitCommand.__new__(InitCommand)
+        init.profile = profile
+        init._record_chat_choice = lambda config: None
+        GaiaConfig.update(init._apply_profile_to)
+        assert GaiaConfig.load().default_device == after
 
     def test_device_config_carries_embedder(self):
         """The embedder choice lives next to the chat model in DeviceConfig."""
@@ -67,11 +117,14 @@ class TestModelRegistry:
         # FLM/NPU server 500s on a tools payload, like the e2b chat model.
         assert mr.tool_calling is False
 
-    def test_npu_init_profile_downloads_flm_embedder(self):
+    def test_npu_init_profile_downloads_the_gpu_embedder(self):
+        """An NPU PC embeds on the GPU, so setup must download that embedder."""
+        from gaia.agents.registry import DEFAULT_EMBEDDING_MODEL
         from gaia.installer.init_command import INIT_PROFILES
 
         models = INIT_PROFILES["npu"]["models"]
-        assert "embed-gemma-300m-FLM" in models
+        assert DEFAULT_EMBEDDING_MODEL in models
+        assert "embed-gemma-300m-FLM" not in models
         # Chat model must remain so both pull on `gaia init --profile npu`.
         assert "gemma4-it-e4b-FLM" in models
 
@@ -116,7 +169,7 @@ def _init_with_embedder(host, db_path, *, model, dim):
 
 class TestDynamicDim:
     def test_dim_derived_from_live_embedder(self, tmp_path, monkeypatch):
-        """A 512-dim embedder yields a 512-dim FAISS index — no hardcoded 768."""
+        """A 512-dim embedder yields a 512-dim vector index — no hardcoded 768."""
         monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
         host = _make_host()
         _init_with_embedder(
@@ -124,11 +177,9 @@ class TestDynamicDim:
         )
         assert host._embedding_dim == 512
         assert host._embedding_model == "embed-gemma-300m-FLM"
-        # When faiss is available, the index is built at the derived dim, not
-        # the module default. faiss is optional, so skip this leg without it.
-        require_faiss()
-        assert host._faiss_index is not None
-        assert host._faiss_index.d == 512
+        # The index is built at the derived dim, not the module default.
+        assert host._vector_index is not None
+        assert host._vector_index.d == 512
 
     def test_default_embedder_when_unspecified(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)

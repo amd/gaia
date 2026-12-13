@@ -72,8 +72,8 @@ class _Host(MemoryMixin):
     def __init__(self, db_path, chat):
         self.chat = chat
         self._test_embedder = _HashEmbedder()
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
         self.init_memory(db_path=db_path, context="global", embedding_model="test-hash")
         assert self._memory_store is not None, self._memory_unavailable_detail
         self.register_memory_tools()
@@ -131,7 +131,7 @@ class TestOnlyARealRecallCountsAsAUse:
         ids = [store.store(category="fact", content=f, confidence=0.4) for f in facts]
         assert len(set(ids)) == len(facts)
         host._backfill_embeddings()
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
 
         returned = host._hybrid_search("river", top_k=2)
 
@@ -148,7 +148,7 @@ class TestOnlyARealRecallCountsAsAUse:
             confidence=0.4,
         )
         host._backfill_embeddings()
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
 
         for text in (
             "I went for a walk by the river in Calgary today",
@@ -330,7 +330,7 @@ class TestReviewedEdges:
         )
         before = store.get_item(kid)
         host._backfill_embeddings()
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
 
         host._hybrid_search("bees roof", top_k=3)
 

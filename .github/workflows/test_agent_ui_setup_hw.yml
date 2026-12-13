@@ -1,0 +1,153 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+# A new user's first run of the Agent UI on real AMD hardware: the setup
+# screens, clicked in Chromium, from an empty home and an empty model cache on
+# a fresh Strix Halo, with a real Lemonade and real model downloads, until every
+# Test row passes.
+#
+# Every other run of these screens (test_setup_journey.yml,
+# test_installers_headless.yml) talks to installer/headless/fake_model_server.py,
+# so an answer only a real Lemonade gives never reaches them. The journey is
+# src/gaia/apps/webui/e2e/installed.journey.ts, the one the installer journey
+# runs, pointed at this checkout's backend.
+#
+# Self-hosted and slow (a real download of the model this PC is offered), so it
+# runs on RC tags, Mondays, main pushes that touch setup, dispatch, and only
+# the pull requests that change this workflow. The backend, Lemonade and the browser share ONE step because a
+# process started in one step does not survive the step boundary on this pool.
+
+name: Agent UI Setup (Hardware)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 9 * * 1"    # Mondays, after test_gaia_init_hw.yml's 09:00 run
+  push:
+    tags:
+      - 'v*.*.*-rc*'
+    branches: [main]
+    paths:
+      - '.github/workflows/test_agent_ui_setup_hw.yml'
+      - 'src/gaia/ui/routers/setup.py'
+      - 'src/gaia/ui/setup_plan.py'
+      - 'src/gaia/ui/setup_runner.py'
+      - 'src/gaia/installer/**'
+      - 'src/gaia/llm/lemonade_embedded.py'
+      - 'src/gaia/llm/lemonade_manager.py'
+      - 'src/gaia/apps/webui/src/components/Setup*.tsx'
+      - 'src/gaia/apps/webui/src/components/setup/**'
+      - 'src/gaia/apps/webui/e2e/harness.ts'
+      - 'src/gaia/apps/webui/e2e/installed.journey.ts'
+      - 'src/gaia/apps/webui/e2e/playwright.config.ts'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - '.github/workflows/test_agent_ui_setup_hw.yml'
+
+# The pool hands out one machine per job; a superseded run would hold hardware.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Agent UI setup (cold, real Lemonade)
+    # Same-repo PRs only: fork code must never run on the lab pool.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.draft == false ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
+    # `Windows` is load-bearing: most of the pool's Halos are Linux.
+    runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Python environment
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '.[ui]'
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Build the Agent UI and install Chromium
+        working-directory: src/gaia/apps/webui
+        shell: powershell
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
+        run: |
+          # Dependabot writes the Agent UI lockfile with npm 11; Node 22 ships npm 10.
+          npx -y npm@11 ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "The Agent UI build failed" }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw "Installing Chromium for Playwright failed" }
+
+      - name: Set up GAIA through the Agent UI, from an empty home
+        shell: powershell
+        timeout-minutes: 160
+        env:
+          GAIA_HOME: ${{ runner.temp }}\gaia_home
+          # An empty model cache, so the download is real: the pool shares one.
+          HF_HOME: ${{ runner.temp }}\hf_home
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          NO_PROXY: "localhost,127.0.0.1"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
+          GAIA_E2E_SCREENS: ${{ runner.temp }}\agent-ui-setup\screens
+          # The model this PC is offered can be tens of GB, downloaded for real.
+          GAIA_E2E_TIMEOUT_MINUTES: '150'
+          GAIA_E2E_STEP_MINUTES: '120'
+        run: |
+          foreach ($cold in @($env:GAIA_HOME, $env:HF_HOME)) {
+              if (Test-Path $cold) { throw "$cold already exists - this run would not start cold." }
+          }
+          $logs = Join-Path $env:RUNNER_TEMP 'agent-ui-setup'
+          New-Item -ItemType Directory -Force -Path $logs | Out-Null
+          $ui = Join-Path $env:GITHUB_WORKSPACE 'src\gaia\apps\webui'
+          $port = 4317
+          $backend = Start-Process -FilePath python -PassThru -NoNewWindow `
+              -ArgumentList @('-m', 'gaia.ui.server', '--host', '127.0.0.1', '--port', "$port", '--ui-dist', (Join-Path $ui 'dist')) `
+              -RedirectStandardOutput (Join-Path $logs 'backend.out.log') -RedirectStandardError (Join-Path $logs 'backend.err.log')
+          $deadline = (Get-Date).AddMinutes(3)
+          $up = $false
+          while (-not $up -and -not $backend.HasExited -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 2
+              try { Invoke-RestMethod "http://127.0.0.1:$port/api/health" -TimeoutSec 5 | Out-Null; $up = $true } catch { }
+          }
+          if (-not $up) {
+              Get-Content (Join-Path $logs 'backend.err.log') -Tail 80 -ErrorAction SilentlyContinue
+              throw "The Agent UI backend did not answer /api/health on port $port within 3 minutes; its log is above."
+          }
+
+          Push-Location $ui
+          $env:GAIA_E2E_BASE_URL = "http://127.0.0.1:$port"
+          npx playwright test -c e2e/playwright.config.ts --project=en
+          $code = $LASTEXITCODE
+          Pop-Location
+
+          # Only what this step started: the backend, then GAIA's own Lemonade.
+          Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+          & gaia lemonade embedded stop
+          Remove-Item -Recurse -Force $env:HF_HOME -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
+
+      - name: Upload screens, trace and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-ui-setup-hw
+          path: |
+            ${{ runner.temp }}/agent-ui-setup
+            src/gaia/apps/webui/e2e/test-results
+            ${{ runner.temp }}/gaia_home/**/*.log
+          if-no-files-found: warn
+          retention-days: 14

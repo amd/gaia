@@ -33,10 +33,13 @@ _TOOL_REGISTRY: dict[str, dict] = {}
 _SUPPORTED_TOOL_KWARGS = (
     "atomic",
     "display_label",
+    "draft_argument",
+    "draft_target",
     "timeout",
     "timeout_arg",
     "preflight",
     "dedup_key",
+    "model_view",
     "registry",
     "override",
 )
@@ -52,15 +55,17 @@ class DuplicateToolError(ValueError):
 
 
 @contextmanager
-def tool_build() -> Iterator[None]:
+def tool_build() -> Iterator[set[str]]:
     """Scope one agent's tool registration, so a name collision inside it raises.
 
     The global registry outlives any one agent: a tool left by an earlier
-    agent's build is replaced, not a collision.
+    agent's build is replaced, not a collision. Yields the names this build
+    writes to the global registry.
     """
-    token = _BUILD_NAMES.set(set())
+    names: set[str] = set()
+    token = _BUILD_NAMES.set(names)
     try:
-        yield
+        yield names
     finally:
         _BUILD_NAMES.reset(token)
 
@@ -332,10 +337,13 @@ def tool(
     *,
     atomic: bool = False,
     display_label: str | None = None,
+    draft_argument: str | None = None,
+    draft_target: Callable[[Dict[str, Any]], Any] | None = None,
     timeout: float | None = None,
     timeout_arg: str | None = None,
     preflight: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]] | None = None,
     dedup_key: list[str] | tuple[str, ...] | None = None,
+    model_view: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None,
     registry: dict[str, dict] | None = None,
     override: bool = False,
     **unexpected_kwargs: object,
@@ -350,6 +358,10 @@ def tool(
         func: Function to register as a tool (when used as @tool)
         atomic: If True, marks this tool as atomic (can execute without multi-step planning)
         display_label: Optional user-facing label for UI progress strips
+        draft_argument: Name of a text parameter the UI may show as a live
+            draft while the model is still writing the call (a deck's Markdown).
+        draft_target: Maps the call's string arguments written so far to the
+            file the draft is for, so the UI can name it. Needs draft_argument.
         timeout: Per-tool execution limit in seconds. Overrides the global
             ``GAIA_AGENT_TOOL_TIMEOUT`` default in ``Agent._execute_tool``. Set
             this on tools that legitimately run long (e.g. image generation that
@@ -367,6 +379,10 @@ def tool(
             Calls that agree on these count as repeats even when other
             arguments (e.g. a free-text ``reason``) differ. ``None`` (the
             default) compares every argument.
+        model_view: Given the tool's dict result, returns the copy the model
+            reads. For leaving out what the model already knows (its own
+            arguments echoed back, empty fields); the full result still goes
+            to the UI, the checks and the saved conversation.
 
         registry: An explicit instance-local destination. When omitted, register
             globally for existing callers. Passing an empty mapping is honored;
@@ -396,6 +412,16 @@ def tool(
         # Extract function name and signature for the tool registry
         tool_name = f.__name__
         sig = inspect.signature(f)
+        if draft_argument is not None and draft_argument not in sig.parameters:
+            raise TypeError(
+                f"@tool(draft_argument={draft_argument!r}) names no parameter of "
+                f"tool {tool_name!r}. Parameters: {', '.join(sig.parameters) or 'none'}."
+            )
+        if draft_target is not None and draft_argument is None:
+            raise TypeError(
+                f"@tool(draft_target=...) on tool {tool_name!r} needs "
+                "draft_argument: the target names the file a draft is for."
+            )
         if timeout_arg is not None and timeout_arg not in sig.parameters:
             raise TypeError(
                 f"@tool(timeout_arg={timeout_arg!r}) names no parameter of tool "
@@ -444,10 +470,13 @@ def tool(
             "function": f,
             "atomic": atomic,
             "display_label": display_label,
+            "draft_argument": draft_argument,
+            "draft_target": draft_target,
             "timeout": timeout,
             "timeout_arg": timeout_arg,
             "preflight": preflight,
             "dedup_key": dedup,
+            "model_view": model_view,
         }
 
         # Return the function unchanged
@@ -526,6 +555,76 @@ def tool_call_progress_message(tool: Optional[str], chars: int) -> str:
         f"Preparing {tool}" if tool else "Preparing a tool call"
     )
     return f"{label} — {chars:,} characters so far"
+
+
+def reasoning_progress_message(words: int) -> str:
+    """Progress line for a thought still being held back: how long it is so far."""
+    return f"Reasoning — {words:,} {'word' if words == 1 else 'words'} so far"
+
+
+_JSON_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def partial_json_string(arguments: str, key: str) -> Optional[str]:
+    """The text of string field *key* in JSON *arguments* still being written.
+
+    Returns what has arrived so far (``None`` before the field starts), stopping
+    at the closing quote or at an escape cut off mid-way.
+    """
+    m = re.search(r'"' + re.escape(key) + r'"\s*:\s*"', arguments)
+    if m is None:
+        return None
+    out: List[str] = []
+    i, n = m.end(), len(arguments)
+    while i < n:
+        ch = arguments[i]
+        if ch == '"':
+            break
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            break
+        esc = arguments[i + 1]
+        if esc == "u":
+            code = arguments[i + 2 : i + 6]
+            if len(code) < 4:
+                break
+            try:
+                unit = int(code, 16)
+            except ValueError:
+                break
+            i += 6
+            if 0xD800 <= unit <= 0xDBFF:
+                # Half of a pair: alone it cannot be encoded as UTF-8.
+                low = arguments[i + 2 : i + 6]
+                if arguments[i : i + 2] != "\\u" or len(low) < 4:
+                    break
+                try:
+                    low_unit = int(low, 16)
+                except ValueError:
+                    break
+                if not 0xDC00 <= low_unit <= 0xDFFF:
+                    break
+                unit = 0x10000 + ((unit - 0xD800) << 10) + (low_unit - 0xDC00)
+                i += 6
+            elif 0xDC00 <= unit <= 0xDFFF:
+                break
+            out.append(chr(unit))
+            continue
+        out.append(_JSON_ESCAPES.get(esc, esc))
+        i += 2
+    return "".join(out)
 
 
 def get_tool_metadata(tool_name: str):

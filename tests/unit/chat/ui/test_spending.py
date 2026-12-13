@@ -34,7 +34,7 @@ def client(db):
     app = FastAPI()
     app.include_router(spending_router.router)
     app.state.db = db
-    return TestClient(app, headers={"X-Gaia-UI": "1"})
+    return TestClient(app, headers={"X-Gaia-UI": "1"}, client=("127.0.0.1", 50000))
 
 
 def _turn(db, model=FLASH, inp=100_000, out=20_000):
@@ -339,7 +339,7 @@ def test_a_cloud_turn_is_refused_once_the_limit_is_reached(db):
     refusal = spending.limit_refusal(db, FLASH)
     assert "reaches your $0.01 monthly limit" in refusal
     assert "stopped before sending this to Fireworks AI" in refusal
-    assert "Settings › Model" in refusal
+    assert "Settings › Agent & model" in refusal
     # A model on this PC is never stopped by the cloud limit.
     assert spending.limit_refusal(db, "Gemma-4-E4B-it-GGUF") is None
 
@@ -351,6 +351,52 @@ def test_allowing_the_month_lets_cloud_turns_go_on(client, db):
     body = client.post("/api/spending/allow-month").json()
     assert body["state"] == "allowed_over"
     assert spending.limit_refusal(db, FLASH) is None
+
+
+# Over mobile access the tunnel connects from loopback and adds these headers.
+PHONE = {"X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}
+
+
+def test_the_desktop_may_raise_the_limit(client):
+    assert client.get("/api/spending").json()["may_raise"] is True
+
+
+@pytest.mark.parametrize(
+    "current, new, allowed",
+    [
+        (None, 5.0, True),  # setting a limit where there was none lowers it
+        (10.0, 5.0, True),
+        (10.0, 10.0, True),
+        (10.0, 10.01, False),
+        (10.0, None, False),
+        (None, None, True),  # no limit stays no limit
+    ],
+)
+def test_a_phone_may_only_lower_the_limit(client, db, current, new, allowed):
+    spending.set_limit(db, current)
+    resp = client.put("/api/spending/limit", json={"limit_usd": new}, headers=PHONE)
+    if allowed:
+        assert resp.status_code == 200
+        assert resp.json()["limit_usd"] == new
+        assert resp.json()["may_raise"] is False
+    else:
+        assert resp.status_code == 403
+        assert "on the PC running GAIA" in resp.json()["detail"]
+        assert spending.get_limit(db) == current
+
+
+def test_a_phone_cannot_allow_spending_past_the_limit(client, db):
+    spending.set_limit(db, 0.01)
+    _turn(db, inp=1_000_000, out=100_000)
+    resp = client.post("/api/spending/allow-month", headers=PHONE)
+    assert resp.status_code == 403
+    assert spending.limit_refusal(db, FLASH) is not None
+
+
+def test_a_phone_still_gets_a_positive_limit_check(client, db):
+    spending.set_limit(db, 10.0)
+    resp = client.put("/api/spending/limit", json={"limit_usd": -1}, headers=PHONE)
+    assert resp.status_code == 422
 
 
 def test_a_corrupt_saved_limit_fails_loudly(client, db):

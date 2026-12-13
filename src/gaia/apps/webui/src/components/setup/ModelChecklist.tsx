@@ -11,7 +11,7 @@ import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
 import {
     catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows,
-    shortfall, totals, type Selection,
+    roundTotal, shortfall, totals, type Selection,
 } from './selection';
 
 const SEARCH_ABOVE = 6;
@@ -38,10 +38,14 @@ function purposeLine(e: SetupCatalogEntry, t: Say): string {
     return t('setup.models.line.chat');
 }
 
-/** "On this PC", "Download 5.1 GB", "Partly downloaded, 1.2 GB left". */
-export function statusText(e: SetupCatalogEntry, t: Translate): string {
-    if (e.downloaded) return t('setup.models.status.onPc');
+/** Where a downloaded model lives: this PC, or a model server on another PC. */
+export const onDiskKey = (remote?: boolean) => (remote ? 'setup.models.status.onServer' as const : 'setup.models.status.onPc' as const);
+
+/** "On this PC", "On this PC, checked during setup", "Download 5.1 GB", "Partly downloaded, 1.2 GB left". */
+export function statusText(e: SetupCatalogEntry, t: Translate, remote = false): string {
+    if (e.downloaded) return t(onDiskKey(remote));
     if (e.size_gb == null) return t('setup.models.status.sizeUnknown');
+    if (e.size_gb === 0) return t('setup.models.status.found');
     if (e.partial) return t('setup.models.status.partial', { size: formatSize(e.size_gb) });
     return t('setup.models.status.download', { size: formatSize(e.size_gb) });
 }
@@ -54,6 +58,7 @@ function fitLine(e: SetupCatalogEntry, t: Say): string | null {
 
 /** Why a model doesn't fit: its real reason, never "too big" for one no backend here runs. */
 export function tooBigText(e: SetupCatalogEntry, t: Translate): string {
+    if (e.fits === true && e.tight) return t('setup.models.warn.tight');
     if (e.fit_code === 'npu') return t('setup.models.warn.npu');
     if (e.fit_code === 'backend') return t('setup.models.warn.backend');
     return e.need_gb != null && e.capacity_gb != null
@@ -93,7 +98,8 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
     const big = e.fits === false;
     const caveat = !ticked ? skipCaveat(e, t, place, imagesCovered) : null;
     const downloading = progress?.state === 'downloading' && progress.bytes_total > 0;
-    const warning = big ? tooBigText(e, t) : caveat;
+    const tight = e.fits === true && !!e.tight;
+    const warning = big ? tooBigText(e, t) : (caveat ?? (tight ? t('setup.models.warn.tight') : null));
     const describedBy = [`${id}-status`, `${id}-note`, warning ? `${id}-warn` : null].filter(Boolean).join(' ');
     return (
         <li className={`mc-row${ticked ? ' is-ticked' : ''}${warning ? ' has-warning' : ''}`}>
@@ -126,7 +132,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                             )}
                         </span>
                         <span className="mc-note" id={`${id}-note`}>
-                            {t.compose((say) => [purposeLine(e, say), fitLine(e, say), e.fits === null ? say('setup.models.fit.unknown') : null].filter(Boolean).join(' '))}
+                            {t.compose((say) => [purposeLine(e, say), fitLine(e, say), e.fits === null ? say(e.capacity_gb != null && e.need_gb == null ? 'setup.models.fit.unknownNeed' : 'setup.models.fit.unknown') : null].filter(Boolean).join(' '))}
                         </span>
                     </span>
                 </label>
@@ -148,12 +154,14 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
 interface SummaryProps {
     plan: SetupPlan;
     selection: Selection;
+    /** GB of an agent setup downloads first, added to the total. */
+    agentGb?: number;
 }
 
 /** Download total against the free space on the model drive, live as the user ticks. */
-export function SelectionSummary({ plan, selection }: SummaryProps) {
+export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps) {
     const t = useT();
-    const { downloadGb, freeGb, afterGb } = totals(plan, selection);
+    const { downloadGb, freeGb, afterGb } = totals(plan, selection, agentGb);
     const short = shortfall(plan, selection);
     const shownDownload = useTweened(downloadGb ?? 0);
     const shownAfter = useTweened(afterGb ?? 0);
@@ -170,7 +178,7 @@ export function SelectionSummary({ plan, selection }: SummaryProps) {
             <div className="mc-summary-stats">
                 <span className="mc-stat">
                     <span className="mc-stat-label">{t('setup.summary.download')}</span>
-                    <bdi className="mc-stat-value">{downloadGb == null ? t('setup.summary.sizeUnknown') : formatSize(round1(shownDownload))}</bdi>
+                    <bdi className="mc-stat-value">{downloadGb == null ? t('setup.summary.sizeUnknown') : formatSize(roundTotal(shownDownload))}</bdi>
                 </span>
                 <span className="mc-stat">
                     <span className="mc-stat-label"><HardDrive size={12} aria-hidden="true" /> {drive ? <>{t('setup.summary.freeOn')} <bdi dir="ltr" className="mc-stat-path">{drive}</bdi></> : t('setup.summary.free')}</span>

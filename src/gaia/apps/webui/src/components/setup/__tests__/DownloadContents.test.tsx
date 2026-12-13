@@ -43,6 +43,14 @@ describe('Everything coming to this PC', () => {
         expect(row("Model server")).toHaveClass('is-waiting');
     });
 
+    it('says why a piece still waits once a model download failed', () => {
+        const failed = { id: 'Qwen3.6-35B-A3B-GGUF', state: 'failed', error: 'CURL error', bytes_done: 0, bytes_total: 1 } as never;
+        const run = runStatus([failed], { components: { server: 'done', backend: 'done' } });
+        const plan = P();
+        render(<DownloadContents plan={{ ...plan, components: plan.components!.map((c) => (c.id === 'agent' ? { ...c, installed: false } : c)) }} run={run} />);
+        expect(row('GAIA assistant')).toHaveTextContent('Waits for the models above; retry or skip them first');
+    });
+
     it('during a run shows each state from the run', () => {
         const run = runStatus([], { components: { server: 'done', backend: 'active', agent: 'failed' } });
         render(<DownloadContents plan={P()} run={run} />);

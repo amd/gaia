@@ -67,6 +67,25 @@ _NPX_INSTALL_WAIT_S = 300.0
 
 _NPX_PROGRAMS = frozenset({"npx", "npx.cmd", "npx.exe", "npx.ps1"})
 
+# Launchers most MCP servers start through, and where to get the runtime that
+# provides each one.
+_NODE = ("Node.js", "https://nodejs.org")
+_UV = ("uv", "https://docs.astral.sh/uv/getting-started/installation/")
+_RUNTIME_LAUNCHERS = {
+    "npx": _NODE,
+    "npm": _NODE,
+    "node": _NODE,
+    "uvx": _UV,
+    "uv": _UV,
+}
+
+
+def _launcher_name(program: str) -> str:
+    """The bare launcher name of *program*: no directory, Windows suffix or case."""
+    name = os.path.basename(program.rstrip("/\\")).lower()
+    stem, ext = os.path.splitext(name)
+    return stem if ext in (".cmd", ".exe", ".bat", ".ps1") else name
+
 
 def npx_package(argv: List[str]) -> Optional[str]:
     """The package an ``npx`` launch runs, or None for any other program."""
@@ -399,7 +418,8 @@ class StdioTransport(MCPTransport):
             List[str]: Program path (resolved via PATH when possible) plus args.
 
         Raises:
-            ValueError: If a single-string command cannot be tokenized safely.
+            ValueError: If a single-string command cannot be tokenized safely, or
+                its launcher (``npx``, ``uvx``, ...) is not installed.
         """
         if self.args:
             program, extra = self.command, list(self.args)
@@ -410,6 +430,23 @@ class StdioTransport(MCPTransport):
         # Resolve via PATH (handles Windows .cmd/.bat extensions). Keep this —
         # Popen needs the .cmd suffix to launch npx-style shims with shell=False.
         resolved = shutil.which(program)
+        if resolved is None:
+            launcher = _launcher_name(program)
+            runtime = _RUNTIME_LAUNCHERS.get(launcher)
+            # A PATH in the server's own env counts: POSIX Popen searches it.
+            server_path = next(
+                (v for k, v in (self.env or {}).items() if k.upper() == "PATH"),
+                None,
+            )
+            if runtime is not None and not (
+                server_path and shutil.which(program, path=server_path)
+            ):
+                name, url = runtime
+                raise ValueError(
+                    f"MCP server '{self.name or launcher}' needs {name} to start, "
+                    f"but '{launcher}' was not found on PATH. Install {name} from "
+                    f"{url}, then restart GAIA and try again."
+                )
         return [resolved or program] + extra
 
     def connect(self) -> bool:
@@ -785,6 +822,7 @@ class StdioTransport(MCPTransport):
 
         # Check if process is still alive
         if proc.poll() is not None:
+            self._note_death_while_installing(proc)
             raise self._process_died_error()
 
         if timeout is not None:
@@ -810,17 +848,17 @@ class StdioTransport(MCPTransport):
             if self.debug:
                 logger.debug(f"Sending request: {json.dumps(request, indent=2)}")
 
-            self._write(proc, request, deadline)
             try:
-                response = self._await_reply(proc, request_id, method, wait_s, deadline)
-            except (TimeoutError, ToolCancelled) as e:
-                self._cancel_on_server(proc, request_id, str(e))
-                raise
+                self._write(proc, request, deadline)
+                try:
+                    response = self._await_reply(
+                        proc, request_id, method, wait_s, deadline
+                    )
+                except (TimeoutError, ToolCancelled) as e:
+                    self._cancel_on_server(proc, request_id, str(e))
+                    raise
             except RuntimeError:
-                if self._install_lock is not None and proc.poll() is not None:
-                    # Died before its first answer: npx may have left a broken install.
-                    self.died_installing = self._npx_package
-                    self._release_install_lock()
+                self._note_death_while_installing(proc)
                 raise
             # It answered, so npx has finished installing it.
             self._release_install_lock()
@@ -876,6 +914,12 @@ class StdioTransport(MCPTransport):
                     f"request after {wait_s:g}s, so '{method}' was never sent."
                 )
 
+    def _note_death_while_installing(self, proc: subprocess.Popen) -> None:
+        """Died before its first answer: npx may have left a broken install."""
+        if self._install_lock is not None and proc.poll() is not None:
+            self.died_installing = self._npx_package
+            self._release_install_lock()
+
     def _write(
         self,
         proc: subprocess.Popen,
@@ -916,7 +960,12 @@ class StdioTransport(MCPTransport):
         if error is None:
             return
         if isinstance(error, (BrokenPipeError, OSError, ValueError)):
-            # Process likely died - include stderr in the error
+            # A server that closed its input is usually exiting; wait for it so
+            # its stderr can say why, as _closed_error does for its output.
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
             if proc.poll() is not None:
                 raise self._process_died_error() from error
             raise RuntimeError(

@@ -61,3 +61,29 @@ func TestPCMRateReadsLemonadesContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestPCMRateRefusesRatesThatOverflowTheHeader(t *testing.T) {
+	for _, ct := range []string{
+		"audio/l16;rate=0",
+		"audio/l16;rate=768001",
+		"audio/l16;rate=4294967296",
+		"audio/l16;rate=4294967297",
+		"audio/l16;rate=99999999999999999999999",
+		"AUDIO/L16;RATE=9223372036854775807",
+	} {
+		if r, err := PCMRate(ct); err == nil {
+			t.Errorf("%q was accepted as rate %d", ct, r)
+		}
+	}
+	if r, err := PCMRate("audio/l16;rate=768000"); err != nil || r != 768000 {
+		t.Errorf("the top of the range was refused: %d, %v", r, err)
+	}
+}
+
+func TestWAVRefusesARateOutsideTheHeaderRange(t *testing.T) {
+	for _, rate := range []int{0, -1, maxSampleRate + 1, 1 << 32, -(1 << 40)} {
+		if _, err := WAV([]byte{1, 0}, rate); err == nil {
+			t.Errorf("rate %d was written into the header", rate)
+		}
+	}
+}

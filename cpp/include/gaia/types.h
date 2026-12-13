@@ -6,16 +6,20 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "gaia/export.h"
 
 namespace gaia {
 
@@ -40,7 +44,7 @@ using json = nlohmann::json;
 /// Returns "" (empty string) for full-sized (>= 12 byte) buffers with
 /// unrecognized magic. Callers must handle empty by throwing or requiring
 /// the caller to supply an explicit mimeType.
-std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
+GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
@@ -50,10 +54,10 @@ struct ContentPart {
     std::string text;        // populated when kind == TEXT
     std::string imageUrl;    // populated when kind == IMAGE_URL ("data:...;base64,...")
 
-    json toJson() const;
+    GAIA_API json toJson() const;
 
-    static ContentPart makeText(std::string t);
-    static ContentPart makeImageUrl(std::string url);
+    GAIA_API static ContentPart makeText(std::string t);
+    GAIA_API static ContentPart makeImageUrl(std::string url);
 };
 
 /// Image bytes plus a MIME type, carrying everything needed to compose a
@@ -65,24 +69,24 @@ public:
     /// bytes unless explicitly provided.
     /// Throws std::invalid_argument if bytes are empty, or if an explicit
     /// MIME type is outside the whitelist (image/{png,jpeg,gif,webp,bmp}).
-    static Image fromBytes(std::vector<std::uint8_t> bytes,
-                           const std::string& mimeType = "");
+    GAIA_API static Image fromBytes(std::vector<std::uint8_t> bytes,
+                                    const std::string& mimeType = "");
 
     /// Load an image from a regular file on disk.
     /// Throws std::runtime_error if the path can't be opened.
     /// Throws std::invalid_argument for: non-regular files (directory/symlink/
     /// FIFO/device), zero-byte files, or files exceeding GAIA_MAX_IMAGE_BYTES.
-    static Image fromFile(const std::string& path);
+    GAIA_API static Image fromFile(const std::string& path);
 
     const std::vector<std::uint8_t>& bytes() const { return bytes_; }
     const std::string& mimeType() const { return mimeType_; }
     std::size_t size() const { return bytes_.size(); }
 
     /// Produce a ContentPart{IMAGE_URL} with a data:<mime>;base64,<...> URI.
-    ContentPart toContentPart() const;
+    GAIA_API ContentPart toContentPart() const;
 
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
-    std::string toDataUri() const;
+    GAIA_API std::string toDataUri() const;
 
 private:
     Image() = default;
@@ -152,14 +156,14 @@ struct ToolCall {
     /// An empty/whitespace-only string decodes to ``{}`` (what servers emit for
     /// a zero-argument function). Anything that is not a JSON object throws
     /// std::runtime_error naming the tool, the id, and the offending payload.
-    json parsedArgs() const;
+    GAIA_API json parsedArgs() const;
 
     /// Serialize to the OpenAI ``tool_calls`` element shape.
-    json toJson() const;
+    GAIA_API json toJson() const;
 
     /// Parse one ``tool_calls`` element. Throws std::runtime_error with an
     /// actionable message when ``id`` or ``function.name`` is missing or blank.
-    static ToolCall fromJson(const json& j);
+    GAIA_API static ToolCall fromJson(const json& j);
 };
 
 struct Message {
@@ -179,18 +183,25 @@ struct Message {
     /// existing aggregate initialization continues to work.
     std::optional<std::vector<ContentPart>> parts;
 
+    /// An ASSISTANT message's reasoning, as the server returned it (reasoning_content), sent back
+    /// as reasoning_content within the turn: a model that thinks before tool calls (DeepSeek) is
+    /// meant to see its earlier steps' reasoning, or it works the whole derivation out again.
+    std::optional<std::string> reasoning;
+    /// The field the server sent `reasoning` in ("reasoning_content" or "reasoning"), echoed back.
+    std::string reasoningField = "reasoning_content";
+
     /// Serialize to OpenAI-compatible chat message JSON.
     /// Defined out-of-line in types.cpp to avoid ODR hazards for consumers
     /// linked against a prebuilt gaia_core.
-    json toJson() const;
+    GAIA_API json toJson() const;
 
     /// Factory: build a user message with optional images. Text is placed
     /// first, followed by image parts in the order supplied. When `text`
     /// is empty and images are provided, the content array contains only
     /// image parts (no empty-text stub). When both are empty, the message
     /// has empty string content.
-    static Message fromUser(const std::string& text,
-                            const std::vector<Image>& images = {});
+    GAIA_API static Message fromUser(const std::string& text,
+                                     const std::vector<Image>& images = {});
 };
 
 // ---- Tool Types ----
@@ -218,22 +229,16 @@ inline std::string paramTypeToString(ToolParamType t) {
     return "unknown";
 }
 
-// Cross-platform environment variable helper.
-// On MSVC uses _dupenv_s (safe); on GCC/Clang (including MinGW) uses std::getenv.
+/// Read an environment variable as UTF-8. Returns false when it is unset, so a
+/// caller can tell unset from set-but-empty. On Windows the value is read wide
+/// and converted, since the narrow CRT environment is in the ANSI code page;
+/// unpaired UTF-16 surrogates become U+FFFD.
+GAIA_API bool readEnvVar(const char* name, std::string& value);
+
+/// The variable as UTF-8, or @p defaultValue when it is unset.
 inline std::string getEnvVar(const char* name, const std::string& defaultValue = "") {
-#ifdef _MSC_VER
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, name) == 0 && value) {
-        std::string result(value);
-        free(value);
-        return result;
-    }
-    return defaultValue;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : defaultValue;
-#endif
+    std::string value;
+    return readEnvVar(name, value) ? value : defaultValue;
 }
 
 struct ToolParameter {
@@ -241,6 +246,9 @@ struct ToolParameter {
     ToolParamType type = ToolParamType::UNKNOWN;
     bool required = true;
     std::string description;
+    /// The JSON schema sent for this parameter in place of the bare type, for an array or
+    /// object whose shape the model must be told. Null = type and description only.
+    json schema = nullptr;
 };
 
 // Callback type for tool functions.
@@ -263,12 +271,17 @@ constexpr ToolPolicy stricterPolicy(ToolPolicy a, ToolPolicy b) {
     return a < b ? b : a;
 }
 
-enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY };
+// DENY is a person's no. UNATTENDED means nobody could be asked or nobody
+// answered: the call is not run, and it is not remembered as declined.
+enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED };
 
 // Returns sanitized args or throws std::invalid_argument to reject the call.
 using ToolValidateCallback = std::function<json(const std::string& toolName, const json& args)>;
 
-// Returns ALLOW_ONCE, ALWAYS_ALLOW, or DENY.
+/// Tools whose `command` argument is a shell command line, so every check on one covers both.
+inline bool isShellTool(const std::string& name) { return name == "bash_execute" || name == "wait_for_condition"; }
+
+// Returns ALLOW_ONCE, ALWAYS_ALLOW, DENY, or UNATTENDED.
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 
@@ -285,6 +298,36 @@ struct ToolInfo {
     // MCP metadata (populated when tool comes from MCP server)
     std::optional<std::string> mcpServer;
     std::optional<std::string> mcpToolName;
+
+    /// What an "always allow" answer covers for one call. Unset = the whole
+    /// tool. A shell tool returns the program ("pytest"), so one approval never
+    /// becomes permission to run anything.
+    /// "" means nothing is narrow enough to grant: the call is asked about every time.
+    std::function<std::string(const json& args)> grantScope;
+
+    /// Tools with the same family share their grants (a write's "always" covers an
+    /// edit there). Unset = the tool's own name.
+    std::string grantFamily;
+
+    /// False for tools that require fresh one-time approval on every call and
+    /// must never accept or save a standing "always allow" grant.
+    bool allowAlways = true;
+
+    /// For a CONFIRM tool: false lets this one call run without asking (a
+    /// read-only shell command). Unset = every call asks.
+    std::function<bool(const json& args)> needsConfirm;
+
+    /// True when one result may take a quarter of the context window instead of the usual cap:
+    /// for a tool whose result is already the short form of a lot of reading.
+    bool wideResult = false;
+
+    /// A text parameter a UI may show as a live draft while the model is still
+    /// writing the call (a file's content). Empty = the tool has no draft.
+    std::string draftArgument;
+
+    /// The file a draft is for, from the string arguments written before it
+    /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
+    std::function<std::string(const json& written)> draftTarget;
 };
 
 // ---- LLM Usage Statistics ----
@@ -293,17 +336,28 @@ struct UsageStats {
     int promptTokens = 0;
     int completionTokens = 0;
     int totalTokens = 0;
+    /// Prompt tokens the provider served from its own cache (part of promptTokens).
+    int cachedTokens = 0;
+    /// Largest single call, prompt plus completion: how full the window got.
+    int peakContextTokens = 0;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
         completionTokens += other.completionTokens;
         totalTokens += other.totalTokens;
+        cachedTokens += other.cachedTokens;
+        peakContextTokens = (std::max)(peakContextTokens, other.peakContextTokens);  // parenthesised: windows.h defines max()
     }
 
     json toJson() const {
-        return {{"prompt_tokens", promptTokens},
-                {"completion_tokens", completionTokens},
-                {"total_tokens", totalTokens}};
+        json j = {{"prompt_tokens", promptTokens},
+                  {"completion_tokens", completionTokens},
+                  {"total_tokens", totalTokens}};
+        if (peakContextTokens > 0) {
+            j["cached_tokens"] = cachedTokens;
+            j["peak_context_tokens"] = peakContextTokens;
+        }
+        return j;
     }
 };
 
@@ -318,6 +372,15 @@ struct ParsedResponse {
     std::optional<std::string> toolName;      // Tool to call
     std::optional<json>        toolArgs;      // Arguments for tool
     std::optional<json>        plan;          // Multi-step plan (array)
+
+    // A call written as <function=name><parameter=key>: every value is text,
+    // to be typed against the tool's parameters.
+    bool toolArgsAreText = false;
+    // Tool-call tags that cannot be run as written (cut off, no name): neither
+    // a call nor an answer. Holds what is wrong, for the model.
+    std::optional<std::string> malformedToolCall;
+    // Further tag-written calls in the same reply; only the first one is run.
+    size_t droppedToolCalls = 0;
 };
 
 // ---- Agent Configuration ----
@@ -375,18 +438,52 @@ inline std::string nativeToolCallsToString(NativeToolCalls m) {
 }
 
 /// Throws std::invalid_argument on an unrecognized value (no silent default).
-ResponseMode responseModeFromString(const std::string& s);
-NativeToolCalls nativeToolCallsFromString(const std::string& s);
+GAIA_API ResponseMode responseModeFromString(const std::string& s);
+GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
+
+/// The reply limit for a model loaded with a `contextSize`-token window, as the
+/// Python agent sizes it: a quarter of the window up to 32768, never below the
+/// 32K window's 8192, and never more than half a window under 16K.
+GAIA_API int localMaxOutputTokens(int contextSize);
+
+/// True for an empty effort (none sent) or one word up to 32 characters that starts
+/// with a lowercase letter, then lowercase letters, digits, '-' or '_': low, high, xhigh, ...
+/// Which words an endpoint accepts is its own business.
+GAIA_API bool validReasoningEffort(const std::string& effort);
 
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
     std::string modelId = "Qwen3-4B-GGUF";
-    int maxSteps = 20;
+    int maxSteps = 50;
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;
     int maxHistoryMessages = 40; // Max messages kept between processQuery() calls (0 = unlimited)
+    /// Once the history nears the window, fold its oldest turns into one summary
+    /// (gaia/history_summary.h) instead of dropping them. Only for a caller that
+    /// hands the agent the whole chat each turn, or keeps its history.
+    bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
     int maxTokens = 4096;       // Max tokens in LLM response
+    /// Size maxTokens each turn from the window the model is loaded with
+    /// (localMaxOutputTokens) instead of using the fixed value.
+    bool maxTokensFromWindow = false;
+    /// The window the model is really loaded with, when larger than contextSize (or any
+    /// size on the user's own server); 0 = unknown.
+    int loadedContextSize = 0;
+    /// Evict old tool results from the request once it passes half the loaded window:
+    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
+    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    std::string contextEviction = "auto";
+    /// The latest step's results always stay whole; the ones before, back this many steps,
+    /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
+    int evictKeepSteps = 3;
+    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
+    long evictThresholdTokens = 0;
+    long evictMinBatchTokens = 0;
+    /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
+    /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
+    bool usersServer = false;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -395,6 +492,37 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
+    /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
+    /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
+    int reasoningBudget = 0;
+    /// Seconds the whole task may take, counted from the start of the turn (0 = no limit). The
+    /// model is told; it hears at half and at 80% of the time; a tool's own timeout is cut to the
+    /// time left; and shortly before the end the turn stops for a closing answer. Also set by
+    /// GAIA_TIME_LIMIT.
+    int timeLimitSec = 0;
+    /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
+    /// be checked against every requirement the task states before it stands.
+    bool finalCheck = true;
+    /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
+    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// context is full. Off by default: it costs prompt tokens on every later step and some servers
+    /// refuse the field. gaiacpp -p turns it on.
+    bool resendReasoning = false;
+
+    /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
+    /// again up to ten times instead of once, a streamed one included, and a stream that drops
+    /// part-way is sent again like any failed request (no one saw the text that streamed).
+    bool headless = false;
+
+    /// Send the model card's own sampling (knownSampling) in place of `temperature` when
+    /// the model has one. gaiacpp turns it on unless the user chose a temperature.
+    bool cardSampling = false;
+
+    /// Sent as ``reasoning_effort`` on every chat completion request (low, high,
+    /// ...: whichever levels the model takes). Empty sends nothing, and the
+    /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
+    std::string reasoningEffort;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.
@@ -408,38 +536,151 @@ struct AgentConfig {
     /// hook decides, else the manifest's `default_skill_set`. A name the
     /// manifest does not declare throws; it is never downgraded to the default.
     ///
-    /// Read when the agent calls Agent::loadSkillSet() — the base Agent does
-    /// not call it for you, so setting this alone loads nothing. See
-    /// gaia/skill_sets.h.
+    /// Read by Agent::loadSkillSet(). An agent built on the library calls that
+    /// itself once its skill loader is installed: the base Agent never does, so
+    /// there this field alone loads nothing. gaiacpp calls it at start-up when
+    /// this or skillManifest is set. See gaia/skill_sets.h.
     std::string skillSet;
 
     /// Path to the agent's gaia-agent.yaml, whose `skills:` / `skill_sets:` /
-    /// `default_skill_set` blocks this agent loads. Empty auto-detects one
-    /// beside the running executable (then its parent directory), which is the
-    /// layout a packaged agent ships.
+    /// `default_skill_set` blocks Agent::loadSkillSet() loads. Empty
+    /// auto-detects one beside the running executable (then its parent
+    /// directory), which is the layout a packaged agent ships.
     std::string skillManifest;
+
+    /// Experimental. Tools this agent may not see or call: names or globs, as
+    /// ToolRegistry::withholdTools() takes. The host applies it once every tool
+    /// is registered (after MCP servers connect), because a pattern matching no
+    /// tool is an error; the base Agent does not. gaiacpp applies it at
+    /// start-up, joined with --disallowed-tools.
+    std::vector<std::string> disallowedTools;
+
+    /// Experimental. The only tools this agent may see or call: names or globs,
+    /// as ToolRegistry::allowOnlyTools() takes. Empty: no allow-list. Fails
+    /// closed: a tool registered later (an MCP server, a skill) that matches
+    /// none is dropped too, and a tool disallowedTools also names stays
+    /// withheld. Applied by the host as disallowedTools is; gaiacpp applies it
+    /// at start-up, narrowed further by --allowed-tools.
+    std::vector<std::string> allowedTools;
 
     /// Value sent as ``tool_choice`` when native tool calling is active.
     /// "auto" lets the model decide; "required" forces a call. To disable
     /// native tool calling entirely, set nativeToolCalls = NativeToolCalls::Never.
     std::string toolChoice = "auto";
 
+    /// Bearer key for the LLM endpoint (Lemonade with an API key, Fireworks,
+    /// any hosted OpenAI-compatible server). Held in memory only: toJson()
+    /// never writes it. Empty resolves apiKeyEnv, then GAIA_API_KEY, then
+    /// LEMONADE_API_KEY (loopback endpoints and the server LEMONADE_BASE_URL
+    /// names only) at Agent construction.
+    std::string apiKey;
+
+    /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
+    /// a name such as `api-key` sends `<name>: <key>` with no prefix and no
+    /// Authorization header, for gateways that check a named header.
+    std::string apiKeyHeader;
+
+    /// Name of an environment variable holding the key. A config file names
+    /// the variable instead of carrying the secret; an unset variable that is
+    /// named here is a startup error, never an anonymous request.
+    std::string apiKeyEnv;
+
+    /// Extra attempts for a model call that failed transiently (connection
+    /// error, HTTP 408/409/425/429/5xx), with exponential backoff (2, 4, 8 s,
+    /// capped at 30). Other failures are not retried.
+    int llmRetries = 3;
+
+    /// Tool output longer than this is clipped in the conversation; the full
+    /// text stays readable through the read_tool_output tool.
+    int maxToolResultChars = 16000;
+
+    /// Tell the model how many steps remain as the budget runs low, and ask
+    /// for a tool-free closing answer when it runs out.
+    bool stepBudgetNotices = true;
+
+    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers' calls included), checked before each
+    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
+    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
+    /// "time_limit_reached"; each turn starts with the whole budget again.
+    long long maxTurnTokens = 0;
+    double maxTurnSeconds = 0;
+
+    /// "auto" (by model: isCompactModel), "full" or "compact". A compact model
+    /// is offered fewer tools and no prose copy of the tool list.
+    std::string featureTier = "auto";
+
+    /// Resolve featureTier against ``modelId``.
+    GAIA_API bool compactFeatures() const;
+
+    /// What the user can do when a reply is cut off at the limit, where they are. Empty: the
+    /// command line's "Raise the limit (--max-tokens; ...)". An app that sets the limit itself
+    /// names something its user can do instead.
+    std::string replyLimitRemedy;
+
+    /// What the user can do when a model answers only in its reasoning. Empty: the command
+    /// line's "--native-tools always". An app that picks the tool protocol itself names
+    /// something its user can do instead.
+    std::string nativeToolsRemedy;
+
+    /// The window tool output and history are sized to: the loaded one on the user's own
+    /// server when known, else contextSize.
+    GAIA_API int budgetWindow() const;
+
+    /// The window the model serves: the loaded one on the user's own server when known,
+    /// else the larger of contextSize and loadedContextSize.
+    GAIA_API int servedWindow() const;
+
+    /// The reply limit sent with a request: maxTokens, but never more than half
+    /// the context window, so a long reasoning block cannot fill the window, and
+    /// at most 4096 for a compact model, whose longer replies are runaway repetition.
+    GAIA_API int replyTokenLimit() const;
+
+    /// Tool output longer than this is clipped: maxToolResultChars, scaled down
+    /// for a small context window so a few reads cannot fill it.
+    GAIA_API int toolResultCharLimit() const;
+
     /// Resolve the Auto policy against ``modelId``.
-    bool useNativeToolCalls() const;
+    GAIA_API bool useNativeToolCalls() const;
 
     /// Validate config fields; throws std::invalid_argument on violation.
-    void validate() const;
+    GAIA_API void validate() const;
 
     /// Construct from a JSON object. Missing fields retain defaults.
     /// Throws std::invalid_argument if any field is out of range.
-    static AgentConfig fromJson(const json& j);
+    GAIA_API static AgentConfig fromJson(const json& j);
 
     /// Load config from a JSON file. All fields are optional.
     /// Throws std::runtime_error on file/parse error, std::invalid_argument on invalid values.
-    static AgentConfig fromJsonFile(const std::string& path);
+    GAIA_API static AgentConfig fromJsonFile(const std::string& path);
 
-    /// Serialize all fields to JSON (round-trips through fromJson).
-    json toJson() const;
+    /// Serialize all fields to JSON (round-trips through fromJson). Never
+    /// includes apiKey.
+    GAIA_API json toJson() const;
 };
+
+/// The key an agent sends: apiKey, else the variable apiKeyEnv names (unset or
+/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when
+/// lemonadeKeyGoesTo(baseUrl), else "".
+GAIA_API std::string resolveApiKey(const AgentConfig& config);
+
+/// The request header that carries @p key: {"Authorization", "Bearer <key>"}
+/// when @p headerName is empty, else {headerName, key}. Throws
+/// std::invalid_argument when @p headerName fails validApiKeyHeader().
+GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key,
+                                                             const std::string& headerName);
+
+/// True when @p name is an HTTP header name (RFC 9110 token characters) a key
+/// can travel in: not one that frames the request, such as Content-Type or Host.
+GAIA_API bool validApiKeyHeader(const std::string& name);
+
+/// True for http(s)://localhost, 127.x.x.x or [::1].
+GAIA_API bool isLoopbackUrl(const std::string& url);
+
+/// True when LEMONADE_API_KEY may go to @p url: a loopback address, or the
+/// server LEMONADE_BASE_URL names (same scheme, host and port; path and host
+/// case aside). Never any other host.
+GAIA_API bool lemonadeKeyGoesTo(const std::string& url);
 
 } // namespace gaia

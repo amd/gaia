@@ -11,8 +11,9 @@ const usable = (r: HTMLElement) => !r.matches(':disabled') && r.getAttribute('ar
 /**
  * A radiogroup of role="radio" buttons that keys like native radios: one Tab stop
  * (the checked option), arrow keys move and select, Home and End jump to the ends.
+ * With `manual`, keys only move focus and Space or Enter selects: for a choice that costs something.
  */
-export function RadioGroup({ children, ...rest }: Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'onKeyDown'>) {
+export function RadioGroup({ children, manual = false, ...rest }: Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'onKeyDown'> & { manual?: boolean }) {
     const ref = useRef<HTMLDivElement>(null);
 
     useLayoutEffect(() => {
@@ -35,7 +36,7 @@ export function RadioGroup({ children, ...rest }: Omit<HTMLAttributes<HTMLDivEle
         e.preventDefault();
         const target = radios[(next + radios.length) % radios.length];
         target.focus();
-        if (target.getAttribute('aria-checked') !== 'true') target.click();
+        if (!manual && target.getAttribute('aria-checked') !== 'true') target.click();
     };
 
     return (

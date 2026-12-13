@@ -23,7 +23,7 @@ import eval_lane_matrix as lanes  # noqa: E402
 import eval_tiers as tiers  # noqa: E402
 
 SCENARIOS = REPO_ROOT / "eval" / "scenarios"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 GEMMA = "Gemma-4-E4B-it-GGUF"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "eval_flagship.yml"
 
@@ -600,3 +600,44 @@ def test_trend_with_no_results_fails_and_keeps_the_history(tmp_path):
     previous.write_text("[]", "utf-8")
     assert trend.main(_trend_args(tmp_path, art, previous)) == 1
     assert json.loads((tmp_path / "out" / "trend.json").read_text("utf-8")) == []
+
+
+def test_harness_baselines_resolve_by_model_and_harness(ctx):
+    doc, lanes_doc, index = ctx
+    model_py, dir_py = tiers.resolve_model(doc, QWEN, "gaiapy")
+    model_cpp, dir_cpp = tiers.resolve_model(doc, QWEN, "gaiacpp")
+    assert model_py == model_cpp == QWEN
+    assert dir_py == "tests/fixtures/eval_baselines/gaia-flagship-qwen"
+    assert dir_cpp == "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp"
+
+    built = tiers.build(
+        {"EVAL_TIER": "smoke", "EVAL_HARNESS": "gaiacpp"},
+        doc,
+        lanes_doc,
+        index,
+        SCENARIOS,
+    )
+    assert built["harness"] == "gaiacpp"
+    assert built["baseline_dir"] == dir_cpp
+
+
+def test_unknown_harness_rejected(ctx):
+    doc, _, _ = ctx
+    with pytest.raises(tiers.TierError, match="unknown harness"):
+        tiers.resolve_model(doc, QWEN, "gaiacode")
+
+
+def test_check_rejects_mismatched_harness_meta(ctx, tmp_path):
+    doc, lanes_doc, index = ctx
+    bad_doc = copy.deepcopy(doc)
+    bad_dir = tmp_path / "bad-baseline"
+    bad_dir.mkdir()
+    (bad_dir / "meta.json").write_text(
+        json.dumps(
+            {"model": QWEN, "eval_model": "claude-sonnet-4-6", "harness": "gaiapy"}
+        ),
+        "utf-8",
+    )
+    bad_doc["harness_baselines"]["gaiacpp"][QWEN] = str(bad_dir)
+    with pytest.raises(tiers.TierError, match="another harness"):
+        tiers.check(bad_doc, lanes_doc, index, SCENARIOS)

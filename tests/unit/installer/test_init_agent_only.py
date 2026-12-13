@@ -41,6 +41,8 @@ def hub(monkeypatch):
         hub_installer, "published_artifact_sha256", lambda *a, **k: "new"
     )
     monkeypatch.setattr(InitCommand, "_restart_replaced_agent", lambda *a: None)
+    # gaiacpp's own step is covered in test_init_gaiacpp_default.py.
+    monkeypatch.setattr(InitCommand, "_ensure_native_flagship", lambda self: None)
     index = MagicMock(agents=[{"id": "gaia"}])
     monkeypatch.setattr(hub_catalog, "load_index", lambda: index)
     install = MagicMock(return_value=MagicMock(path="not-a-real-path"))

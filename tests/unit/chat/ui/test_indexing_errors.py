@@ -7,7 +7,6 @@ Verifies that indexing failures raise RuntimeError instead of silently
 returning 0 chunks, and that callers set indexing_status='failed'.
 """
 
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -161,16 +160,15 @@ class TestIndexDocumentErrorPropagation:
 
 
 @pytest.fixture
-def home_tmp_dir():
-    """Create a temporary directory under $HOME for tests.
+def home_tmp_dir(mock_home):
+    """A folder under a per-test fake home.
 
-    Must be under $HOME because safe_open_document rejects paths
+    Must be under home because safe_open_document rejects paths
     outside the user's home directory.
     """
-    d = Path.home() / ".gaia_test_indexing"
-    d.mkdir(exist_ok=True)
-    yield d
-    shutil.rmtree(d, ignore_errors=True)
+    d = mock_home / "docs"
+    d.mkdir()
+    return d
 
 
 class TestUploadIndexingFailure:

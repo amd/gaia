@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
 // `/model` and `/model <id>` — live model switching. Unlike /full-access this
@@ -14,18 +15,17 @@ import (
 // Lemonade models are downloaded and validate a Claude id against a live
 // credential. So it is recognized here (so the composer never treats it as a
 // question typed at the LLM) but still dispatched over the query channel —
-// see gaia_agent.stdio.run_model_command for why that channel, not the
+// see gaiapy.stdio.run_model_command for why that channel, not the
 // fire-and-forget control one /full-access uses, is the only one this transport
 // can reliably carry a response back on.
 
 // modelSwitchAgentID is the only agent whose transport understands `/model`
 // today — the flagship's stdio.py intercepts it before it ever reaches the
-// LLM (run_model_command). Every other agent (a daemon-relay agent like
-// email, or another subprocess agent) has no such interception, so sending it
-// the literal text would ship as an uncomprehended chat question — mirrors
-// the existing preScanAgentID scoping (model.go) for the same reason: the
-// feature lives agent-side, not transport-side, so it has to be gated by
-// WHICH agent, not by what kind of connection this is.
+// LLM (run_model_command). Every other agent (a daemon-relay agent, or another
+// subprocess agent) has no such interception, so sending it the literal text
+// would ship as an uncomprehended chat question. The feature lives agent-side,
+// not transport-side, so it has to be gated by WHICH agent, not by what kind
+// of connection this is.
 const modelSwitchAgentID = "gaia"
 
 // supportsModelCommand reports whether this session's agent understands
@@ -48,7 +48,7 @@ func isModelCommand(query string) bool {
 		strings.HasPrefix(trimmed, modelCommandPrefix+" ")
 }
 
-// modelCommandPrefix must match gaia_agent.stdio.MODEL_COMMAND_PREFIX — the
+// modelCommandPrefix must match gaiapy.stdio.MODEL_COMMAND_PREFIX — the
 // agent dispatches on the same literal.
 const modelCommandPrefix = "/model"
 
@@ -78,6 +78,10 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 	}
 
 	if client.IsClaudeModelID(arg) {
+		if m.nativeAgent() {
+			return client.NativeClaudeUnavailable + " Nothing was switched: this session is still on " +
+				m.currentModelName() + "."
+		}
 		if _, ok := client.KnownClaudeModel(arg); ok {
 			return ""
 		}
@@ -98,7 +102,7 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 	// attempt goes through to the agent, which probes live (_lemonade_models)
 	// and is the only authority on the answer.
 	if m.lemonadeKnown && !m.lemonadeUp && !m.lemonadeDownRefused {
-		where := m.lemonadeBaseURL
+		where := lemonade.DisplayURL(m.lemonadeBaseURL)
 		if where == "" {
 			where = "its configured address"
 		}
@@ -125,11 +129,20 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 // suggesting it to a local session both misreads the state and pushes
 // off-machine inference at someone who may have no ANTHROPIC_API_KEY.
 func (m ChatModel) remoteAlternative() string {
+	if m.nativeAgent() {
+		return "Or pick a cloud model with /provider."
+	}
 	if m.claudeMode {
 		return "Or stay on Claude — this session already is."
 	}
 	return "Or move to Claude with `/model " + client.ExampleClaudeModelID +
 		"`, which sends the conversation to Anthropic and needs ANTHROPIC_API_KEY."
+}
+
+// nativeAgent reports whether this session's agent is the C++ one (gaiacpp).
+func (m ChatModel) nativeAgent() bool {
+	c, ok := m.client.(interface{ Native() bool })
+	return ok && c.Native()
 }
 
 // currentModelName names the model this session is on right now, for a

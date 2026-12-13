@@ -66,19 +66,19 @@ func TestAFlagshipBelowTheSwitchContractIsRefusedWithTheFix(t *testing.T) {
 	if err == nil {
 		t.Fatal("a 2.13 flagship, which keeps a session on its first model, was offered a switch")
 	}
-	for _, want := range []string{"2.13", "2.14", "gaia hub install gaia"} {
+	for _, want := range []string{"2.13", "2.14", "gaia init"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}
 	}
 }
 
-// Every sidecar numbers its own contract: email at 2.15+ still has no model switch.
+// Every sidecar numbers its own contract: another sidecar at 2.15+ still has no model switch.
 func TestOnlyTheFlagshipSwitchesModels(t *testing.T) {
 	f := newFakeRelay(t)
 	f.contractVersion = "2.15"
-	if err := f.clientFor(t, "email").CheckModelSwitch(context.Background()); err == nil {
-		t.Fatal("the email agent was offered a model switch")
+	if err := f.clientFor(t, "notes").CheckModelSwitch(context.Background()); err == nil {
+		t.Fatal("another agent was offered a model switch")
 	}
 }
 

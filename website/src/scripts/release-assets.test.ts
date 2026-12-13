@@ -60,22 +60,34 @@ describe('the terminal installers', () => {
     expect(attach).toContain('installer/tui/artifacts.py publish-args');
     expect(attach).toMatch(/gh release upload "\$\{TAG\}"[^\n]*\n[^\n]*--clobber/);
     expect(attach).toContain('name: windows-setup');
-    expect(attach).toContain('pattern: tui-installers-*');
+    expect(attach).toContain('pattern: tui-installers-{macos,linux}');
     // The site only shows them after a rebuild, so the redeploy waits for the
     // attach to finish.
     expect(job(PUBLISH, 'redeploy-website')).toMatch(
       /needs: \[[^\]]*\bgithub-release-installers\b[^\]]*\]/,
     );
   });
+
+  it('include the Intel Mac package, attached once the release is out', () => {
+    // Publishing never waits for the Intel Mac build, so a later job attaches
+    // its .pkg and asks for its own redeploy.
+    const intel = job(PUBLISH, 'github-release-intel');
+    expect(intel).toContain('tui-installers-macos-intel');
+    expect(intel).toContain('util/intel_mac_release_assets.py');
+    expect(intel).toMatch(/gh_ release upload "\$\{TAG\}"[^\n]*--clobber/);
+    expect(intel).toContain('deploy_website.yml');
+  });
 });
 
 describe('the raw terminal binaries', () => {
-  // build_tui.yml names each `gaia-<goos>-<goarch>[.exe]`; publish.yml attaches
-  // those files as they are.
+  // build_tui.yml names each `gaia-cli-<goos>-<goarch>[.exe]`; publish.yml
+  // attaches those files as they are.
   it('are the names the build matrix produces', () => {
-    expect(BUILD_TUI).toContain('-o ../bin/gaia-${{ matrix.goos }}-${{ matrix.goarch }}${EXT}');
+    expect(BUILD_TUI).toContain(
+      '-o ../bin/gaia-cli-${{ matrix.goos }}-${{ matrix.goarch }}${EXT}',
+    );
     const built = [...BUILD_TUI.matchAll(/- goos: (\w+)\n\s+goarch: (\w+)/g)].map(
-      ([, os, arch]) => `gaia-${os}-${arch}${os === 'windows' ? '.exe' : ''}`,
+      ([, os, arch]) => `gaia-cli-${os}-${arch}${os === 'windows' ? '.exe' : ''}`,
     );
     expect(built).toHaveLength(6);
     expect(PLATFORM_ORDER.map((p) => artifactFileName(p, V)).sort()).toEqual(built.sort());

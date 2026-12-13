@@ -5,7 +5,7 @@ Exception hierarchy for ``gaia.connectors``.
 
 Every error names what failed, what the caller should do, and where to look —
 the three things CLAUDE.md "fail loudly" rule requires for actionable errors.
-The router in ``src/gaia/ui/routers/connections.py`` maps each type to a
+The router in ``src/gaia/ui/routers/connectors.py`` maps each type to a
 specific HTTP response; the CLI prints them to stderr; the SDK lets callers
 catch and react programmatically.
 
@@ -147,7 +147,7 @@ class AuthRequiredError(ConnectorsError):
                 f"No {prov} connection. Connect via Settings → Connectors in "
                 "AgentUI, or run `gaia connectors connect "
                 f"{pid}`. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.AGENT_NOT_GRANTED:
             agent = self.agent_id or "this agent"
@@ -171,7 +171,7 @@ class AuthRequiredError(ConnectorsError):
             return (
                 f"Agent '{agent}' has no grant for {prov}. Grant the required "
                 f"scopes in Settings → Connectors, or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES:
             scopes = ", ".join(self.missing_scopes) or "<unknown>"
@@ -192,7 +192,7 @@ class AuthRequiredError(ConnectorsError):
                 f"The {prov} connection lacks required scopes ({scopes}). "
                 "Reconnect with the missing scopes from Settings → Connectors, "
                 f"or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.REAUTH_REQUIRED:
             return (
@@ -251,6 +251,63 @@ class ConnectionBusyError(ConnectorsError):
         )
 
 
+class ProfileRefusedError(ConnectorsError):
+    """The provider refused to show the signed-in account's profile (HTTP 401
+    or 403): the token lacks the profile permission, so asking again won't help."""
+
+
+class UnknownAccountError(ConnectorsError):
+    """An account name that matches none, or more than one, of a connector's
+    stored accounts. ``choices`` lists the addresses the caller can name."""
+
+    def __init__(
+        self,
+        connector_id: str,
+        account: str,
+        choices: list[str],
+        *,
+        ambiguous: bool = False,
+    ):
+        self.connector_id = connector_id
+        self.account = account
+        self.choices = list(choices)
+        listed = ", ".join(self.choices) if self.choices else "none"
+        what = "matches more than one" if ambiguous else "is not one"
+        super().__init__(
+            f"{account!r} {what} of the connected {connector_id} accounts "
+            f"({listed}). Name one by its address or account id, as listed by "
+            f"`gaia connectors list {connector_id}`."
+        )
+
+
+class AccountChoiceRequiredError(ConnectorsError):
+    """The request needs one account and several are connected."""
+
+    def __init__(self, connector_id: str, choices: list[str], *, action: str):
+        self.connector_id = connector_id
+        self.choices = list(choices)
+        self.action = action
+        super().__init__(
+            f"{connector_id} has {len(self.choices)} connected accounts "
+            f"({', '.join(self.choices)}), so {action} needs to know which one. "
+            "Name it with --account <address>, or pass --all for every account."
+        )
+
+    def http_detail(self) -> dict:
+        """The body of the HTTP 409 for this error: the choices, and a message
+        without CLI flags."""
+        return {
+            "error": "account_choice_required",
+            "connector_id": self.connector_id,
+            "choices": self.choices,
+            "message": (
+                f"{self.connector_id} has {len(self.choices)} connected accounts "
+                f"({', '.join(self.choices)}). Choose one to {self.action}, or "
+                f"{self.action} them all."
+            ),
+        }
+
+
 class ScopeMismatchError(ConnectorsError):
     """Stored connection lacks scopes required by the request."""
 
@@ -287,40 +344,7 @@ class ScopeMismatchError(ConnectorsError):
             f"Connectors, or run `gaia connectors connect "
             f"{pid} --scopes "
             f"{' '.join(full_scopes) or '<none>'}`. "
-            "See docs/sdk/infrastructure/connections.mdx."
-        )
-
-
-class RateLimitedError(ConnectorsError):
-    """A provider rate-limited a request and every retry attempt was exhausted.
-
-    Core (not hub-local) so ``format_connector_error``'s ``isinstance``
-    dispatch can recognize it from any agent package. ``message_ids`` names
-    the items that never succeeded; ``partial_results`` carries whatever
-    DID succeed before the budget ran out, so a caller can degrade to a
-    partial result instead of discarding the whole request.
-    """
-
-    def __init__(
-        self,
-        provider: str,
-        *,
-        message_ids: Iterable[str] | None = None,
-        partial_results: dict | None = None,
-        message: str | None = None,
-    ):
-        self.provider = provider
-        self.message_ids = list(message_ids or [])
-        self.partial_results = dict(partial_results or {})
-        super().__init__(message or self._default_message())
-
-    def _default_message(self) -> str:
-        ids = ", ".join(self.message_ids) or "<unknown>"
-        return (
-            f"{self.provider} rate-limited the request for message(s) {ids} "
-            "after exhausting retries. This is a transient per-user "
-            "concurrency limit, not a permanent failure — try again in a "
-            "minute."
+            "See docs/sdk/infrastructure/connectors.mdx."
         )
 
 
@@ -380,7 +404,7 @@ class UnknownAgentError(ConnectorsError):
         self.agent_ids = list(agent_ids)
         super().__init__(
             f"Unknown agent id(s): {', '.join(self.agent_ids)}. Check the "
-            "namespaced agent id (e.g. 'installed:email') via `gaia connectors "
+            "namespaced agent id (e.g. 'installed:gaia') via `gaia connectors "
             "grants list` or the Agent UI's agent picker."
         )
 
@@ -446,12 +470,10 @@ class ScopeNotAllowedError(ConnectorsError):
 class GrantAfterConnectError(ConnectorsError):
     """A connection was persisted but the agent grant that should follow it failed.
 
-    Deliberately its own type — never merged into a generic ``ConnectorsError``
-    — so a caller that must not echo an arbitrary exception's text (it might
-    carry a credential) can still tell apart "the connection itself is fine,
-    only the grant write failed" from every other failure, and report that
-    honestly instead of a blanket "nothing was changed." See
-    ``onboarding_tools._setup_mailbox_access``.
+    Raised by ``flow._commit_grants_for_provider`` when the provider granted
+    none of an agent's scopes or the grant write failed. Its message says the
+    connection was saved and how to grant the agent by hand. No caller catches
+    this type specifically; ``ConnectorsError`` handlers report it.
     """
 
     def __init__(self, provider: str, agent_id: str, *, reason: str):

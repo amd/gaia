@@ -21,7 +21,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_manager import LemonadeManager
 
-LOCAL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL = "Qwen4-35B-A3B-GGUF"
 CLOUD = "fireworks.deepseek-v4p1-flash"
 
 
@@ -41,7 +41,7 @@ def _cloud_entry():
 def _local_entry(ctx):
     return {
         "model_name": LOCAL,
-        "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
         "type": "llm",
         "device": "gpu",
         "recipe": "llamacpp",

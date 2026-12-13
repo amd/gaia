@@ -1,11 +1,11 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Context eviction on the flagship: off by default, on through the config."""
+"""Context eviction on the flagship: auto by default, set through the config."""
 
 # pylint: disable=protected-access
 
 import pytest
-from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
 from gaia.agents.base.context_eviction import CONTEXT_EVICTION_ENV_VAR
 
@@ -20,9 +20,16 @@ def env(monkeypatch, tmp_path):
     return monkeypatch
 
 
-def test_off_by_default_and_on_through_the_config(env):
+def test_on_by_default_for_a_local_model_and_set_through_the_config(env):
+    default = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+    assert default.context_eviction_enabled is True
+    # Limits follow the loaded window unless set.
+    assert default._context_evictor.threshold_tokens is None
+    assert default._context_evictor.min_batch_tokens is None
     assert (
-        GaiaAgent(config=GaiaAgentConfig(silent_mode=True)).context_eviction_enabled
+        GaiaAgent(
+            config=GaiaAgentConfig(silent_mode=True, context_eviction="off")
+        ).context_eviction_enabled
         is False
     )
 

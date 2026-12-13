@@ -13,19 +13,14 @@ from __future__ import annotations
 
 import os
 import re
-from typing import List
+from typing import List, Set
+
+from gaia.agents.base.text_task import instruction_part
 
 #: A path-like token: has a separator, or ends in a short file extension.
 _PATH_TOKEN = re.compile(
     r"(?<![\w@])(?:[A-Za-z]:[\\/]|/)?[\w.\-]+(?:[\\/][\w.\-]+)+|"
     r"(?<![\w@/\\])[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,5}\b"
-)
-
-#: "Translate this sentence: <text>": after the colon is text to work on, so
-#: a path inside it is part of the sentence, not a file to open.
-_TEXT_TASK = re.compile(
-    r"^\s*(?:please\s+)?(?:translate|rephrase|reword|paraphrase|proofread)\b[^:\n]*:",
-    re.IGNORECASE,
 )
 
 LOOK_FIRST_PROMPT = (
@@ -35,6 +30,26 @@ LOOK_FIRST_PROMPT = (
 )
 
 
+#: Stands in for the working folder while tokenizing; has no space to split on.
+_ROOT_MARK = "GAIAWORKFOLDER0"
+
+
+def _mark_root(text: str, roots: Set[str]) -> str:
+    """*text* with the working folder swapped for :data:`_ROOT_MARK`.
+
+    A space in the folder's path would otherwise split it, and paths under it,
+    into pieces that point at its parent.
+    """
+    forms = sorted(
+        {r.rstrip("\\/") for r in roots if r.rstrip("\\/")}, key=len, reverse=True
+    )
+    if not forms:
+        return text
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    root_re = r"(?<![\w.\-\\/])(?:" + "|".join(re.escape(f) for f in forms) + ")"
+    return re.sub(rf"{root_re}(?![\w\-]|\.\w)", _ROOT_MARK, text, flags=flags)
+
+
 def named_workspace_paths(request: str, root: str) -> List[str]:
     """Paths *request* names that are, or sit in a folder that is, on disk.
 
@@ -42,13 +57,12 @@ def named_workspace_paths(request: str, root: str) -> List[str]:
     not what to look at.
     """
     root_real = os.path.realpath(root)
+    text = _mark_root(instruction_part(request), {root, root_real})
     found: List[str] = []
-    request = request or ""
-    text_task = _TEXT_TASK.match(request)
-    if text_task:
-        request = request[: text_task.end()]
-    for token in _PATH_TOKEN.findall(request):
+    for token in _PATH_TOKEN.findall(text):
         token = token.rstrip(".")
+        if token.startswith(_ROOT_MARK):
+            token = root + token[len(_ROOT_MARK) :]
         if not token or token in found:
             continue
         path = os.path.realpath(

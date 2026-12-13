@@ -12,6 +12,7 @@ polled: the panel asks when it opens and when a turn ends.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -64,7 +65,7 @@ def _item(
         state = "gone"
     else:
         state = "present"
-    on_disk = bool(path) and kind in ("file", "export", "image", "document")
+    on_disk = bool(path) and kind in ("file", "export", "image", "audio", "document")
     return {
         "id": f"{kind}:{message_id}:{_key(path) if path else ref or name}",
         "kind": kind,
@@ -125,8 +126,10 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         for f in summary.get("files") or []:
             add_file(f["path"], mid, at)
         for out in summary.get("outputs") or []:
-            if out["kind"] == "image" and out.get("path"):
+            if out["kind"] in ("image", "audio") and out.get("path"):
                 changes.pop((mid, _key(out["path"])), None)
+                if out.get("copy_of"):
+                    changes.pop((mid, _key(out["copy_of"])), None)
             items.append(
                 _item(
                     out["kind"],
@@ -142,6 +145,16 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):
         add_file(recorded["path"], mid, times.get(mid) if mid else recorded["at"])
+    # Files written during a still-running turn by harnesses without file snapshots.
+    from ._chat_helpers import active_turn_written_files
+
+    active_paths = active_turn_written_files(session_id)
+    if active_paths:
+        now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        for path in active_paths:
+            existing = newest_file.get(_key(path))
+            if existing is None or existing["message_id"] is not None:
+                add_file(path, None, now_ts)
     items.extend(newest_file.values())
 
     items.sort(

@@ -59,6 +59,17 @@ Linux only -- the binary carries its build distro's OpenSSL:
  12. A ``run_python`` script's default SSL context holds CA certificates, so
      HTTPS from a script verifies on a distro other than the one it was
      built on (``rthook_linux_ca.py``).
+ 13. That script completes a certificate-verified HTTPS request to github.com
+     on the binary's own OpenSSL.
+
+Speaker labelling -- sherpa-onnx is bundled, ALSA is not:
+
+ 14. sherpa-onnx imports inside the binary. On Linux it loads the host's
+     ``libasound.so.2``: with ``--alsa missing`` the check instead expects the
+     actionable error naming the package to install, and everything above it
+     still passing proves a missing ALSA never stops the agent starting.
+     ``--diarize`` also downloads the speaker models and diarizes a few
+     seconds of generated audio; ``--speakers-only`` skips checks 1-13.
 
 The handshake deliberately stops short of a real turn: an answer needs a running
 Lemonade Server and a downloaded model, which the release runners do not have.
@@ -77,6 +88,7 @@ import argparse
 import json
 import os
 import queue
+import secrets
 import socket
 import subprocess
 import sys
@@ -99,13 +111,13 @@ REQUIRED_PATHS = {"/v1/gaia/query", "/v1/gaia/init"}
 #: which is why "no arguments" has to mean the stdio wire.
 STDIO_ARGV: list[str] = []
 
-#: Agent construction (embedding validation, two FAISS index rebuilds, the
+#: Agent construction (embedding validation, two vector index rebuilds, the
 #: scratchpad DB, the filesystem index) runs before the opening event, and a
 #: cold one-file binary unpacks itself first. Generous on purpose: a slow
 #: runner must not read as a broken binary.
 STDIO_HANDSHAKE_DEADLINE_S = 300.0
 
-#: ``gaia_agent.python_runner.RUN_PYTHON_FILE_FLAG``, copied because this
+#: ``gaiapy.python_runner.RUN_PYTHON_FILE_FLAG``, copied because this
 #: harness imports nothing outside the stdlib (a unit test pins the two).
 RUN_PYTHON_FILE_FLAG = "--gaia-run-python-file"
 
@@ -553,6 +565,31 @@ def check_tokenizer(binary: Path) -> bool:
     return True
 
 
+#: The package's old name imports inside the binary and is the same module.
+OLD_NAME_SCRIPT = """import sys
+import gaia_agent.tool_bundles as old
+import gaiapy.tool_bundles as new
+print("OLD_NAME", old is new)
+sys.exit(0 if old is new else 6)
+"""
+
+
+def check_old_name(binary: Path) -> bool:
+    """A script or skill that imports ``gaia_agent`` gets ``gaiapy``'s modules."""
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-oldname-") as tmp:
+        result = _run_script(binary, Path(tmp), OLD_NAME_SCRIPT)
+    log(f"old name: {result.stdout.strip()[-300:]}")
+    if result.returncode != 0:
+        log(
+            "FAIL: gaia_agent, the package's old name, does not import in the "
+            "binary, so a skill that imports it fails only in the installed app. "
+            f"stderr: {result.stderr[-1500:]!r}"
+        )
+        return False
+    log("old name check PASS -- gaia_agent resolves to gaiapy in the binary")
+    return True
+
+
 #: Prints how many CA certificates a script's default SSL context loaded.
 TLS_TRUST_SCRIPT = """import ssl, sys
 count = ssl.create_default_context().cert_store_stats()["x509_ca"]
@@ -577,6 +614,186 @@ def check_tls_trust(binary: Path) -> bool:
     return True
 
 
+#: Imports the speaker-labelling engine the way the transcription tool does.
+SPEAKER_ENGINE_SCRIPT = """import sys
+from gaia.audio import diarize
+try:
+    diarize.load_engine()
+except diarize.DiarizationError as e:
+    print("ENGINE_ERROR", e)
+    sys.exit(7)
+print("ENGINE_OK")
+"""
+
+#: Exit code of :data:`DIARIZE_MODELS_SCRIPT` when only the download failed.
+DIARIZE_DOWNLOAD_FAILED = 8
+#: GitHub's release downloads fail transiently (HTTP 618), so only they retry.
+DIARIZE_DOWNLOAD_ATTEMPTS = 3
+
+#: Fetches the speaker models; a failed download exits DIARIZE_DOWNLOAD_FAILED.
+DIARIZE_MODELS_SCRIPT = f"""import sys
+from gaia.audio import diarize
+try:
+    diarize.ensure_ready(print)
+except diarize.DiarizationError as e:
+    if not str(e).startswith("Could not download"):
+        raise
+    print("DOWNLOAD_ERROR", e)
+    sys.exit({DIARIZE_DOWNLOAD_FAILED})
+print("MODELS_OK")
+"""
+
+#: Diarizes generated audio in a relaunch of the binary, as the agent does.
+DIARIZE_SCRIPT = """import math, struct, wave
+from gaia.audio import diarize
+diarize.ensure_ready(print)
+rate = diarize.REQUIRED_SAMPLE_RATE
+pitch = lambda i: 220 if i < 6 * rate else 330
+frames = [int(8000 * math.sin(2 * math.pi * pitch(i) * i / rate)) for i in range(12 * rate)]
+with wave.open("tones.wav", "wb") as out:
+    out.setnchannels(1)
+    out.setsampwidth(2)
+    out.setframerate(rate)
+    out.writeframes(struct.pack(f"<{len(frames)}h", *frames))
+spans = diarize.diarize_in_child("tones.wav")
+print("DIARIZE_OK", len(spans))
+"""
+
+#: Every part of the install hint the missing-ALSA error must carry.
+ALSA_HINT_PARTS = ("libasound.so.2", "apt install libasound2", "dnf install alsa-lib")
+
+
+def check_speaker_engine(binary: Path, alsa: str = "system") -> bool:
+    """sherpa-onnx loads in the binary, or names the ALSA package to install."""
+    expect_missing = alsa == "missing" and sys.platform.startswith("linux")
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-speakers-") as tmp:
+        result = _run_script(binary, Path(tmp), SPEAKER_ENGINE_SCRIPT)
+    out = result.stdout.strip()[-1000:]
+    log(f"speaker engine: {out}")
+    if expect_missing:
+        missing = [part for part in ALSA_HINT_PARTS if part not in result.stdout]
+        if result.returncode != 7 or missing:
+            log(
+                "FAIL: without the system ALSA library, loading the speaker "
+                f"engine must fail with the install hint (missing {missing}). "
+                f"exit {result.returncode}, stderr: {result.stderr[-1500:]!r}"
+            )
+            return False
+        log("speaker engine check PASS -- a missing ALSA names the package")
+        return True
+    if result.returncode != 0 or "ENGINE_OK" not in result.stdout:
+        log(
+            "FAIL: sherpa-onnx does not load in the binary, so speaker "
+            f"labelling is broken. stderr: {result.stderr[-3000:]!r}"
+        )
+        return False
+    log("speaker engine check PASS -- sherpa-onnx loads in the binary")
+    return True
+
+
+def _fetch_diarize_models(binary: Path, workdir: Path) -> bool:
+    """Download the speaker models, retrying only a failed download."""
+    for attempt in range(1, DIARIZE_DOWNLOAD_ATTEMPTS + 1):
+        result = _run_script(binary, workdir, DIARIZE_MODELS_SCRIPT)
+        if result.returncode != DIARIZE_DOWNLOAD_FAILED:
+            break
+        if attempt == DIARIZE_DOWNLOAD_ATTEMPTS:
+            log(
+                f"FAIL: the speaker models did not download after "
+                f"{DIARIZE_DOWNLOAD_ATTEMPTS} attempts: "
+                f"{result.stdout.strip()[-1000:]}"
+            )
+            return False
+        wait_s = attempt * 30
+        reason = " ".join(result.stdout.strip()[-300:].split())
+        print(
+            f"::warning::diarize model download failed (attempt {attempt}/"
+            f"{DIARIZE_DOWNLOAD_ATTEMPTS}); retrying in {wait_s}s: {reason}",
+            flush=True,
+        )
+        time.sleep(wait_s)
+    if result.returncode != 0 or "MODELS_OK" not in result.stdout:
+        log(
+            "FAIL: the speaker models could not be set up in the binary. "
+            f"stdout: {result.stdout.strip()[-1000:]!r} "
+            f"stderr: {result.stderr[-3000:]!r}"
+        )
+        return False
+    return True
+
+
+def check_diarize(binary: Path) -> bool:
+    """Both speaker models run on real audio inside the binary."""
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-diarize-") as tmp:
+        if not _fetch_diarize_models(binary, Path(tmp)):
+            return False
+        result = _run_script(binary, Path(tmp), DIARIZE_SCRIPT)
+    log(f"diarize: {result.stdout.strip()[-1000:]}")
+    if result.returncode != 0 or "DIARIZE_OK" not in result.stdout:
+        log(
+            "FAIL: diarization did not run in the binary. "
+            f"stderr: {result.stderr[-3000:]!r}"
+        )
+        return False
+    log("diarize check PASS -- the speaker models run in the binary")
+    return True
+
+
+def check_speakers(binary: Path, alsa: str, run_diarize: bool) -> dict[str, bool]:
+    results = {"speaker_engine": check_speaker_engine(binary, alsa)}
+    if run_diarize:
+        results["diarize"] = check_diarize(binary)
+    return results
+
+
+#: GitHub serves every CI runner this harness runs on (checkout needs it).
+HTTPS_HOST = "github.com"
+#: Exit codes of :data:`HTTPS_SCRIPT`: TLS itself failed vs. the network did.
+HTTPS_TLS_FAILED = 7
+HTTPS_UNREACHABLE = 8
+
+#: A verified HTTPS request from a script, on the binary's own OpenSSL.
+HTTPS_SCRIPT = f"""import http.client, ssl, sys
+try:
+    conn = http.client.HTTPSConnection(
+        "{HTTPS_HOST}", timeout=30, context=ssl.create_default_context()
+    )
+    conn.connect()
+    version = conn.sock.version()
+    conn.request("HEAD", "/", headers={{"User-Agent": "gaia-smoke-test"}})
+    status = conn.getresponse().status
+except ssl.SSLError as e:
+    print("HTTPS_TLS_ERROR", repr(e), ssl.OPENSSL_VERSION)
+    sys.exit({HTTPS_TLS_FAILED})
+except OSError as e:
+    print("HTTPS_NETWORK_ERROR", repr(e))
+    sys.exit({HTTPS_UNREACHABLE})
+print("HTTPS", status, version, ssl.OPENSSL_VERSION)
+"""
+
+
+def check_https(binary: Path) -> bool:
+    """A script completes a certificate-verified HTTPS request."""
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-https-") as tmp:
+        result = _run_script(binary, Path(tmp), HTTPS_SCRIPT)
+        # One retry for a network blip; a TLS failure is never retried.
+        if result.returncode == HTTPS_UNREACHABLE:
+            log(f"https: {result.stdout.strip()[-300:]} -- retrying once")
+            result = _run_script(binary, Path(tmp), HTTPS_SCRIPT)
+    log(f"https: {result.stdout.strip()[-600:]}")
+    if result.returncode != 0:
+        log(
+            f"FAIL: a run_python script could not complete a verified HTTPS "
+            f"request to {HTTPS_HOST} (exit {result.returncode}: "
+            f"{HTTPS_TLS_FAILED} = TLS/certificate error, "
+            f"{HTTPS_UNREACHABLE} = network unreachable). "
+            f"stderr: {result.stderr[-1500:]!r}"
+        )
+        return False
+    log(f"https check PASS -- scripts reach https://{HTTPS_HOST} with TLS verified")
+    return True
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Smoke-test the frozen GAIA agent binary (both transports)."
@@ -584,12 +801,36 @@ def main(argv=None) -> int:
     parser.add_argument(
         "binary", help="Path to the frozen gaia-agent executable to test."
     )
+    parser.add_argument(
+        "--alsa",
+        choices=("system", "missing"),
+        default="system",
+        help="Linux: whether this host has the system ALSA library (libasound.so.2).",
+    )
+    parser.add_argument(
+        "--diarize",
+        action="store_true",
+        help="Also download the speaker models and diarize generated audio.",
+    )
+    parser.add_argument(
+        "--speakers-only",
+        action="store_true",
+        help="Run only the speaker-labelling checks.",
+    )
     args = parser.parse_args(argv)
 
     binary = Path(args.binary).resolve()
     if not binary.exists():
         log(f"FAIL: binary not found: {binary}")
         return 2
+
+    if args.speakers_only:
+        log("checking speaker labelling only")
+        results = check_speakers(binary, args.alsa, args.diarize)
+        log(f"results: {results}")
+        ok = all(results.values())
+        log("VERDICT: PASS" if ok else "VERDICT: FAIL")
+        return 0 if ok else 1
 
     # Preflight: refuse if the port is already bound -- otherwise we would
     # health-check a stale server and report a false PASS.
@@ -604,6 +845,15 @@ def main(argv=None) -> int:
     cmd = [str(binary), "--host", HOST, "--port", str(PORT)]
     log(f"launching frozen binary: {binary}")
     log(f"command: {' '.join(cmd)}")
+    # The sidecar refuses to start without a caller token; hand it one the way
+    # the daemon does, as a 0600 file.
+    secret_dir = tempfile.TemporaryDirectory(prefix="gaia-smoke-secret-")
+    secret = Path(secret_dir.name) / "launch-secret"
+    fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(secrets.token_urlsafe(32))
+    env = {**os.environ, "GAIA_GAIA_SIDECAR_TOKEN_FILE": str(secret)}
+    env.pop("GAIA_GAIA_SIDECAR_TOKEN", None)
     t0 = time.time()
     proc = subprocess.Popen(
         cmd,
@@ -611,6 +861,7 @@ def main(argv=None) -> int:
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        env=env,
     )
 
     results: dict[str, bool] = {}
@@ -626,6 +877,7 @@ def main(argv=None) -> int:
         log("shutting down server")
         _kill_tree(proc)
         _drain(proc, "server output tail")
+        secret_dir.cleanup()
 
     # Same binary, other transport. Run second so a broken HTTP surface is
     # reported before the slower agent construction.
@@ -648,11 +900,17 @@ def main(argv=None) -> int:
     results["tokenizer"] = check_tokenizer(binary)
     log("checking the OpenBLAS thread cap")
     results["blas_threads"] = check_blas_threads(binary)
-    expected = 9
+    log("checking the package's old name")
+    results["old_name"] = check_old_name(binary)
+    expected = 11 + args.diarize
     if sys.platform.startswith("linux"):
         log("checking a script's TLS trust store")
         results["tls_trust"] = check_tls_trust(binary)
-        expected += 1
+        log("checking a script's HTTPS request")
+        results["https"] = check_https(binary)
+        expected += 2
+    log("checking speaker labelling")
+    results.update(check_speakers(binary, args.alsa, args.diarize))
 
     log(f"results: {results}")
     ok = len(results) == expected and all(results.values())

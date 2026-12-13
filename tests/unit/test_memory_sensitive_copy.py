@@ -20,11 +20,10 @@ from typing import Any, Dict
 import numpy as np
 import pytest
 
-faiss = pytest.importorskip("faiss")
-
 from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 DIM = 256
 MANGO = "User is allergic to mango"
@@ -50,8 +49,8 @@ class _Host(MemoryMixin, _ToolBase):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._embedding_dim = DIM
-        self._faiss_index = faiss.IndexFlatIP(DIM)
-        self._faiss_id_map = []
+        self._vector_index = FlatIndex(DIM, METRIC_INNER_PRODUCT)
+        self._vector_id_map = []
         self._turn_forgot = False
         self._original_user_input = SAID
 
@@ -400,7 +399,7 @@ def test_forgetting_either_copy_of_an_rc18_pair_erases_both(
     store._conn.commit()
     assert len(_rows(store)) == 2
 
-    erased = store.forget_with_copies(visible if forget_visible else hidden)
+    erased = store.forget_with_copies(visible if forget_visible else hidden).ids
 
     assert set(erased) == {hidden, visible}
     assert _rows(store) == []
@@ -433,7 +432,7 @@ def test_forgetting_a_sensitive_fact_keeps_its_negation(store):
     )
     store.store(category="fact", content="User is not allergic to mango.")
 
-    erased = store.forget_with_copies(sensitive)
+    erased = store.forget_with_copies(sensitive).ids
 
     assert erased == [sensitive]
     assert [r[1] for r in _rows(store)] == ["User is not allergic to mango."]

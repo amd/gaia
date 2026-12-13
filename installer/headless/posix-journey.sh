@@ -117,7 +117,7 @@ run_fake() {
 # init_command.py) and the larger default a big machine picks, as downloaded.
 start_fake() {
   run_fake --model Gemma-4-E4B-it-GGUF --model user.embeddinggemma-300m-GGUF \
-    --model Qwen3.6-35B-A3B-GGUF
+    --model Qwen4-35B-A3B-GGUF
 }
 stop_fake() { kill "$(cat "${WORK}/fake.pid" 2>/dev/null)" 2>/dev/null || true; }
 
@@ -131,27 +131,36 @@ target() {
   fi
 }
 
+# The Terminal UI the row installed. A release from before the binary became
+# gaia-cli (the one a PR tests, and the one the upgrade row starts from) has
+# gaia-tui there instead.
 tui_bin() {
+  local dir
   case "${KIND}" in
-    tui-pkg) echo /usr/local/bin/gaia-tui ;;
-    install-sh) echo "${HOME}/.gaia/bin/gaia-tui" ;;
-    *) echo /usr/bin/gaia-tui ;;
+    tui-pkg) dir=/usr/local/bin ;;
+    install-sh) dir="${HOME}/.gaia/bin" ;;
+    *) dir=/usr/bin ;;
   esac
+  if ! target test -x "${dir}/gaia-cli" && target test -x "${dir}/gaia-tui"; then
+    echo "${dir}/gaia-tui"
+  else
+    echo "${dir}/gaia-cli"
+  fi
 }
 
-# A release stamps gaia-tui in two spellings today: the raw binaries say the
+# A release stamps gaia-cli in two spellings today: the raw binaries say the
 # tag (v0.25.1-rc2), the installers' copies the package version (0.25.1-rc.2).
 check_tui_version() {  # check_tui_version <expected substring>...
   local out want
-  out="$(target "$(tui_bin)" version 2>&1)" || die "gaia-tui version exited non-zero: ${out}"
-  echo "gaia-tui version -> ${out}"
+  out="$(target "$(tui_bin)" version 2>&1)" || die "gaia-cli version exited non-zero: ${out}"
+  echo "gaia-cli version -> ${out}"
   for want in "$@"; do
     case "${out}" in *"${want}"*) return 0 ;; esac
   done
-  die "gaia-tui reports '${out}', expected one of: $*"
+  die "gaia-cli reports '${out}', expected one of: $*"
 }
 
-# One real non-interactive turn: gaia-tui spawns the installed gaia-agent, which
+# One real non-interactive turn: gaia-cli spawns the installed gaia-agent, which
 # talks to the fake model server. Exit 0 and the server's answer on stdout is a
 # pass; anything else fails with both streams and the request log printed.
 one_shot() {
@@ -168,6 +177,41 @@ one_shot() {
     "${LOGS}/fake-requests.jsonl" 2>/dev/null || echo "(no requests reached the fake server)"
   [ "${rc}" -eq 0 ] || die "the one-shot turn exited ${rc}"
   grep -q "fake model server" "${LOGS}/oneshot.out" || die "the one-shot exited 0 but did not print the model's answer"
+}
+
+# Init must use the Lemonade LEMONADE_BASE_URL names, not start its own.
+# The Fedora container has no NPU driver, so init cannot finish the model
+# step here; the fake's request log proves which server it chose.
+init_uses_configured_server() {
+  local rc=0 before=0 requests="${LOGS}/init-fake-requests.jsonl"
+  FAKE_LEMONADE_NPU=1 FAKE_LEMONADE_FLM_STATE=installable
+  export FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
+  # The one-shot's requests stay in the shared log; this run's start after them.
+  if [ -f "${LOGS}/fake-requests.jsonl" ]; then
+    before=$(wc -l <"${LOGS}/fake-requests.jsonl")
+  fi
+  run_fake --catalog
+  LEMONADE_BASE_URL="${FAKE_URL}" target sh -c \
+    'timeout 600 gaia init --profile npu --yes --skip-webui-build' \
+    >"${LOGS}/flm-init.out" 2>"${LOGS}/flm-init.err" || rc=$?
+  stop_fake
+  unset FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
+  # This run's requests alone prove the server, and the one-shot's stay readable.
+  tail -n "+$((before + 1))" "${LOGS}/fake-requests.jsonl" >"${requests}"
+  echo "init exit: ${rc}"
+  echo '--- init stdout ---'; cat "${LOGS}/flm-init.out"
+  echo '--- init stderr ---'; cat "${LOGS}/flm-init.err"
+  echo '--- fake backend requests ---'
+  grep -E '"path": "/api/v1/(system-info|install|pull)' "${requests}" \
+    || echo '(none reached the fake)'
+  grep -qF "Using Lemonade Server" "${LOGS}/flm-init.out" \
+    || die "init did not say which Lemonade it uses"
+  grep -qF "${FAKE_URL}" "${LOGS}/flm-init.out" \
+    || die "init did not use the configured Lemonade server at ${FAKE_URL}"
+  grep -q '"path": "/api/v1/system-info"' "${requests}" \
+    || die "init did not ask the configured server for system-info"
+  grep -q '"path": "/api/v1/install"' "${requests}" \
+    || die "init did not install the FLM backend on the configured server"
 }
 
 # With no Lemonade anywhere, a one-shot must refuse quickly and say how to fix
@@ -192,7 +236,8 @@ preflight_no_lemonade() {
 # The install phase records the executable it installed, so launch and quit use
 # what is really on disk rather than a path this script assumes.
 agent_ui_cmd() { cat "${WORK}/app.cmd"; }
-APP_PATTERN='gaia-desktop'
+# gaia-desktop is the binary's name before gaia-ui, which the release a PR tests may still have.
+APP_PATTERN='gaia-ui|gaia-desktop'
 
 launch_agent_ui() {
   local cmd
@@ -269,7 +314,8 @@ setup_journey() {
   (
     cd "${REPO}/src/gaia/apps/webui"
     export PLAYWRIGHT_BROWSERS_PATH="${WORK}/playwright-browsers"
-    npm ci --ignore-scripts
+    # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+    npx -y npm@11 ci --ignore-scripts
     npx playwright install --with-deps chromium
     GAIA_E2E_BASE_URL="http://127.0.0.1:${port}" GAIA_E2E_SCREENS="${LOGS}/setup-screens" \
       npx playwright test -c e2e/playwright.config.ts --project=en
@@ -281,10 +327,14 @@ setup_journey() {
 app_pids() {
   {
     pgrep -f "${APP_PATTERN}" || true
-    if [ -f "${GAIA_HOME}/backend.pid" ] && kill -0 "$(cat "${GAIA_HOME}/backend.pid")" 2>/dev/null; then
-      cat "${GAIA_HOME}/backend.pid"
-    fi
-  } | sort -u
+    # backend-pids/<app pid>.pid per app; backend.pid from older apps.
+    for f in "${GAIA_HOME}/backend.pid" "${GAIA_HOME}"/backend-pids/*.pid; do
+      if [ -f "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null; then
+        cat "$f"
+        echo
+      fi
+    done
+  } | awk NF | sort -u
 }
 
 # With no Lemonade answering, the app's setup screen starts installing one by
@@ -295,8 +345,10 @@ wait_for_setup_run() {
   local port state="" deadline=$(( $(date +%s) + 120 ))
   port="$(grep -oE 'ui-port[ =]+[0-9]+' "${GAIA_HOME}/electron-main.log" | tail -n1 | grep -oE '[0-9]+$' || true)"
   [ -n "${port}" ] || die "no backend port in ${GAIA_HOME}/electron-main.log"
+  local token_file="${GAIA_UI_TOKEN_FILE:-${GAIA_HOME}/agent-ui-token}" token
   while [ "$(date +%s)" -lt "${deadline}" ]; do
-    state="$(curl -fsS --max-time 5 -H 'X-Gaia-UI: 1' "http://127.0.0.1:${port}/api/setup/status" 2>/dev/null \
+    token="$(cat "${token_file}" 2>/dev/null || true)"
+    state="$(curl -fsS --max-time 5 -H 'X-Gaia-UI: 1' -H "Authorization: Bearer ${token}" "http://127.0.0.1:${port}/api/setup/status" 2>/dev/null \
       | "${PYTHON}" -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null || true)"
     case "${state}" in
       ''|idle) sleep 1 ;;
@@ -348,7 +400,7 @@ assert_gone() { for p in "$@"; do [ ! -e "${p}" ] || die "left behind: ${p}"; do
 
 no_gaia_processes() {
   local left
-  left="$(pgrep -fl 'gaia-desktop|gaia-tui|gaia-agent|\.gaia/venv/bin/|\.gaia/core/|\.gaia/app-core/|resources/core/gaia|-m gaia\.daemon' || true)"
+  left="$(pgrep -fl 'gaia-ui|gaia-desktop|gaia-cli|gaia-tui|gaia-agent|\.gaia/venv/bin/|\.gaia/core/|\.gaia/app-core/|resources/core/gaia|-m gaia\.daemon' || true)"
   [ -z "${left}" ] || die "still running after uninstall: ${left}"
 }
 
@@ -413,9 +465,9 @@ download)
 install)
   case "${KIND}" in
     tui-pkg)
-      test ! -e /usr/local/bin/gaia-tui || die "gaia-tui is already installed: the runner is not clean"
+      for b in gaia-cli gaia-tui; do test ! -e "/usr/local/bin/${b}" || die "${b} is already installed: the runner is not clean"; done
       sudo installer -pkg "$(package_file "tui-pkg-${TUI_PLATFORM}")" -target /
-      for b in gaia-tui gaia-agent; do [ -x "/usr/local/bin/${b}" ] || die "${b} did not land in /usr/local/bin"; done
+      for b in "$(tui_bin)" /usr/local/bin/gaia-agent; do [ -x "${b}" ] || die "${b} did not land"; done
       ;;
     agent-ui-dmg)
       dmg="${WORK}/dl/$(asset_name agent-ui-dmg)"
@@ -449,7 +501,8 @@ install)
       echo "${exe}" >"${WORK}/app.cmd"
       # What docs/guides/install.mdx and docs/deployment/ui.mdx promise.
       [ "${pkg}" = "gaia-desktop" ] || finding "the desktop app's .deb is named '${pkg}', but the docs say \`sudo apt remove gaia-desktop\`; and the terminal's .deb is also named 'gaia', so installing one replaces the other"
-      command -v gaia-desktop >/dev/null || finding "\`gaia-desktop\` is not on PATH after installing the .deb, but the docs say to run it from a terminal"
+      command -v gaia-ui >/dev/null || command -v gaia-desktop >/dev/null ||
+        finding "\`gaia-ui\` is not on PATH after installing the .deb, but the docs say to run it from a terminal"
       ;;
     appimage)
       mkdir -p "${HOME}/Applications"
@@ -462,9 +515,10 @@ install)
       else
         deb="$(package_file tui-deb)"
       fi
+      test ! -e /usr/bin/gaia-cli || die "gaia-cli is already installed: the runner is not clean"
       test ! -e /usr/bin/gaia-tui || die "gaia-tui is already installed: the runner is not clean"
       sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${deb}"
-      for b in gaia-tui gaia-agent; do [ -x "/usr/bin/${b}" ] || die "${b} did not land in /usr/bin"; done
+      for b in "$(tui_bin)" /usr/bin/gaia-agent; do [ -x "${b}" ] || die "${b} did not land"; done
       if [ "${KIND}" = "tui-deb-upgrade" ]; then
         check_tui_version "$(rel "d['prev_tui_version']")" "$(rel "d['prev_version']")"
         mkdir -p "${GAIA_HOME}"
@@ -476,9 +530,9 @@ install)
       rpm="$(package_file tui-rpm)"
       # The container sees only WORK (as /work); a rebuilt package lives outside it.
       case "${rpm}" in "${WORK}/dl/"*) ;; *) cp "${rpm}" "${WORK}/dl/" ;; esac
-      docker exec gaia-fedora test ! -e /usr/bin/gaia-tui || die "gaia-tui is already in the container"
+      for b in gaia-cli gaia-tui; do docker exec gaia-fedora test ! -e "/usr/bin/${b}" || die "${b} is already in the container"; done
       docker exec gaia-fedora dnf install -y "/work/dl/$(basename "${rpm}")"
-      for b in gaia-tui gaia-agent; do docker exec gaia-fedora test -x "/usr/bin/${b}" || die "${b} did not land in /usr/bin"; done
+      for b in "$(tui_bin)" /usr/bin/gaia-agent; do docker exec gaia-fedora test -x "${b}" || die "${b} did not land"; done
       ;;
     install-sh)
       [ ! -e "${GAIA_HOME}" ] || die "${GAIA_HOME} exists before install: the sandbox is not fresh"
@@ -490,7 +544,7 @@ install)
       fi
       # Exactly the documented `curl ... | sh`, with the script from this checkout.
       sh <"${REPO}/installer/scripts/install.sh"
-      for f in "${GAIA_HOME}/core/gaia" "${GAIA_HOME}/bin/gaia" "${GAIA_HOME}/bin/gaia-mcp" "${GAIA_HOME}/bin/gaia-tui" "${GAIA_HOME}/bin/gaia-agent"; do
+      for f in "${GAIA_HOME}/core/gaia" "${GAIA_HOME}/bin/gaia" "${GAIA_HOME}/bin/gaia-mcp" "${GAIA_HOME}/bin/gaia-cli" "${GAIA_HOME}/bin/gaia-agent"; do
         [ -x "${f}" ] || die "install.sh finished but ${f} is not there"
       done
       # It installs the frozen gaia: no venv, so no Python of GAIA's on any PATH.
@@ -503,6 +557,10 @@ install)
 upgrade)
   [ "${KIND}" = "tui-deb-upgrade" ] || die "no upgrade for ${KIND}"
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$(package_file tui-deb)"
+  # Only a release that ships gaia-cli can be held to having removed gaia-tui.
+  if [ -x /usr/bin/gaia-cli ]; then
+    test ! -e /usr/bin/gaia-tui || die "the upgrade left the old /usr/bin/gaia-tui behind"
+  fi
   check_tui_version "${TUI_VERSION}" "${VERSION}"
   cmp -s "${WORK}/marker.expected" "${GAIA_HOME}/headless-upgrade-marker" \
     || die "the upgrade lost or changed ${GAIA_HOME}/headless-upgrade-marker"
@@ -528,7 +586,13 @@ launch)
 health)
   case "${KIND}" in
     agent-ui-dmg|agent-ui-deb|appimage) wait_agent_ui_health ;;
-    install-sh) PATH="${GAIA_HOME}/bin:${PATH}" one_shot ;;
+    tui-rpm)
+      one_shot
+      init_uses_configured_server
+      ;;
+    install-sh)
+      PATH="${GAIA_HOME}/bin:${PATH}" one_shot
+      ;;
     *) one_shot ;;
   esac
   ;;
@@ -560,8 +624,8 @@ uninstall)
     tui-pkg)
       # A .pkg ships no uninstaller (macOS convention); this is the documented
       # removal from installer/tui/macos/README.md.
-      sudo rm -f /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent
-      sudo rm -rf /usr/local/share/doc/gaia-tui
+      sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent
+      sudo rm -rf /usr/local/share/doc/gaia-cli /usr/local/share/doc/gaia-tui
       for id in $(pkgutil --pkgs | grep '^ai\.amd\.gaia\.' || true); do sudo pkgutil --forget "${id}"; done
       ;;
     agent-ui-dmg) rm -rf "$(cat "${WORK}/app.bundle")" ;;
@@ -577,7 +641,7 @@ uninstall)
 leftovers)
   case "${KIND}" in
     tui-pkg)
-      assert_gone /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent /usr/local/share/doc/gaia-tui
+      assert_gone /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent /usr/local/share/doc/gaia-cli /usr/local/share/doc/gaia-tui
       [ -z "$(pkgutil --pkgs | grep '^ai\.amd\.gaia\.' || true)" ] || die "package receipts remain: $(pkgutil --pkgs | grep '^ai\.amd\.gaia\.')"
       ;;
     agent-ui-dmg)
@@ -586,7 +650,7 @@ leftovers)
       [ -z "${agents}" ] || die "launch agents left behind: ${agents}"
       ;;
     agent-ui-deb)
-      assert_gone /usr/bin/gaia-desktop "$(cat "${WORK}/app.cmd")" "$(dirname "$(cat "${WORK}/app.cmd")")"
+      assert_gone /usr/bin/gaia-ui /usr/bin/gaia-desktop "$(cat "${WORK}/app.cmd")" "$(dirname "$(cat "${WORK}/app.cmd")")"
       menu="$(find /usr/share/applications -iname '*gaia*desktop*' 2>/dev/null || true)"
       [ -z "${menu}" ] || die "menu entries left behind: ${menu}"
       ! dpkg -s "$(cat "${WORK}/deb.package")" 2>/dev/null | grep -q '^Status: install' || die "dpkg still lists the package as installed"
@@ -597,10 +661,10 @@ leftovers)
       [ -z "${entries}" ] || echo "::warning::the AppImage left desktop entries: ${entries}"
       ;;
     tui-deb|tui-deb-upgrade)
-      assert_gone /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop
+      assert_gone /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop
       ;;
     tui-rpm)
-      for p in /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop; do
+      for p in /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop; do
         docker exec gaia-fedora test ! -e "${p}" || die "left behind in the container: ${p}"
       done
       ;;

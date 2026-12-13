@@ -35,8 +35,8 @@ login driver talks about "the one-time code" rather than about gh.
 from __future__ import annotations
 
 import json
+import os
 import re
-import shutil
 import subprocess  # nosec B404 - argv comes from the policy table, never a caller
 import sys
 import threading
@@ -44,6 +44,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Sequence
 
+from gaia import package_manager_errors, program_lookup
 from gaia.env import child_env
 from gaia.logger import get_logger
 from gaia.skills.binaries import BinaryPolicy, BinarySetup
@@ -185,6 +186,31 @@ class SetupError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
+def _pinned(argv: Sequence[str]) -> list:
+    """*argv* with a bare program name replaced by the file PATH alone finds.
+
+    Windows looks in the current folder before PATH, and GAIA's current folder
+    may be a project it was started in.
+
+    Raises:
+        FileNotFoundError: PATH has no runnable program by that name.
+    """
+    if sys.platform != "win32":
+        return list(argv)
+    from gaia.agents.tools.shell_tools import _pin_argv_program
+
+    return _pin_argv_program(list(argv), os.getcwd())
+
+
+def _popen(argv: Sequence[str], **kwargs) -> subprocess.Popen:
+    """:class:`subprocess.Popen` on :func:`_pinned` *argv*."""
+    return (
+        subprocess.Popen(  # nosec B603 - fixed argv from BINARY_POLICIES, shell=False
+            _pinned(argv), **kwargs
+        )
+    )
+
+
 def _run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess:
     """Run *argv* with no shell and no stdin, returning the completed process.
 
@@ -195,7 +221,7 @@ def _run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess:
     a pipe no human is holding, and hangs until the timeout instead of failing.
     """
     return subprocess.run(  # nosec B603 - fixed argv from BINARY_POLICIES, shell=False
-        list(argv),
+        _pinned(argv),
         capture_output=True,
         stdin=subprocess.DEVNULL,
         encoding="utf-8",
@@ -223,14 +249,14 @@ def _require_setup(policy: BinaryPolicy) -> BinarySetup:
 def detect(
     policy: BinaryPolicy,
     *,
-    which: Callable[[str], Optional[str]] = shutil.which,
+    which: Callable[[str], Optional[str]] = program_lookup.resolve_refreshing,
     runner: Callable[..., subprocess.CompletedProcess] = _run,
 ) -> SetupStatus:
     """Which of the five states *policy*'s CLI is in, right now.
 
-    Read-only and side-effect free: it runs the CLI's own status command and
-    nothing else, so it is safe to call unprompted and is what every other
-    entry point here checks first.
+    Read-only: it runs the CLI's own status command and nothing else, so it is
+    safe to call unprompted and is what every other entry point here checks
+    first. A CLI installed since GAIA started is found without a restart.
 
     Raises:
         SetupError: the status command could not be run or did not return the
@@ -482,9 +508,11 @@ def run_install(plan: InstallPlan, *, timeout: float = 600.0) -> str:
 
     output = scrub_secrets(f"{result.stdout or ''}\n{result.stderr or ''}".strip())
     if result.returncode != 0:
+        meaning = package_manager_errors.explain(plan.argv[0], result.returncode)
         raise SetupError(
-            f"Installing '{plan.binary}' failed (exit {result.returncode}) "
-            f"running '{plan.command}'. Install by hand from {plan.docs_url}. "
+            f"Installing '{plan.binary}' failed (exit {result.returncode}). "
+            f"{meaning + ' ' if meaning else ''}It ran '{plan.command}'. "
+            f"Install by hand from {plan.docs_url}. "
             f"It said: {output or '(no output)'}"
         )
     return output
@@ -587,7 +615,7 @@ def _without_code(text: str, code: str) -> str:
 def start_device_login(
     policy: BinaryPolicy,
     *,
-    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    popen: Callable[..., subprocess.Popen] = _popen,
     code_wait_s: float = _CODE_WAIT_S,
 ) -> DeviceLogin:
     """Start the browser sign-in and capture the one-time code it prints.
