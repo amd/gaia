@@ -122,7 +122,9 @@ def test_gaia_subagent_only_runs_gaiacpp_and_keeps_its_approval_gate():
     assert "lemonade-server serve`; that command no longer exists" in body
     assert "Never add `--full-access` or `--yolo`." in body
     # The narrowest switch comes first: edits alone never need the whole gate lifted.
-    assert body.index("`--accept-edits`") < body.index("`--dangerously-skip-permissions`")
+    assert body.index("`--accept-edits`") < body.index(
+        "`--dangerously-skip-permissions`"
+    )
 
 
 def test_app_integration_and_claude_code_use_are_separate_plugins():
