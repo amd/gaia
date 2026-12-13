@@ -56,8 +56,6 @@ func prepareTerminal() {
 // the agent program to run (see catalog.SelectFlagshipAgent); empty picks one.
 // Resume is --resume: Pick opens the session list at launch, ID reopens one
 // session directly (a full id or a unique prefix). Zero starts a new session.
-// started is process start, captured by the CLI entry point: the first
-// chat's ready line counts the gate and agent spawn from it.
 type Resume struct {
 	Pick bool
 	ID   string
@@ -71,6 +69,8 @@ type AgentChoice struct {
 	Pin     string
 }
 
+// started is process start, captured by the CLI entry point: the first
+// chat's ready line counts the gate and agent spawn from it.
 func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume, started time.Time) error {
 	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, catalog.FlagshipID)
 	if why, detail, ok := savedNativeBroken(agentChoice, err); ok {

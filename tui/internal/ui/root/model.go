@@ -435,6 +435,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.providerPanel != nil {
 		switch v := msg.(type) {
 		case providers.ClosedMsg:
+			m.restartLaunchClock()
 			m.providerPanel = nil
 			// Resizes while the panel was open reached only the panel.
 			if m.width > 0 && m.height > 0 {
@@ -444,6 +445,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.preflight.Init()
 		case providers.SelectedMsg:
+			m.restartLaunchClock()
 			m.providerPanel = nil
 			// The build the saved features run: the text-only twin while image reading is off.
 			id := featureChatModel(v.ID)
@@ -523,9 +525,11 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.openSessions(msg.AllKinds)
 
 	case sessions.ClosedMsg:
+		m.restartLaunchClock()
 		return m.leaveSessions()
 
 	case sessions.SelectedMsg:
+		m.restartLaunchClock()
 		return m.resumeSession(msg.Session)
 
 	case sessions.StopAndSwitchMsg:
@@ -553,6 +557,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case preflight.ChatChosenMsg:
 		if m.gateIsFor(msg.AgentID) {
+			m.restartLaunchClock()
 			m.chatChoice = msg.Provider
 		}
 		return m, nil

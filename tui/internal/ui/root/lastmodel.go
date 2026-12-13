@@ -82,6 +82,17 @@ func (m FlagshipModel) WithLaunchTime(t time.Time) FlagshipModel {
 	return m
 }
 
+// restartLaunchClock drops time spent waiting on the user at a prompt that
+// resolves before the first chat exists (a gate pick, the session picker):
+// ready time measures launch work, not deliberation. Work after the answer,
+// downloads included, still counts. A no-op once the first chat has taken
+// the clock (or when none was set).
+func (m *FlagshipModel) restartLaunchClock() {
+	if !m.launchTime.IsZero() {
+		m.launchTime = time.Now()
+	}
+}
+
 // restoring reports the saved choice to restore for agent, if any. Explicit
 // launch flags (--model, --use-claude) and a gate pick win over it.
 func (m FlagshipModel) restoring(agent catalog.Agent) (provider, model string, ok bool) {
