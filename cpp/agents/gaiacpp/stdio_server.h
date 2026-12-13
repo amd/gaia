@@ -81,6 +81,9 @@ std::string workingFolderUtf8();
 /// program). A home folder or a drive root never counts as a root.
 bool editIsInside(const std::string& target, const std::vector<std::string>& roots);
 
+/// True when `tool` is a file_write or file_edit whose path editIsInside() accepts.
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots);
+
 class StdioServer {
 public:
     StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, StdioOptions options);

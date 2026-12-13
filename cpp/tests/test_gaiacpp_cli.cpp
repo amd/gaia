@@ -2565,6 +2565,39 @@ TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
     EXPECT_FALSE(writes(" --config \"" + file.string() + "\""));
 }
 
+// --accept-edits lets a headless run write inside the working folder and nothing else: a write
+// outside it or into a hidden folder, and a shell command, still don't run.
+TEST_F(GaiacppCli, AcceptEditsRunsOnlyEditsInsideTheFolderInAHeadlessRun) {
+    const auto runs = [&](const std::string& tool, const json& args, const std::string& flags) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        return run(mock, "", " --no-final-check" + flags);
+    };
+    const fs::path inside = dir_ / "work" / "edited.txt";
+    const gaia::ProcessResult none = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, "");
+    EXPECT_EQ(none.exitCode, 1) << "without the flag a headless write is refused";
+    EXPECT_FALSE(fs::exists(inside));
+
+    const gaia::ProcessResult ok = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_EQ(ok.exitCode, 0) << ok.stderr_output;
+    EXPECT_TRUE(fs::exists(inside)) << ok.stderr_output;
+
+    const fs::path outside = dir_ / "outside.txt";
+    runs("file_write", {{"path", outside.generic_string()}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(outside)) << "outside the working folder";
+
+    runs("file_write", {{"path", "../escaped.txt"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "escaped.txt")) << "a relative path out of the folder";
+
+    fs::create_directories(dir_ / "work" / ".git");
+    runs("file_write", {{"path", ".git/hooks-pre-commit"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "work" / ".git" / "hooks-pre-commit")) << "a hidden folder changes what runs";
+
+    runs("bash_execute", {{"command", "echo hi > shell.txt"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "shell.txt")) << "the shell is not an edit";
+}
+
 // A headless run has nobody to send it again, so a server that answers with a failure gets six
 // retries (about a minute and a half), not the interactive three.
 TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {

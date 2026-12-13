@@ -326,6 +326,9 @@ void printUsage() {
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
+        "  --accept-edits            With -p or --stdio: file edits inside the working\n"
+        "                            directory run without asking. Every other gated tool\n"
+        "                            still asks (with --stdio) or is refused (with -p)\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -347,8 +350,6 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
-        "  --accept-edits            File edits inside the working directory run\n"
-        "                            without asking; everything else still asks\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
@@ -670,9 +671,10 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
     }
-    if (cli.mode != Cli::Mode::Stdio && (cli.acceptEdits || cli.dev)) {
-        usageError("--accept-edits and --dev go with --stdio");
+    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
+        usageError("--accept-edits goes with --stdio or -p");
     }
+    if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
 }
 
@@ -1761,8 +1763,10 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = cli.skipPermissions, &refusedTool](const std::string& tool, const gaia::json&) {
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, folder,
+                                  &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
                   << " (headless run; pass --dangerously-skip-permissions to allow)\n";
         if (refusedTool.empty()) refusedTool = tool;
