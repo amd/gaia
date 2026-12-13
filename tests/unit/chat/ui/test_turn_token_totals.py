@@ -222,6 +222,47 @@ async def test_turn_that_never_printed_its_answer_still_shows_its_totals(runtime
     assert stats["steps"] == 2
 
 
+class _FireworksEmptyReplyAgent(_TotalsAgent):
+    """A hosted turn that ran a tool, then ended with no reply text."""
+
+    def _inference_location(self):
+        from gaia.llm.inference_location import InferenceLocation
+
+        return InferenceLocation("fireworks", "fireworks.glm-5p3-flash", remote=True)
+
+    def process_query(self, _message):
+        self.console.print_step_header(1, 150)
+        self.console.print_tool_usage("slow_lookup")
+        self.console.pretty_print_json({"status": "success"}, "Result")
+        self.console.print_tool_complete()
+        return {
+            "result": "",
+            "input_tokens": 1_000_000,
+            "output_tokens": 1_000_000,
+            "cached_tokens": 0,
+            "steps_taken": 2,
+        }
+
+
+@pytest.mark.asyncio
+async def test_an_empty_reply_on_a_hosted_model_prices_its_side_panel(runtime):
+    db = runtime
+    agent = _FireworksEmptyReplyAgent({}, steps=0)
+
+    session, done = await _turn(db, agent)
+
+    assert done["stats"]["input_tokens"] == 1_000_000
+    assert done["stats"]["output_tokens"] == 1_000_000
+    saved = db.get_messages(session["id"])[-1]
+    stats = saved.get("stats") or saved.get("inference_stats")
+    assert stats["input_tokens"] == 1_000_000
+    assert stats["output_tokens"] == 1_000_000
+    # The side panel prices the same totals the footer shows, at the
+    # glm-5p3-flash card (0.15 uncached input, 0.50 output per million).
+    summary = saved.get("turn_summary")
+    assert summary["cost"] == {"kind": "estimate", "usd": 0.65}
+
+
 class _TimedStepsAgent(_TotalsAgent):
     """A tool turn whose events carry no measured tool time of their own."""
 

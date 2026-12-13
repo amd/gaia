@@ -4434,6 +4434,16 @@ def _turn_inference_stats(
     return stats or None
 
 
+def _usage_from_stats(stats: Optional[dict]) -> dict:
+    """Saved turn totals in the shape the side rail prices its cost from."""
+    stats = stats or {}
+    return {
+        "input_tokens": stats.get("input_tokens"),
+        "tokens": stats.get("output_tokens"),
+        "cached_tokens": stats.get("cached_tokens"),
+    }
+
+
 def _positive_seconds(value) -> bool:
     return (
         isinstance(value, (int, float))
@@ -6822,16 +6832,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     "missing for this turn",
                     exc,
                 )
+            turn_result = result_holder.get("result")
             inference_stats = _turn_inference_stats(
                 inference_stats,
                 answer_event,
-                (
-                    result_holder.get("result")
-                    if isinstance(result_holder.get("result"), dict)
-                    else None
-                ),
+                turn_result,
             )
-            turn_result = result_holder.get("result")
             if not isinstance(turn_result, dict):
                 # A relayed turn's timings come back on the sidecar's final event.
                 turn_result = getattr(sse_handler, "relay_performance", None)
@@ -6899,11 +6905,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 isinstance((answer_event or {}).get("tokens"), int)
                 and (answer_event or {}).get("tokens", 0) > 0
             ):
-                summary_usage = {
-                    "input_tokens": (inference_stats or {}).get("input_tokens"),
-                    "tokens": (inference_stats or {}).get("output_tokens"),
-                    "cached_tokens": (inference_stats or {}).get("cached_tokens"),
-                }
+                summary_usage = _usage_from_stats(inference_stats)
             turn_summary = _turn_summary(
                 sse_handler,
                 result_holder.get("agent"),
@@ -7062,17 +7064,13 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 empty_stats = _turn_inference_stats(
                     None,
                     answer_event,
-                    (
-                        result_holder.get("result")
-                        if isinstance(result_holder.get("result"), dict)
-                        else None
-                    ),
+                    result_holder.get("result"),
                 )
                 turn_summary = _turn_summary(
                     sse_handler,
                     result_holder.get("agent"),
                     request.message,
-                    None,
+                    _usage_from_stats(empty_stats),
                     relayed_location=(
                         _turn_location(
                             _ran_on(
