@@ -300,6 +300,28 @@ TEST(CleanConsoleTest, PrettyPrintJsonToolResultOutput) {
         << "Expected bottom border of preview box; got: " << out;
 }
 
+TEST(CleanConsoleTest, PrettyPrintJsonShowsAnMcpResultsPlainTextContent) {
+    CleanConsole console;
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", "Sunny in Austin"}}, "Tool Result");
+        const std::string out = cap.str();
+        EXPECT_NE(out.find("Output:"), std::string::npos) << out;
+        EXPECT_NE(out.find("Sunny in Austin"), std::string::npos) << out;
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", ""}}, "Tool Result");
+        EXPECT_NE(cap.str().find("(no output)"), std::string::npos) << cap.str();
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", json::array({{{"type", "text"}, {"text", "raw block"}}})}},
+                                "Tool Result");
+        EXPECT_NE(cap.str().find("raw block"), std::string::npos) << "a raw content[] still shows: " << cap.str();
+    }
+}
+
 // ---- 14. prettyPrintJson Tool Result with error ----
 
 TEST(CleanConsoleTest, PrettyPrintJsonToolResultError) {

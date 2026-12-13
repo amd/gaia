@@ -3790,6 +3790,29 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestO
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
 }
 
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowRunsAHostedModelAtItsProvidersWindow) {
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-hosted";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-1", {{"model", "amd.DeepSeek-V4.1-Flash"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-2", {{"model", "a-model-gaia-does-not-list"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-3", {{"model", "fireworks.deepseek-v4p1-flash"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-4", {{"model", "my-amd.lookalike"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    // The reply limit follows the window: a quarter of it, at most 32768.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 32768) << "a hosted model gets 131072: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "the next local turn drops back to 32768";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "a window the turn names wins, hosted or not";
+    EXPECT_EQ(sent[3].value("max_tokens", 0), 8192) << "a provider name mid-id is not hosted";
+}
+
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
     // A cloud chat model that can't take images: the Agent UI names the model that reads them.
     const fs::path pic = work_ / "pic.png";

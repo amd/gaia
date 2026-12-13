@@ -653,7 +653,7 @@ def _dispatch_one(
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
-        handler.record_tool_result(data, success)
+        latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
@@ -665,6 +665,9 @@ def _dispatch_one(
         finished = forget_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        # The call's time, so its row shows it live and in a reopened chat.
+        if latency_ms is not None:
+            out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
         # The step's detail and summary are cut short; this is the whole command and output.
