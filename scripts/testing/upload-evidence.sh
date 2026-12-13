@@ -16,11 +16,14 @@
 # Every file is copied to a private temp dir, and that copy is what gets scanned
 # and uploaded, so a file that changes after the scan can't leak. The scan
 # (scan_evidence.py, using the patterns of gaia.llm.failure_record) checks each
-# file, its name and the ref. One hit, a non-media file that isn't UTF-8 text
-# (an archive, gzip, UTF-16), or a symlink refuses the whole batch and uploads
-# nothing; there is no flag to skip it. Real images and video (checked by magic
-# bytes, not just extension) have their metadata scanned and get a reminder to
-# review the pixels by eye.
+# file, its name and the ref, each after stripping ANSI codes, undoing URL-encoding,
+# decoding base64 runs and joining tokens broken across lines; text files are
+# also checked for long random-looking strings (unlabelled keys). One hit, a
+# non-media file that isn't UTF-8 text (an archive, gzip, UTF-16), or a symlink
+# refuses the whole batch and uploads nothing; there is no flag to skip it. Real
+# images and video (checked by magic bytes, not just extension) have their
+# metadata scanned and their structure checked, so data after the image's end
+# is refused, and get a reminder to review the pixels by eye.
 #
 # Credentials stay in your machine-local rclone config — remote 'gaia' by default
 # (override with R2_REMOTE). One-time setup: scripts/video-demo/R2-SETUP.md
