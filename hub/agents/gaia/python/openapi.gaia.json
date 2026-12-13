@@ -479,6 +479,21 @@
             ],
             "description": "Absolute chat workspace used to resolve relative file paths on this turn (contract >= 2.24). It is separate from allowed_paths: an allowlist grants access but does not choose which folder a bare file name belongs in.",
             "title": "Working Directory"
+          },
+          "workspace_folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chat's workspace (contract >= 2.35). Folders turn workspace access on for them before this turn runs: file edits there, and shell commands that start there, run without asking, the commands inside the OS sandbox that lets them write only those folders. An empty list turns it off. Needs session_id; a retained session keeps the last value, and /sessions/{id}/workspace reaches a turn already running. Omit it to leave the session as it is.",
+            "title": "Workspace Folders"
           }
         },
         "required": [
@@ -714,6 +729,68 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "WorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "Body of ``POST /v1/gaia/sessions/{session_id}/workspace``.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "folders": {
+            "description": "The chat's folders, absolute; required to turn it on.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Folders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "WorkspaceRequest",
+        "type": "object"
+      },
+      "WorkspaceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "commands_ask": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why shell commands still ask on this PC (unsupported_os, not_installed, blocked); null when they run in the sandbox.",
+            "title": "Commands Ask"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "folders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Folders",
+            "type": "array"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "enabled",
+          "folders"
+        ],
+        "title": "WorkspaceResponse",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -726,7 +803,7 @@
   "info": {
     "description": "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). Cross-implementation contract for embedders and typed clients.",
     "title": "GAIA Agent API",
-    "version": "2.34"
+    "version": "2.35"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1398,6 +1475,64 @@
           }
         ],
         "summary": "List Tools",
+        "tags": [
+          "gaia-query"
+        ]
+      }
+    },
+    "/v1/gaia/sessions/{session_id}/workspace": {
+      "post": {
+        "description": "Turn workspace access on or off for a session.\n\nOn, file edits in *folders* run unasked, and so do shell commands that start\nthere, inside the OS sandbox that lets them write only those folders.\nEverything else asks. Like bypass, it outlives the turn and takes effect on\nthe very next gated tool; only an existing session is accepted.",
+        "operationId": "set_workspace_v1_gaia_sessions__session_id__workspace_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Set Workspace",
         "tags": [
           "gaia-query"
         ]

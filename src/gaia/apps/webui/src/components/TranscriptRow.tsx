@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useState } from 'react';
-import { MessageBubble, isErrorContent, turnEnding } from './MessageBubble';
+import { MessageBubble, isErrorContent, splitCutOff, turnEnding } from './MessageBubble';
 import { HistoryNotice, LibraryNotices } from './ChatNotices';
 import { RetryWithMenu } from './RetryWithMenu';
 import { AnswerComparison } from './AnswerComparison';
@@ -58,6 +58,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     onTryAgain, onContinue, onKeepAnswer, onCloseComparison,
 }: TranscriptRowProps) {
     const cutOff = msg.role === 'assistant' && turnEnding(msg.content, msg.stopState) === 'interrupted';
+    const cutOffAfterTools = cutOff && !!splitCutOff(msg.content)?.tools;
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
     const canTryAgain = (msg.failed === true || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly
@@ -73,6 +74,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // The recovery card names the real cause and its fixes; the generic failure above it would contradict them.
     const [agentProblem, setAgentProblem] = useState(false);
     const replaced = recovers && agentProblem;
+    const serverDown = msg.failure === 'model_server_down' && isLast && !busy;
     return (
         <div className={className} data-message-id={msg.id} data-role={msg.role}>
             {notice && <HistoryNotice text={notice} />}
@@ -96,11 +98,12 @@ export const TranscriptRow = memo(function TranscriptRow({
                     <RetryWithMenu answeredBy={model} onPick={(picked) => onRetryWith(msg, picked)} />
                 ) : undefined}
                 onTryAgain={canTryAgain ? () => onTryAgain(msg) : undefined}
-                onContinue={canTryAgain && stopped ? onContinue : undefined}
+                onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
                 latest={msg.role === 'assistant' && isLast}
                 latencyMs={latencyMs}
+                fixShownBelow={serverDown}
             />}
-            {msg.failure === 'model_server_down' && isLast && !busy && <ModelServerDownNotice />}
+            {serverDown && <ModelServerDownNotice />}
             {recovers ? (
                 <ChatAgentRecovery key={msg.id} onTryAgain={() => onTryAgain(msg)} onProblem={setAgentProblem} otherwise={ranOnNative ? <NativeAgentFailedNotice /> : null} />
             ) : ranOnNative && <NativeAgentFailedNotice />}

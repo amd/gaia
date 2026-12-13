@@ -362,7 +362,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
-        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
+        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
         {"pause_automation", "automations"}, {"resume_automation", "automations"},
@@ -537,16 +537,21 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
     if (has("is not installed")) {
-        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
-                              : "a program needed to read it is not installed on this PC";
+        reason = "a program needed to read it is not installed on this PC";
+    } else if (has("password-protected")) {
+        reason = "it is password-protected or in an old binary format; save an unprotected copy and add it again";
     } else if (has("Can't read Word file")) {
         reason = "it isn't a valid Word file; it looks damaged";
     } else if (has("Can't read PDF")) {
         reason = "it isn't a readable PDF; it looks damaged or password-protected";
     } else if (has("has no text layer")) {
         reason = "it has no text to read; it may be scanned pages";
-    } else if (has("MB of text")) {
+    } else if (has("MB of text") || has("content exceeds")) {
         reason = "it has too much text; split it into smaller files";
+    } else if (has("Can't read Excel file")) {
+        reason = "it isn't a valid Excel workbook; it looks damaged";
+    } else if (has("Can't read PowerPoint file")) {
+        reason = "it isn't a valid PowerPoint file; it looks damaged";
     } else {
         for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
         if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
@@ -775,7 +780,8 @@ private:
     }
 
     // Read on every use: GAIA's own server takes a new port and key when it restarts.
-    ModelServer modelServer() const {
+    // `startStopped` is for a message waiting on the model; probes and background work never start it.
+    ModelServer modelServer(bool startStopped = false) const {
         ModelServer m;
         GaiaServer own;
         // --base-url beats the variables, as in gaiacpp -p. The Agent constructor honours them too.
@@ -793,6 +799,7 @@ private:
         }
         if (named.empty()) {
             own = resolveGaiaServer();
+            if (startStopped) own = startStoppedGaiaServer(std::move(own));
             m.baseUrl = own.baseUrl;
             m.origin = own.origin;
         } else {
@@ -1974,7 +1981,12 @@ private:
                     const std::string folder = chatFolder(*s, workdir);
                     if (!folder.empty()) fs::current_path(folder, moveEc);
                 }
-                const ModelServer server = modelServer();
+                ModelServer server;
+                try {
+                    server = modelServer(true);
+                } catch (const GaiaServerStartFailed& e) {
+                    throw ServerDown(e.what(), true);  // the app offers its own Start
+                }
                 {
                     LemonadeClient probe(server.baseUrl);
                     probe.setApiKey(server.apiKey);

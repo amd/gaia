@@ -49,7 +49,8 @@ namespace gaia {
 ///   - processQuery() main loop
 ///   - JSON parsing with multi-strategy fallback
 ///   - Error recovery with loop detection
-/// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
+/// Drop <think>…</think> reasoning (and the text before a lone </think>) from a reply.
+/// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start

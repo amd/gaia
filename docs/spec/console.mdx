@@ -219,6 +219,8 @@ class OutputHandler(ABC):
 
     auto_approve_gated_tools: bool = False   # explicit unattended opt-in
     full_access: bool = False   # a person turned full access on
+    workspace_access: bool = False   # edits and sandboxed commands in edit_roots
+    edit_roots: Tuple[str, ...] = ()   # the folders accept edits and workspace cover
 
     def confirm_tool_execution(self, tool_name: str, tool_args: Dict[str, Any]) -> bool:
         """Approve or deny a tool in ``Agent.confirmation_required_tools()``.
@@ -249,6 +251,10 @@ class OutputHandler(ABC):
   `full_access` lifts that: the shell runs any command and Python any code. Only
   a person's opt-in sets it (the TUI's `/full-access`, `gaia -p --full-access`,
   an Agent UI chat's Full access), alongside `auto_approve_gated_tools`.
+  `workspace_access` (an Agent UI chat's Workspace) answers neither: it covers
+  file edits inside `edit_roots` (`edit_is_auto_accepted`) and shell lines that
+  run in the OS sandbox there (`ShellToolsMixin.workspace_fence_for`), and
+  leaves every other call to the prompt.
 </Warning>
 
 ### TerminalConfirmationMixin

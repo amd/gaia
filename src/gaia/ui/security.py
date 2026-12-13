@@ -36,6 +36,7 @@ import ipaddress
 import json
 import logging
 import os
+from dataclasses import dataclass
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -45,6 +46,7 @@ from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from gaia.ui import api_token
+from gaia.ui.devices import DEVICE_TOKEN_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -215,20 +217,95 @@ def require_ui_header(request: Request) -> None:
 
 _FORWARDED_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
 
+#: Scope key a listener other than the main one stamps on every request it
+#: serves. ASGI scope keys come from the server and middleware, never from a
+#: client, so a request cannot claim or shed it.
+LISTENER_SCOPE_KEY = "gaia.listener"
+#: ``scope[LISTENER_SCOPE_KEY]`` on the listener paired devices reach.
+LAN_LISTENER = "lan"
+#: Scope key device auth sets on the listener to a :class:`DevicePrincipal`.
+DEVICE_SCOPE_KEY = "gaia.device"
+#: Set by device auth once it has checked a listener request, so the main
+#: app's own auth can refuse one that skipped it.
+DEVICE_AUTH_SCOPE_KEY = "gaia.device_auth"
+
+PRINCIPAL_PC = "pc"
+PRINCIPAL_TUNNEL = "tunnel"
+DEVICE_PRINCIPAL_PREFIX = "device:"
+
+
+@dataclass(frozen=True)
+class DevicePrincipal:
+    """The paired device whose token a listener request carried."""
+
+    device_id: str
+    allowed: bool
+
+
+class ListenerScopeMiddleware:
+    """Mark every request a second listener serves, websockets included.
+
+    Pure ASGI and outermost on that listener, so no route, middleware or
+    relay in front of it can make one of its requests look like the PC.
+    """
+
+    def __init__(self, app: ASGIApp, listener: str = LAN_LISTENER) -> None:
+        self.app = app
+        self.listener = listener
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, LISTENER_SCOPE_KEY: self.listener}
+        await self.app(scope, receive, send)
+
 
 def via_tunnel(request: Request) -> bool:
     """The request came over mobile access: ngrok adds ``X-Forwarded-*``."""
     return any(h in request.headers for h in _FORWARDED_HEADERS)
 
 
+def on_device_listener(request: Request) -> bool:
+    """Whether the request reached a listener other than the main one."""
+    return request.scope.get(LISTENER_SCOPE_KEY) is not None
+
+
+def principal(request: Request) -> str:
+    """Who sent the request: ``pc``, ``device:<id>`` or ``tunnel``.
+
+    Nothing on the device listener is the PC: a request there is the paired
+    device whose token it carried, or nobody. On the main listener a loopback
+    peer with no ``X-Forwarded-*`` header is the PC, and anyone else is
+    ``tunnel``.
+    """
+    if on_device_listener(request):
+        device = request.scope.get(DEVICE_SCOPE_KEY)
+        if isinstance(device, DevicePrincipal):
+            return DEVICE_PRINCIPAL_PREFIX + device.device_id
+        return PRINCIPAL_TUNNEL
+    host = request.client.host if request.client else ""
+    if _is_loopback_name(host) and not via_tunnel(request):
+        return PRINCIPAL_PC
+    return PRINCIPAL_TUNNEL
+
+
 def from_local_pc(request: Request) -> bool:
     """Whether the request came from the PC running GAIA.
 
     The tunnel connects from loopback, so the peer address alone can't tell a
-    paired phone from the desktop; the forwarded headers ngrok adds can.
+    paired phone from the desktop; the forwarded headers ngrok adds can, and
+    nothing on the device listener is the PC.
     """
-    host = request.client.host if request.client else ""
-    return _is_loopback_name(host) and not via_tunnel(request)
+    return principal(request) == PRINCIPAL_PC
+
+
+def allowed_device(request: Request) -> Optional[DevicePrincipal]:
+    """The allowed paired device a listener request came from, if any."""
+    device = (
+        request.scope.get(DEVICE_SCOPE_KEY) if on_device_listener(request) else None
+    )
+    if isinstance(device, DevicePrincipal) and device.allowed:
+        return device
+    return None
 
 
 def require_local_pc(request: Request) -> None:
@@ -236,9 +313,50 @@ def require_local_pc(request: Request) -> None:
     if not from_local_pc(request):
         raise HTTPException(
             status_code=403,
-            detail="Change this on the PC running GAIA. It can't be changed "
-            "over mobile access or from another computer.",
+            detail="Do this on the PC running GAIA. It isn't allowed over mobile "
+            "access, from a paired device or from another computer.",
         )
+
+
+def require_device_listener(request: Request) -> None:
+    """A route that exists only on the device listener: a 404 anywhere else."""
+    if not on_device_listener(request):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def require_device(request: Request) -> str:
+    """A paired device acting on itself; its id."""
+    device = (
+        request.scope.get(DEVICE_SCOPE_KEY) if on_device_listener(request) else None
+    )
+    if not isinstance(device, DevicePrincipal):
+        raise HTTPException(
+            status_code=403,
+            detail="Only a paired device can do this, with its own token. On the "
+            "PC, unpair it from the device list.",
+        )
+    return device.device_id
+
+
+def refuse_on_device_listener(request: Request) -> None:
+    """A route that stays on the PC: a paired device gets a 403."""
+    if on_device_listener(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Do this on the PC running GAIA. It isn't allowed from a "
+            "paired device.",
+        )
+
+
+def audit_approval(request: Request, what: str) -> None:
+    """Record a decision that lets GAIA act, and who made it, in the audit log.
+
+    A paired device is named by its id; its token never reaches a log.
+    """
+    from gaia.security import audit_logger, ensure_audit_log_handler
+
+    ensure_audit_log_handler()
+    audit_logger.info("APPROVAL | %s | by %s", what, principal(request))
 
 
 def flagship_only(
@@ -246,11 +364,13 @@ def flagship_only(
 ) -> Optional[str]:
     """Hold Agent UI requests to the flagship; return the agent type to use.
 
-    Requests from other clients pass through unchanged. From the Agent UI, a
-    requested non-flagship agent is a 422, and a chat stored under a retired
-    agent is a 409 that says to start a new chat -- never a silent reroute.
+    Requests from other clients pass through unchanged. From the Agent UI or a
+    paired device, a requested non-flagship agent is a 422, and a chat stored
+    under a retired agent is a 409 that says to start a new chat -- never a
+    silent reroute.
     """
-    if request.headers.get(CLIENT_HEADER_NAME) != AGENT_UI_CLIENT:
+    from_app = request.headers.get(CLIENT_HEADER_NAME) == AGENT_UI_CLIENT
+    if not from_app and not on_device_listener(request):
         return agent_type
     if agent_type and agent_type != FLAGSHIP_AGENT_ID:
         raise HTTPException(
@@ -381,11 +501,37 @@ class ApiTokenMiddleware:
             return
         path = scope.get("path", "")
         method = scope.get("method", "")
-        if (
-            not path.startswith(GUARDED_PREFIXES)
-            or path in TOKEN_EXEMPT_PATHS
-            or method == "OPTIONS"
-        ):
+        # The device listener answers with its own device auth, whatever the path.
+        if scope.get(LISTENER_SCOPE_KEY) is not None:
+            if scope.get(DEVICE_AUTH_SCOPE_KEY) is not True:
+                logger.error(
+                    "Device listener served %s %s without device auth; refused",
+                    method,
+                    path,
+                )
+                await _send_rejection(send, 401, "This request skipped device auth.")
+                return
+            await self.app(scope, receive, send)
+            return
+        if not path.startswith(GUARDED_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        presented = api_token.bearer(headers.get("authorization", ""))
+        if presented and presented.startswith(DEVICE_TOKEN_PREFIX):
+            logger.warning(
+                "Refused %s %s: a paired device's token over plain http",
+                method,
+                path,
+            )
+            await _send_rejection(
+                send,
+                401,
+                "A paired device's token works only on GAIA's TLS listener for "
+                "devices, never over plain http.",
+            )
+            return
+        if path in TOKEN_EXEMPT_PATHS or method == "OPTIONS":
             await self.app(scope, receive, send)
             return
 
@@ -396,9 +542,7 @@ class ApiTokenMiddleware:
                 "ApiTokenMiddleware is installed but app.state.ui_api_token is "
                 "unset; build the app with gaia.ui.server.create_app()."
             )
-        headers = Headers(scope=scope)
         cookies = cookie_parser(headers.get("cookie", ""))
-        presented = api_token.bearer(headers.get("authorization", ""))
         if api_token.token_matches(expected, presented) or api_token.token_matches(
             expected, cookies.get(api_token.COOKIE_NAME)
         ):

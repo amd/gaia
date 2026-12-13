@@ -265,6 +265,7 @@ _PATH_MUTATORS = frozenset(
         "rd",
         "unlink",
         "truncate",
+        "shred",
         "mv",
         "move",
         "ren",
@@ -307,6 +308,7 @@ _PATH_DELETERS = frozenset(
         "remove-item",
         "ri",
         "truncate",
+        "shred",
         "clear-content",
     }
 )

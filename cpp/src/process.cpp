@@ -1183,11 +1183,25 @@ struct ShellSession::Impl {
     ///
     /// stdin is `/dev/null`: an interactive command (`git commit` opening an
     /// editor, `sudo`, `npm login`) would otherwise sit until the timeout.
-    std::string buildScript(const std::string& commandFile,
-                            const std::string& stateFile) const {
+    std::string buildScript(const std::string& commandFile, const std::string& stateFile,
+                            const std::string& baselineFile) const {
         std::ostringstream s;
         if (posixScript) {
+            // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
+            // NUL-delimited records (`env` output cannot be parsed unambiguously, see parseEnvRecordsNul).
+            // The command ran in this shell, so the loop reads lines and never relies on IFS.
+            s << "__gaia_env() {\n"
+                 "  if [ -n \"${BASH_VERSION:-}\" ]; then\n"
+                 "    eval 'while IFS= read -r __gaia_k; do printf \"%s=%s\\0\" \"$__gaia_k\" \"${!__gaia_k}\"; done "
+                 "<<< \"$(compgen -e)\"'\n"
+                 "  else\n"
+                 "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
+                 "  fi\n"
+                 "}\n";
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
+            if (!baselineFile.empty()) {
+                s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
+            }
             for (const auto& name : unset) {
                 if (!isValidEnvName(name)) continue;
                 s << "unset " << name << "\n";
@@ -1200,8 +1214,6 @@ struct ShellSession::Impl {
             s << ". " << posixQuote(genericPath(commandFile))
               << " < /dev/null\n";
             s << "__gaia_rc=$?\n";
-            // awk's ENVIRON gives NUL-delimited records; `env` output cannot
-            // be parsed unambiguously (see parseEnvRecordsNul).
 #ifdef _WIN32
             // Git Bash names some folders its own way (%TEMP% is /tmp); -W gives the Windows path.
             const char* where = "{ pwd -W 2>/dev/null || pwd; }";
@@ -1209,9 +1221,7 @@ struct ShellSession::Impl {
             const char* where = "pwd";
 #endif
             s << "{ " << where << "; printf '%s\\n' " << posixQuote(kEnvMarker)
-              << "; awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, "
-                 "ENVIRON[k], 0 }'; } > "
-              << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
+              << "; __gaia_env; } > " << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
             s << "exit $__gaia_rc\n";
         } else {
             s << "@echo off\r\n";
@@ -1219,6 +1229,7 @@ struct ShellSession::Impl {
             s << "chcp 65001 >nul\r\n";
             s << "cd /d \"" << batchQuote(cwd) << "\"\r\n";
             s << "if errorlevel 1 exit /b 127\r\n";
+            if (!baselineFile.empty()) s << "> \"" << batchQuote(baselineFile) << "\" set\r\n";
             for (const auto& name : unset) {
                 if (!isValidEnvName(name)) continue;
                 s << "set \"" << name << "=\"\r\n";
@@ -1346,9 +1357,10 @@ namespace {
 
 /// Run `command` as one session script. `stateOut` receives what the script
 /// reported about the folder and environment it ended in.
-ProcessResult runSessionScript(const std::function<std::string(const std::string&, const std::string&)>& buildScript,
-                               bool posixScript, const std::string& shell, const std::string& command,
-                               int timeoutMs, size_t maxOutputBytes, size_t maxTailBytes, std::string& stateOut) {
+ProcessResult runSessionScript(
+    const std::function<std::string(const std::string&, const std::string&, const std::string&)>& buildScript,
+    bool posixScript, const std::string& shell, const std::string& command, int timeoutMs, size_t maxOutputBytes,
+    size_t maxTailBytes, std::string& stateOut, std::string* baselineOut) {
     ProcessResult result;
     // Removed however this function exits, including on a throw.
     TempFileSet temps;
@@ -1378,8 +1390,19 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
     }
     temps.add(commandFile);
 
+    // The environment the shell starts with, before the session's own changes are applied.
+    std::string baselineFile;
+    if (baselineOut) {
+        if (!writeTempFile(".state", "", baselineFile)) {
+            result.exitCode = -1;
+            result.stderr_output = tempError;
+            return result;
+        }
+        temps.add(baselineFile);
+    }
+
     std::string scriptFile;
-    if (!writeTempFile(scriptExt, buildScript(commandFile, stateFile), scriptFile)) {
+    if (!writeTempFile(scriptExt, buildScript(commandFile, stateFile, baselineFile), scriptFile)) {
         result.exitCode = -1;
         result.stderr_output = tempError;
         return result;
@@ -1399,6 +1422,7 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
     // calling process is never mutated and concurrent sessions cannot collide.
     result = ProcessRunner::run(invocation, timeoutMs, "", {}, maxOutputBytes, maxTailBytes);
     stateOut = readFileContents(stateFile);
+    if (baselineOut) *baselineOut = readFileContents(baselineFile);
     return result;
 }
 
@@ -1418,8 +1442,9 @@ ProcessResult ShellSession::run(const std::string& command,
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::string droppedVars = impl_->dropUnsafeBatchValues();
-    const auto build = [this](const std::string& commandFile, const std::string& stateFile) {
-        return impl_->buildScript(commandFile, stateFile);
+    const auto build = [this](const std::string& commandFile, const std::string& stateFile,
+                              const std::string& baselineFile) {
+        return impl_->buildScript(commandFile, stateFile, baselineFile);
     };
 
     // The folder the session stands in can be deleted under it; every later command would fail before it starts.
@@ -1442,33 +1467,18 @@ ProcessResult ShellSession::run(const std::string& command,
         }
     }
 
+    // The first command also reports the shell's own environment, read before the session's changes go on.
+    std::string state;
+    std::string baseline;
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
+                              maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
     if (!impl_->baselineFromShell) {
-        // One empty command with nothing of the session's applied, to learn the shell's own environment.
-        std::map<std::string, std::string> overrides;
-        std::set<std::string> unset;
-        overrides.swap(impl_->overrides);
-        unset.swap(impl_->unset);
-        std::string state;
-        runSessionScript(build, impl_->posixScript, impl_->shell, impl_->posixScript ? ":" : "rem", 30000, 4096,
-                         0, state);
-        overrides.swap(impl_->overrides);
-        unset.swap(impl_->unset);
-        const size_t marker = state.find(kEnvMarker);
-        if (marker != std::string::npos) {
-            size_t envStart = marker + std::strlen(kEnvMarker);
-            while (envStart < state.size() && (state[envStart] == '\n' || state[envStart] == '\r')) ++envStart;
-            const auto own = impl_->posixScript ? parseEnvRecordsNul(state.substr(envStart))
-                                                : parseEnvLines(state.substr(envStart));
-            if (!own.empty()) {
-                impl_->baselineEnv = own;
-                impl_->baselineFromShell = true;
-            }
+        const auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+        if (!own.empty()) {
+            impl_->baselineEnv = own;
+            impl_->baselineFromShell = true;
         }
     }
-
-    std::string state;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
-                              maxTailBytes, state);
     impl_->absorbState(state);
 
     if (!movedNote.empty()) {
