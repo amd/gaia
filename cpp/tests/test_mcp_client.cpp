@@ -9,6 +9,7 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -20,6 +21,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <signal.h>
+#include <unistd.h>
+
+#include "../src/pipe_write.h"
 #endif
 
 using namespace gaia;
@@ -215,6 +223,46 @@ TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
     EXPECT_THROW(transport.sendRequest("tools/list"), std::runtime_error);
 }
 
+#ifndef _WIN32
+namespace {
+/// Puts SIGPIPE back to its default (kill the process) for one test, whatever another test set.
+class DefaultSigpipe {
+public:
+    DefaultSigpipe() : old_(std::signal(SIGPIPE, SIG_DFL)) {}
+    ~DefaultSigpipe() { std::signal(SIGPIPE, old_); }
+
+private:
+    void (*old_)(int);
+};
+
+bool sigpipePending() {
+    sigset_t pending;
+    sigemptyset(&pending);
+    sigpending(&pending);
+    return sigismember(&pending, SIGPIPE) == 1;
+}
+}  // namespace
+#endif
+
+TEST(MCPClientTest, AWriteToAPipeWithNoReaderFailsInsteadOfKillingTheProcess) {
+#ifdef _WIN32
+    GTEST_SKIP() << "Windows has no SIGPIPE";
+#else
+    DefaultSigpipe sigpipe;
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    close(fds[0]);
+    const std::string data = "hello\n";
+    for (int i = 0; i < 3; ++i) {
+        errno = 0;
+        EXPECT_FALSE(gaia::writeAllNoSigpipe(fds[1], data.data(), data.size()));
+        EXPECT_EQ(errno, EPIPE);
+    }
+    EXPECT_FALSE(sigpipePending()) << "the SIGPIPE the write raised was left for the next unblock to deliver";
+    close(fds[1]);
+#endif
+}
+
 // ---- MCPClient Tests ----
 
 TEST(MCPClientTest, MCPClientFromConfig) {
@@ -232,6 +280,34 @@ TEST(MCPClientTest, MCPClientFromConfig) {
 TEST(MCPClientTest, MCPClientFromConfigMissingCommand) {
     json config = {{"args", {"hello"}}};
     EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument);
+}
+
+TEST(MCPClientTest, MCPClientFromConfigRejectsABadTimeout) {
+    for (const json& timeout : {json(0), json(-5), json(601), json("30"), json(true),
+                                json::array()}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument)
+            << config.dump();
+    }
+    for (const json& timeout : {json(1), json(0.5), json(600), json(nullptr)}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_NO_THROW(MCPClient::fromConfig("test", config)) << config.dump();
+    }
+}
+
+TEST(MCPClientTest, MCPClientFromConfigUsesTheServerTimeoutOverTheArgument) {
+#ifdef _WIN32
+    json config = {{"command", "powershell"},
+                   {"args", {"-NoProfile", "-Command", "Start-Sleep 20"}},
+                   {"timeout", 1}};
+#else
+    json config = {{"command", "sleep"}, {"args", {"20"}}, {"timeout", 1}};
+#endif
+    // The agent passes 30 on connect and reconnect; the config's 1 must win.
+    MCPClient client = MCPClient::fromConfig("silent", config, 30, false);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(client.connect());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 }
 
 TEST(MCPClientTest, MCPClientFromCommand) {
@@ -694,9 +770,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
     EXPECT_EQ(result["status"], "denied");
 }
 
-TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
-    // security.mdx tells users to pre-approve "mcp_<server>_<tool>" — verify
-    // that is in fact the key the registry checks.
+TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
+    // An MCP call can do something different every time, so a stored grant for its name still asks.
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);
@@ -715,9 +790,9 @@ TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
 
     json result = registry.executeTool("mcp_srv_delete_file", json::object());
 
-    EXPECT_TRUE(executed);
-    EXPECT_EQ(prompts, 0) << "pre-approved MCP tool should not prompt";
-    EXPECT_EQ(result["status"], "success");
+    EXPECT_FALSE(executed);
+    EXPECT_EQ(prompts, 1) << "a saved grant must not skip the MCP tool's approval";
+    EXPECT_NE(result["status"], "success");
 
     std::filesystem::remove_all(dir);
 }
@@ -877,3 +952,72 @@ TEST(MCPClientTest, AStdioServerReceivesShellCharactersInAnArgumentUntouched) {
     transport.disconnect();
 }
 #endif
+
+// ---- tools/call results as the model reads them ----
+
+TEST(MCPToolResultTest, TextBlocksAreJoinedIntoPlainText) {
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "line one"}}, {{"type", "text"}, {"text", "line two"}}})}});
+    EXPECT_EQ(r, json({{"content", "line one\nline two"}}));
+}
+
+TEST(MCPToolResultTest, AnErrorResultCarriesItsTextAsTheError) {
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "no such city"}}})}, {"isError", true}});
+    EXPECT_EQ(r.value("isError", false), true);
+    EXPECT_EQ(r.value("error", ""), "no such city");
+    EXPECT_FALSE(r.contains("content"));
+
+    const json bare = mcpToolResultForModel({{"content", json::array()}, {"isError", true}});
+    EXPECT_FALSE(bare.value("error", "").empty()) << "an error with no text still says it failed";
+}
+
+TEST(MCPToolResultTest, NonTextBlocksAreNamedAndTheirDataIsNotPassedOn) {
+    const std::string data(4096, 'A');
+    const json r = mcpToolResultForModel({{"content",
+                                           json::array({{{"type", "image"}, {"data", data}, {"mimeType", "image/png"}},
+                                                        {{"type", "audio"}, {"data", data}},
+                                                        {{"type", "resource"},
+                                                         {"resource", {{"uri", "file:///a.txt"}, {"text", "file text"}}}},
+                                                        {{"type", "resource"},
+                                                         {"resource", {{"uri", "file:///b.bin"}, {"blob", data}}}},
+                                                        {{"type", "resource_link"},
+                                                         {"uri", "file:///c.md"}, {"name", "notes"}}})}});
+    const std::string text = r.value("content", "");
+    EXPECT_EQ(text.find(data), std::string::npos) << "base64 data reached the model";
+    EXPECT_NE(text.find("image (image/png)"), std::string::npos) << text;
+    EXPECT_NE(text.find("[audio returned by the tool, not shown]"), std::string::npos) << text;
+    EXPECT_NE(text.find("file text"), std::string::npos) << text;
+    EXPECT_NE(text.find("binary resource file:///b.bin"), std::string::npos) << text;
+    EXPECT_NE(text.find("[link: notes file:///c.md]"), std::string::npos) << text;
+}
+
+TEST(MCPToolResultTest, OddShapesArePassedOnNotDroppedOrThrown) {
+    // Unknown and malformed blocks are kept whole, so nothing the server sent goes missing.
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "hologram"}, {"x", 1}}, 42, {{"type", "text"}, {"text", 7}}})}});
+    const std::string text = r.value("content", "");
+    EXPECT_NE(text.find("hologram"), std::string::npos) << text;
+    EXPECT_NE(text.find("42"), std::string::npos) << text;
+    EXPECT_NE(text.find("\"text\":7"), std::string::npos) << "a text block whose text isn't a string: " << text;
+
+    // A non-boolean isError is not read as an error, and does not throw.
+    const json odd = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "ok"}}})}, {"isError", "true"}});
+    EXPECT_EQ(odd.value("content", ""), "ok");
+    EXPECT_FALSE(odd.contains("isError"));
+
+    // No content array: the result is a server's own shape and is returned as it came.
+    const json plain = {{"mine", true}};
+    EXPECT_EQ(mcpToolResultForModel(plain), plain);
+    const json notArray = {{"content", "already text"}};
+    EXPECT_EQ(mcpToolResultForModel(notArray), notArray);
+    EXPECT_EQ(mcpToolResultForModel(json::array({1, 2})), json::array({1, 2}));
+}
+
+TEST(MCPToolResultTest, StructuredContentIsKept) {
+    const json r = mcpToolResultForModel({{"content", json::array({{{"type", "text"}, {"text", "22 C"}}})},
+                                          {"structuredContent", {{"celsius", 22}}}});
+    EXPECT_EQ(r.value("content", ""), "22 C");
+    EXPECT_EQ(r["structuredContent"]["celsius"], 22);
+}

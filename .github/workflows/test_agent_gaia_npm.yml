@@ -19,12 +19,22 @@ on:
     branches: [ main ]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'hub/agents/gaia/python/gaiapy/__main__.py'
+      - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
+      - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'hub/agents/gaia/python/gaiapy/server.py'
+      - 'hub/agents/gaia/python/pyproject.toml'
       - '.github/workflows/test_agent_gaia_npm.yml'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'hub/agents/gaia/python/gaiapy/__main__.py'
+      - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
+      - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'hub/agents/gaia/python/gaiapy/server.py'
+      - 'hub/agents/gaia/python/pyproject.toml'
       - '.github/workflows/test_agent_gaia_npm.yml'
   merge_group:
   workflow_dispatch:
@@ -116,3 +126,62 @@ jobs:
             }
             console.log("✅ Thin-package invariant holds — " + files.length + " files, no binaries.");
           '
+
+  # `test-agent-gaia-npm` runs the launcher against Node surrogates, which
+  # cannot notice drift in the Python side's startup, auth or health contract.
+  # This job installs the source agent and starts it with `python -m gaiapy`
+  # under the launcher's real spawn, token and shutdown code. The frozen
+  # artifact is the same suite with GAIA_REAL_SIDECAR_BINARY in the release
+  # workflow, where the artifacts exist.
+  real-sidecar:
+    name: Real sidecar through the launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    defaults:
+      run:
+        shell: bash
+        working-directory: hub/agents/gaia/npm
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+
+      - name: Install the source sidecar
+        # Same extras the flagship agent's own PR workflow tests, so a pass here
+        # predicts the shape a developer installs.
+        run: |
+          uv pip install --system -e "${GITHUB_WORKSPACE}[api,rag]"
+          uv pip install --system -e "$GITHUB_WORKSPACE/hub/agents/gaia/python"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: hub/agents/gaia/npm/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+
+      - name: Build (tsc)
+        run: npm run build
+
+      - name: Drive the real sidecar through the launcher
+        env:
+          GAIA_REAL_SIDECAR_PYTHON: python
+          DEBUG: gaia
+        run: npm run test:real-sidecar

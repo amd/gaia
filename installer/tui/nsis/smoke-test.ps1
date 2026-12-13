@@ -33,7 +33,7 @@ $uiGuid    = '071ff68a-44b8-5d94-b099-f93e99d1c3f3'
 $uiKey     = "HKCU:\Software\$uiGuid"
 $uiArp     = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$uiGuid"
 # Where the desktop app's per-user setup installs (electron-builder's own choice).
-$uiDefault = "$env:LOCALAPPDATA\Programs\gaia-desktop"
+$uiDefault = "$env:LOCALAPPDATA\Programs\gaia-ui"
 $desktop   = [Environment]::GetFolderPath('Desktop')
 $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 $runKey    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -93,6 +93,13 @@ function Wait-Writable([string]$Path, [int]$Seconds = 60) {
 
 function Get-UiDir { (Get-ItemProperty -Path $uiKey -Name InstallLocation).InstallLocation }
 
+# The desktop app's exe. A PR embeds a published release's app, which may still
+# be gaia-desktop.exe; a release embeds the one it built, gaia-ui.exe.
+function Get-UiExe([string]$Dir) {
+    foreach ($n in 'gaia-ui.exe', 'gaia-desktop.exe') { if (Test-Path "$Dir\$n") { return "$Dir\$n" } }
+    throw "neither gaia-ui.exe nor gaia-desktop.exe is in $Dir"
+}
+
 # Installed-apps entries for a system Lemonade, from either hive and both views.
 function Get-LemonadeEntries {
     $roots = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
@@ -114,7 +121,7 @@ function Write-LockDiagnostics([string[]]$Paths) {
             Write-Host "lock diagnostic: $($_.Exception.Message)"
         }
     }
-    $processes = Get-Process -Name 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent', 'gaiacpp' -ErrorAction SilentlyContinue
+    $processes = Get-Process -Name 'gaia-ui', 'gaia-desktop', 'gaia-cli', 'gaia-tui', 'gaia-agent', 'gaiacpp' -ErrorAction SilentlyContinue
     if ($processes) {
         Write-Host (($processes | Select-Object Id, ProcessName, Path | Format-Table -AutoSize | Out-String).TrimEnd())
     } else {
@@ -196,8 +203,8 @@ if (Test-Path $legacyKey) { throw "the legacy settings key was left behind" }
 $regPath = (Get-ItemProperty -Path 'HKCU:\Environment' -Name Path).Path
 if ($regPath -like "*$legacyDir*") { throw "the legacy folder was left on the user PATH" }
 
-if (Test-Path $uiDefault) {
-    throw "a terminal-only install wrote to $uiDefault - the desktop app's folder"
+foreach ($d in $uiDefault, "$env:LOCALAPPDATA\Programs\gaia-desktop") {
+    if (Test-Path $d) { throw "a terminal-only install wrote to $d - the desktop app's folder" }
 }
 if (Test-Path $uiKey) { throw "a terminal-only install installed the desktop app" }
 foreach ($f in 'gaia-cli.exe', 'gaia-agent.exe', 'gaiacpp.exe', 'gaia.exe', '_internal', 'Uninstall.exe') {
@@ -304,14 +311,15 @@ $rc = Invoke-Setup @('/S', '/COMPONENTS=ui')
 if ($rc -ne 0) { throw "desktop app install exited $rc" }
 $uiDir = Get-UiDir
 Write-Host "desktop app installed to $uiDir"
-if (-not (Test-Path "$uiDir\gaia-desktop.exe")) { throw "gaia-desktop.exe did not land in $uiDir" }
+$uiExe = Get-UiExe $uiDir
+if ((Split-Path $uiExe -Leaf) -eq 'gaia-ui.exe' -and (Test-Path "$uiDir\gaia-desktop.exe")) { throw "the setup left the old gaia-desktop.exe in $uiDir" }
 if (-not (Test-Path $uiArp)) { throw "no Installed-apps entry for the desktop app" }
 if (-not (Test-Path "$desktop\GAIA.lnk")) { throw "no desktop shortcut for the desktop app" }
 if (-not (Test-Path "$startMenu\GAIA.lnk")) { throw "no Start menu shortcut for the desktop app" }
 if ((Get-FileHash "$tuiDir\gaia-cli.exe" -Algorithm SHA256).Hash -ne $before.Hash) { throw "adding the desktop app changed the terminal" }
 
 # ── 5. Plain /S with both installed updates both, and leaves one of each ──
-$bothExecutables = @("$uiDir\gaia-desktop.exe", "$tuiDir\gaia-cli.exe", "$tuiDir\gaia-agent.exe", "$tuiDir\gaiacpp.exe")
+$bothExecutables = @($uiExe, "$tuiDir\gaia-cli.exe", "$tuiDir\gaia-agent.exe", "$tuiDir\gaiacpp.exe")
 foreach ($exe in $bothExecutables) { Wait-Writable $exe }
 $rc = Invoke-Setup @('/S')
 if ($rc -ne 0) {
@@ -325,15 +333,15 @@ $names = ($entries | ForEach-Object DisplayName | Sort-Object) -join ', '
 if ($names -ne "GAIA, $tuiName") { throw "expected one entry per component, found: $names" }
 
 # ── 6. Refuse while the desktop app is in use ──────────────────────────────
-$uiBefore = Get-FileHash "$uiDir\gaia-desktop.exe" -Algorithm SHA256
-$held = [System.IO.File]::Open("$uiDir\gaia-desktop.exe", 'Open', 'Read', 'Read')
+$uiBefore = Get-FileHash $uiExe -Algorithm SHA256
+$held = [System.IO.File]::Open($uiExe, 'Open', 'Read', 'Read')
 try {
     $rc = Invoke-Setup @('/S', '/COMPONENTS=ui')
-    if ($rc -ne 2) { throw "re-install over an in-use gaia-desktop should exit 2 (running), got $rc" }
+    if ($rc -ne 2) { throw "re-install over an in-use desktop app should exit 2 (running), got $rc" }
 } finally {
     $held.Dispose()
 }
-if ((Get-FileHash "$uiDir\gaia-desktop.exe" -Algorithm SHA256).Hash -ne $uiBefore.Hash) { throw "the refused install still rewrote gaia-desktop.exe" }
+if ((Get-FileHash $uiExe -Algorithm SHA256).Hash -ne $uiBefore.Hash) { throw "the refused install still rewrote $uiExe" }
 
 # ── 7. Uninstall each component on its own ─────────────────────────────────
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.gaia" | Out-Null
@@ -353,14 +361,14 @@ foreach ($f in $lock.fonts) {
     }
 }
 if (Test-Path $fragment) { throw "the Windows Terminal fragment survived the uninstall" }
-if (-not (Test-Path "$uiDir\gaia-desktop.exe")) { throw "uninstalling the terminal removed the desktop app" }
+if (-not (Test-Path $uiExe)) { throw "uninstalling the terminal removed the desktop app" }
 
 $quiet = (Get-ItemProperty -Path $uiArp -Name QuietUninstallString).QuietUninstallString
 Write-Host "desktop app quiet uninstall: $quiet"
 $u = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', $quiet -PassThru -Wait
 if ($u.ExitCode -ne 0) { throw "the desktop app's uninstaller exited $($u.ExitCode)" }
 Wait-Gone $uiArp
-Wait-Gone "$uiDir\gaia-desktop.exe"
+Wait-Gone $uiExe
 if (Test-Path "$desktop\GAIA.lnk") { throw "the desktop app's shortcut survived its uninstall" }
 
 if (-not (Test-Path "$env:USERPROFILE\.gaia\smoke-marker")) {
@@ -370,7 +378,7 @@ if (-not (Test-Path "$env:USERPROFILE\.gaia\smoke-marker")) {
 # ── 8. Desktop app only, on a machine with nothing installed ───────────────
 $rc = Invoke-Setup @('/S', '/COMPONENTS=ui')
 if ($rc -ne 0) { throw "desktop-app-only install exited $rc" }
-if (-not (Test-Path "$(Get-UiDir)\gaia-desktop.exe")) { throw "desktop-app-only install did not install the app" }
+[void](Get-UiExe (Get-UiDir))
 if (Test-Path $tuiDir) { throw "a desktop-app-only install created $tuiDir" }
 if (Test-Path $tuiArp) { throw "a desktop-app-only install registered the terminal" }
 $quiet = (Get-ItemProperty -Path $uiArp -Name QuietUninstallString).QuietUninstallString
@@ -382,7 +390,7 @@ Wait-Gone $uiArp
 $rc = Invoke-Setup @('/S')
 if ($rc -ne 0) { throw "plain /S on a clean machine exited $rc" }
 if (-not (Test-Path "$tuiDir\gaia-cli.exe")) { throw "plain /S on a clean machine did not install the terminal" }
-if (-not (Test-Path "$(Get-UiDir)\gaia-desktop.exe")) { throw "plain /S on a clean machine did not install the desktop app" }
+[void](Get-UiExe (Get-UiDir))
 $u = Start-Process -FilePath "$tuiDir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
 if ($u.ExitCode -ne 0) { throw "the terminal's uninstaller exited $($u.ExitCode)" }
 Wait-Gone $tuiDir

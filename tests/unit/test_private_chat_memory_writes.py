@@ -27,7 +27,6 @@ from gaia.agents.base.memory import (
     _embedding_to_blob,
 )
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 from tests.unit.test_memory_mixin import (  # noqa: F401 - pytest fixtures
     FakeAgent,
     mixin_host,
@@ -195,7 +194,6 @@ def _seed(db, *, stamp):
 @pytest.fixture
 def cold_agent(tmp_path):
     """Build an agent on a seeded store: ``build(private=..., stamp=...)``."""
-    require_faiss()
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
     db = tmp_path / "memory.db"
@@ -293,7 +291,7 @@ def test_a_chat_that_starts_private_changes_nothing_on_its_first_recall(
     assert old["decayed_at"] is None
     assert _system_rows(db) == 0
     # Recall by meaning still works: the index is built in memory.
-    assert agent._faiss_index is not None and agent._faiss_index.ntotal == 1
+    assert agent._vector_index is not None and agent._vector_index.ntotal == 1
 
 
 def test_a_private_start_keeps_vectors_from_another_embedder(cold_agent, caplog):
@@ -305,7 +303,7 @@ def test_a_private_start_keeps_vectors_from_another_embedder(cold_agent, caplog)
     assert "73,904" in str(result)  # keyword recall
     assert _snapshot(db) == before
     assert _knowledge(db, old_id)["embedding"] is not None
-    assert agent._faiss_index is None
+    assert agent._vector_index is None
     assert "came from embedder old-embedder" in caplog.text
 
 
@@ -323,7 +321,7 @@ def test_turning_private_off_runs_the_held_upkeep_once(cold_agent):
     assert _knowledge(db, bare_id)["embedding"] is not None
     assert agent.memory_store.get_embedder_id() == EMBEDDING_MODEL
     assert _system_rows(db) == 1
-    assert agent._faiss_index.ntotal == 2
+    assert agent._vector_index.ntotal == 2
 
     agent.process_query("hello again")
     assert _knowledge(db, old_id)["confidence"] == pytest.approx(0.45)

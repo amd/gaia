@@ -5,6 +5,10 @@ description: "GAIA's multi-tier regression harness — runs unit, integration, a
 
 # GAIA Testing
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Test the way that catches regressions `pytest` misses: **unit → integration → real-world**, where the real-world tier drives the *real* interface on *real* hardware and returns screenshots, logs, traces, and timing as evidence. Features ship broken while CI is green — a RAG feature that worked in the backend but was hard-blocked in the UI, a release-note claim about a CLI command the source flatly contradicted. **Runtime observation plus source cross-checking is the point.**
 
 **This is the GAIA specialization of the generic `testing` skill** — the same surface→evidence discipline, wired to GAIA's drivers: the Agent UI via Playwright (`gaia chat --ui`), the Agent UI MCP (`gaia mcp serve`), Lemonade ports, and `gaia eval agent` baselines. It extends that skill; it does not supersede it.
@@ -97,7 +101,11 @@ Present the **realistic** plan (already excluding impossible tiers): tiers + why
 Run the affected unit tests (`python -m pytest tests/unit`, or the narrower path) and lint (`python util/lint.py --all`, or the relevant subset). **Distinguish new failures from pre-existing ones concretely — do not eyeball it:**
 
 ```bash
-git stash && python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_base.txt; git stash pop
+# Baseline in a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest <failing-subset> 2>&1) | tee <run-dir>/unit_base.txt
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_patch.txt
 ```
 

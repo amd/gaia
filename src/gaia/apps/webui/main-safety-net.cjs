@@ -29,6 +29,9 @@ const os = require("os");
 // ── Counter helpers ───────────────────────────────────────────────────────────
 // ~/.gaia/electron-startup-failures.json counts crashes since the last time a
 // window was focused. At SAFE_MODE_THRESHOLD the next launch enters safe mode.
+// The count carries the app version that wrote it: a count from another
+// version, or from one too old to record it, is that version's crash loop,
+// not this one's, so it reads as 0.
 
 /** Crashes in a row, with no focused window between them, that make the next launch start in safe mode. */
 const SAFE_MODE_THRESHOLD = 3;
@@ -41,7 +44,7 @@ function counterPath(homedir) {
   return path.join(homedir(), ".gaia", "electron-startup-failures.json");
 }
 
-function readCount(homedir) {
+function readCount(homedir, version) {
   const p = counterPath(homedir);
   let raw;
   try {
@@ -52,13 +55,15 @@ function readCount(homedir) {
     return 0;
   }
   let count;
+  let written;
   try {
-    count = JSON.parse(raw).count;
+    ({ count, version: written } = JSON.parse(raw));
   } catch (err) {
     warn(`${p} is not valid JSON, treating the crash count as 0: ${err.message}`);
     return 0;
   }
   if (count === undefined) return 0;
+  if (version && written !== version) return 0;
   if (!Number.isInteger(count) || count < 0) {
     warn(`${p} has an invalid count ${JSON.stringify(count)}, treating it as 0`);
     return 0;
@@ -66,11 +71,12 @@ function readCount(homedir) {
   return count;
 }
 
-function writeCount(n, homedir) {
+function writeCount(n, homedir, version) {
   const p = counterPath(homedir);
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify({ count: n }), { encoding: "utf8" });
+    const record = version ? { count: n, version } : { count: n };
+    fs.writeFileSync(p, JSON.stringify(record), { encoding: "utf8" });
   } catch (err) {
     try { process.stderr.write(`[safety-net] writeCount failed: ${err.message}\n`); } catch { }
   }
@@ -126,6 +132,7 @@ function installSafetyNet({
   isPanePage,
 }) {
   const homedir = homedirFn || (() => os.homedir());
+  const version = typeof appModule.getVersion === "function" ? appModule.getVersion() : undefined;
 
   // Per-handler re-entry guard (closure-scoped — each installSafetyNet
   // call gets its own, intentionally; see test_main_error_handling.js).
@@ -175,7 +182,7 @@ function installSafetyNet({
     appendLog(logPath, `[${ts}] FATAL ${stack}`);
 
     // Increment crash-loop counter.
-    writeCount(readCount(homedir) + 1, homedir);
+    writeCount(readCount(homedir, version) + 1, homedir, version);
 
     // Pre-app.ready on Windows, showMessageBoxSync silently no-ops;
     // showErrorBox is the only dialog that works in that window.
@@ -208,7 +215,7 @@ function installSafetyNet({
   // Reset counter on the first successful user interaction. Resetting at
   // loadApp() is too early — the user may crash before their first focus.
   appModule.on("browser-window-focus", () => {
-    if (!holdCrashCount()) writeCount(0, homedir);
+    if (!holdCrashCount()) writeCount(0, homedir, version);
   });
 
   // Renderer and GPU-process crashes don't fire uncaughtException — route
@@ -245,7 +252,7 @@ function installSafetyNet({
       );
       try {
         onRendererGone(webContents, details);
-        writeCount(readCount(homedir) + 1, homedir);
+        writeCount(readCount(homedir, version) + 1, homedir, version);
         return;
       } catch (err) {
         appendLog(logPath, `[${new Date().toISOString()}] RENDER_PROCESS_GONE handler failed: ${err.stack || err}`);

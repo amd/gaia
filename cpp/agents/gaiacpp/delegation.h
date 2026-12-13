@@ -31,6 +31,14 @@ inline constexpr int kMaxSharedHelpers = 64;
 /// True when modelId at baseUrl is served by a hosted provider, read off the names alone.
 bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
 
+/// The window a hosted model starts at when nobody set one: its provider's.
+inline constexpr int kHostedContextWindow = 131072;
+
+/// The window `modelId` starts at when nobody set one, from `base`: at least kHostedContextWindow
+/// for a hosted model (or one `cloud` says Lemonade routes to a provider), else at least the
+/// model's listed floor.
+int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud = false);
+
 /// The width for a model: one on the NPU, whatever was asked; else `fixed` above 0; else
 /// kCloudHelperWidth for a hosted model; else a local model's slot count, at most
 /// kLocalHelperWidth; one when the server does not say.
@@ -39,10 +47,14 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 
 /// An agent that can only read: file_read, file_search and read_tool_output, inside the
 /// folders `workspace` allows (null = anywhere the user can read). It has no
-/// delegate_task, so a helper cannot start another.
+/// delegate_task, so a helper cannot start another. `withheld` are the parent's
+/// withheld globs (ToolRegistry::withheldPatterns) and `allowed` its allow-lists
+/// (ToolRegistry::allowedPatternSets), so a helper never has a tool the parent may not use.
 class HelperAgent : public Agent {
 public:
-    HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace);
+    HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                const std::vector<std::string>& withheld = {},
+                const std::vector<std::vector<std::string>>& allowed = {});
 
     /// The tools a helper is built with, in registration order.
     static const std::vector<std::string>& toolNames();

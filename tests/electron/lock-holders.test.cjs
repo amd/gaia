@@ -29,7 +29,9 @@ describe("isGaiaExecutable", () => {
     "C:\\Users\\you\\.gaia\\agents\\gaia\\gaia-agent.exe",
     "C:\\Users\\you\\.gaia\\bin\\lemond.exe",
     "D:/other/home/.gaia/venv/Scripts/uvicorn.exe",
-    "C:\\Program Files\\GAIA\\gaia-desktop.exe",
+    "C:\\Program Files\\GAIA\\gaia-ui.exe",
+    // The desktop app's name before gaia-ui, which an upgrade keeps running until restart.
+    "C:\\Users\\you\\AppData\\Local\\Programs\\gaia-desktop\\gaia-desktop.exe",
     "C:\\anywhere\\gaia-agent.exe",
   ])("%s is GAIA", (p) => expect(isGaiaExecutable(p)).toBe(true));
 
@@ -74,7 +76,7 @@ describe("summarizeHolders", () => {
   });
 
   test("this app's own process tree is never offered for closing", () => {
-    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-desktop.exe");
+    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-ui.exe");
     const raw = [
       { ...own, ancestors: [] },
       { ...proc(600, "C:\\Users\\you\\.gaia\\venv\\Scripts\\gaia.exe"), ancestors: [own] },
@@ -86,7 +88,7 @@ describe("summarizeHolders", () => {
   });
 
   test("a non-GAIA child of this app is not GAIA either", () => {
-    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-desktop.exe");
+    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-ui.exe");
     const raw = [{ ...proc(700, BASE_PYTHON), ancestors: [own] }];
     expect(summarizeHolders(raw, OWN_PID)[0]).toMatchObject({ pid: 700, isGaia: false });
   });
@@ -152,24 +154,36 @@ describe("queryLockHolders", () => {
 });
 
 describe("endProcessTrees", () => {
+  const TASKKILL = "C:\\Windows\\System32\\taskkill.exe";
+  const taskkill = () => TASKKILL;
+
   test("ends each pid with its children", async () => {
     const execFile = jest.fn((cmd, args, opts, cb) => cb(null, "", ""));
-    await endProcessTrees([11, 22], { execFile });
+    await endProcessTrees([11, 22], { execFile, taskkill });
     expect(execFile.mock.calls.map(([cmd, args]) => [cmd, ...args])).toEqual([
-      ["taskkill", "/PID", "11", "/T", "/F"],
-      ["taskkill", "/PID", "22", "/T", "/F"],
+      [TASKKILL, "/PID", "11", "/T", "/F"],
+      [TASKKILL, "/PID", "22", "/T", "/F"],
     ]);
+  });
+
+  test("an unlocatable taskkill fails before anything runs", async () => {
+    const execFile = jest.fn();
+    const missing = () => {
+      throw new Error("SystemRoot is not set, so taskkill.exe cannot be located.");
+    };
+    await expect(endProcessTrees([11], { execFile, taskkill: missing })).rejects.toThrow("SystemRoot");
+    expect(execFile).not.toHaveBeenCalled();
   });
 
   test("a process that already exited is fine", async () => {
     const gone = Object.assign(new Error("exit 128"), { code: 128 });
     const execFile = jest.fn((cmd, args, opts, cb) => cb(gone, "", "ERROR: The process \"11\" not found."));
-    await expect(endProcessTrees([11], { execFile })).resolves.toBeUndefined();
+    await expect(endProcessTrees([11], { execFile, taskkill })).resolves.toBeUndefined();
   });
 
   test("any other failure says which process", async () => {
     const denied = Object.assign(new Error("exit 1"), { code: 1 });
     const execFile = jest.fn((cmd, args, opts, cb) => cb(denied, "", "ERROR: Access is denied."));
-    await expect(endProcessTrees([11], { execFile })).rejects.toThrow("Could not end process 11: ERROR: Access is denied.");
+    await expect(endProcessTrees([11], { execFile, taskkill })).rejects.toThrow("Could not end process 11: ERROR: Access is denied.");
   });
 });

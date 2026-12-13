@@ -58,6 +58,11 @@ _DROPPED_BLOCK = re.compile(r"<(Frame|small)\b.*?</\1>", re.S)
 _TAG = re.compile(r"</?[A-Za-z][^>\n]*>")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
+_FENCED_CODE = re.compile(
+    r"(?ms)^[ \t]*(?P<fence>(?P<char>`|~)(?P=char){2,})[^\n]*\n"
+    r".*?^[ \t]*(?P=char){3,}[ \t]*(?:\n|\Z)"
+)
+_INLINE_CODE = re.compile(r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)")
 
 
 def _title(text: str, path: str) -> str:
@@ -70,10 +75,26 @@ def _title(text: str, path: str) -> str:
     return found.group(1)
 
 
+def _strip_tags(text: str) -> str:
+    """Remove JSX tags, but keep angle-bracket placeholders inside code."""
+    saved: List[str] = []
+
+    def keep(match: re.Match[str]) -> str:
+        saved.append(match.group(0))
+        return f"\x00{len(saved) - 1}\x00"
+
+    text = _FENCED_CODE.sub(keep, text)
+    text = _INLINE_CODE.sub(keep, text)
+    text = _TAG.sub("", text)
+    for index, code in enumerate(saved):
+        text = text.replace(f"\x00{index}\x00", code)
+    return text
+
+
 def _clean(lines: List[str]) -> str:
     """Guide text as plain markdown: no JSX tags, no link targets, no blank runs."""
     text = _LINK.sub(r"\1", "\n".join(lines))
-    text = _TAG.sub("", text)
+    text = _strip_tags(text)
     text = "\n".join(line.rstrip() for line in text.splitlines())
     # Text nested in a Step or an Accordion is indented in the guide's source.
     paragraphs = [textwrap.dedent(p) for p in re.split(r"\n{2,}", text)]

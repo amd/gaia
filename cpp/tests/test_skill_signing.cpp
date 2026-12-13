@@ -119,6 +119,7 @@ TEST(SkillSigningTest, PayloadMatchesPythonCanonicalJson) {
 #include <thread>
 #include <gaia/process.h>
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 namespace {
 struct MockHub {
@@ -136,7 +137,7 @@ struct MockHub {
         });
         port = srv.bind_to_any_port("127.0.0.1");
         t = std::thread([this] { srv.listen_after_bind(); });
-        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(srv));
         setenv("GAIA_HUB_URL", ("http://127.0.0.1:" + std::to_string(port)).c_str(), 1);
     }
     ~MockHub() {
@@ -197,7 +198,7 @@ TEST(SkillHubTest, SignedBundleInstallsThroughTheHub) {
     });
     const int port = srv.bind_to_any_port("127.0.0.1");
     std::thread t([&] { srv.listen_after_bind(); });
-    while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(testsupport::waitListening(srv));
     setenv("GAIA_HUB_URL", ("http://127.0.0.1:" + std::to_string(port)).c_str(), 1);
 
     Scratch dest;

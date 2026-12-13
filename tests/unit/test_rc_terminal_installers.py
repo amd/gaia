@@ -39,7 +39,15 @@ NOT_RC = "needs.validate.outputs.is_rc != 'true'"
 ATTACH_JOB = "github-release-installers"
 RC_VERSION = "0.25.1-rc.4"
 FINAL_VERSION = "0.25.1"
-PACKAGE_PLATFORMS = ("darwin-arm64", "darwin-x64", "linux-x64")
+# The packages a release waits for. The Intel Mac one attaches later
+# (github-release-intel), so nothing here gates on it.
+PACKAGE_PLATFORMS = ("darwin-arm64", "linux-x64")
+INTEL_JOBS = (
+    "rc-flagship-intel",
+    "core-intel",
+    "tui-installers-intel",
+    "github-release-intel",
+)
 LOCK = Path("hub/agents/gaia/npm/binaries.lock.json")
 SIDECAR = "${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}"
 
@@ -107,11 +115,12 @@ def test_nothing_publishes_unless_every_package_installed(publish):
     # ...and each file exists, by name (an Intel .pkg is skipped without
     # failing a leg when there is no Intel agent to wrap).
     run = _step(complete, "Every terminal installer is present")["run"]
-    assert "for platform in darwin-arm64 darwin-x64 linux-x64" in run
+    assert "for platform in darwin-arm64 linux-x64" in run
     assert "artifacts.py names" in run and "exit 1" in run
-    # A final is held to the platforms its flagship lock has an agent for.
+    # A final is held to the platforms its flagship lock has an agent for,
+    # less the Intel Mac one, which never holds a release.
     assert "artifacts.py publish-args" in run
-    assert "--exclude-platform win-x64" in run
+    assert "--exclude-platform win-x64 --exclude-platform darwin-x64" in run
 
 
 def test_installers_ok_means_every_leg_smoke_tested():
@@ -194,7 +203,7 @@ def test_the_attach_job_runs_for_every_tag_after_its_release_exists(publish):
         s
         for s in job["steps"]
         if s.get("uses", "").startswith("actions/download-artifact")
-        and s["with"].get("pattern") == "tui-installers-*"
+        and s["with"].get("pattern") == "tui-installers-{macos,linux}"
     ]
     assert download["with"]["merge-multiple"] is True
 
@@ -225,6 +234,7 @@ def test_the_final_release_job_steps(publish):
         "Attach and checksum the gaia core",
         "Download the gaiacpp bundle",
         "Attach and checksum gaiacpp",
+        "Pack gaiacpp as an MCP bundle",
         "Download the combined Windows setup",
         "Check the combined Windows setup is this release's",
         "Download Desktop Installer (Windows NSIS)",
@@ -298,7 +308,9 @@ def test_rc_notes_name_the_packages_they_attach(publish):
     run = _step(publish["github-release"], "Extract release notes (release candidate)")[
         "run"
     ]
-    for name in _package_names("@NPM_VERSION@"):
+    for name in _package_names("@NPM_VERSION@") + [
+        artifacts.artifacts_for("darwin-x64", "@NPM_VERSION@")[0][0]
+    ]:
         assert f"`{name}`" in run, f"the RC notes do not list {name}"
     assert "gaia-installers-SHA256SUMS.txt" in run
     assert "ship with the final release" not in run
@@ -360,6 +372,10 @@ def _workspace(
     (ws / "dist").mkdir()
     for n in present:
         (ws / "dist" / n).write_bytes(f"bytes of {n}".encode())
+    scripts = ws / "installer" / "scripts"
+    scripts.mkdir(parents=True)
+    for f in ("install.sh", "install.ps1"):
+        shutil.copy(REPO_ROOT / "installer" / "scripts" / f, scripts / f)
 
     stub = tmp_path / "bin"
     stub.mkdir()
@@ -405,12 +421,16 @@ def _run_attach(bash: str, ws: Path, env: dict, publish: dict, windows_ok: str):
     )
 
 
-def test_the_attach_uploads_exactly_the_four_packages_and_their_sums(tmp_path, publish):
+def test_the_attach_uploads_exactly_the_three_packages_and_their_sums(
+    tmp_path, publish
+):
     bash = _bash()
     packages = _package_names(RC_VERSION)
-    assert len(packages) == 4
+    assert len(packages) == 3
     setup = artifacts.artifacts_for("win-x64", RC_VERSION)[0][0]
-    ws, env = _workspace(tmp_path, packages + [setup, "gaia-agent-linux-x64"])
+    # An Intel .pkg that happens to be on disk is github-release-intel's to attach.
+    intel = artifacts.artifacts_for("darwin-x64", RC_VERSION)[0][0]
+    ws, env = _workspace(tmp_path, packages + [setup, intel, "gaia-agent-linux-x64"])
 
     done = _run_attach(bash, ws, env, publish, windows_ok="true")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -418,14 +438,19 @@ def test_the_attach_uploads_exactly_the_four_packages_and_their_sums(tmp_path, p
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1-rc4"]
     uploaded = [a for a in args if a.startswith("dist/")]
-    assert uploaded == [f"dist/{n}" for n in packages] + [
-        "dist/gaia-installers-SHA256SUMS.txt"
-    ]
+    assert sorted(uploaded) == sorted(
+        [
+            "dist/install.sh",
+            "dist/install.ps1",
+            *[f"dist/{n}" for n in packages],
+            "dist/gaia-installers-SHA256SUMS.txt",
+        ]
+    )
     assert "--clobber" in args and args[args.index("--repo") + 1] == "amd/gaia"
 
     # The final's file covers the Windows setup too, so this one does.
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages + [setup])
+    assert sums == sorted([*packages, setup, "install.sh", "install.ps1"])
 
 
 def test_the_sums_skip_a_windows_setup_that_did_not_build(tmp_path, publish):
@@ -435,10 +460,10 @@ def test_the_sums_skip_a_windows_setup_that_did_not_build(tmp_path, publish):
     done = _run_attach(bash, ws, env, publish, windows_ok="")
     assert done.returncode == 0, done.stdout + done.stderr
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages)
+    assert sums == sorted(["install.sh", "install.ps1", *packages])
 
 
-@pytest.mark.parametrize("drop", range(4))
+@pytest.mark.parametrize("drop", range(3))
 def test_a_missing_package_attaches_nothing_and_says_which(tmp_path, publish, drop):
     bash = _bash()
     packages = _package_names(RC_VERSION)
@@ -451,7 +476,7 @@ def test_a_missing_package_attaches_nothing_and_says_which(tmp_path, publish, dr
     assert not (tmp_path / "gh.args").exists(), "gh ran despite a missing package"
 
 
-@pytest.mark.parametrize("drop", [None, 0, 1, 2, 3])
+@pytest.mark.parametrize("drop", [None, 0, 1, 2])
 def test_the_prepublish_gate_fails_short_of_any_package(tmp_path, publish, drop):
     bash = _bash()
     packages = _package_names(RC_VERSION)
@@ -468,6 +493,136 @@ def test_the_prepublish_gate_fails_short_of_any_package(tmp_path, publish, drop)
     else:
         assert done.returncode != 0
         assert gone in done.stdout and "::error::" in done.stdout
+
+
+# ── An RC whose tag allowed missing installers ([allow missing installers]) ──
+
+
+def _run_gate(bash: str, ws: Path, env: dict, publish: dict, allow: str):
+    out, summary = ws / "gh_output", ws / "summary"
+    env = dict(
+        env,
+        ALLOW_MISSING=allow,
+        GITHUB_OUTPUT=str(out),
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+    run = _step(
+        publish["tui-installers-complete"], "Every terminal installer is present"
+    )["run"]
+    done = subprocess.run(
+        [bash, "-c", run], cwd=ws, env=env, capture_output=True, text=True
+    )
+    output = out.read_text(encoding="utf-8") if out.exists() else ""
+    return done, output
+
+
+@pytest.mark.parametrize("drop", [[1], [0, 1], [1, 2]])
+def test_an_allowed_rc_passes_short_and_names_what_is_missing(tmp_path, publish, drop):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = [packages[i] for i in drop]
+    ws, env = _workspace(tmp_path, [p for p in packages if p not in gone])
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "::warning::" in done.stdout and "::error::" not in done.stdout
+    assert output == f"missing={' '.join(gone)}\n"
+
+
+def test_an_allowed_rc_with_every_package_reports_nothing_missing(tmp_path, publish):
+    bash = _bash()
+    ws, env = _workspace(tmp_path, _package_names(RC_VERSION))
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert output == "" and "::warning::" not in done.stdout
+
+
+@pytest.mark.parametrize("allow", ["false", ""])
+def test_an_rc_that_did_not_ask_still_publishes_nothing(tmp_path, publish, allow):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = packages.pop(1)
+    ws, env = _workspace(tmp_path, packages)
+    done, output = _run_gate(bash, ws, env, publish, allow=allow)
+    assert done.returncode != 0
+    assert gone in done.stdout and "::error::" in done.stdout
+    assert "[allow missing installers]" in done.stdout
+    assert output == ""
+
+
+def test_a_final_is_never_let_through_by_the_override(tmp_path, publish):
+    # validate never sets it for a final; the gate does not consult it either.
+    bash = _bash()
+    packages = _final_packages()
+    packages.pop(1)
+    ws, env = _workspace(tmp_path, packages, version=FINAL_VERSION)
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode != 0
+    assert output == ""
+
+
+def test_an_allowed_rc_attaches_the_rest(tmp_path, publish):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = packages.pop(1)
+    ws, env = _workspace(tmp_path, packages)
+    env["MISSING_INSTALLERS"] = gone
+    done = _run_attach(bash, ws, env, publish, windows_ok="")
+    assert done.returncode == 0, done.stdout + done.stderr
+    args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
+    uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
+    sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
+    assert gone not in sums
+
+
+def test_an_allowed_rc_still_attaches_nothing_short_of_another(tmp_path, publish):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    allowed = packages.pop(1)
+    other = packages.pop(0)
+    ws, env = _workspace(tmp_path, packages)
+    env["MISSING_INSTALLERS"] = allowed
+    done = _run_attach(bash, ws, env, publish, windows_ok="")
+    assert done.returncode != 0
+    assert other in done.stdout
+    assert not (tmp_path / "gh.args").exists()
+
+
+def test_rc_notes_name_each_missing_installer(publish):
+    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
+        "run"
+    ]
+    assert 'if [ -n "${MISSING_INSTALLERS}" ]; then' in run
+    assert "**Not attached:**" in run
+
+
+def test_rc_notes_render_the_missing_line(tmp_path, publish):
+    bash = _bash()
+    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
+        "run"
+    ]
+    # Just the lines that write it, against a body the earlier lines started.
+    start = run.index("# Set only when the tag allowed")
+    end = run.index("fi", start) + 2
+    snippet = run[start:end]
+    for missing, expected in [
+        ("", None),
+        ("a.pkg", "- **Not attached:** `a.pkg`. "),
+        ("a.pkg b.deb", "- **Not attached:** `a.pkg`, `b.deb`. "),
+    ]:
+        body = tmp_path / "RELEASE_BODY.md"
+        body.write_text("", encoding="utf-8")
+        env = dict(os.environ, MISSING_INSTALLERS=missing)
+        subprocess.run(
+            [bash, "-c", snippet], cwd=tmp_path, env=env, check=True, text=True
+        )
+        text = body.read_text(encoding="utf-8")
+        if expected is None:
+            assert text == ""
+        else:
+            assert text.startswith(expected), text
 
 
 # ── A final: the platforms its flagship lock has an agent for ───────────────
@@ -494,10 +649,12 @@ def test_a_final_attaches_its_packages_and_the_setup_sums(tmp_path, publish):
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1"]
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in packages)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
     assert "dist/gaia-installers-SHA256SUMS.txt" in args
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages + [setup])
+    assert sums == sorted([*packages, setup, "install.sh", "install.ps1"])
 
 
 def test_a_final_with_no_intel_agent_ships_without_the_intel_pkg(tmp_path, publish):
@@ -519,10 +676,12 @@ def test_a_final_with_no_intel_agent_ships_without_the_intel_pkg(tmp_path, publi
     assert done.returncode == 0, done.stdout + done.stderr
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in packages)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
 
 
-@pytest.mark.parametrize("drop", range(4))
+@pytest.mark.parametrize("drop", range(3))
 def test_a_final_missing_a_locked_package_publishes_nothing(tmp_path, publish, drop):
     bash = _bash()
     packages = _final_packages()
@@ -587,3 +746,238 @@ def test_other_prerelease_spellings_are_refused(version):
     )
     assert out.returncode != 0
     assert "not a valid version" in out.stderr
+
+
+# ── Intel Mac (darwin-x64) never holds a release ─────────────────────────────
+
+
+def _ancestors(jobs: dict, job: str) -> set[str]:
+    seen: set[str] = set()
+    todo = [job]
+    while todo:
+        needs = jobs[todo.pop()].get("needs", [])
+        for need in [needs] if isinstance(needs, str) else needs:
+            if need not in seen:
+                seen.add(need)
+                todo.append(need)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "approve-publish",
+        "publish-pypi",
+        "publish-npm",
+        "post-publish-smoke",
+        "github-release",
+        ATTACH_JOB,
+        "tui-installers-complete",
+        "windows-setup",
+        "build-desktop-installers",
+        "redeploy-website",
+    ],
+)
+def test_nothing_that_publishes_waits_for_an_intel_mac_job(publish, job):
+    assert not _ancestors(publish, job) & set(INTEL_JOBS)
+    assert "intel" not in publish[job].get("if", "")
+
+
+def test_the_gated_builds_leave_darwin_x64_out(publish):
+    assert "darwin-x64" not in publish["rc-flagship"]["with"]["platforms"]
+    assert "darwin-x64" not in publish["tui-installers"]["with"]["platforms"]
+
+
+def test_the_intel_mac_builds_run_beside_the_release(publish):
+    flagship = publish["rc-flagship-intel"]
+    assert flagship["uses"] == "./.github/workflows/build_gaiapy.yml"
+    assert flagship["with"]["platforms"] == "darwin-x64"
+    assert flagship["needs"] == "validate"
+    assert IS_RC in flagship["if"]
+
+    tui = publish["tui-installers-intel"]
+    assert tui["uses"] == "./.github/workflows/tui_installers.yml"
+    assert tui["with"]["platforms"] == "darwin-x64"
+    assert tui["with"]["sidecar"] == SIDECAR
+    assert tui["with"]["build_binaries"] is False
+    # A final builds one only when its flagship lock pins an Intel agent.
+    assert "needs.validate.outputs.intel_mac_package == 'true'" in tui["if"]
+    assert "needs.rc-flagship-intel.result == 'success'" in tui["if"]
+    assert "rc-flagship" not in tui["needs"]
+    # A final with no Intel package still freezes the Intel core for install.sh.
+    core = publish["core-intel"]
+    assert core["uses"] == "./.github/workflows/build_core.yml"
+    assert core["with"]["platforms"] == "darwin-x64"
+    assert core["with"]["artifact_prefix"] == "tui-"
+    assert "needs.validate.outputs.intel_mac_package != 'true'" in core["if"]
+    for job in (flagship, tui, core):
+        assert "environment" not in job
+
+
+def test_the_late_attach_runs_for_every_tag_once_the_release_exists(publish):
+    job = publish["github-release-intel"]
+    assert set(job["needs"]) >= {
+        "github-release",
+        ATTACH_JOB,
+        "rc-flagship-intel",
+        "core-intel",
+        "tui-installers-intel",
+    }
+    assert "!cancelled()" in job["if"]
+    assert "needs.github-release.result == 'success'" in job["if"]
+    assert IS_RC not in job["if"] and "intel" not in job["if"]
+    assert "environment" not in job
+    assert job["permissions"] == {"contents": "write", "actions": "write"}
+    run = "\n".join(s.get("run", "") for s in job["steps"])
+    assert "util/intel_mac_release_assets.py" in run
+    assert "gh release upload" not in run  # through gh_retry, as gh_
+    assert 'gh_ release upload "${TAG}"' in run and "--clobber" in run
+    assert "gh_ release edit" in run and "deploy_website.yml" in run
+    # The completeness check reads the release after the Intel files land.
+    assert "github-release-intel" in publish["release-assets-complete"]["needs"]
+
+
+def test_the_release_attaches_no_intel_mac_file_itself(publish):
+    steps = {s.get("name"): s for s in publish["github-release"]["steps"]}
+    pattern = steps["Download the flagship agent builds (release candidate)"]["with"][
+        "pattern"
+    ]
+    # Artifacts are named gaia-agent-<key>; only the file inside carries .exe.
+    freeze = next(j for j in _jobs("build_gaiapy.yml").values() if "strategy" in j)
+    upload = next(
+        st
+        for st in freeze["steps"]
+        if "upload-artifact" in st.get("uses", "")
+        and "matrix.key" in st["with"]["name"]
+    )
+    assert upload["with"]["name"] == "gaia-agent-${{ matrix.key }}"
+    keys = "win32-x64,darwin-arm64,linux-x64"
+    assert pattern == f"gaia-agent-{{{keys}}}"
+    built = {leg["key"] for leg in freeze["strategy"]["matrix"]["include"]}
+    assert set(keys.split(",")) <= built
+    core = steps["Attach and checksum the gaia core"]["run"]
+    assert "darwin-x64" not in core
+
+
+def test_validate_says_whether_a_final_ships_an_intel_package(publish):
+    validate = publish["validate"]
+    assert validate["outputs"]["intel_mac_package"] == (
+        "${{ steps.intel.outputs.package }}"
+    )
+    run = _step(validate, "Does this release ship an Intel Mac package")["run"]
+    assert "platform_has_sidecar('darwin-x64')" in run
+
+
+@pytest.mark.parametrize(
+    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 30)]
+)
+def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
+    freeze = _jobs(workflow)["freeze"]
+    assert freeze["timeout-minutes"] == "${{ matrix.timeout }}"
+    (leg,) = [
+        m for m in freeze["strategy"]["matrix"]["include"] if m["key"] == "darwin-x64"
+    ]
+    assert leg["os"].startswith("macos-") and "intel" in leg["os"]
+    assert leg["required"] is False
+    assert 0 < leg["timeout"] <= ceiling
+    for m in freeze["strategy"]["matrix"]["include"]:
+        assert isinstance(m["timeout"], int), m["key"]
+
+
+@pytest.mark.parametrize("workflow", ["build_core.yml", "build_gaiapy.yml"])
+def test_a_leg_nobody_asked_for_needs_no_intel_mac_runner(workflow):
+    freeze = _jobs(workflow)["freeze"]
+    # It runs on ubuntu-latest, and its concurrency group is apart from the
+    # wanted leg's, so a skipped darwin-x64 leg never queues behind a real one.
+    assert "&& matrix.os || 'ubuntu-latest'" in freeze["runs-on"]
+    assert "'want' || 'skip'" in freeze["concurrency"]["group"]
+
+
+def test_every_flagship_freeze_step_checks_its_leg_was_asked_for():
+    steps = _jobs("build_gaiapy.yml")["freeze"]["steps"]
+    assert steps[0]["id"] == "want"
+    for step in steps[1:]:
+        assert "steps.want.outputs.build == 'true'" in step.get("if", ""), step
+
+
+def test_the_core_packs_the_rc_flagship_only_for_a_real_engine_leg():
+    cond = _jobs("build_core.yml")["rc-flagship"]["if"]
+    for platform in ("win32-x64", "darwin-arm64", "linux-x64"):
+        assert f"' {platform} '" in cond
+    assert "darwin-x64" not in cond
+
+
+def _plan(tmp_path: Path, platforms: str) -> tuple[int, list[dict], str]:
+    (step,) = _jobs("tui_installers.yml")["plan"]["steps"]
+    # The step is `python3 - <<'PY' ... PY`; run its Python here.
+    run = step["run"]
+    script = run[run.index("<<'PY'\n") + len("<<'PY'\n") : run.rindex("\nPY")]
+    gh_out = tmp_path / "out"
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env=dict(os.environ, PLATFORMS=platforms, GITHUB_OUTPUT=str(gh_out)),
+        capture_output=True,
+        text=True,
+    )
+    text = gh_out.read_text(encoding="utf-8") if gh_out.exists() else ""
+    legs = json.loads(text.split("=", 1)[1]) if text else []
+    return done.returncode, legs, done.stdout
+
+
+@pytest.mark.parametrize(
+    "platforms, expected",
+    [
+        (
+            "darwin-arm64 darwin-x64 linux-x64",
+            [("macos", "darwin-arm64 darwin-x64"), ("linux", "linux-x64")],
+        ),
+        ("darwin-arm64 linux-x64", [("macos", "darwin-arm64"), ("linux", "linux-x64")]),
+        # Its own artifact name, so it never collides with the main call's.
+        ("darwin-x64", [("macos-intel", "darwin-x64")]),
+        ("linux-x64", [("linux", "linux-x64")]),
+    ],
+)
+def test_the_installer_legs_follow_the_platforms_asked_for(
+    tmp_path, platforms, expected
+):
+    code, legs, _ = _plan(tmp_path, platforms)
+    assert code == 0
+    assert [(leg["label"], leg["platforms"]) for leg in legs] == expected
+    for leg in legs:
+        # About twice a healthy run for the Intel-only leg; today's for the rest.
+        want = (15, 10) if leg["label"] == "macos-intel" else (45, 30)
+        assert (leg["build_timeout"], leg["smoke_timeout"]) == want
+
+
+def test_the_installer_jobs_take_their_legs_timeouts():
+    jobs = _jobs("tui_installers.yml")
+    assert jobs["tui-installers"]["timeout-minutes"] == "${{ matrix.build_timeout }}"
+    assert jobs["tui-installers-smoke"]["timeout-minutes"] == (
+        "${{ matrix.smoke_timeout }}"
+    )
+
+
+@pytest.mark.parametrize("platforms", ["", "win-x64", "darwin-x64 linux-arm64"])
+def test_the_installer_plan_refuses_an_unknown_platform(tmp_path, platforms):
+    code, legs, out = _plan(tmp_path, platforms)
+    assert code != 0 and legs == []
+    assert "::error::" in out
+
+
+def test_the_installers_default_to_every_package():
+    inputs = _triggers("tui_installers.yml")["workflow_call"]["inputs"]
+    assert inputs["platforms"]["default"] == "darwin-arm64 darwin-x64 linux-x64"
+    core = _jobs("tui_installers.yml")["core"]["with"]["platforms"]
+    # linux-arm64's core (install.sh only) rides with linux-x64.
+    assert "' linux-arm64'" in core and "' linux-x64 '" in core
+
+
+def test_the_mac_smoke_test_checks_only_its_legs_platforms():
+    run = _step(
+        _jobs("tui_installers.yml")["tui-installers-smoke"],
+        "macOS — install, verify, uninstall",
+    )["run"]
+    assert "if want darwin-x64; then" in run
+    assert "if ! want darwin-arm64; then" in run
+    # The Intel payload check comes first, so an Intel-only leg stops after it.
+    assert run.index("if want darwin-x64; then") < run.index("sudo installer -pkg")

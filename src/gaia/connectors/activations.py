@@ -1,7 +1,8 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 """
-Per-agent activations ledger at ``~/.gaia/connectors/activations.json``.
+Per-agent activations ledger at ``<gaia_home>/connectors/activations.json``
+(``~/.gaia/connectors/activations.json`` unless ``GAIA_HOME`` moves it).
 
 Activations are the second axis of the connectors authorization model, and
 they apply to **MCP-server connectors only**. The first axis is
@@ -66,14 +67,10 @@ import threading
 from pathlib import Path
 from typing import Dict, List
 
+from gaia.config import gaia_home
 from gaia.connectors.errors import ConnectorsError
 
 logger = logging.getLogger(__name__)
-
-
-# Module constant — resolved at import time. Tests use the function path
-# ``_activations_path()`` to pick up monkeypatched ``Path.home`` at call time.
-ACTIVATIONS_FILE = Path.home() / ".gaia" / "connectors" / "activations.json"
 
 
 SCHEMA_VERSION = 1
@@ -102,9 +99,8 @@ def activations_path() -> Path:
 
 
 def _activations_path() -> Path:
-    """Resolve the activations path on each call so tests can monkeypatch
-    ``Path.home`` after import."""
-    return Path.home() / ".gaia" / "connectors" / "activations.json"
+    """Resolve on each call, so a later ``GAIA_HOME`` or a patched ``Path.home`` applies."""
+    return gaia_home() / "connectors" / "activations.json"
 
 
 def _ensure_parent(path: Path) -> None:
@@ -145,6 +141,12 @@ def _load_activations_raw() -> Dict[str, object]:
             "You will need to re-activate connectors from Settings → "
             "Connectors → Active for, or via "
             "`gaia connectors activations activate ...`.",
+            path,
+        ) from e
+    except UnicodeDecodeError as e:
+        raise ActivationsLedgerCorrupt(
+            f"Activations ledger at {path} is not valid UTF-8 ({e.reason}). "
+            f"Delete it with `rm {path}` to reset every per-agent activation.",
             path,
         ) from e
     except OSError as e:
@@ -339,7 +341,6 @@ def is_agent_active(connector_id: str, agent_id: str) -> bool:
 
 
 __all__ = [
-    "ACTIVATIONS_FILE",
     "FLAGSHIP_AGENT_ID",
     "SCHEMA_VERSION",
     "activate_agent",

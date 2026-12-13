@@ -57,6 +57,7 @@ struct ServerOptions {
     std::string imagesOffNotice;
 
     /// Maximum request body size in bytes (images arrive inline as base64).
+    /// A larger body gets 413 however it is sent. run() refuses 0.
     size_t maxRequestBytes = 32u * 1024u * 1024u;
 };
 
@@ -73,7 +74,8 @@ struct ServerOptions {
 ///
 /// Each completion replaces the agent's history with the request's prior
 /// turns, so the agent is stateless across requests. One completion runs at a
-/// time; a concurrent one gets 409 `agent_busy`.
+/// time; a concurrent one gets 409 `agent_busy`. A client that disconnects
+/// cancels its completion.
 ///
 /// The constructor installs the server's own OutputHandler on the agent so it
 /// can stream; do not replace it while the server exists. Token-level content

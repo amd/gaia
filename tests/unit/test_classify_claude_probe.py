@@ -156,6 +156,9 @@ def test_a_bare_per_minute_429_is_throttling_not_quota():
         "Claude AI usage limit reached|1761062400",
         "Limit reached · resets 11am",
         "API Error: 429 You've hit your limit · resets 3pm (UTC)",
+        # A per-model cap, verbatim from a Fable canary on 2026-12-03.
+        "You've hit your Fable limit · resets Dec 5, 7pm (UTC)",
+        "You've hit your Opus limit · resets 3pm (UTC)",
     ],
 )
 def test_the_subscription_refusal_is_quota(text):

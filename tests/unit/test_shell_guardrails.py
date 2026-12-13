@@ -2170,7 +2170,11 @@ class TestBlanketApproval:
         assert "auto_approve_gated_tools" not in error["error"]
         assert "auto_approve_gated_tools" in caplog.text
 
-    def test_the_no_prompt_list_still_runs_under_either(self, env_pre_approves):
+    def test_the_no_prompt_list_still_runs_under_either(
+        self, env_pre_approves, monkeypatch, tmp_path
+    ):
+        # Outside any checkout: a repo whose config names a program would ask.
+        monkeypatch.chdir(tmp_path)
         assert refusal("git status") is None
         assert refusal("git status", auto_approve=True) is None
 

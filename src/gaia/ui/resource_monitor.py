@@ -172,12 +172,14 @@ class OptionalPart(Generic[T]):
         what: str,
         start: Callable[[], T],
         close: Callable[[T], None] = lambda _: None,
+        skip_reopened_read: bool = False,
     ) -> None:
         self.what = what
         self.error: Optional[str] = None
         self._state: Optional[T] = None
         self._start = start
         self._close = close
+        self._skip_reopened_read = skip_reopened_read
         self._failures = 0
         self._open()
 
@@ -193,6 +195,9 @@ class OptionalPart(Generic[T]):
                 return []
             self._open()
             if self._state is None:
+                return []
+            # Rate counters need a full poll interval after their first collect.
+            if self._skip_reopened_read:
                 return []
         try:
             out = fn(self._state)
@@ -630,7 +635,10 @@ class WindowsProbe:
             }
         )
         self._gpus: OptionalPart = OptionalPart(
-            "GPU and NPU", open_gpus, close=lambda state: state[1].close()
+            "GPU and NPU",
+            open_gpus,
+            close=lambda state: state[1].close(),
+            skip_reopened_read=True,
         )
         self._net: OptionalPart = OptionalPart(
             "network", lambda: NetworkRates(read_networks)
