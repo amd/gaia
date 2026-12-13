@@ -201,5 +201,46 @@
     "tabId": null,
     "expression": "localStorage.getItem('cartId')",
     "allowedOrigins": []
+  },
+  "terminal_status": {
+    "sessionId": "chat-1",
+    "op": "status"
+  },
+  "terminal_run": {
+    "sessionId": "chat-1",
+    "op": "run",
+    "spec": {
+      "file": "C:\\Windows\\System32\\cmd.exe",
+      "args": "/v:on /c \"\"C:\\Windows\\System32\\chcp.com\" 65001>nul && \"C:\\Windows\\System32\\cmd.exe\" /c !GAIA_SHELL_COMMAND!\"",
+      "env": {
+        "GAIA_SHELL_COMMAND": "\"git status\""
+      },
+      "pathPrepend": [],
+      "pathAbsoluteOnly": false,
+      "cwd": "C:\\Users\\you\\Work",
+      "display": "git status",
+      "timeoutSeconds": 300
+    }
+  },
+  "terminal_read": {
+    "sessionId": "chat-1",
+    "op": "read",
+    "runId": "t3",
+    "waitMs": 1000
+  },
+  "terminal_input": {
+    "sessionId": "chat-1",
+    "op": "input",
+    "runId": "t3",
+    "data": "y\r"
+  },
+  "terminal_stop": {
+    "sessionId": "chat-1",
+    "op": "stop",
+    "runId": "t3"
+  },
+  "terminal_reveal": {
+    "sessionId": "chat-1",
+    "op": "reveal"
   }
 }

@@ -34,7 +34,7 @@ def _all_paths() -> list[str]:
     return sorted(
         {t.path for t in rv.TARGETS}
         | set(rv.SOURCE_FILES.values())
-        | {notes, release_highlights.HIGHLIGHTS_JSON}
+        | {notes, *release_highlights.HIGHLIGHTS_FILES}
     )
 
 
@@ -158,7 +158,7 @@ def test_a_core_bump_moves_every_floor_and_component_but_no_agent_version(tree):
         f"{t.path} ({t.what})"
         for t in CORE_TARGETS
         if t.source in ("core", "core-floor")
-    } | {f"{release_highlights.HIGHLIGHTS_JSON} (What's new list)"}
+    } | {f"{rel} (What's new list)" for rel in release_highlights.HIGHLIGHTS_FILES}
     assert drifted == core_fields
 
     rv.run(tree, stamp=True)
@@ -185,17 +185,17 @@ def test_a_flagship_target_behind_its_agent_fails(tree):
 
 
 def test_a_flagship_bump_drifts_only_flagship_fields(tree):
-    _set_source(tree, rv.FLAGSHIP_INIT, rv._PY_VERSION, "0.3.9")
+    _set_source(tree, rv.FLAGSHIP_INIT, rv._PY_VERSION, "9.9.9")
     report = rv.run(tree, stamp=False)
     assert {line.split(":")[0] for line in report.drift} == {
         f"{t.path} ({t.what})" for t in rv.TARGETS if t.source == "flagship"
     }
     rv.run(tree, stamp=True)
     lock = _raw(tree / "hub/agents/gaia/npm/binaries.lock.json")
-    assert '"agentVersion": "0.3.9"' in lock
-    assert "/agents/gaia/0.3.9" in lock
+    assert '"agentVersion": "9.9.9"' in lock
+    assert "/agents/gaia/9.9.9" in lock
     # The terminal UI lane in the same lock follows terminal-hub, not the agent.
-    assert "/agents/terminal-hub/0.3.9" not in lock
+    assert "/agents/terminal-hub/9.9.9" not in lock
 
 
 # -- Unreadable sources and targets ------------------------------------------
@@ -433,7 +433,7 @@ def test_lint_runs_the_check_and_the_workflows_trigger_on_its_inputs():
     on = yaml.safe_load(text)[True]  # PyYAML reads the bare `on:` key as True.
     inputs = ["util/release_versions.py", "util/release_tag.py"]
     inputs += [t.path for t in rv.TARGETS] + list(rv.SOURCE_FILES.values())
-    inputs += ["util/release_highlights.py", release_highlights.HIGHLIGHTS_JSON]
+    inputs += ["util/release_highlights.py", *release_highlights.HIGHLIGHTS_FILES]
     inputs += [release_highlights.notes_path("9.9.9")]
     for event in ("push", "pull_request"):
         patterns = on[event]["paths"]

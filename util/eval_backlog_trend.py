@@ -4,7 +4,7 @@
 
     python util/eval_backlog_trend.py --artifacts-dir lane-artifacts \\
         --previous prev/trend.json --out trend/trend.json \\
-        --run-url URL --sha SHA --date 2026-10-25 --model Qwen3.6-35B-A3B-GGUF
+        --run-url URL --sha SHA --date 2026-10-25 --model Qwen4-35B-A3B-GGUF
 
 The weekly backlog lane (eval/ci_tiers.json, tier ``backlog``) measures the
 scenarios that always fail or flip on most runs. One run says little about

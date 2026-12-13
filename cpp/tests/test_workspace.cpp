@@ -5,9 +5,12 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cwctype>
 #include <filesystem>
@@ -196,6 +199,22 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
+    EXPECT_NE(ws.checkCommand("dir \\\\a\\share"), "") << "a one-letter host with a share";
+    // Hosts a share can really have, beyond letters and digits: WebDAV's @SSL / @port and a non-ASCII name.
+    for (const char* cmd : {"type \\\\files@SSL\\docs\\x.txt", "type \\\\files@8080\\docs\\x.txt",
+                            "type \\\\s\xC3\xA9rveur\\docs\\x.txt"}) {
+        EXPECT_NE(ws.checkCommand(cmd, true), "") << cmd;
+        EXPECT_NE(ws.checkCommand(cmd, false), "") << cmd;
+    }
+    // A regex or string escape in inline code names no host.
+    for (const char* code : {"python -c \"import re; print(re.split('\\\\S+', 'a b'))\"",
+                             "python -c \"print('\\\\n'.join(['a', 'b']))\"",
+                             "python -c \"import re; re.compile('(\\\\d{6}) (\\\\w+)')\"",
+                             "python << 'EOF'\nimport re\nrx = re.compile(r'(/\\S+)')\nEOF",
+                             "python -c \"import re; re.compile('(/\\\\\\\\S+)')\""}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+        EXPECT_EQ(ws.checkCommand(code, false), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
@@ -399,6 +418,83 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+// A loaded skill's folder: read without asking, never written.
+TEST(WorkspaceTest, ReadOnlyRootsOpenReadsButNeverWrites) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    std::vector<std::string> loaded;
+    ws->setReadOnlyRoots([&loaded] { return loaded; });
+    const std::string ref = (d.other / "references" / "guide.md").u8string();
+    EXPECT_FALSE(ws->forReading()->checkPath(ref).empty()) << "nothing loaded yet";
+
+    loaded = {d.other.u8string()};  // asked for at each check: a skill loaded later counts
+    EXPECT_EQ(ws->forReading()->checkPath(ref), "");
+    EXPECT_FALSE(ws->checkPath(ref).empty()) << "a write is still judged on the roots alone";
+    EXPECT_FALSE(ws->contains(ref));
+
+    ToolInfo t;
+    t.parameters = {{"path", ToolParamType::STRING, true, ""}};
+    int calls = 0;
+    t.callback = [&calls](const json&) -> json {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    ToolRegistry reg;
+    t.name = "read";
+    reg.registerTool(Workspace::confineRead(t, ws, {"path"}));
+    t.name = "write";
+    reg.registerTool(Workspace::confine(t, ws, {"path"}));
+    EXPECT_EQ(reg.executeTool("read", json{{"path", ref}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("write", json{{"path", ref}})["status"], "error");
+    EXPECT_EQ(calls, 1);
+
+    loaded.clear();  // unloading the skill closes its folder again
+    EXPECT_EQ(reg.executeTool("read", json{{"path", ref}})["status"], "error");
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    std::ofstream(d.other / "SKILL.md") << "x";
+    const std::vector<std::vector<std::string>> cat = {{"cat", (d.other / "SKILL.md").u8string()}};
+    EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
+    EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+// The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
+// may read a read-only root, and any other program naming it, or run from inside it, is outside.
+TEST(WorkspaceTest, ReadOnlyRootsAreReadButNotChangedThroughTheShellGuard) {
+    Dirs d;
+    std::ofstream(d.other / "SKILL.md") << "x";
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    const auto view = ws->forReading();
+    const std::string skill = d.other.generic_u8string();
+    const std::string work = d.work.u8string();
+    const auto judge = [&](const std::string& command) { return judgeShellCommand(command, work, {}, view.get()); };
+
+    EXPECT_TRUE(view->readOnlyAt((d.other / "SKILL.md").u8string()));
+    EXPECT_FALSE(view->readOnlyAt((d.work / "a.txt").u8string()));
+    EXPECT_FALSE(ws->readOnlyAt((d.other / "SKILL.md").u8string())) << "only a view has read-only roots";
+
+    for (const std::string& read : {"SK=\"" + skill + "\"; cat \"$SK/SKILL.md\"", "cd \"" + skill + "\" && grep -n x SKILL.md",
+                                    "cat \"" + skill + "/SKILL.md\" > notes.txt"}) {
+        EXPECT_TRUE(judge(read).inside()) << read << ": " << judge(read).outsideWord;
+    }
+    for (const std::string& write : {"SK=\"" + skill + "\"; echo x > \"$SK/new.md\"", "rm \"" + skill + "/SKILL.md\"",
+                                     "cd \"" + skill + "\" && touch new.md", "mkdir \"" + skill + "/sub\"",
+                                     "sed -i s/x/y/ \"" + skill + "/SKILL.md\"",
+                                     "find \"" + skill + "\" -name '*.md' -delete",
+                                     "uniq \"" + skill + "/SKILL.md\" \"" + skill + "/out.md\"",
+                                     "xxd -r \"" + skill + "/SKILL.md\" \"" + skill + "/out.bin\"",
+                                     "cd \"" + skill + "\" && git branch other"}) {
+        EXPECT_FALSE(judge(write).outsideWord.empty()) << write;
+    }
+}
+
 // Folders and paths are UTF-8 strings, whatever the machine's code page.
 TEST(WorkspaceTest, NonAsciiFoldersAreUtf8) {
     Dirs d;
@@ -459,6 +555,147 @@ TEST(WorkspaceTest, NetworkAndDevicePathsAreRefusedByTheirSpelling) {
         EXPECT_FALSE(ws.contains(path)) << path;
         EXPECT_NE(ws.checkPath(path), "") << path;
     }
+}
+
+// cmd.exe reads \x from the current drive's root and D:x from drive D's current folder. Each is
+// judged where cmd.exe finds it, and an outside one asks about that place.
+TEST(WorkspaceTest, CmdDriveRootAndDriveRelativePathsAreJudgedWhereCmdFindsThem) {
+    Dirs d;
+    std::ofstream(d.work / "notes.txt") << "inside\n";
+    std::ofstream(d.work / "sub" / "a.txt") << "inside\n";
+    std::ofstream(d.other / "notes.txt") << "hello\n";
+    Workspace ws({d.work.string()});
+    const std::string cwd = d.work.string();
+    const std::string drive = d.work.root_name().string();  // "C:"
+    ASSERT_EQ(drive.size(), 2u);
+    const std::string workNoDrive = d.work.string().substr(2), otherNoDrive = d.other.string().substr(2);
+    std::string otherForward = otherNoDrive;
+    std::replace(otherForward.begin(), otherForward.end(), '\\', '/');
+    const auto spelledAs = [](const fs::path& p) {
+        std::error_code ec;
+        std::wstring s = fs::weakly_canonical(p, ec).wstring();
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+        return s;
+    };
+    const auto asks = [&](const std::string& command, const fs::path& place) {
+        const Workspace::Outside out = ws.judgeCommand(command, false, cwd);
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(spelledAs(fs::u8path(out.askPath)), spelledAs(place)) << command << " asks about " << out.askPath;
+    };
+
+    for (const std::string& ok :
+         std::vector<std::string>{"type notes.txt", "dir sub", "type sub\\a.txt", "type " + workNoDrive + "\\notes.txt",
+                                  "type \"" + workNoDrive + "\\sub\\a.txt\"", "type " + drive + "notes.txt",
+                                  "dir " + drive + "sub", "dir " + drive, "echo a \\ b"}) {
+        EXPECT_EQ(ws.judgeCommand(ok, false, cwd).refusal, "") << ok;
+    }
+
+    asks("type " + otherNoDrive + "\\notes.txt", d.other / "notes.txt");
+    asks("type \"" + otherNoDrive + "\\notes.txt\"", d.other / "notes.txt");
+    asks("type " + otherForward + "/notes.txt", d.other / "notes.txt");
+    asks("type notes.txt," + otherNoDrive + "\\notes.txt", d.other / "notes.txt");
+    asks("dir /b " + otherNoDrive, d.other);
+    asks("cd " + otherNoDrive + " && type notes.txt", d.other);
+    asks("type " + drive + "..\\other\\notes.txt", d.other / "notes.txt");
+    asks("dir " + drive + "..", d.base);
+    asks("echo x>" + otherNoDrive + "\\w.txt", d.other / "w.txt");
+    asks("dir \\", fs::path(drive + "\\"));
+    asks("cd \\ && dir", fs::path(drive + "\\"));
+    // From the shell's own folder, not the process's: one step up from sub is still inside.
+    EXPECT_EQ(ws.judgeCommand("type " + drive + "..\\notes.txt", false, (d.work / "sub").string()).refusal, "");
+
+    // Another drive's current folder is never the working folder.
+    const char otherLetter = static_cast<char>(std::toupper(static_cast<unsigned char>(drive[0]))) == 'C' ? 'D' : 'C';
+    if (fs::exists(std::string(1, otherLetter) + ":\\")) {
+        EXPECT_NE(ws.judgeCommand(std::string("type ") + otherLetter + ":notes.txt", false, cwd).refusal, "");
+    }
+
+    // %NAME% is judged as cmd.exe expands it.
+    ASSERT_EQ(_wputenv_s(L"GAIA_TEST_CMD_OTHER", d.other.wstring().c_str()), 0);
+    ASSERT_EQ(_wputenv_s(L"GAIA_TEST_CMD_WORK", d.work.wstring().c_str()), 0);
+    asks("type %GAIA_TEST_CMD_OTHER%\\notes.txt", d.other / "notes.txt");
+    asks("type \"%GAIA_TEST_CMD_OTHER%\\notes.txt\"", d.other / "notes.txt");
+    EXPECT_EQ(ws.judgeCommand("type %GAIA_TEST_CMD_WORK%\\notes.txt", false, cwd).refusal, "");
+    _wputenv_s(L"GAIA_TEST_CMD_OTHER", L"");
+    _wputenv_s(L"GAIA_TEST_CMD_WORK", L"");
+
+    // Network paths stay outside, and under bash a backslash is not a drive root.
+    EXPECT_NE(ws.judgeCommand("type \\\\gaia-no-such-host.invalid\\share\\notes.txt", false, cwd).refusal, "");
+    EXPECT_NE(ws.judgeCommand("type \\\\?\\" + d.other.string() + "\\notes.txt", false, cwd).refusal, "");
+    EXPECT_EQ(ws.judgeCommand("grep -n '\\bword' notes.txt", true, cwd).refusal, "");
+}
+
+// cmd.exe reads a quoted path as one word, spaces and all, D:"\x" as D:\x, and everything after cd or
+// chdir as one folder. Each is judged as that whole path, which here lies beside the working folder,
+// in a folder whose name is the working folder's plus " dir".
+TEST(WorkspaceTest, CmdPathsWithSpacesAndQuotesAreJudgedAsCmdReadsThem) {
+    Dirs d;
+    fs::create_directories(d.work / "sub dir");
+    std::ofstream(d.work / "sub dir" / "a.txt") << "inside\n";
+    const fs::path beside = d.base / "work dir";
+    fs::create_directories(beside);
+    std::ofstream(beside / "notes.txt") << "hello\n";
+    Workspace ws({d.work.string()});
+    InFolder in(d.work);
+    const std::string cwd = d.work.string();
+    const std::string drive = d.work.root_name().string();
+    ASSERT_EQ(drive.size(), 2u);
+    const std::string workNoDrive = d.work.string().substr(2), besideNoDrive = beside.string().substr(2);
+    const std::string subDir = (d.work / "sub dir").string();
+    const auto spelledAs = [](const fs::path& p) {
+        std::error_code ec;
+        std::wstring s = fs::weakly_canonical(p, ec).wstring();
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+        return s;
+    };
+    const auto asks = [&](const std::string& command, const fs::path& place, const std::string& from) {
+        const Workspace::Outside out = ws.judgeCommand(command, false, from);
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(spelledAs(fs::u8path(out.askPath)), spelledAs(place)) << command << " asks about " << out.askPath;
+    };
+
+    for (const std::string& ok : std::vector<std::string>{
+             "type \"sub dir\\a.txt\"", "cd \"sub dir\" && type a.txt", "cd sub dir && type a.txt",
+             "cd /d " + subDir + " && type a.txt", "type \"" + subDir + "\\a.txt\"",
+             "type " + drive + "\"" + workNoDrive + "\\sub dir\\a.txt\""}) {
+        EXPECT_EQ(ws.judgeCommand(ok, false, cwd).refusal, "") << ok;
+    }
+
+    asks("type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type \"" + subDir + "\\..\\..\\work dir\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type ^\"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type " + drive + "\"" + besideNoDrive + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("cd /d " + beside.string() + " && type notes.txt", beside, cwd);
+    asks("cd /D \"" + beside.string() + "\" & type notes.txt", beside, cwd);
+    asks("chdir " + beside.string() + " 2>nul && type notes.txt", beside, cwd);
+    asks("cd sub dir\\..\\..\\work dir && type notes.txt", beside, cwd);
+    asks("cd..\\work dir && type notes.txt", beside, cwd);
+    // Read either way: the whole of "..;x" stays inside, the ".." before the ; does not.
+    asks("cd ..;x && type notes.txt", d.base, cwd);
+    // ^" is a plain character to cmd.exe, so the & after it still starts a second command.
+    asks("type a.txt ^\" & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("cd ^\" & cd /d " + beside.string() + " && type notes.txt", beside, cwd);
+    asks("type ^\"x\" & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("echo x>^\"a.txt & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+
+    // D:"\x" names drive D whatever drive the shell stands on. The shell stands on a drive that does
+    // not exist here, and the path's own drive is mapped to the working folder.
+    char missing = 0;
+    for (char letter = 'Z'; letter > 'D' && !missing; --letter) {
+        if (!fs::exists(std::string(1, letter) + ":\\")) missing = letter;
+    }
+    ASSERT_NE(missing, 0) << "no free drive letter";
+    const std::wstring current = {L'=', static_cast<wchar_t>(std::toupper(static_cast<unsigned char>(drive[0]))), L':'};
+    std::wstring saved(GetEnvironmentVariableW(current.c_str(), nullptr, 0), L'\0');
+    const DWORD got = saved.empty() ? 0 : GetEnvironmentVariableW(current.c_str(), saved.data(),
+                                                                  static_cast<DWORD>(saved.size()));
+    saved.resize(got < saved.size() ? got : 0);
+    ASSERT_TRUE(SetEnvironmentVariableW(current.c_str(), d.work.wstring().c_str()));
+    asks("type " + drive + "\"" + besideNoDrive + "\\notes.txt\"", beside / "notes.txt",
+         std::string(1, missing) + ":\\gaia-test-folder");
+    SetEnvironmentVariableW(current.c_str(), saved.empty() ? nullptr : saved.c_str());
 }
 #endif
 
@@ -799,6 +1036,15 @@ std::string raw(const std::string& s) { return s; }
 std::string u8(const fs::path& p) { return p.u8string(); }
 
 }  // namespace
+
+TEST(AllowedPathsTest, ReadOnlyRootsAreHeldToTheSettingToo) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.work}));
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{u8(d.work)});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{u8(d.other)}; });
+    EXPECT_FALSE(ws->forReading()->checkPath(u8(d.other / "SKILL.md")).empty());
+    EXPECT_EQ(ws->forReading()->checkPath(u8(d.work / "a.txt")), "");
+}
 
 TEST(AllowedPathsTest, UnsetLeavesTheRootsAlone) {
     Dirs d;

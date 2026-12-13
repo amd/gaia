@@ -246,7 +246,7 @@ def test_n_corrections_to_one_section_stay_flat(store):
         previous_id = new_id
 
         rows = store.search_deltas(base_name="github-triage", scope=SCOPE)
-        deltas = [_from_row(r) for r in rows]
+        deltas = [SkillDelta.from_row(r) for r in rows]
         resolved = resolve_skill_body(BASE_SKILL, deltas)
         sizes.append(resolved.resolved_tokens)
 
@@ -301,7 +301,10 @@ def test_supersession_means_only_the_latest_resolves(store):
 
     resolved = resolve_skill_body(
         BASE_SKILL,
-        [_from_row(r) for r in store.search_deltas(base_name="github-triage")],
+        [
+            SkillDelta.from_row(r)
+            for r in store.search_deltas(base_name="github-triage")
+        ],
     )
     assert "NEW LESSON." in resolved.body
     assert "OLD LESSON." not in resolved.body
@@ -333,7 +336,10 @@ def test_the_authored_file_is_never_written(tmp_path, store):
     store.approve_delta(delta_id)
     resolved = resolve_skill_body(
         skill_file.read_text(encoding="utf-8"),
-        [_from_row(r) for r in store.search_deltas(base_name="github-triage")],
+        [
+            SkillDelta.from_row(r)
+            for r in store.search_deltas(base_name="github-triage")
+        ],
     )
 
     assert "Pull what landed on you" in resolved.body  # the overlay did apply
@@ -366,7 +372,7 @@ def test_a_delta_that_was_never_activated_has_zero_effect(store):
     assert rows[0]["status"] == "staged"
     assert rows[0]["approved_at"] is None
 
-    resolved = resolve_skill_body(BASE_SKILL, [_from_row(r) for r in rows])
+    resolved = resolve_skill_body(BASE_SKILL, [SkillDelta.from_row(r) for r in rows])
     assert resolved.body == BASE_SKILL
     assert resolved.applied == []
 
@@ -374,7 +380,8 @@ def test_a_delta_that_was_never_activated_has_zero_effect(store):
     assert store.approve_delta(delta_id) is True
     rows = store.search_deltas(base_name="github-triage")
     assert (
-        resolve_skill_body(BASE_SKILL, [_from_row(r) for r in rows]).body != BASE_SKILL
+        resolve_skill_body(BASE_SKILL, [SkillDelta.from_row(r) for r in rows]).body
+        != BASE_SKILL
     )
 
 
@@ -772,12 +779,38 @@ def test_the_broken_command_really_fails_on_this_platform():
     assert "cannot find the path" in combined or "unknown argument" in combined
 
 
-@pytest.mark.skipif(
-    subprocess.run("gh --version", shell=True, capture_output=True).returncode != 0,
-    reason="gh CLI not installed",
-)
-def test_the_resolved_command_runs_clean_on_this_platform():
-    """The payoff: the corrected command in the RESOLVED skill actually works."""
+def _stub_gh(directory):
+    """Put a `gh` in *directory* that writes the argv it received to argv.json."""
+    import json
+    import sys
+
+    recorder = directory / "record_argv.py"
+    recorder.write_text(
+        "import json, pathlib, sys\n"
+        "pathlib.Path(__file__).with_name('argv.json').write_text("
+        "json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        (directory / "gh.cmd").write_text(
+            f'@"{sys.executable}" "{recorder}" %*\r\n', encoding="utf-8"
+        )
+    else:
+        stub = directory / "gh"
+        stub.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{recorder}" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+    return lambda: json.loads((directory / "argv.json").read_text(encoding="utf-8"))
+
+
+def test_the_resolved_command_runs_clean_on_this_platform(tmp_path):
+    """The payoff: the corrected command in the RESOLVED skill parses whole.
+
+    Runs the line the way `shell_tools` does on this platform, against a stub
+    `gh` that records its argv, so no network or token is involved.
+    """
     delta = _delta(
         KIND_REPLACE_SNIPPET,
         "procedure",
@@ -794,30 +827,43 @@ def test_the_resolved_command_runs_clean_on_this_platform():
     )
     assert "--jq '" not in line
 
-    if shutil.which("gh") is None:
-        pytest.skip(
-            "gh is not installed here; nothing to run the resolved line against"
-        )
-
+    received = _stub_gh(tmp_path)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
     if os.name == "nt":
         result = subprocess.run(
-            line, shell=True, capture_output=True, text=True, errors="replace"
+            line,
+            shell=True,
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
     else:
         import shlex
 
         result = subprocess.run(
-            shlex.split(line), capture_output=True, text=True, errors="replace"
+            shlex.split(line),
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
 
-    # The claim is that the SHELL parses this line — the bug the delta fixes is
-    # an unbalanced `--jq '` that Windows cmd swallows, taking the rest of the
-    # arguments with it. Reaching gh's auth check proves the argv survived
-    # intact, which is the whole point; demanding a successful API call would
-    # make a unit test depend on a token it has no business needing.
-    output = (result.stderr or "") + (result.stdout or "")
-    unauthenticated = "GH_TOKEN" in output or "gh auth login" in output
-    assert result.returncode == 0 or unauthenticated, result.stderr[:400]
+    # The bug the delta fixes is an unbalanced `--jq '` that Windows cmd
+    # swallows, taking the rest of the arguments with it: gh must get them all.
+    assert result.returncode == 0, result.stderr[:400]
+    assert received() == [
+        "issue",
+        "list",
+        "--repo",
+        "amd/gaia",
+        "--limit",
+        "30",
+        "--json",
+        "number,title,updatedAt",
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -844,29 +890,6 @@ def test_a_staged_delta_can_be_previewed_before_it_is_approved():
     )
     assert resolve_skill_body(BASE_SKILL, [staged]).body == BASE_SKILL
     assert "+1. **Pull what landed on you.**" in preview_diff(BASE_SKILL, [staged])
-
-
-# --------------------------------------------------------------------------
-# helpers
-# --------------------------------------------------------------------------
-
-
-def _from_row(row: dict) -> SkillDelta:
-    """Map a store row to the resolver's dataclass."""
-    return SkillDelta(
-        id=row["id"],
-        base_name=row["base_name"],
-        scope=row["scope"],
-        kind=row["kind"],
-        anchor_section=row["anchor_section"],
-        anchor_digest=row["anchor_digest"],
-        payload=row["payload"],
-        provenance=row["provenance"],
-        status=row["status"],
-        superseded_by=row["superseded_by"],
-        created_at=row["created_at"],
-        approved_at=row["approved_at"],
-    )
 
 
 def test_schema_migrates_to_v4_and_keeps_existing_tables(tmp_path):
@@ -1407,7 +1430,7 @@ def test_the_same_lesson_with_the_heading_kept_is_accepted(store):
 
     assert ok["status"] == "success", ok
     rows = store.search_deltas(base_name="github-triage", scope=SCOPE, status="active")
-    resolved = resolve_skill_body(BASE_SKILL, [_from_row(r) for r in rows])
+    resolved = resolve_skill_body(BASE_SKILL, [SkillDelta.from_row(r) for r in rows])
     assert "procedure" in [s.slug for s in parse_sections(resolved.body)]
 
 
@@ -1474,7 +1497,7 @@ def test_shape_adaptation_plus_pruning_makes_the_skill_cheaper(store):
     store.approve_delta(drop_id)
 
     rows = store.search_deltas(base_name="github-triage", scope=SCOPE, status="active")
-    resolved = resolve_skill_body(BASE_SKILL, [_from_row(r) for r in rows])
+    resolved = resolve_skill_body(BASE_SKILL, [SkillDelta.from_row(r) for r in rows])
 
     assert "--involves @me" in resolved.body
     assert "Pull the backlog" not in resolved.body
@@ -2001,3 +2024,43 @@ def test_an_agent_reads_its_id_scope_then_its_class_scope():
     assert agent.learned_skill_scopes() == ("installed:gaia", "FlagshipLike")
     del agent._gaia_namespaced_agent_id
     assert agent.learned_skill_scopes() == ("FlagshipLike",)
+
+
+def _staged(store, session: str, status: str = "staged") -> str:
+    return store.put_delta(
+        "repo-backlog",
+        "installed:gaia",
+        "replace_snippet",
+        "commands",
+        "0" * 64,
+        {"old": "--limit 20", "new": "--limit 50"},
+        {"source": "user_instruction", "session": session},
+        status=status,
+    )
+
+
+def test_deleting_a_chat_deletes_the_suggestions_nobody_approved_from_it(store):
+    waiting = _staged(store, "chat-1")
+    other_chat = _staged(store, "chat-2")
+    approved = _staged(store, "chat-1", status="active")
+    # A row edited by hand must not stop the chat from being deleted.
+    with store._locked():
+        store._conn.execute(
+            "UPDATE skill_deltas SET provenance = 'not json' WHERE id = ?",
+            (other_chat,),
+        )
+        store._conn.commit()
+    store.delete_session("chat-1")
+    with store._locked():
+        left = {row[0] for row in store._conn.execute("SELECT id FROM skill_deltas")}
+    assert waiting not in left
+    assert {other_chat, approved} <= left
+
+
+def test_erasing_memory_deletes_every_suggestion_nobody_approved(store):
+    waiting = _staged(store, "chat-1")
+    approved = _staged(store, "chat-1", status="active")
+    store.clear_all()
+    left = {d["id"] for d in store.search_deltas(include_superseded=True)}
+    assert waiting not in left
+    assert approved in left

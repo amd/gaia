@@ -128,9 +128,14 @@ func sumsOf(names ...string) string {
 	return b.String()
 }
 
-// tuiFiles publishes tag's script-install files.
+// tuiFiles publishes tag's script-install files: the terminal binary and
+// checksums, plus the one-line installer and the checksums it is verified
+// against.
 func tuiFiles(tag string) map[string]string {
-	return map[string]string{tag + "/" + tuiSums: sumsOf("gaia-linux-amd64", "gaia-windows-amd64.exe")}
+	return map[string]string{
+		tag + "/" + tuiSums:       sumsOf("gaia-linux-amd64", "gaia-windows-amd64.exe"),
+		tag + "/" + installerSums: sumsOf("install.sh", "install.ps1"),
+	}
 }
 
 func merged(ms ...map[string]string) map[string]string {

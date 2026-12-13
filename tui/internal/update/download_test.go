@@ -8,13 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -69,6 +69,28 @@ func debRelease(t *testing.T, sums string, status int, body string) Release {
 	t.Cleanup(srv.Close)
 	return Release{Tag: "v0.26.0", Assets: []Asset{
 		{Name: testDeb, URL: srv.URL + "/" + testDeb},
+		{Name: installerSums, URL: srv.URL + "/sums"},
+	}}
+}
+
+// scriptRelease serves a release whose one-line installer checksums and asset
+// come from the given script body, plus what the installer answers with.
+func scriptRelease(t *testing.T, scriptName, sums string, status int, body string) Release {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sums":
+			io.WriteString(w, sums)
+		case "/" + scriptName:
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return Release{Tag: "v0.26.0", Assets: []Asset{
+		{Name: scriptName, URL: srv.URL + "/" + scriptName},
 		{Name: installerSums, URL: srv.URL + "/sums"},
 	}}
 }
@@ -178,11 +200,9 @@ func TestAFailedScriptDownloadSaysWhy(t *testing.T) {
 	withHome(t)
 	tmp := withTempDir(t)
 	t.Cleanup(Cancel)
-	srv := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(srv.Close)
-	withScriptURL(t, srv.URL+"/%s/%s")
-
-	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Pin: true})
+	scriptName := installScriptName()
+	r := scriptRelease(t, scriptName, sha256Hex("exit 0\n")+"  "+scriptName+"\n", http.StatusNotFound, "exit 0\n")
+	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Pin: true, Release: r})
 	err := RunPending(context.Background(), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "cannot download") || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("err = %v", err)
@@ -193,24 +213,65 @@ func TestAFailedScriptDownloadSaysWhy(t *testing.T) {
 	}
 }
 
-func serveInstallScript(t *testing.T) {
+// serveInstallScript serves a release whose one-line installer is the one
+// this OS runs, and points releaseForScript at it.
+func serveInstallScript(t *testing.T) Release {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintln(w, "exit 0")
+	scriptName := installScriptName()
+	var hits atomic.Int32
+	body := "exit 0\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/sums":
+			io.WriteString(w, sha256Hex(body)+"  "+scriptName+"\n")
+		case "/" + scriptName:
+			io.WriteString(w, body)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(srv.Close)
-	withScriptURL(t, srv.URL+"/%s/%s")
+	r := Release{Tag: "v0.26.0", Assets: []Asset{
+		{Name: scriptName, URL: srv.URL + "/" + scriptName},
+		{Name: installerSums, URL: srv.URL + "/sums"},
+	}}
+	prev := releaseForScript
+	releaseForScript = func(context.Context, string) (Release, error) { return r, nil }
+	t.Cleanup(func() { releaseForScript = prev })
+	// On Windows the installer runs while this test binary is "moved aside":
+	// point that at a scratch file, never the running test binary.
+	exe := filepath.Join(t.TempDir(), "gaia-cli")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevExe := executable
+	executable = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { executable = prevExe })
+	return r
+}
+
+func TestAScriptTheReleaseDoesNotPublishIsRefused(t *testing.T) {
+	withHome(t)
+	tmp := withTempDir(t)
+	t.Cleanup(Cancel)
+	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Release: Release{Tag: "v0.26.0"}})
+	err := RunPending(context.Background(), io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "publishes no") {
+		t.Fatalf("err = %v", err)
+	}
+	assertEmpty(t, tmp)
 }
 
 func TestAnUpdateRemembersTheWayBack(t *testing.T) {
 	withHome(t)
 	t.Cleanup(Cancel)
-	serveInstallScript(t)
+	r := serveInstallScript(t)
 	prev := Current
 	Current = "0.25.4-rc.2"
 	t.Cleanup(func() { Current = prev })
 
-	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript})
+	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Release: r})
 	if err := RunPending(context.Background(), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +283,7 @@ func TestAnUpdateRemembersTheWayBack(t *testing.T) {
 func TestGoingBackIsNotAnUpdateToUndo(t *testing.T) {
 	withHome(t)
 	t.Cleanup(Cancel)
-	serveInstallScript(t)
+	r := serveInstallScript(t)
 	prev := Current
 	Current = "0.26.0"
 	t.Cleanup(func() { Current = prev })
@@ -230,7 +291,7 @@ func TestGoingBackIsNotAnUpdateToUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	Schedule(Plan{Tag: "v0.25.0", Kind: KindScript, Pin: true})
+	Schedule(Plan{Tag: "v0.25.0", Kind: KindScript, Pin: true, Release: r})
 	if err := RunPending(context.Background(), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}

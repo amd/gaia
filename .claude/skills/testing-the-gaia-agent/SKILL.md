@@ -5,6 +5,10 @@ description: Test the flagship GAIA agent end-to-end through the Go TUI — laun
 
 # Testing the flagship GAIA agent through the TUI
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Companion to `driving-the-tui` (which covers the control API mechanics). This one
 covers **what to test and how to know it actually worked** — written from a full
 session of driving the live agent, including every trap that cost an hour.

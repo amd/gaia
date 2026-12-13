@@ -844,7 +844,7 @@ class FileSystemToolsMixin:
         def find_files(
             query: str,
             search_type: str = "auto",
-            scope: str = "smart",
+            scope: str = "cwd",
             file_types: str = None,
             size_range: str = None,
             date_range: str = None,
@@ -860,8 +860,8 @@ class FileSystemToolsMixin:
                 query: File name, pattern (e.g. '*.pdf'), or content text
                 search_type: auto (picks a strategy), name (glob), content
                     (grep-like), or metadata (size/date/type only)
-                scope: smart (cwd, then home, then indexed dirs), home, cwd
-                    (only this chat's folders: use it to count files here),
+                scope: cwd (default, only this chat's working folder), smart
+                    (cwd, then common folders, then indexed dirs), home,
                     everywhere (full drive, slow), or a specific path
                 file_types: Comma-separated extensions to filter, e.g. 'pdf,docx,txt'
                 size_range: Size filter, e.g. '>10MB', '<1KB', '1MB-100MB'

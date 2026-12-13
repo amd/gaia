@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/keyring.h"
+#include "gaia/json_utils.h"
 
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "gaia/types.h"
+#include "path_utils.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -113,17 +115,12 @@ constexpr size_t kMagicBytes = 6, kNonceBytes = 12, kTagBytes = 16, kKeyBytes = 
 constexpr const char* kVaultAad = "gaia.connections:vault:v1";
 
 std::filesystem::path vaultPath() {
-    std::string override = getEnvVar("GAIA_VAULT_FILE");
-    const size_t b = override.find_first_not_of(" \t\r\n");
-    override = b == std::string::npos ? "" : override.substr(b, override.find_last_not_of(" \t\r\n") - b + 1);
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-#else
-    const std::string home = getEnvVar("HOME");
-#endif
+    const std::string override = paths::trim(paths::envValue("GAIA_VAULT_FILE"));
+    const std::string home = paths::homeDir();
     if (!override.empty()) {
-        if (override[0] == '~' && !home.empty()) override = home + override.substr(1);
-        return std::filesystem::u8path(override);
+        const std::string expanded =
+            override[0] == '~' && !home.empty() ? home + override.substr(1) : override;
+        return std::filesystem::u8path(expanded);
     }
     if (home.empty()) return {};
     return std::filesystem::u8path(home) / ".gaia" / "connectors" / "vault.enc";
@@ -248,7 +245,7 @@ std::optional<nlohmann::json> vaultEntries() {
         throw std::runtime_error("GAIA's saved keys" + where + " don't open with the master key in the OS "
                                  "credential store. Save the key again in GAIA.");
     }
-    const nlohmann::json doc = nlohmann::json::parse(plain, nullptr, false);
+    const nlohmann::json doc = parseBoundedJsonOrDiscarded(plain);
     if (!doc.is_object() || doc.value("v", 0) != 1 || !doc.contains("entries") || !doc["entries"].is_object()) {
         throw std::runtime_error("GAIA's saved keys" + where + " hold an unexpected layout. Update gaiacpp.");
     }

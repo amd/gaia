@@ -200,8 +200,8 @@ jobs:
         run: |
           set -euo pipefail
           python util/verify_wheel_dist.py src/gaia/apps/webui/dist
-          python -m pip install build twine
-          python -m build
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
           python util/verify_wheel_dist.py --wheel "$(ls dist/*.whl)"
           twine check dist/*
 
@@ -479,6 +479,7 @@ jobs:
       gaiacpp: stub
       agent_ui_artifact: rc-windows-installer
       artifact_prefix: rc-
+      core_artifact: rc-gaia-core-win32-x64
 
   setup-final:
     name: Windows setup (final)
@@ -498,6 +499,7 @@ jobs:
       gaiacpp: stub
       agent_ui_artifact: final-windows-installer
       artifact_prefix: final-
+      core_artifact: final-gaia-core-win32-x64
 
   # ── The lock, generated from this run instead of committed ─────────────────
   lock:

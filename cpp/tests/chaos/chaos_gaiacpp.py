@@ -136,9 +136,49 @@ class Script:
             return step
 
 
+def _has_message(obj) -> bool:
+    choices = obj.get("choices") if isinstance(obj, dict) else None
+    return bool(choices) and isinstance(choices[0], dict) and "message" in choices[0]
+
+
+def _as_sse(obj) -> bytes:
+    """A chat completion as the stream a server sends for it: one delta, then the usage."""
+    choice = obj["choices"][0]
+    delta = dict(choice["message"])
+    if delta.get("tool_calls"):
+        delta["tool_calls"] = [
+            dict(call, index=i) for i, call in enumerate(delta["tool_calls"])
+        ]
+    chunks = [
+        {
+            "id": obj.get("id", "chaos"),
+            "object": "chat.completion.chunk",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": choice.get("finish_reason"),
+                }
+            ],
+        }
+    ]
+    if "usage" in obj:
+        chunks.append(
+            {
+                "id": obj.get("id", "chaos"),
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "usage": obj["usage"],
+            }
+        )
+    events = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    return (events + "data: [DONE]\n\n").encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     script: Script = None  # set per run
+    stream = False  # whether the request being answered asked for a stream
 
     def log_message(self, *args):
         pass
@@ -151,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status: int, obj):
+        if self.stream and status == 200 and _has_message(obj):
+            return self._send(200, _as_sse(obj), "text/event-stream")
         self._send(status, json.dumps(obj).encode())
 
     def do_GET(self):
@@ -189,11 +231,9 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(raw)
         except ValueError:
             return self._json(400, {"error": {"message": "request body is not JSON"}})
-        if request.get("stream"):
-            # The binary's headless mode does not stream; refuse loudly if that changes.
-            return self._json(
-                400, {"error": {"message": "chaos server does not stream"}}
-            )
+        # Headless runs stream: a well-formed reply goes out as server-sent events, every
+        # fault exactly as it would without streaming.
+        self.stream = bool(request.get("stream"))
         step = self.script.next()
         getattr(self, "_" + step)()
 
@@ -445,7 +485,13 @@ def run_once(
             status = record.get("status")
             result = record.get("result")
             # "incomplete": the turn stopped short but still answered from the work done.
-            if status not in ("success", "incomplete", "error", "max_steps", "cancelled"):
+            if status not in (
+                "success",
+                "incomplete",
+                "error",
+                "max_steps",
+                "cancelled",
+            ):
                 broken.append(f"unexpected status {status!r}")
             if not isinstance(result, str) or not result.strip():
                 broken.append(

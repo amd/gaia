@@ -22,7 +22,8 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header
+from ..security import require_local_pc, require_ui_header
+from ..utils import refuse_while_busy
 
 logger = get_logger(__name__)
 
@@ -98,28 +99,12 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
 
 
 def _refuse_while_busy() -> None:
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "features_setup_busy",
-                "message": "GAIA is still setting up. Change features once setup has finished.",
-            },
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "features_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and changing features restarts the "
-                    "agent. Let it finish or stop it, then change features."
-                ),
-            },
-        )
+    refuse_while_busy(
+        "features",
+        "GAIA is still setting up. Change features once setup has finished.",
+        "GAIA is answering in a chat, and changing features restarts the "
+        "agent. Let it finish or stop it, then change features.",
+    )
 
 
 def _free(kind: str, why: str, only: Optional[set] = None) -> list:
@@ -343,7 +328,11 @@ def get_features() -> Dict[str, Any]:
         ) from e
 
 
-@router.put("/api/harness", dependencies=[Depends(require_ui_header)])
+# Changes which tools the agent on this PC gets, like feature_tier.
+@router.put(
+    "/api/harness",
+    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+)
 def update_features(
     body: FeaturesUpdate, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:

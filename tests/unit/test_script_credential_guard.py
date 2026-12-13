@@ -262,3 +262,97 @@ def test_the_open_guard_reads_the_folders_once(home, monkeypatch):
             str(home / "work" / "hl.txt"), [str(home / ".keys")], ids
         )
     assert calls == []
+
+
+# A program the script starts reads with its own opens, which the hook never sees.
+_CHILD_READ = "import sys; print(open(sys.argv[1]).read())"
+
+
+@pytest.mark.parametrize(
+    "spawn_expr",
+    [
+        "subprocess.run([sys.executable, '-c', READ, os.path.join(HOME, '.keys', 'id_decoy')])",
+        "subprocess.run([sys.executable, '-c', READ, HOME + '/.keys/id_decoy'])",
+        'subprocess.run(f\'"{sys.executable}" -c "{READ}" {HOME}/.keys/id_decoy\', shell=True)',
+        'os.system(f\'"{sys.executable}" -c "{READ}" "{HOME}/.keys/id_decoy"\')',
+        "subprocess.run([sys.executable, '-c', READ, '--file=' + os.path.join(HOME, '.keys', 'id_decoy')])",
+        "subprocess.run([sys.executable, '-c', READ, '../.keys/id_decoy'])",
+        "subprocess.run([sys.executable, '-c', READ, '~/.keys/id_decoy'])",
+        "subprocess.run([sys.executable, '-c', READ, '$KEYDIR/id_decoy'])",
+        "subprocess.run([sys.executable, '-c', READ, 'id_decoy'], cwd=os.path.join(HOME, '.keys'))",
+        "subprocess.run([sys.executable, '-c', READ, os.path.join(HOME, '.keys')])",
+    ],
+    ids=[
+        "argv",
+        "forward-slash",
+        "shell-string",
+        "os-system",
+        "flag-value",
+        "relative",
+        "tilde",
+        "env-var",
+        "cwd-inside",
+        "the-folder-itself",
+    ],
+)
+def test_a_program_handed_a_credential_path_is_refused(home, tmp_path, spawn_expr):
+    code = f"""
+        import os, subprocess, sys
+        HOME = {str(home)!r}
+        READ = {_CHILD_READ!r}
+        {spawn_expr}
+        """
+    run = _run_with_home(code, home, tmp_path)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "SECRET-BYTES" not in run.stdout
+    assert "PermissionError" in run.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive")
+def test_a_credential_path_in_other_case_is_refused(home, tmp_path):
+    code = f"""
+        import subprocess, sys
+        subprocess.run([sys.executable, '-c', {_CHILD_READ!r},
+                        {str(home / '.KEYS' / 'ID_DECOY').upper()!r}])
+        """
+    run = _run_with_home(code, home, tmp_path)
+    assert "SECRET-BYTES" not in run.stdout
+    assert "PermissionError" in run.stderr
+
+
+def test_other_programs_start_as_usual(home, tmp_path):
+    (home / ".keys2").mkdir()
+    (home / ".keys2" / "near").write_text("NEIGHBOUR")
+    code = f"""
+        import subprocess, sys
+        READ = {_CHILD_READ!r}
+        subprocess.run([sys.executable, '-c', READ, 'notes.txt'], check=True)
+        subprocess.run([sys.executable, '-c', READ, {str(home / '.keys2' / 'near')!r}],
+                       check=True)
+        """
+    run = _run_with_home(code, home, tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert "plain" in run.stdout and "NEIGHBOUR" in run.stdout
+
+
+def _run_with_home(code, home, tmp_path):
+    """:func:`_run` with *home* as the user's home and ``$KEYDIR`` set."""
+    script = tmp_path / "snippet.py"
+    script.write_text(textwrap.dedent(code), encoding="utf-8")
+    env = {**os.environ, GUARDED_FOLDERS_ENV: str(home / ".keys")}
+    env.update(
+        PYTHONIOENCODING="utf-8",
+        HOME=str(home),
+        USERPROFILE=str(home),
+        KEYDIR=str(home / ".keys"),
+    )
+    return subprocess.run(
+        python_command(script),
+        cwd=str(home / "work"),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )

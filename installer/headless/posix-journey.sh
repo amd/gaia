@@ -117,7 +117,7 @@ run_fake() {
 # init_command.py) and the larger default a big machine picks, as downloaded.
 start_fake() {
   run_fake --model Gemma-4-E4B-it-GGUF --model user.embeddinggemma-300m-GGUF \
-    --model Qwen3.6-35B-A3B-GGUF
+    --model Qwen4-35B-A3B-GGUF
 }
 stop_fake() { kill "$(cat "${WORK}/fake.pid" 2>/dev/null)" 2>/dev/null || true; }
 
@@ -177,6 +177,41 @@ one_shot() {
     "${LOGS}/fake-requests.jsonl" 2>/dev/null || echo "(no requests reached the fake server)"
   [ "${rc}" -eq 0 ] || die "the one-shot turn exited ${rc}"
   grep -q "fake model server" "${LOGS}/oneshot.out" || die "the one-shot exited 0 but did not print the model's answer"
+}
+
+# Init must use the Lemonade LEMONADE_BASE_URL names, not start its own.
+# The Fedora container has no NPU driver, so init cannot finish the model
+# step here; the fake's request log proves which server it chose.
+init_uses_configured_server() {
+  local rc=0 before=0 requests="${LOGS}/init-fake-requests.jsonl"
+  FAKE_LEMONADE_NPU=1 FAKE_LEMONADE_FLM_STATE=installable
+  export FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
+  # The one-shot's requests stay in the shared log; this run's start after them.
+  if [ -f "${LOGS}/fake-requests.jsonl" ]; then
+    before=$(wc -l <"${LOGS}/fake-requests.jsonl")
+  fi
+  run_fake --catalog
+  LEMONADE_BASE_URL="${FAKE_URL}" target sh -c \
+    'timeout 600 gaia init --profile npu --yes --skip-webui-build' \
+    >"${LOGS}/flm-init.out" 2>"${LOGS}/flm-init.err" || rc=$?
+  stop_fake
+  unset FAKE_LEMONADE_NPU FAKE_LEMONADE_FLM_STATE
+  # This run's requests alone prove the server, and the one-shot's stay readable.
+  tail -n "+$((before + 1))" "${LOGS}/fake-requests.jsonl" >"${requests}"
+  echo "init exit: ${rc}"
+  echo '--- init stdout ---'; cat "${LOGS}/flm-init.out"
+  echo '--- init stderr ---'; cat "${LOGS}/flm-init.err"
+  echo '--- fake backend requests ---'
+  grep -E '"path": "/api/v1/(system-info|install|pull)' "${requests}" \
+    || echo '(none reached the fake)'
+  grep -qF "Using Lemonade Server" "${LOGS}/flm-init.out" \
+    || die "init did not say which Lemonade it uses"
+  grep -qF "${FAKE_URL}" "${LOGS}/flm-init.out" \
+    || die "init did not use the configured Lemonade server at ${FAKE_URL}"
+  grep -q '"path": "/api/v1/system-info"' "${requests}" \
+    || die "init did not ask the configured server for system-info"
+  grep -q '"path": "/api/v1/install"' "${requests}" \
+    || die "init did not install the FLM backend on the configured server"
 }
 
 # With no Lemonade anywhere, a one-shot must refuse quickly and say how to fix
@@ -549,7 +584,13 @@ launch)
 health)
   case "${KIND}" in
     agent-ui-dmg|agent-ui-deb|appimage) wait_agent_ui_health ;;
-    install-sh) PATH="${GAIA_HOME}/bin:${PATH}" one_shot ;;
+    tui-rpm)
+      one_shot
+      init_uses_configured_server
+      ;;
+    install-sh)
+      PATH="${GAIA_HOME}/bin:${PATH}" one_shot
+      ;;
     *) one_shot ;;
   esac
   ;;

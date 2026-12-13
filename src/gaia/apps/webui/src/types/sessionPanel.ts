@@ -127,6 +127,8 @@ export interface GitRepo {
     ignored: string[];
     draft: { title: string; body: string };
     pr_blocked: string | null;
+    /** Why `uncommitted` is empty without asking git: its repo config names programs. */
+    status_unchecked?: string | null;
 }
 
 export interface SessionGit {

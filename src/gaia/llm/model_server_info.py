@@ -12,6 +12,7 @@ every surface renders as "unknown".
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -19,10 +20,14 @@ from gaia.credential_shapes import redact_url_userinfo
 
 #: llama.cpp backends Lemonade's ``/load`` accepts as ``llamacpp_backend``.
 LLAMACPP_BACKENDS = ("vulkan", "rocm", "metal", "cpu")
+#: Any safe backend name Lemonade reports when ``experimental_backends`` is on.
+_BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 #: ``/system-info`` backend states that a load can use: installed now, or
 #: fetched by Lemonade on first use. ``unsupported`` is never offered.
-_USABLE_STATES = frozenset({"installed", "installable", "update_required"})
+_USABLE_STATES = frozenset(
+    {"installed", "installable", "update_required", "update_available"}
+)
 
 #: Shown with the backend when GAIA keeps its embedder off a ROCm GPU.
 EMBEDDER_ON_CPU_WITH_ROCM = (
@@ -59,6 +64,35 @@ def is_chat_model_entry(entry: Any) -> bool:
     )
 
 
+#: Recipes whose window is set by the model bundle, not by ``/load``: they take
+#: no ``ctx_size`` and report the window as the entry's ``max_context_window``.
+FIXED_WINDOW_RECIPES = frozenset({"loom"})
+
+
+def _positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def entry_ctx_size(entry: Any) -> Optional[int]:
+    """The window a loaded ``/health`` entry runs at, or None when unreported.
+
+    ``recipe_options.ctx_size`` for recipes that take one. A Loom model's
+    window is fixed by its bundle, so it reports none there and gives
+    ``max_context_window`` instead; for other recipes that field is only the
+    model's ceiling, never the loaded window.
+    """
+    if not isinstance(entry, dict):
+        return None
+    ctx = _positive_int(_as_dict(entry.get("recipe_options")).get("ctx_size"))
+    if ctx is not None:
+        return ctx
+    if entry.get("recipe") in FIXED_WINDOW_RECIPES:
+        return _positive_int(entry.get("max_context_window"))
+    return None
+
+
 def _as_dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -85,20 +119,32 @@ def embedder_avoids_rocm(
     return "rocm" in (default_backend, preferred_backend)
 
 
-def available_llamacpp_backends(system_info: Any) -> List[Dict[str, str]]:
+def available_llamacpp_backends(
+    system_info: Any, *, experimental: bool
+) -> List[Dict[str, Any]]:
     """The llama.cpp backends a user may choose on this machine.
 
-    Only ones GAIA has tested, and only in a state Lemonade can run.
+    Only ones in a state Lemonade can run, and only ones GAIA has tested
+    unless *experimental*, which offers every one Lemonade reports that
+    ``/load`` takes by name.
     """
+    from gaia.llm.backend_support import llamacpp_backend_untested
+
     backends = _as_dict(llamacpp_recipe(system_info).get("backends"))
     usable = []
-    from gaia.config import GaiaConfig
-
-    for name in GaiaConfig.TESTED_LLAMACPP_BACKENDS:
-        state = _as_dict(backends.get(name)).get("state")
-        if state in _USABLE_STATES:
-            usable.append({"name": name, "state": state})
-    return usable
+    for name, info in backends.items():
+        if not isinstance(name, str):
+            continue
+        state = _as_dict(info).get("state")
+        tested = not llamacpp_backend_untested(name)
+        valid_name = (
+            bool(_BACKEND_NAME_RE.fullmatch(name.lower()))
+            if experimental
+            else name in LLAMACPP_BACKENDS
+        )
+        if state in _USABLE_STATES and valid_name and (tested or experimental):
+            usable.append({"name": name, "state": state, "tested": tested})
+    return sorted(usable, key=lambda b: not b["tested"])
 
 
 def _backend_from_launch(launch_command: Any) -> Optional[str]:
@@ -147,8 +193,8 @@ def describe_loaded_model(
         info["backend"] = "remote"
         return info
 
-    ctx = options.get("ctx_size")
-    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+    ctx = entry_ctx_size(entry)
+    if ctx is not None:
         info["ctx_size"] = resolve_effective_ctx_size(
             ctx, entry.get("max_context_window")
         )
@@ -166,6 +212,8 @@ def describe_loaded_model(
                 info["backend"], info["backend_source"] = default, "lemonade_default"
     elif device and "npu" in device.lower():
         info["backend"] = "npu"
+    elif recipe:
+        info["backend"] = recipe
     return info
 
 
@@ -236,6 +284,7 @@ def describe_model_server(
     preferred_backend: Optional[str],
     is_cloud_model=lambda _name: False,
     chat_model_id: Optional[str] = None,
+    experimental: bool = False,
 ) -> Dict[str, Any]:
     """Everything the "Model server" panel and the TUI status line show.
 
@@ -243,6 +292,7 @@ def describe_model_server(
     loaded models still show, and nothing is offered to choose.
     ``chat_model_id`` is the model GAIA chats with; ``chat_model`` is None
     while it is not loaded, and every other loaded model is listed apart.
+    ``experimental`` is the Experimental backends switch.
     """
     parsed = urlparse(base_url)
     chat = _chat_entry(health, chat_model_id)
@@ -251,6 +301,7 @@ def describe_model_server(
     sysinfo = system_info or {}
     version = health.get("version")
     default_backend = default_llamacpp_backend(sysinfo)
+    from gaia.llm.backend_support import llamacpp_backend_untested
     from gaia.llm.lemonade_client import (
         DEFAULT_EMBEDDING_MODEL,
         manages_embedder_backend,
@@ -284,6 +335,10 @@ def describe_model_server(
         ],
         "embedding_note": EMBEDDER_ON_CPU_WITH_ROCM if embedder_on_cpu else None,
         "default_backend": default_backend,
-        "available_backends": available_llamacpp_backends(sysinfo),
+        "available_backends": available_llamacpp_backends(
+            sysinfo, experimental=experimental
+        ),
         "preferred_backend": preferred_backend,
+        "preferred_backend_tested": not llamacpp_backend_untested(preferred_backend),
+        "experimental_backends": experimental,
     }
