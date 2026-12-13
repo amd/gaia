@@ -13,6 +13,9 @@
 
 #include <sstream>
 
+#include "support/env.h"
+#include "support/std_stream_capture.h"
+
 using namespace gaia;
 
 // ===================================================================
@@ -838,13 +841,20 @@ TEST(ToolConsoleIntegration, WiFiToolArgsRendersInConsole) {
 }
 
 TEST(ToolConsoleIntegration, ToolResultWithErrorRendersRedLabel) {
+#ifdef _WIN32
+    GTEST_SKIP() << "colour shows only on a terminal, and this test opens a POSIX one";
+#else
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
     CleanConsole console;
-    CoutCapture cap;
+    std::string out;
+    {
+        testsupport::StdStreamCapture term(STDOUT_FILENO, testsupport::StdStreamCapture::Kind::Terminal);
+        json result = {{"error", "host parameter is required"}};
+        console.prettyPrintJson(result, "Tool Result");
+        out = term.take();
+    }
 
-    json result = {{"error", "host parameter is required"}};
-    console.prettyPrintJson(result, "Tool Result");
-
-    std::string out = cap.str();
     EXPECT_TRUE(out.find("Error:") != std::string::npos)
         << "Expected Error: label; got: " << out;
     EXPECT_TRUE(out.find("host parameter is required") != std::string::npos)
@@ -852,6 +862,7 @@ TEST(ToolConsoleIntegration, ToolResultWithErrorRendersRedLabel) {
     // The red ANSI code should appear
     EXPECT_TRUE(out.find("\033[91m") != std::string::npos)
         << "Expected red ANSI code for error; got: " << out;
+#endif
 }
 
 TEST(ToolConsoleIntegration, ToolResultWithCommandShowsCmd) {

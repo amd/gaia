@@ -218,10 +218,23 @@ type Client struct {
 
 // errorEnvelope is Lemonade's error body shape.
 type errorEnvelope struct {
-	Error struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+	Error lemonadeError `json:"error"`
+}
+
+// lemonadeError is {"message","type"}, or a bare string as /install sends.
+type lemonadeError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+}
+
+func (e *lemonadeError) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		e.Message = s
+		return nil
+	}
+	type plain lemonadeError
+	return json.Unmarshal(b, (*plain)(e))
 }
 
 func New(base string) *Client {
@@ -299,6 +312,9 @@ func (c *Client) request(ctx context.Context, method, path string, data any, res
 		case 409:
 			return fmt.Errorf("Lemonade has an environment key for this provider. It takes precedence; the pasted key was not saved. Leave the key blank to use it")
 		default:
+			if env.Error.Message != "" {
+				return fmt.Errorf("Lemonade rejected the operation (HTTP %d): %s", resp.StatusCode, env.Error.Message)
+			}
 			return fmt.Errorf("Lemonade rejected the operation (HTTP %d). Check provider settings and retry", resp.StatusCode)
 		}
 	}

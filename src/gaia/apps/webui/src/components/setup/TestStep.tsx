@@ -24,6 +24,7 @@ const WHY: Record<string, Parameters<Translate>[0]> = {
     agent: 'setup.test.why.agent',
     answer: 'setup.test.why.answer',
     window: 'setup.test.why.window',
+    refused: 'setup.test.why.refused',
 };
 
 const NATIVE = 'gaiacpp';
@@ -63,12 +64,15 @@ interface Props {
     onCancel?: () => void;
     /** Absent on the user's own server, where GAIA deletes nothing. */
     onDownloadAgain?: (id: string) => void;
+    /** Saves the user's server's admin key, then tests again. */
+    onAdminKey?: (key: string) => Promise<void>;
     busy: boolean;
 }
 
 /** "Test": each job runs for real, and setup is ready only when they pass. */
-export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnother, onCancel, onDownloadAgain, busy }: Props) {
+export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnother, onCancel, onDownloadAgain, onAdminKey, busy }: Props) {
     const t = useT();
+    const [adminKey, setAdminKey] = useState('');
     const rows = run.tests ?? [];
     const seen = new Set(rows.map((r) => r.job));
     const waiting = expected.filter((job) => !seen.has(job));
@@ -77,6 +81,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
     const percent = Math.round((finished / total) * 100);
     const failed = rows.filter((r) => r.state === 'failed');
     const required = failed.filter((r) => !catalog.find((e) => e.id === r.subject)?.roles.some((role) => ['speech', 'voice', 'image_creation'].includes(role)));
+    const refused = required.some((r) => r.kind === 'refused');
     const stopped = run.state === 'failed' || run.state === 'cancelled';
     const broken = onDownloadAgain
         ? [...new Set(required.filter((r) => r.kind === 'broken' && r.subject).map((r) => r.subject as string))]
@@ -184,6 +189,23 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                             : nativeFailed ? t('setup.test.failedNative', { name: NATIVE })
                                 : required.some((r) => r.kind === 'memory_in_use') ? t('setup.test.failedMemoryInUse')
                                     : required.some((r) => r.kind === 'memory') ? t('setup.test.failedMemory') : t('setup.test.failedHelp')}</p>
+                    )}
+                    {refused && onAdminKey && (
+                        <form className="model-input-row" onSubmit={(e) => { e.preventDefault(); if (adminKey.trim()) void onAdminKey(adminKey.trim()); }}>
+                            <input
+                                type="password"
+                                className="model-input"
+                                autoComplete="off"
+                                spellCheck={false}
+                                dir="ltr"
+                                value={adminKey}
+                                onChange={(e) => setAdminKey(e.target.value)}
+                                placeholder={t.bare('setup.fail.adminKey')}
+                                aria-label={t.bare('setup.fail.adminKey')}
+                                disabled={busy}
+                            />
+                            <button type="submit" className="btn-primary" disabled={busy || !adminKey.trim()}>{t('setup.test.useAdminKey')}</button>
+                        </form>
                     )}
                     {nativeFailed && <p className="setup-failure-hint">{t('setup.agent.hint')}</p>}
                     {switchError && <p className="setup-result-error">{t('newChat.agent.switchFailed', { error: switchError })}</p>}

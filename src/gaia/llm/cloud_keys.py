@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.gateway import GATEWAY_PROVIDER, GATEWAY_SECRET_NAME
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -464,7 +465,9 @@ def _request(
             allow_redirects=False,
         )
     except requests.RequestException as e:
-        raise CloudKeyError(f"Lemonade is not reachable at {base_url}: {e}") from e
+        raise CloudKeyError(
+            f"Lemonade is not reachable at {redact_url_userinfo(base_url)}: {e}"
+        ) from e
     if response.status_code >= 400:
         # The body can echo the request; it is never included.
         raise CloudKeyError(

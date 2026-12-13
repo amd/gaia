@@ -4,6 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -28,6 +29,7 @@ function loadInstaller(platform, localWheel, versionOutput = "GAIA version 0.23.
     console: { log: jest.fn(), error: jest.fn(), warn: jest.fn() },
     process: { platform, arch: "x64", env: localWheel ? { GAIA_LOCAL_WHEEL: localWheel } : {} },
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), name), context);
       if (name === "fs") return fakeFs;
       if (name === "path") return path.posix;
       if (name === "os") return { ...require("os"), homedir: () => "/fixture" };

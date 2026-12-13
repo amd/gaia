@@ -5,7 +5,7 @@
 CodeIndexSDK — semantic code search over source-code repositories.
 
 Reuses GAIA's Lemonade Server embedding infrastructure (AMD NPU/GPU accelerated)
-and FAISS for vector similarity search.
+and exact (brute-force) vector search.
 """
 
 import fnmatch
@@ -20,9 +20,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL, LemonadeClientError
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
-from gaia.security import PathValidator
+from gaia.security import PathValidator, is_credential_file_name
 from gaia.tool_cancellation import raise_if_cancelled
 from gaia.utils.hashing import sha256_file as _file_sha256
+from gaia.utils.vector_index import METRIC_L2, FlatIndex, read_faiss_flat_index
 
 
 def _missing_deps_msg() -> str:
@@ -34,7 +35,6 @@ def _missing_deps_msg() -> str:
 def _check_dependencies() -> None:
     """Fail before embedding when the code-index runtime is incomplete."""
     try:
-        import faiss  # noqa: F401  # pylint: disable=unused-import
         import numpy  # noqa: F401  # pylint: disable=unused-import
     except ImportError as exc:
         raise ImportError(_missing_deps_msg()) from exc
@@ -62,9 +62,14 @@ _SENSITIVE_EXTENSIONS = {".pem", ".key", ".pfx", ".p12", ".jks", ".keystore"}
 
 
 def _is_sensitive_file(filename: str) -> bool:
-    """Return True if *filename* matches a sensitive file pattern."""
+    """Return True if *filename* matches a sensitive file pattern.
+
+    Covers every name and extension the file tools refuse to read
+    (:func:`gaia.security.is_credential_file_name`), plus the ``.env.*``
+    family and key stores.
+    """
     name = filename.lower()
-    if name in _SENSITIVE_EXACT:
+    if name in _SENSITIVE_EXACT or is_credential_file_name(name):
         return True
     if any(name.startswith(p) for p in _SENSITIVE_PREFIXES):
         return True
@@ -157,6 +162,11 @@ class IndexResult:
 # the version bump forces a one-time full re-index.
 _CACHE_VERSION = 2
 
+#: The vectors, one float32 row per chunk in metadata order (``.npy`` format).
+INDEX_FILE = "index.npy"
+#: What GAIA wrote before it dropped faiss; converted to ``INDEX_FILE`` on load.
+LEGACY_FAISS_INDEX_FILE = "index.faiss"
+
 # Tries, and the pause between them, for a batch the embedder answers with no
 # vectors while it is still loading. The same as RAG's EMBED_WARMUP_* values.
 _EMBED_WARMUP_ATTEMPTS = 3
@@ -165,6 +175,10 @@ _EMBED_WARMUP_PAUSE_S = 2
 
 class CodeIndexCacheError(RuntimeError):
     """The on-disk index and its metadata do not belong together."""
+
+
+class _LegacyIndexConverted(RuntimeError):
+    """index.faiss vanished mid-read because another process converted it."""
 
 
 # ---------------------------------------------------------------------------
@@ -177,13 +191,15 @@ class CodeIndexSDK:
     Semantic code search over source-code repositories.
 
     Uses Lemonade Server (AMD NPU/GPU) for hardware-accelerated embeddings
-    and FAISS IndexFlatL2 for vector similarity search.
+    and an exact L2 index (:class:`~gaia.utils.vector_index.FlatIndex`).
 
     Cache layout (in ``~/.gaia/code_index/<repo_hash>/``):
     - ``metadata.json``  — chunk metadata + file hashes + model version
-    - ``index.faiss``    — FAISS binary index
+    - ``index.npy``      — the chunk vectors
 
-    Both files are written atomically (temp → rename).
+    Both files are written atomically (temp → rename). An ``index.faiss`` left
+    by an older GAIA is converted to ``index.npy`` on first load, without
+    re-embedding.
     """
 
     def __init__(self, config: CodeIndexConfig):
@@ -203,10 +219,11 @@ class CodeIndexSDK:
         # Cache directory
         self._cache_dir = Path(config.cache_dir).expanduser() / self._repo_hash()
         self._meta_path = self._cache_dir / "metadata.json"
-        self._index_path = self._cache_dir / "index.faiss"
+        self._index_path = self._cache_dir / INDEX_FILE
+        self._legacy_index_path = self._cache_dir / LEGACY_FAISS_INDEX_FILE
 
         # Lazy-loaded state
-        self._faiss_index = None
+        self._vector_index = None
         self._metadata: Optional[Dict[str, Any]] = None
         self._embedder = None
         self._llm_client = None
@@ -219,7 +236,7 @@ class CodeIndexSDK:
 
     def index_repository(self) -> IndexResult:
         """
-        Index the repository: discover files, parse, embed, build FAISS index,
+        Index the repository: discover files, parse, embed, build the index,
         persist atomically.
         """
         self.progress = {"embedded": 0, "to_embed": 0}
@@ -369,13 +386,12 @@ class CodeIndexSDK:
             if cache_loaded:
                 try:
                     reused_embeddings = np.array(
-                        [self._faiss_index.reconstruct(i) for i in reused_indices],
+                        [self._vector_index.reconstruct(i) for i in reused_indices],
                         dtype=np.float32,
                     )
-                except (RuntimeError, IndexError) as e:
-                    # FAISS raises RuntimeError on out-of-range / shape mismatch,
-                    # IndexError on stale chunk-id maps. Both mean the cache lost
-                    # sync with the index — log and re-embed from scratch.
+                except IndexError as e:
+                    # A stale chunk-id map: the cache lost sync with the index,
+                    # so log and re-embed from scratch.
                     self.log.warning(
                         f"Could not reuse embeddings (cache desync, will re-embed): {e}"
                     )
@@ -466,7 +482,7 @@ class CodeIndexSDK:
                 new_file_hashes.pop(rel, None)
 
         embeddings = np.concatenate(embedding_parts, axis=0)
-        faiss_index = self._build_faiss_index(embeddings)
+        index = self._build_flat_index(embeddings)
 
         # Persist atomically
         meta = {
@@ -477,10 +493,10 @@ class CodeIndexSDK:
             "chunks": [self._chunk_to_dict(c) for c in valid_chunks],
             "created_at": time.time(),
         }
-        self._save_atomic(faiss_index, meta)
+        self._save_atomic(index, meta)
 
         # Update in-memory state
-        self._faiss_index = faiss_index
+        self._vector_index = index
         self._metadata = meta
 
         duration = time.time() - start
@@ -551,12 +567,12 @@ class CodeIndexSDK:
 
         query_vec = query_emb[0:1].astype(np.float32)
 
-        ntotal = self._faiss_index.ntotal
+        ntotal = self._vector_index.ntotal
         if ntotal == 0:
             return []
 
         fetch_k = min(top_k, ntotal)
-        distances, indices = self._faiss_index.search(query_vec, fetch_k)
+        distances, indices = self._vector_index.search(query_vec, fetch_k)
 
         chunks = [self._dict_to_chunk(c) for c in meta.get("chunks", [])]
         results = []
@@ -565,6 +581,9 @@ class CodeIndexSDK:
                 continue
             chunk = chunks[idx]
             if scope not in ("all", "code"):
+                continue
+            # An index built before a name was excluded must not return it.
+            if _is_sensitive_file(os.path.basename(chunk.file_path or "")):
                 continue
             # Convert L2 distance to a similarity score in [0, 1]
             score = float(1.0 / (1.0 + dist))
@@ -584,7 +603,7 @@ class CodeIndexSDK:
         repo that is tens of megabytes of JSON, far too much to spend on
         "is there an index?".
         """
-        return self._meta_path.exists() and self._index_path.exists()
+        return self._meta_path.exists() and self._index_file_present()
 
     def get_status(self) -> Dict[str, Any]:
         """Return index statistics; "indexed" means loadable and consistent."""
@@ -623,7 +642,7 @@ class CodeIndexSDK:
             shutil.rmtree(self._cache_dir)
             self.log.info(f"Cleared index at {self._cache_dir}")
 
-        self._faiss_index = None
+        self._vector_index = None
         self._metadata = None
 
     # ------------------------------------------------------------------
@@ -761,6 +780,11 @@ class CodeIndexSDK:
                     self.log.debug(f"Skipping sensitive file: {rel_path}")
                     continue
 
+                # A link that leads out of the repository is not the repo's file.
+                if os.path.islink(abs_path) and not self._inside_repo(abs_path):
+                    self.log.debug(f"Skipping link out of the repository: {rel_path}")
+                    continue
+
                 # Check gitignore patterns
                 if _gitignored((rel_root / fname).as_posix(), False, ignore_patterns):
                     continue
@@ -812,11 +836,23 @@ class CodeIndexSDK:
                     patterns.append(line)
         return patterns
 
+    def _inside_repo(self, path: str) -> bool:
+        """Whether *path*, links followed, is in the repository being indexed."""
+        real = Path(os.path.realpath(path))
+        return real == self._repo_root or self._repo_root in real.parents
+
     def _read_file_safe(self, file_path: str) -> Optional[str]:
         """Read text; return None for absent/policy-skipped files, raise I/O errors."""
         # Validate the path is within the repo root
         if not self._path_validator.is_path_allowed(file_path, prompt_user=False):
             self.log.warning(f"Path outside allowed scope: {file_path}")
+            return None
+        # Checked again at read time: a link can be swapped after discovery.
+        if not self._inside_repo(file_path):
+            self.log.warning(f"Skipping link out of the repository: {file_path}")
+            return None
+        if _is_sensitive_file(Path(os.path.realpath(file_path)).name):
+            self.log.warning(f"Skipping sensitive file: {file_path}")
             return None
 
         try:
@@ -1013,33 +1049,27 @@ class CodeIndexSDK:
 
         return np.array(embeddings, dtype=np.float32), list(chunks)
 
-    def _build_faiss_index(self, embeddings):
-        """Build a FAISS IndexFlatL2 from embeddings array."""
-        try:
-            import faiss
-            import numpy as np
-        except ImportError as e:
-            raise ImportError(_missing_deps_msg()) from e
-
-        dim = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dim)
-        index.add(embeddings.astype(np.float32))
+    def _build_flat_index(self, embeddings) -> FlatIndex:
+        """Build an exact L2 index from an embeddings array."""
+        index = FlatIndex(embeddings.shape[1], METRIC_L2)
+        index.add(embeddings)
         return index
 
-    def _save_atomic(self, faiss_index, meta: dict):
+    def _index_file_present(self) -> bool:
+        return self._index_path.exists() or self._legacy_index_path.exists()
+
+    def _save_atomic(self, index: FlatIndex, meta: dict):
         """
-        Atomically persist the FAISS index and metadata JSON.
+        Atomically persist the index and metadata JSON.
         Writes to temp files, then renames both.
         """
-        import faiss
-
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
         tmp_meta = self._meta_path.with_suffix(".tmp.json")
-        tmp_index = self._index_path.with_suffix(".tmp.faiss")
+        tmp_index = self._cache_dir / "index.tmp.npy"
 
         try:
-            faiss.write_index(faiss_index, str(tmp_index))
+            index.save(tmp_index)
             meta["index_sha256"] = _file_sha256(tmp_index)
             tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
             # Metadata first: a crash between the renames leaves new metadata
@@ -1059,6 +1089,14 @@ class CodeIndexSDK:
                 except OSError:
                     pass
             raise
+        # index.npy wins on load, so a leftover index.faiss only wastes disk.
+        try:
+            self._legacy_index_path.unlink(missing_ok=True)
+        except OSError as e:
+            self.log.warning(
+                f"Saved {INDEX_FILE} but could not delete the old "
+                f"{self._legacy_index_path}: {e}. It is unused; delete it by hand."
+            )
 
     def _load_metadata(self) -> Optional[Dict[str, Any]]:
         """Load metadata JSON from cache. Returns None if missing or corrupt."""
@@ -1067,9 +1105,10 @@ class CodeIndexSDK:
         try:
             meta = json.loads(self._meta_path.read_text(encoding="utf-8"))
             # Validate consistency: check that index file also exists
-            if not self._index_path.exists():
+            if not self._index_file_present():
                 self.log.warning(
-                    "Metadata exists but FAISS index missing — cache corrupt, ignoring"
+                    "Metadata exists but the vector index is missing — cache "
+                    "corrupt, ignoring"
                 )
                 return None
             if meta.get("version") != _CACHE_VERSION:
@@ -1086,36 +1125,21 @@ class CodeIndexSDK:
         Raises CodeIndexCacheError when the index and metadata on disk do not
         match, so a corrupt cache is never reported as "no results".
         """
-        if self._faiss_index is not None and self._metadata is not None:
+        if self._vector_index is not None and self._metadata is not None:
             return True
 
-        meta = self._load_metadata()
-        if not meta:
+        try:
+            loaded = self._load_metadata_and_index()
+        except _LegacyIndexConverted:
+            # Its metadata changed too, so start over from the new pair; a
+            # second vanishing raises (it is a RuntimeError naming the path).
+            loaded = self._load_metadata_and_index()
+        if loaded is None:
             self.log.warning("No index found. Run index_repository() first.")
             return False
-
-        try:
-            import faiss
-        except ImportError as e:
-            raise ImportError(_missing_deps_msg()) from e
-
-        stored_sha = meta.get("index_sha256")
-        try:
-            actual_sha = _file_sha256(self._index_path) if stored_sha else None
-            index = faiss.read_index(str(self._index_path))
-        except (RuntimeError, OSError) as e:
-            # FAISS raises RuntimeError on a corrupt/incompatible binary,
-            # OSError on permission/IO failures. Both mean the cache is
-            # unusable and silent failure would mask it as "no results".
-            raise RuntimeError(
-                f"Failed to load FAISS index at {self._index_path}: {e}. "
-                "The cache may be corrupt; run `clear_index()` and re-index."
-            ) from e
-
-        if stored_sha and actual_sha != stored_sha:
-            raise CodeIndexCacheError(
-                self._cache_error("the index file does not match its metadata")
-            )
+        meta, index, path, legacy = loaded
+        if index.metric != METRIC_L2:
+            raise CodeIndexCacheError(self._cache_error(f"{path} is not an L2 index"))
         expected = len(meta.get("chunks", []))
         if index.ntotal != expected:
             raise CodeIndexCacheError(
@@ -1124,9 +1148,89 @@ class CodeIndexSDK:
                     f"lists {expected} chunks"
                 )
             )
-        self._faiss_index = index
+        if legacy:
+            meta = self._convert_legacy_index(index, meta, path)
+        self._vector_index = index
         self._metadata = meta
         return True
+
+    def _load_metadata_and_index(self):
+        """``(meta, index, path, legacy)`` read from disk, or None with no index."""
+        meta = self._load_metadata()
+        if not meta:
+            return None
+        return (meta, *self._read_verified_index(meta.get("index_sha256")))
+
+    def _read_index_file(self, path: Path, legacy: bool, stored_sha):
+        """``(index, sha)`` read from *path*; RuntimeError when unreadable."""
+        try:
+            actual_sha = _file_sha256(path) if stored_sha else None
+            if legacy:
+                return read_faiss_flat_index(path), actual_sha
+            return FlatIndex.load(path, METRIC_L2), actual_sha
+        except (ValueError, OSError) as e:
+            # Unreadable means unusable; reporting "no results" would hide it.
+            raise RuntimeError(
+                f"Failed to load the code index at {path}: {e}. "
+                "The cache may be corrupt; run `clear_index()` and re-index."
+            ) from e
+
+    def _read_verified_index(self, stored_sha) -> Tuple[FlatIndex, Path, bool]:
+        """The index file that matches the metadata: ``(index, path, legacy)``.
+
+        index.npy is preferred. When it fails the checksum but an index.faiss
+        passes it, an older GAIA sharing this cache rewrote the index after us,
+        so the index.faiss is the current one.
+        """
+        if self._index_path.exists():
+            index, sha = self._read_index_file(self._index_path, False, stored_sha)
+            if not stored_sha or sha == stored_sha:
+                return index, self._index_path, False
+            if self._legacy_index_path.exists():
+                legacy, legacy_sha = self._read_index_file(
+                    self._legacy_index_path, True, stored_sha
+                )
+                if legacy_sha == stored_sha:
+                    return legacy, self._legacy_index_path, True
+        else:
+            try:
+                index, sha = self._read_index_file(
+                    self._legacy_index_path, True, stored_sha
+                )
+            except RuntimeError as e:
+                if not (
+                    isinstance(e.__cause__, FileNotFoundError)
+                    and self._index_path.exists()
+                ):
+                    raise
+                raise _LegacyIndexConverted(str(e)) from e
+            if not stored_sha or sha == stored_sha:
+                return index, self._legacy_index_path, True
+        raise CodeIndexCacheError(
+            self._cache_error("the index file does not match its metadata")
+        )
+
+    def _convert_legacy_index(self, index: FlatIndex, meta: dict, path: Path) -> dict:
+        """Write *index* as index.npy; the metadata to keep in memory.
+
+        A cache that cannot be written (read-only, a locked file) keeps
+        serving the verified index from memory; the next save converts it.
+        """
+        converted = dict(meta)
+        try:
+            self._save_atomic(index, converted)
+        except OSError as e:
+            self.log.warning(
+                f"Loaded {path} but could not convert it to "
+                f"{self._index_path}: {e}. Searching the verified index from "
+                "memory; the next index save converts it."
+            )
+            return meta
+        self.log.info(
+            f"Converted the code index at {self._cache_dir} from "
+            f"{LEGACY_FAISS_INDEX_FILE} to {INDEX_FILE} (no re-embedding)"
+        )
+        return converted
 
     def _cache_error(self, detail: str) -> str:
         return (

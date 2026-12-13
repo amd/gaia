@@ -561,19 +561,39 @@ def check_from_command(
     ``pytest | tail`` exits with tail's status — a summary that counts a
     failure is a failure whatever the pipeline returned. ``return_code`` is
     ``None`` when the run never finished (timed out).
+
+    When a later stage or step follows the runner, *return_code* is that
+    command's, not the runner's: there the summary alone decides, and a
+    non-zero exit with no summary (``pytest | tail`` with no ``tail``) shows
+    nothing about the tests, so it is no check at all.
     """
-    label = next(
-        (matched for seg in segments if (matched := argv_check_label(seg))), None
+    found_at = next(
+        (
+            (i, matched)
+            for i, seg in enumerate(segments)
+            if (matched := argv_check_label(seg))
+        ),
+        None,
     )
-    if label is None:
+    if found_at is None:
         return None
+    index, label = found_at
     found = runner_summary(_output(stdout, stderr))
     summary = found[1] if found else ""
+    runner_exit = index == len(segments) - 1
+    if return_code is None:
+        exited_ok = False
+    elif runner_exit or not found:
+        if not runner_exit and return_code != 0:
+            return None
+        exited_ok = return_code == 0
+    else:
+        exited_ok = True
     return CheckResult(
         label=label,
         target=command_check_target(command),
         kind=check_kind(label),
-        passed=return_code == 0 and not summary_reports_failure(summary),
+        passed=exited_ok and not summary_reports_failure(summary),
         summary=summary,
     )
 

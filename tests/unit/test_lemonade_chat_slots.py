@@ -90,6 +90,12 @@ def _system(backend, devices=GPU):
         # No GPU: Lemonade's Vulkan build runs on the CPU and has no Vulkan0.
         ("vulkan", {}, False),
         ("vulkan", {"amd_igpu": {"available": False}}, False),
+        # Two GPUs: Vulkan0 may not be the one the model is on (#10106).
+        (
+            "vulkan",
+            {**GPU, "amd_dgpu": [{"name": "AMD Radeon AI PRO R9700"}]},
+            False,
+        ),
     ],
 )
 def test_a_vulkan_chat_load_keeps_the_embedding_tables_on_the_gpu(
@@ -126,6 +132,32 @@ def test_the_placement_is_added_once_and_never_over_a_users_override():
     once = with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
     assert with_gpu_token_embd(once) == once
     assert with_gpu_token_embd("-ot blk=CPU") == "-ot blk=CPU"
+
+
+def test_the_load_skips_llama_cpps_warm_up_run():
+    # The warm-up left ~250 MB of GPU memory allocated per chat model, and the
+    # first reply's first token came no sooner with it.
+    assert "--no-warmup" in CHAT_LLAMACPP_ARGS.split()
+
+
+def test_the_load_stores_the_kv_cache_at_8_bits():
+    # Half the GPU memory of llama.cpp's 16-bit default; the agent evals for
+    # context retention and tool selection scored the same with it.
+    flags = CHAT_LLAMACPP_ARGS.split()
+    assert flags[flags.index("--cache-type-k") + 1] == "q8_0"
+    assert flags[flags.index("--cache-type-v") + 1] == "q8_0"
+
+
+@pytest.mark.parametrize("placed", [False, True])
+def test_gaias_previous_chat_flags_are_not_the_users(placed):
+    # Saved by an older GAIA; read as the user's, they would pin the 16-bit cache.
+    previous = (
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        "--ctx-checkpoints 16"
+    )
+    if placed:
+        previous = with_gpu_token_embd(previous)
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": previous}}) is None
 
 
 def test_the_load_has_a_slot_for_every_pinned_request():
@@ -490,3 +522,26 @@ def test_an_exhausted_kv_pool_is_not_a_context_overflow(message):
     classified, is_error = _classify_lemonade_response(envelope)
     assert is_error and isinstance(classified, LemonadeKVCacheSharedError)
     assert classified.retryable
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://192.168.1.50:13305/api/v1", "http://gpu-box.lan:13305/api/v1"],
+)
+def test_a_server_on_another_pc_gets_no_vulkan0_placement(base_url):
+    # GAIA can't see that PC's devices or driver limits; a wrong Vulkan0 stops
+    # llama-server from starting there (#10106, #10107).
+    remote = LemonadeClient(base_url=base_url, verbose=False)
+    with patch.object(remote, "get_system_info", return_value=_system("vulkan")):
+        assert remote._token_tables_go_on_gpu("vulkan") is False
+
+
+def test_the_users_own_server_gets_no_vulkan0_placement(client, monkeypatch):
+    monkeypatch.setattr(type(client), "is_users_server", lambda self: True)
+    with patch.object(client, "get_system_info", return_value=_system("vulkan")):
+        assert client._token_tables_go_on_gpu("vulkan") is False
+
+
+def test_gaias_own_server_with_one_gpu_keeps_the_placement(client):
+    with patch.object(client, "get_system_info", return_value=_system("vulkan")):
+        assert client._token_tables_go_on_gpu("vulkan") is True

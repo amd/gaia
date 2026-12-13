@@ -13,6 +13,7 @@ import type { Session } from '../../types';
 
 vi.mock('../../services/api');
 vi.mock('../settings/UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../settings/ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const EN_NOTE = 'This also removes it from Memory. What GAIA learned about you stays in About you.';
 const AR_NOTE = 'يزيلها هذا من الذاكرة أيضًا. يبقى ما تعلّمه GAIA عنك في «About you».';

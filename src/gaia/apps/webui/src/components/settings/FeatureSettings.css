@@ -58,6 +58,8 @@
 .features-mode-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 
 .features-saving { color: var(--text-secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+/* A size wraps as one word: "128 GB", never "128" over "GB". */
+.features-size { white-space: nowrap; }
 
 .features-customized {
     display: flex;

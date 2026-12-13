@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
@@ -73,7 +73,7 @@ import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
 import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
 import { requestErrorParam } from '../utils/requestErrors';
-import { MAX_SESSION_TITLE_CHARS, STARTING_REASON } from '../utils/constants';
+import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE, STARTING_REASON } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
@@ -83,15 +83,18 @@ import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
+import { STOP_GRACE_MS } from '../utils/turnEnding.core';
+import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
+import { useTerminalStore } from '../stores/terminalStore';
+
+const TerminalPanel = lazy(() => import('./terminal/TerminalPanel'));
 
 /** Events that only come after the agent got past a permission prompt. */
 const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
-const RECONNECTING_PREFIX = 'Connection lost. Reconnecting';
 /** Same as ANSWER_CHECK_PHASE in sse_handler.py: a check's reply replaces the draft answer. */
 const ANSWER_CHECK_PHASE = 'answer_check';
 
-/** How long Stop waits for the server's closing `done` before the client closes the turn itself. */
-export const STOP_GRACE_MS = 15_000;
+export { STOP_GRACE_MS };
 /** How long Try again waits on the status before saying GAIA is still starting. */
 export const RESEND_STATUS_LIMIT_MS = 10_000;
 
@@ -186,6 +189,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const messagesScrollRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
+
+    useTerminalShortcut();
+    const terminalShown = useTerminalStore((s) => s.available && s.open && s.tabs.length > 0);
+    const terminalOutbox = useTerminalStore((s) => s.outbox);
+    // A command's result sent from the terminal becomes an attachment on the next message.
+    useEffect(() => {
+        if (!terminalOutbox) return;
+        useTerminalStore.getState().takeOutbox();
+        attach.addFiles([terminalOutbox.file]);
+        setInput((current) => current.trim()
+            ? current
+            : getT()(terminalOutbox.failed ? 'terminal.prompt.failed' : 'terminal.prompt.ok'));
+        inputRef.current?.focus();
+    }, [terminalOutbox, attach.addFiles, setInput]);
     // Custom-caret tracking removed (was a 10×18 red glowing block that
     // blinked once per second — too distracting for an always-visible
     // text input). Native browser caret is plenty.
@@ -659,7 +676,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
         stepIdRef.current = 0;
         toolOccurredRef.current = false;
         if (reconnect) {
-            useChatStore.getState().setLiveStatus(`${RECONNECTING_PREFIX} (attempt ${reconnect} of ${MAX_STREAM_RECONNECTS})…`);
+            useChatStore.getState().setLiveStatus(
+                getT()('live.reconnectingStream', { attempt: reconnect, max: MAX_STREAM_RECONNECTS }),
+                RECONNECTING_PHASE,
+            );
         }
 
         log.stream.info('Starting agent stream...');
@@ -754,7 +774,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onConnected: () => {
                 if (isStale()) return;
                 const store = useChatStore.getState();
-                if (store.liveStatus === api.SEND_WAITING_NOTICE_TEXT || store.liveStatus?.startsWith(RECONNECTING_PREFIX)) {
+                if (store.liveStatus === api.SEND_WAITING_NOTICE_TEXT || store.livePhase === RECONNECTING_PHASE) {
                     store.setLiveStatus(null);
                 }
             },
@@ -1110,6 +1130,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
                         agentProgram: event.failed ? event.agent_program : undefined,
+                        retryable: event.failed && typeof event.retryable === 'boolean' ? event.retryable : undefined,
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
@@ -1155,6 +1176,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     failed: m.failed ?? prevMsgs.find((p) => p.id === m.id)?.failed,
                                     failure: m.failure ?? prevMsgs.find((p) => p.id === m.id)?.failure,
                                     agentProgram: m.agentProgram ?? prevMsgs.find((p) => p.id === m.id)?.agentProgram,
+                                    retryable: m.retryable ?? prevMsgs.find((p) => p.id === m.id)?.retryable,
                                 };
                             });
                             carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
@@ -1221,7 +1243,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const attempt = ++reconnectsRef.current;
                     const delay = RECONNECT_DELAYS_MS[attempt - 1] ?? 0;
                     log.chat.warn(`Stream for session=${sessionId} lost (${err.name}); reconnecting in ${delay}ms (${attempt}/${MAX_STREAM_RECONNECTS})`);
-                    useChatStore.getState().setLiveStatus(`${RECONNECTING_PREFIX} (attempt ${attempt} of ${MAX_STREAM_RECONNECTS})…`);
+                    useChatStore.getState().setLiveStatus(
+                        getT()('live.reconnectingStream', { attempt, max: MAX_STREAM_RECONNECTS }),
+                        RECONNECTING_PHASE,
+                    );
                     const reattach = () => {
                         reconnectTimerRef.current = null;
                         if (!mountedRef.current || isStale() || stopRequestedRef.current) return;
@@ -1263,7 +1288,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         agentSteps: steps.length > 0 ? steps : undefined,
                         cards: cardsSnapshot.length > 0 ? cardsSnapshot : undefined,
                         stopState: 'stopped',
-                        stopError: err.message || 'Unknown error',
+                        stopError: err.message || getT()('chat.unknownError'),
                     });
                     // The server persisted its own row for this turn; don't let the poll swap ours out.
                     lastMsgCountRef.current = useChatStore.getState().messages.length;
@@ -1722,7 +1747,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const latencyByMsgId = useMemo(() => answerLatencies(messages), [messages]);
 
     const composerBlocked = retiredAgent
-        ? `This chat used the retired "${retiredAgent}" agent and is read-only. Start a new chat.`
+        ? t('chat.retiredReadOnly', { agent: retiredAgent })
         : isStarting(systemStatus)
             ? STARTING_REASON
             : null;
@@ -1736,7 +1761,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onDropCapture={() => setIsDragOver(false)}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
-            aria-label={shownTitle(t, session) || 'Chat'}
+            aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
             <header className="task-header">
@@ -1754,7 +1779,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             }}
                             {...CLAIMS_ESCAPE}
                             autoFocus
-                            aria-label="Chat title"
+                            aria-label={t('chat.titleLabel')}
                             dir="auto"
                         />
                     ) : (
@@ -1783,6 +1808,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         <Download size={15} />
                     </button>
                     <DocumentPaneToggle messages={messages} />
+                    <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
                 </div>
             </header>
@@ -1886,6 +1912,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             </div>
 
+            {terminalShown && (
+                <Suspense fallback={null}>
+                    <TerminalPanel />
+                </Suspense>
+            )}
+
             <SessionPanel
                 sessionId={sessionId}
                 messages={messages}
@@ -1938,7 +1970,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
                     )}
                     <PermissionPrompt sessionId={sessionId} />
-                    <ContextWarning usage={contextUsage} />
+                    <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />
                     {pendingPrompt && initializing && (
                         <ul className="queued-messages" aria-label={t('composer.heldLabel')} aria-live="polite">

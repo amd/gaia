@@ -1,0 +1,84 @@
+{
+  "tolerance": 0.1,
+  "langs": {
+    "go": {
+      "commit": "01c30fd8bbcbde6c15bb5c3bd7f4b693c605b5ae",
+      "run_id": 49083338469,
+      "areas": {
+        "tui/internal/ui": {
+          "percent": 88.5,
+          "lines": 18592,
+          "covered": 16454
+        },
+        "tui/other": {
+          "percent": 83.29,
+          "lines": 8838,
+          "covered": 7361
+        }
+      }
+    },
+    "jest": {
+      "commit": "9cf0581129633db08638b637a80076bc80a5e3f2",
+      "run_id": 49083501833,
+      "areas": {
+        "webui/electron": {
+          "percent": 68.91,
+          "lines": 5220,
+          "covered": 3597
+        }
+      }
+    },
+    "python": {
+      "commit": "4b0ead0e18736b5f78686c802b55f0b9232d6da1",
+      "run_id": 49077615776,
+      "areas": {
+        "hub/agents/gaia/python": {
+          "percent": 57.74,
+          "lines": 8538,
+          "covered": 4930
+        },
+        "src/gaia/agents": {
+          "percent": 91.16,
+          "lines": 51346,
+          "covered": 46809
+        },
+        "src/gaia/installer": {
+          "percent": 91.46,
+          "lines": 4087,
+          "covered": 3738
+        },
+        "src/gaia/llm": {
+          "percent": 91.72,
+          "lines": 14952,
+          "covered": 13714
+        },
+        "src/gaia/other": {
+          "percent": 85.36,
+          "lines": 71976,
+          "covered": 61440
+        },
+        "src/gaia/rag": {
+          "percent": 89.93,
+          "lines": 3596,
+          "covered": 3234
+        },
+        "src/gaia/ui": {
+          "percent": 92.33,
+          "lines": 29601,
+          "covered": 27332
+        }
+      }
+    },
+    "vitest": {
+      "commit": "e8d84e80bcdcbcc944c07aaea9db6b368aca64b3",
+      "run_id": 49069185611,
+      "areas": {
+        "webui/renderer": {
+          "percent": 90.87,
+          "lines": 23311,
+          "covered": 21183
+        }
+      }
+    }
+  }
+}

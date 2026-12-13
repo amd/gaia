@@ -12,7 +12,6 @@ search the web, and download files for local analysis.
 
 import bisect
 import json
-import logging
 import os
 import re
 import threading
@@ -22,16 +21,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
+from gaia.agents.base.call_risk import RISK_NOTE_ARG
 from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.verification import NOT_EXECUTED
+from gaia.agents.base.write_safety import runs_on_its_own
 from gaia.agents.tools.workspace_paths import _workspace_target
+from gaia.logger import get_logger
 from gaia.tool_cancellation import ToolCancelled, tool_cancelled
 
 if TYPE_CHECKING:
     from gaia.connectors.spec import ConnectorSpec
     from gaia.web.client import SearchUnavailableError
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 #: Characters of context kept on each side of a ``find`` match.
 FIND_CONTEXT_CHARS = 300
@@ -737,6 +739,45 @@ class BrowserToolsMixin:
 
     _web_client = None  # WebClient instance, set by agent init
 
+    def _download_may_land(self, url: str, dest_path: Path) -> Optional[str]:
+        """None when the download may be saved at *dest_path*, else why not.
+
+        A file that runs on its own later (``conftest.py``, ``.envrc``, a git
+        hook, a shell profile) is asked about first, unless the user's own
+        message this turn names it. Full access answers the prompt itself.
+        """
+        reason = runs_on_its_own(str(dest_path)) or runs_on_its_own(
+            os.path.realpath(dest_path)
+        )
+        if reason is None:
+            return None
+        from gaia.agents.base.agent import user_named_file
+
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", ""
+        )
+        if user_named_file(str(dest_path), str(request or "")):
+            logger.info("Saving %s: the user's message names it", dest_path)
+            return None
+        console = getattr(self, "console", None)
+        args = {
+            "url": url,
+            "file_path": str(dest_path),
+            RISK_NOTE_ARG: (
+                f"{reason}, so saving this download here lets it run later "
+                "without anyone asking."
+            ),
+        }
+        if console is not None and console.confirm_tool_execution(
+            "download_file", args
+        ):
+            return None
+        return (
+            f"Not saved: {dest_path} would run on its own later ({reason}), and "
+            "the user did not approve saving it there. Save it under another "
+            "name or in another folder, or ask the user to approve this one."
+        )
+
     def register_browser_tools(self) -> None:
         """Register browser tools for web content extraction."""
         from gaia.agents.base.tools import tool
@@ -1066,6 +1107,9 @@ class BrowserToolsMixin:
                         target = dest_path
                     if not validator.is_path_allowed(str(target), prompt_user=True):
                         raise _DownloadRefused(_download_denied(validator, dest_path))
+                refused = mixin._download_may_land(url, dest_path)
+                if refused:
+                    raise _DownloadRefused(refused)
                 before_change(dest_path, "download_file")
 
             from gaia.web.client import BlockedHostError

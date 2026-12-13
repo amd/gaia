@@ -12,6 +12,7 @@ import base64
 import logging
 from typing import Optional
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.env import load_env
 from gaia.utils.image_alpha import UnreadableImageError, flatten_image_bytes
@@ -136,7 +137,9 @@ class VLMClient:
         self.auto_load = auto_load
         self._vlm_catalog_checked = False
 
-        logger.debug(f"VLM Client initialized: {self.vlm_model} at {self.server_url}")
+        logger.debug(
+            f"VLM Client initialized: {self.vlm_model} at {redact_url_userinfo(self.server_url)}"
+        )
 
     def check_availability(self) -> bool:
         """
@@ -160,7 +163,9 @@ class VLMClient:
                 logger.warning(f"❌ VLM model not found: {self.vlm_model}")
                 logger.warning("")
                 logger.warning("📥 To download this model:")
-                logger.warning(f"   1. Open Lemonade Model Manager ({self.server_url})")
+                logger.warning(
+                    f"   1. Open Lemonade Model Manager ({redact_url_userinfo(self.server_url)})"
+                )
                 logger.warning(f"   2. Search for: {self.vlm_model}")
                 logger.warning("   3. Click 'Download' to install the model")
                 logger.warning("")
@@ -172,7 +177,7 @@ class VLMClient:
         except Exception as e:
             logger.error(f"Failed to check VLM availability: {e}")
             logger.error(
-                f"   Make sure Lemonade server is running at {self.server_url}"
+                f"   Make sure Lemonade server is running at {redact_url_userinfo(self.server_url)}"
             )
             return False
 

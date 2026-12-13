@@ -15,8 +15,15 @@
 
 namespace gaia {
 
+/// Whether the repository setting `key` (as `git config --list` names it) set to
+/// `value` makes git start a program the repository names. `hasValue` is false
+/// for a bare key, which git reads as true. The git tools ask before running in such a repository.
+GAIA_API bool gitConfigRunsProgram(const std::string& key, bool hasValue, const std::string& value);
+
 /// Pre-built read-only git tool callbacks for agents.
-/// All tools use ALLOW policy (read-only operations).
+/// They run without asking, except in a repository whose own settings name a
+/// program for git to start (CONFIRM, never an "always" grant). A ref or path
+/// that starts with '-' is refused.
 ///
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///

@@ -32,19 +32,25 @@ retry with different flags to get past an error.
 
 gaiacpp chooses its own model; you pass none. It reads, in order: its settings
 file (`~/.config/gaiacpp/config.json`, `%APPDATA%\gaiacpp\config.json` on
-Windows), then the model GAIA set up (`default_model` in `~/.gaia/config.json`).
-That is a local model on this PC unless the user chose a cloud one in GAIA or in
-that settings file (`"provider": "fireworks"` and a `modelId`, with
-`FIREWORKS_API_KEY` set).
+Windows), then the model last picked in GAIA (`last_model`, else `default_model`,
+in `~/.gaia/config.json`). That is a local model on this PC unless the user chose
+a Fireworks one in GAIA, which runs with the key saved there, or set
+`"provider": "fireworks"` in that settings file.
 Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 ## What it may do
 
 By default the run reads, searches files and documents, and searches the web.
 It refuses to write files or run commands that change something, and it says so
-on stderr. Add `--dangerously-skip-permissions` only when the user has asked in
-this conversation for GAIA to make changes, and never add `--full-access` or
-`--yolo`.
+on stderr. Add the narrowest switch the user's request needs, and only when the
+user has asked in this conversation for GAIA to make changes:
+
+- `--accept-edits` when the task only edits files in the working folder. Writes
+  there run; commands, the web and writes anywhere else are still refused.
+- `--dangerously-skip-permissions` only when the task also needs commands that
+  change something.
+
+Never add `--full-access` or `--yolo`.
 
 ## When it does not start
 
@@ -62,6 +68,7 @@ this conversation for GAIA to make changes, and never add `--full-access` or
 - The model server did not answer: GAIA has no model set up yet. Report that,
   with gaiacpp's message, and point to the same Set up GAIA steps. Never tell
   anyone to run `lemonade-server serve`; that command no longer exists.
-- `FIREWORKS_API_KEY is not set`: the user chose a cloud model; they set that
-  variable where Claude Code sees it and restart Claude Code. Never ask for the
-  key in the chat.
+- `Fireworks needs your API key`: the user chose a cloud model and saved no
+  key. They paste it into `gaia-cli`'s `/provider` screen, or set
+  `FIREWORKS_API_KEY` where Claude Code sees it and restart Claude Code. Never
+  ask for the key in the chat.

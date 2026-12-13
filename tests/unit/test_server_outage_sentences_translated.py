@@ -28,7 +28,7 @@ def test_the_app_matches_the_sentence_the_backend_sends(key, sentence):
     assert f"[\"{sentence}\", '{key}']" in matcher
 
 
-@pytest.mark.parametrize("locale", ["en", "ar", "es-419", "pt-BR"])
+@pytest.mark.parametrize("locale", ["en", "ar", "de", "es-419", "pt-BR"])
 def test_every_language_words_them(locale):
     text = (WEBUI / f"i18n/locales/{locale}.ts").read_text(encoding="utf-8")
     for key in SENTENCES:

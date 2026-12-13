@@ -182,6 +182,7 @@ _NARRATION_OVERRIDES = {
     "fetch_page": "Reading web page",
     "fetch_webpage": "Reading web page",
     "get_system_info": "Checking this PC",
+    "open_url": "Opening link",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",
@@ -229,6 +230,9 @@ _NARRATION_OVERRIDES = {
     "install_cli": "Installing tool",
     "search_tools": "Looking up tools",
     "wait_for_condition": "Waiting for condition",
+    "read_terminal": "Watching the terminal",
+    "send_terminal_input": "Typing in the terminal",
+    "stop_terminal_command": "Stopping the command",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST
@@ -328,6 +332,23 @@ def sanitize_memory_result(tool: Optional[str], data: Any) -> Any:
             "Private memory saved." if tool == "remember" else "Private memory updated."
         )
     return cleaned
+
+
+def forget_result_narration(tool: Optional[str], data: Any) -> Optional[str]:
+    """The forget row's narration once the result says which memory went, else None.
+
+    Both agents send ``erased`` (the text) or ``sensitive`` (a private memory,
+    whose text they never send).
+    """
+    if tool != "forget" or not isinstance(data, Mapping):
+        return None
+    if data.get("sensitive") is True:
+        detail = PRIVATE_MEMORY_PLACEHOLDER
+    elif isinstance(data.get("erased"), str) and _collapse(data["erased"]):
+        detail = _clip(_collapse(data["erased"]), _ARG_MAX_CHARS)
+    else:
+        return None
+    return f"{_NARRATION_OVERRIDES['forget']}: {detail}"
 
 
 def _collapse(text: Any) -> str:
@@ -647,6 +668,7 @@ __all__ = [
     "PRIVATE_MEMORY_PLACEHOLDER",
     "derive_narration",
     "derive_preview",
+    "forget_result_narration",
     "format_count",
     "grant_phrase",
     "is_private_memory_write",

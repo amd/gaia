@@ -48,20 +48,8 @@ func isPythonAgentBinary(path string) bool {
 	return strings.TrimSuffix(name, ".exe") == PythonAgentBinary
 }
 
-// gaiaHome is GAIA's home folder. It mirrors gaia.home.gaia_home: GAIA_HOME,
-// then GAIA_CONFIG_DIR, then ~/.gaia. Empty when no home directory can be found.
-func gaiaHome() string {
-	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return gaiahome.ExpandPath(dir)
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gaia")
-}
+// gaiaHome is GAIA's home folder (gaiahome.Dir).
+func gaiaHome() string { return gaiahome.Dir() }
 
 // gaiaHomeBin is the bin folder of GAIA's home, where gaiacpp is downloaded.
 func gaiaHomeBin() string {

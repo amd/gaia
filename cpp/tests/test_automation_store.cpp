@@ -3,13 +3,18 @@
 
 #include <gtest/gtest.h>
 
+#include "support/env.h"
+
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/automation_store.h>
@@ -46,6 +51,17 @@ double localEpoch(int year, int month, int day, int hour, int minute) {
 }
 
 }  // namespace
+
+TEST(AutomationStorePathTest, DefaultPathTrimsAndExpandsVariables) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9763_AUTOMATIONS_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-automations-home";
+    config.clear();
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_AUTOMATIONS_HOME}  ");
+    EXPECT_EQ(fs::path(AutomationStore::defaultPath()), dir / "automations" / "automations.json");
+}
 
 TEST(AutomationTimingTest, ParseIntervalsValidAndFloor) {
     EXPECT_EQ(AutomationStore::parseInterval("30m"), 1800);
@@ -384,6 +400,9 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
         "create_automation", json{{"name", "Call Sam"}, {"at", "10m"}, {"say", "Call Sam"}});
     ASSERT_EQ(created.value("status", ""), "success") << created.dump();
     EXPECT_EQ(confirmCalls, 1);
+    // The reply names where the user will find it in the app.
+    EXPECT_NE(created.value("message", "").find("under Scheduled in the GAIA app's sidebar"), std::string::npos)
+        << created.dump();
 
     // Second call must ask again even after ALWAYS_ALLOW was returned above.
     json second = agent.toolRegistry().executeTool(
@@ -394,6 +413,43 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json listed = agent.toolRegistry().executeTool("list_automations", json::object());
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
+
+    // A ref that names no automation (kw-16 sent "none" to fix a CSV) fails before anyone is asked.
+    for (const char* mut : {"edit_automation", "pause_automation", "resume_automation"}) {
+        json unknown = agent.toolRegistry().executeTool(mut, json{{"ref", "none"}});
+        EXPECT_EQ(unknown.value("status", ""), "error") << mut;
+        EXPECT_NE(unknown.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+            << unknown.dump();
+        EXPECT_NE(unknown.value("error", "").find("'Call Sam'"), std::string::npos) << unknown.dump();
+    }
+    EXPECT_EQ(confirmCalls, 2) << "no card for an automation that does not exist";
+    json paused = agent.toolRegistry().executeTool("pause_automation", json{{"ref", "Call Sam"}});
+    EXPECT_EQ(paused.value("status", ""), "success") << paused.dump();
+    EXPECT_EQ(confirmCalls, 3);
+
+    // A reminder that already ran is out of the list, but its waiting message is still removed by name or id.
+    std::ofstream(dir.path / "automations" / "outbox.json")
+        << json{{"deliveries", json::array({{{"id", "d1"}, {"automation_id", "a9"}, {"name", "Fed the cat"}},
+                                            {{"id", "d2"}, {"automation_id", "a8"}, {"name", "Old note"}}})}}
+               .dump();
+    json byName = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "Fed the cat"}});
+    EXPECT_EQ(byName.value("status", ""), "success") << byName.dump();
+    json byId = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "waiting:d2"}});
+    EXPECT_EQ(byId.value("status", ""), "success") << byId.dump();
+    json gone = agent.toolRegistry().executeTool("remove_automation", json{{"ref", "none"}});
+    EXPECT_EQ(gone.value("status", ""), "error") << gone.dump();
+    EXPECT_NE(gone.value("error", "").find("No automation is called or numbered 'none'"), std::string::npos)
+        << gone.dump();
+    EXPECT_EQ(confirmCalls, 6) << "each remove is asked about, since the list alone can't rule a ref out";
+    json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
+    EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
+
+    // Before approval: nothing delivers an automation until Discord is paired.
+    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
+    fs::create_directories(dir.path / "discord");
+    std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
 }
 
 // ---- The trigger check's own runner, on each OS ----
@@ -514,5 +570,66 @@ TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
     EXPECT_NE(r.output.find("(1000 more chars)"), std::string::npos)
         << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
     EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
+}
+#endif
+
+namespace {
+
+std::string readText(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+TEST(AutomationCheckRunTest, ACheckTimeoutOfZeroIsRefused) {
+    EXPECT_THROW(AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(0)),
+                 std::invalid_argument);
+}
+
+#ifdef CHECK_SLEEPER_BIN
+// A check that never finishes is killed at its deadline and reported as a failure, on every OS.
+TEST(AutomationCheckRunTest, ACheckThatOutlivesItsDeadlineIsKilledAndFails) {
+    TempDir dir;
+#ifdef _WIN32
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh.exe");
+#else
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh");
+    fs::permissions(dir.path / "gh", fs::perms::owner_all, fs::perm_options::replace);
+#endif
+    ScopedPath path(dir.path);
+    const auto started = std::chrono::steady_clock::now();
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    const auto took = std::chrono::steady_clock::now() - started;
+    EXPECT_FALSE(r.ok) << "a check cut off at its deadline is not a pass: " << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    EXPECT_GE(took, std::chrono::milliseconds(1500)) << "the deadline came early";
+    EXPECT_LT(took, std::chrono::seconds(20)) << "the deadline was not kept";
+
+    const fs::path beat = dir.path / "heartbeat.txt";
+    ASSERT_TRUE(fs::exists(beat)) << "the check never started, so its deadline went untested";
+    const std::string before = readText(beat);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(beat), before) << "the check kept running after its deadline";
+}
+#endif
+
+#ifndef _WIN32
+// The whole process group goes at the deadline, not just the program the check named.
+TEST(AutomationCheckRunTest, ACheckPastItsDeadlineTakesItsChildrenWithIt) {
+    TempDir dir;
+    const fs::path count = dir.path / "child-count.txt";
+    writeFakeGh(dir.path, "( i=0; while :; do i=$((i+1)); echo $i > '" + count.string() +
+                              "'; done ) &\nwhile :; do :; done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    ASSERT_TRUE(fs::exists(count)) << "the child never started";
+    // The child may have been cut off mid-write; give the kill a moment to land first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const std::string before = readText(count);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(count), before) << "the check's child outlived the deadline";
 }
 #endif

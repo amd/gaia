@@ -30,6 +30,7 @@
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using gaia::json;
 
@@ -222,18 +223,20 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
                                      "mock-model", "--base-url", mock.baseUrl(), "--no-memory", "--no-skills"},
                                     env, (dir_ / "work").string(), out.string(), err.string());
     int port = 0;
-    for (int i = 0; i < 300 && port == 0 && serve.running(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        std::ifstream in(out);
-        std::string line;
-        if (std::getline(in, line)) {
-            const json ready = json::parse(line, nullptr, false);
-            if (ready.is_object() && ready.contains("url")) {
-                const std::string url = ready["url"].get<std::string>();
-                port = std::stoi(url.substr(url.rfind(':') + 1));
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(out);
+            std::string line;
+            if (std::getline(in, line)) {
+                const json ready = json::parse(line, nullptr, false);
+                if (ready.is_object() && ready.contains("url")) {
+                    const std::string url = ready["url"].get<std::string>();
+                    port = std::stoi(url.substr(url.rfind(':') + 1));
+                }
             }
-        }
-    }
+            return port > 0 || !serve.running();
+        },
+        "serve to announce its port or exit"));
     ASSERT_GT(port, 0) << "serve never announced its port";
 
     httplib::Client client("127.0.0.1", port);
@@ -250,13 +253,12 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     EXPECT_EQ(res->status, 200) << res->body.substr(0, 300);
     EXPECT_LT(secondsSince(start), 10.0);
 
-    bool idle = false;
-    for (int i = 0; i < 100 && !idle; ++i) {
-        const auto health = client.Get("/health", auth);
-        idle = health && json::parse(health->body, nullptr, false).value("busy", true) == false;
-        if (!idle) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    EXPECT_TRUE(idle) << "the server is still busy 5 s after it answered";
+    EXPECT_TRUE(testsupport::waitUntil(
+        [&] {
+            const auto health = client.Get("/health", auth);
+            return health && json::parse(health->body, nullptr, false).value("busy", true) == false;
+        },
+        "the server to go idle after it answered", std::chrono::milliseconds(5000), std::chrono::milliseconds(50)));
 
     ASSERT_TRUE(serve.terminate());
     EXPECT_TRUE(serve.waitExit(5000)) << "serve ignored SIGTERM";
@@ -283,8 +285,7 @@ TEST(LongInput, AnOversizedServeRequestGets413WithAReason) {
     opts.maxRequestBytes = 4096;
     gaia::ApiServer server(agent, opts);
     std::thread thread([&server] { server.run(); });
-    for (int i = 0; i < 200 && !server.isRunning(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    ASSERT_TRUE(server.isRunning());
+    EXPECT_TRUE(testsupport::waitUntil([&] { return server.isRunning(); }, "the API server to start"));
 
     httplib::Client client("127.0.0.1", server.port());
     const std::string body =

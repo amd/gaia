@@ -293,11 +293,76 @@ async def test_preflight_from_other_untrusted_origins_is_rejected(stack, app, or
     assert "access-control-allow-origin" not in headers
 
 
-async def test_preflight_from_the_dev_origin_is_still_approved(stack, app):
-    """The vite dev server must keep working."""
+async def test_preflight_from_this_servers_own_origin_is_approved(stack, app):
     status, headers, _ = await _request(
         stack,
         app,
+        "OPTIONS",
+        _INERT_ROUTE,
+        {
+            "host": "127.0.0.1:4200",
+            "origin": "http://localhost:4200",
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "x-gaia-ui,content-type",
+        },
+    )
+    assert status == 200
+    assert headers["access-control-allow-origin"] == "http://localhost:4200"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        # Vite's default ports: any project's dev server, not GAIA's.
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "http://[::1]:5173",
+        "http://localhost:4201",
+        "https://localhost:4200",
+        "http://LOCALHOST:5173",
+        "http://localhost:4200.evil.example",
+        "http://dev.localhost:4200",
+    ],
+)
+async def test_preflight_from_another_local_port_is_rejected(stack, app, origin):
+    """A page on another local port must not get to read or drive the API."""
+    status, headers, _ = await _request(
+        stack,
+        app,
+        "OPTIONS",
+        _INERT_ROUTE,
+        {
+            "host": "127.0.0.1:4200",
+            "origin": origin,
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "x-gaia-ui,content-type",
+        },
+    )
+    assert status == 400
+    assert "access-control-allow-origin" not in headers
+
+
+async def test_a_credentialed_read_from_another_local_port_is_not_shared(stack, app):
+    """A GET carrying the cookie gets no CORS grant, so the page can't read it."""
+    status, headers, _ = await _request(
+        stack,
+        app,
+        "GET",
+        "/api/health",
+        {"host": "127.0.0.1:4200", "origin": "http://localhost:5173"},
+    )
+    assert status == 200
+    assert "access-control-allow-origin" not in headers
+
+
+async def test_an_origin_listed_in_the_env_var_is_approved(monkeypatch):
+    monkeypatch.setenv(security.ENV_ALLOWED_ORIGINS, "http://localhost:5174")
+    listed = create_app(db_path=":memory:")
+    status, headers, _ = await _request(
+        listed.build_middleware_stack(),
+        listed,
         "OPTIONS",
         _INERT_ROUTE,
         {
@@ -309,6 +374,14 @@ async def test_preflight_from_the_dev_origin_is_still_approved(stack, app):
     )
     assert status == 200
     assert headers["access-control-allow-origin"] == "http://localhost:5174"
+
+
+def test_cors_origins_are_only_this_servers_by_default(monkeypatch):
+    monkeypatch.delenv(security.ENV_ALLOWED_ORIGINS, raising=False)
+    assert security.cors_origins(4200) == [
+        "http://localhost:4200",
+        "http://127.0.0.1:4200",
+    ]
 
 
 # ── CSRF header ─────────────────────────────────────────────────────────────

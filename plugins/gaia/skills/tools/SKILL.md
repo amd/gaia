@@ -13,8 +13,7 @@ starts in under 50 ms. Over MCP it runs no model of its own; it serves tools.
 ## When its tools help
 
 - **Documents:** `index_document` then `query_documents` find the passages of PDFs,
-  Word files and text that answer a question, with file and page. PDFs need
-  `pdftotext` (poppler) on Windows and Linux.
+  Word files and text that answer a question, with file and page.
 - **Code:** `index_codebase` then `search_code` find code across a project.
 
 Both rank by keywords, and also by meaning when `gaiacpp` was started with
@@ -51,14 +50,14 @@ model. The user installed the plugin, not GAIA itself, so walk them through it.
    - **On this PC (private, free):** `~/.gaia/bin/gaia init --yes` sets up GAIA's
      model server and downloads a model that fits the PC: about 6 GB, more on PCs
      with a large GPU. Ask before starting it, and run it in the background.
-   - **A cloud model:** Fireworks, with the user's own API key. Write
-     `{"provider": "fireworks", "modelId":
-     "accounts/fireworks/models/deepseek-v4p1-flash"}` to gaiacpp's settings file
+   - **A cloud model:** Fireworks, with the user's own API key. The user opens
+     `gaia-cli`, enters `/provider`, chooses Fireworks, pastes the key into its
+     hidden field and picks a model; gaiacpp then runs on that model with that
+     key. Or write `{"provider": "fireworks"}` to gaiacpp's settings file
      (`%APPDATA%\gaiacpp\config.json` on Windows, `~/.config/gaiacpp/config.json`
-     elsewhere). Always include `modelId`: without it gaiacpp asks Fireworks for
-     GAIA's local model, which Fireworks does not have. The user sets
-     `FIREWORKS_API_KEY` themselves, where Claude Code will see it, then restarts
-     Claude Code. Never ask for the key or handle it.
+     elsewhere), which runs DeepSeek V4.1 Flash unless a `modelId` names another,
+     and the user sets `FIREWORKS_API_KEY` themselves where Claude Code will see
+     it, then restarts Claude Code. Never ask for the key or handle it.
    - **A model server they already run:** write `{"baseUrl": "<its /v1 address>",
      "modelId": "<model>"}` to the same settings file.
 4. **Check it works:** `~/.gaia/bin/gaiacpp -p "Reply with OK" --output-format
@@ -74,7 +73,9 @@ model. The user installed the plugin, not GAIA itself, so walk them through it.
 Check this before sending anything private to GAIA. gaiacpp's settings file
 (see Set up GAIA) wins: `provider` or a `baseUrl` that is not on this PC means a
 cloud or remote model. Without one, it uses GAIA's own model server on this PC
-(`http://localhost:13305`, the model in `default_model` of `~/.gaia/config.json`).
+(`http://localhost:13305`, the model in `last_model`, else `default_model`, of
+`~/.gaia/config.json`); when that model is a Fireworks one (`fireworks.…`), it runs
+on Fireworks with the key saved in GAIA.
 Every `gaiacpp -p` run also names its model in the JSON record's `model` field.
 `gaiacpp models list` lists the models on the server gaiacpp is set to; pass it
 no `--base-url` or `--provider`, so it reads the same settings. gaiacpp has no
@@ -92,8 +93,8 @@ When the user asks to change the model GAIA runs on, use GAIA's own commands
 - **A cloud model (Fireworks):** the API key must never pass through this chat.
   Either the user opens `gaia-cli`, enters `/provider`, chooses Fireworks and
   pastes the key into its hidden field, then picks a model there; or they set
-  `FIREWORKS_API_KEY` themselves and you write the provider and `modelId` to
-  gaiacpp's settings file (see Set up GAIA). Cloud models send the conversation
+  `FIREWORKS_API_KEY` themselves and you write the provider (and a `modelId`, if
+  they named a model) to gaiacpp's settings file (see Set up GAIA). Cloud models send the conversation
   to Fireworks and may cost money; say so.
 - **Back to the local model:** remove both `provider` and `modelId` from
   gaiacpp's settings file (a leftover cloud `modelId` is a model the local server
@@ -107,7 +108,9 @@ Never tell anyone to run `lemonade-server serve`; that command no longer exists.
 
 The `gaia` agent in this plugin does this: it runs `gaiacpp -p "<task>"
 --output-format json` on the model chosen above and returns one result. It refuses
-the same tools as the MCP server unless the user asks for
-`--dangerously-skip-permissions`; do not add that flag unprompted.
+the same tools as the MCP server unless the user asks for changes. Then it adds
+`--accept-edits` when only files in the working folder change, and
+`--dangerously-skip-permissions` only when commands must run too; neither is
+added unprompted.
 
 Every flag: https://amd-gaia.ai/docs/cpp/gaia-agent.md

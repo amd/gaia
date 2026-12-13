@@ -34,7 +34,7 @@ mixin and calling its `register_*_tools()` method. Each row is the exact
 | Tool name | Import | Purpose |
 |-----------|--------|---------|
 | `rag` | `from gaia.agents.tools.rag_tools import RAGToolsMixin` | Document retrieval |
-| `code_index` | `from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin` | Semantic code search (FAISS) |
+| `code_index` | `from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin` | Semantic code search (exact vector search) |
 | `file_search` | `from gaia.agents.tools.file_tools import FileSearchToolsMixin` | Fuzzy/glob file search |
 | `file_io` | `from gaia.agents.tools.file_io_tools import FileIOToolsMixin` | Read/write/edit files |
 | `file_monitor` | `from gaia.agents.tools.file_monitor_tools import FileToolsMixin` | Watch directories for new documents |

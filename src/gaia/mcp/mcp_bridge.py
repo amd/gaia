@@ -43,6 +43,11 @@ from gaia.llm.retry import (  # pylint: disable=wrong-import-position
     model_retry_notices,
 )
 from gaia.logger import get_logger  # pylint: disable=wrong-import-position
+from gaia.mcp.bind import (  # pylint: disable=wrong-import-position,unused-import
+    AUTH_TOKEN_ENV_VAR,
+    BridgeBindError,
+    resolve_bind_host,
+)
 from gaia.mcp.ports import MCP_BRIDGE_PORT  # pylint: disable=wrong-import-position
 from gaia.mcp.protocol import (  # pylint: disable=wrong-import-position
     MCP_PROTOCOL_VERSION,
@@ -56,9 +61,6 @@ logger = get_logger(__name__)
 # Global verbose flag for request logging
 VERBOSE = False
 
-# Environment variable used to hand the bridge its auth token without exposing
-# it in the process command line.
-AUTH_TOKEN_ENV_VAR = "GAIA_MCP_AUTH_TOKEN"
 
 # Paths reachable without credentials even when a token is configured. /health
 # returns only liveness plus agent/tool counts, so orchestrator probes and
@@ -836,35 +838,6 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
 
-def resolve_bind_host(host, authenticated=False):
-    """Map the requested host to the address the socket actually binds.
-
-    "localhost" must never widen beyond loopback. On non-Windows it resolves to
-    127.0.0.1 (Python may otherwise bind ::1, which curl can't reach by
-    default). Binding all interfaces requires the caller to pass a wildcard
-    address explicitly, and is logged — as a warning when no auth token is
-    configured, since then anyone on the network can invoke the bridge's tools.
-    """
-    if host == "localhost" and sys.platform != "win32":
-        return "127.0.0.1"
-    if host in ("0.0.0.0", "::"):  # nosec B104 - explicit caller opt-in only
-        if authenticated:
-            logger.info(
-                "MCP bridge binding to ALL network interfaces (%s) with "
-                "authentication enabled.",
-                host,
-            )
-        else:
-            logger.warning(
-                "MCP bridge binding to ALL network interfaces (%s). The bridge is "
-                "UNAUTHENTICATED - anyone on the network can invoke its tools. "
-                "Pass --auth-token, or use --host localhost unless network "
-                "exposure is intentional.",
-                host,
-            )
-    return host
-
-
 def create_server(bridge, bind_host, port):
     """Build the bridge's HTTP server: one thread per request.
 
@@ -889,14 +862,17 @@ def start_server(
     base_url=None,
     verbose=False,
     auth_token=None,
+    allow_remote=False,
 ):
     """Start the HTTP MCP server."""
+    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
+    bind_host = resolve_bind_host(
+        host, authenticated=bool(auth_token), allow_remote=allow_remote
+    )
+
     # Fix Windows Unicode
     if sys.platform == "win32":
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-
-    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
-    bind_host = resolve_bind_host(host, authenticated=bool(auth_token))
 
     logger.info(f"Creating MCP bridge for {host}:{port}")
 
@@ -995,6 +971,11 @@ def build_parser():
             f"/health. Defaults to ${AUTH_TOKEN_ENV_VAR}."
         ),
     )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires an auth token.",
+    )
     return parser
 
 
@@ -1009,9 +990,18 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     apply_login_path()
-    start_server(
-        args.host, args.port, args.base_url, args.verbose, auth_token=args.auth_token
-    )
+    try:
+        start_server(
+            args.host,
+            args.port,
+            args.base_url,
+            args.verbose,
+            auth_token=args.auth_token,
+            allow_remote=args.allow_remote,
+        )
+    except BridgeBindError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
 
 
 if __name__ == "__main__":

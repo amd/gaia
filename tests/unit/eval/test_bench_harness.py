@@ -401,6 +401,7 @@ def _gaiacpp_run(tmp_path, monkeypatch, events, timed_out=False, code=0):
 
     def fake_launch(cmd, *, stdout_path, stdin_path, **kwargs):
         seen.update(cmd=cmd, stdin=stdin_path.read_text(), env=kwargs["env"])
+        seen["respond"] = kwargs.get("respond")
         stdout_path.write_text("\n".join(json.dumps(e) for e in events))
         return code, timed_out
 
@@ -438,6 +439,48 @@ def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monke
     # Kept for reading why a run stopped, under a key that still reads as GAIA's.
     assert [e["type"] for e in run.transcript["agent_events"]] == ["final"]
     assert not harness.transcripts.is_claude_code(run.transcript)
+
+
+def _decision(event):
+    return json.loads(harness.answer_gaiacpp(json.dumps(event)))
+
+
+def test_gaiacpp_shell_cards_are_approved_so_it_can_run_the_tests(
+    tmp_path, monkeypatch
+):
+    _, seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    assert seen["respond"] is harness.answer_gaiacpp
+    card = {
+        "type": "needs_confirmation",
+        "action": "bash_execute",
+        "confirm_id": "ab12",
+    }
+    assert _decision(card) == {
+        "gaia_control": "tool_decision",
+        "decision": "allow",
+        "confirm_id": "ab12",
+    }
+
+
+def test_gaiacpp_is_not_let_out_of_the_working_directory():
+    card = {
+        "type": "needs_confirmation",
+        "action": "allow_path_access",
+        "confirm_id": "c3",
+    }
+    assert _decision(card)["decision"] == "timeout"
+
+
+@pytest.mark.parametrize("kind", ["final", "error"])
+def test_gaiacpp_input_closes_when_the_turn_ends(kind):
+    assert harness.answer_gaiacpp(json.dumps({"type": kind})) is harness.CLOSE_STDIN
+
+
+@pytest.mark.parametrize(
+    "line", ["", "Thinking...", '{"type": "tool_call"}', '{"type": "needs_conf', "[1]"]
+)
+def test_gaiacpp_other_output_gets_no_answer(line):
+    assert harness.answer_gaiacpp(line) is None
 
 
 def test_gaiacpp_tool_calls_read_like_the_python_agents(tmp_path, monkeypatch):
@@ -549,3 +592,46 @@ def test_a_fix_task_gives_the_agent_the_checkouts_import_roots(tmp_path):
         str(checkout / "hub/agents/gaia/python"),
     )
     assert gaiafix.import_roots(tmp_path / "nothing-here") == ()
+
+
+def _refused(tool):
+    return {
+        "type": "tool_result",
+        "tool": tool,
+        "data": {
+            "status": "error",
+            "error": f"Tool '{tool}' was not run: it needs approval and nobody could give it.",
+        },
+    }
+
+
+def test_a_refusal_for_want_of_an_answer_is_counted_and_a_folder_refusal_is_not():
+    card = {"type": "needs_confirmation", "action": "run_shell_command"}
+    leaves = {"type": "needs_confirmation", "action": harness.GAIACPP_PATH_PROMPT}
+    ran = {
+        "type": "tool_result",
+        "tool": "run_shell_command",
+        "data": {"status": "success"},
+    }
+    assert harness.unanswered_approvals([card, ran]) == 0
+    assert harness.unanswered_approvals([leaves, _refused("read_file")]) == 0
+    assert harness.unanswered_approvals([card, _refused("run_shell_command")]) == 1
+    assert (
+        harness.unanswered_approvals(
+            [leaves, _refused("read_file"), card, _refused("run_shell_command")]
+        )
+        == 1
+    )
+
+
+def test_a_run_whose_approvals_went_unanswered_is_not_scored(tmp_path, monkeypatch):
+    events = [
+        {"type": "needs_confirmation", "action": "run_shell_command"},
+        _refused("run_shell_command"),
+        {"type": "final", "answer": "I could not run the tests."},
+    ]
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, events)
+    assert run.error_kind == "unavailable"
+    assert "never answered" in run.error and "answer_gaiacpp" in run.error
+    answered, _seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    assert not answered.error

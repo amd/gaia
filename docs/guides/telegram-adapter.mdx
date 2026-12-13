@@ -38,10 +38,10 @@ It's a **messaging adapter**, not a separate agent: every conversation is backed
 
 ## Quick Start
 
-Start the adapter in the foreground, passing the token from BotFather and the Telegram user IDs allowed to talk to it:
+Start the adapter in the foreground, giving it the token from BotFather and the Telegram user IDs allowed to talk to it. Pipe the token in with `--token-stdin`, or set `GAIA_TELEGRAM_TOKEN`:
 
 ```bash
-gaia telegram start --token 123456789:ABCdef... --allowed-users 11111111
+gaia telegram start --token-stdin --allowed-users 11111111 < bot-token.txt
 ```
 
 The adapter first checks the token with Telegram; a rejected token stops startup with an error telling you to copy it again from @BotFather. It then begins polling. Open your bot in the Telegram app, send it a message, and you'll get a streamed reply. Press `Ctrl+C` to stop.
@@ -53,7 +53,7 @@ To find your own numeric user ID, message [@userinfobot](https://t.me/userinfobo
 ```
 
 <Note>
-  The token is supplied **only** via `--token` — there is no environment variable for it. Wrap the command in a script or shell history that keeps the token out of shared logs.
+  Give the token with `--token-stdin` or the `GAIA_TELEGRAM_TOKEN` environment variable. `--token <token>` still works, but it puts the token in your shell history and in the process list, where other accounts on the PC can read it, so the adapter warns when you use it.
 </Note>
 
 ## Core Usage
@@ -64,9 +64,9 @@ Use `--background` to run the adapter as a long-lived service. It writes a PID f
 
 ```bash
 gaia telegram start \
-  --token 123456789:ABCdef... \
+  --token-stdin \
   --allowed-users 11111111 \
-  --background
+  --background < bot-token.txt
 ```
 
 <Note>
@@ -79,9 +79,9 @@ gaia telegram start \
 
 ```bash
 gaia telegram start \
-  --token 123456789:ABCdef... \
+  --token-stdin \
   --allowed-users 11111111,22222222 \
-  --background
+  --background < bot-token.txt
 ```
 
 Anyone not on the list gets a short "not authorized" reply and their message is never sent to the model. Each refusal is logged with the rejected user's ID, so if someone who should have access is being turned away, find their ID in `~/.gaia/gaia.log` and add it to the list.
@@ -111,7 +111,7 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 
 | Command | Key options | Purpose |
 |---------|-------------|---------|
-| `gaia telegram start` | `--token` (required), `--allowed-users` (required), `--background` | Start polling Telegram |
+| `gaia telegram start` | `--token-stdin` or `GAIA_TELEGRAM_TOKEN` (required), `--allowed-users` (required), `--background` | Start polling Telegram |
 | `gaia telegram stop` | `--force` | Stop the background adapter |
 | `gaia telegram status` | `--health-host`, `--health-port` | Report adapter health |
 
@@ -120,6 +120,8 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 - **Long polling** — the adapter asks Telegram for new messages over HTTPS, so it needs no public URL or open port. Only new messages are fetched: edits to a message already sent are not answered, and commands other than `/start` are ignored. Only one process can poll a bot at a time; a second one stops with an error naming the conflict.
 - **Token stays out of logs** — the bot token is replaced with `REDACTED` in every logged URL and error message.
 - **Allowlist first** — every update, including `/start`, is checked against `--allowed-users` before a session is created or any model is called.
+- **Private chats only** — the bot answers only in a private chat with it. In a group it replies that it works only in a private chat, so other members never see your answers.
+- **No link previews** — replies are sent with link previews off, so Telegram never fetches a URL in an answer.
 - **No tool loop** — a Telegram session is a chat session, not an agent. There are no shell, file-write, or other action tools for a message to reach.
 - **Per-user sessions** — the adapter keeps one Agent SDK session per Telegram user ID, so conversation history stays separated between users. Sessions live in memory and are lost when the adapter restarts.
 - **Streaming replies** — responses stream back into the Telegram chat as the model generates them.

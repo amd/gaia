@@ -313,9 +313,9 @@ class GaiaAgentConfig(ChatAgentConfig):
     dynamic_skills: bool = True
     dynamic_skills_threshold: float = DEFAULT_SKILL_THRESHOLD
 
-    # Start on the core tools in short form and move to every tool at most once,
-    # so a first turn reads far less and the backend's prompt cache breaks at most
-    # once a session. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
+    # Start on the core tools in short form and add what each turn needs
+    # (GAIA_TOOL_LIST=jump: move to every tool at most once), so a first turn
+    # reads far less. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
     # via GAIA_DYNAMIC_TOOLS.
     dynamic_tools: bool = field(default_factory=lambda: GaiaConfig.load().dynamic_tools)
 

@@ -12,6 +12,7 @@
 "use strict";
 
 const childProcess = require("child_process");
+const { taskkillExe } = require("./process-tree.cjs");
 
 const QUERY_TIMEOUT_MS = 30000;
 const KILL_TIMEOUT_MS = 10000;
@@ -175,11 +176,12 @@ function summarizeHolders(raw, ownPid) {
 }
 
 /** End each pid and its children; a pid that has already exited is not an error. */
-async function endProcessTrees(pids, { execFile = childProcess.execFile } = {}) {
+async function endProcessTrees(pids, { execFile = childProcess.execFile, taskkill = taskkillExe } = {}) {
+  const exe = taskkill();
   for (const pid of pids) {
     await new Promise((resolve, reject) => {
       execFile(
-        "taskkill",
+        exe,
         ["/PID", String(pid), "/T", "/F"],
         { timeout: KILL_TIMEOUT_MS, windowsHide: true },
         (err, stdout, stderr) => {

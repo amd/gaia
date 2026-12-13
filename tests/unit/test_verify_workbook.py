@@ -1084,3 +1084,106 @@ def test_the_reference_examples_build_files_the_tool_accepts(agent, folders):
     assert (word["tables"], word["pictures"], word["warnings"]) == (1, 1, [])
     assert deck["status"] == "success", deck
     assert (deck["slides"], deck["charts"], deck["warnings"]) == (2, 1, [])
+
+
+# A check reads the workbook; it never lets the workbook fetch from elsewhere.
+
+
+def _recalc_spy():
+    calls = []
+
+    def _recalc(path):
+        calls.append(path)
+        raise RuntimeError("stop after the call is recorded")
+
+    return calls, _recalc
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=WEBSERVICE("http://example.invalid/x")',
+        '=webservice("http://example.invalid/x")',
+        '=_xlfn.WEBSERVICE("http://example.invalid/x")',
+        '=LEN( WEBSERVICE ("http://example.invalid/x"))',
+        "=[1]Sheet1!A1",
+        "='[1]Sheet1'!A1",
+        "=SUM([2]Data!A:A)",
+        "='[1]Q1 (draft), v2'!A1",
+        "='[1]It''s'!A1",
+        "=[1]!Rate",
+        "=cmd|' /c calc'!A0",
+        "='file:///C:/x.ods'#$Sheet1.A1",
+        "='FILE:///tmp/x.ods'#$Sheet1.A1",
+    ],
+)
+def test_a_formula_that_reaches_outside_is_never_recalculated(
+    data_book, tmp_path, formula
+):
+    data_book["Summary"]["B2"] = formula
+    calls, recalc = _recalc_spy()
+    result = check_workbook(
+        _save(data_book, tmp_path), opener=_open, recalculator=recalc
+    )
+    assert calls == []
+    assert result["recalculated"] is False
+    assert "outside itself" in result["recalc_skipped"]
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "xl/externalLinks/externalLink1.xml",
+        "xl/connections.xml",
+        "xl/queryTables/queryTable1.xml",
+        "XL/ExternalLinks/externalLink1.xml",
+    ],
+)
+def test_a_workbook_with_a_link_part_is_never_recalculated(data_book, tmp_path, part):
+    data_book["Summary"]["B2"] = "=SUM(Data!C2:C4)"
+    path = _save(data_book, tmp_path)
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr(part, "<x/>")
+    calls, recalc = _recalc_spy()
+    result = check_workbook(path, opener=_open, recalculator=recalc)
+    assert calls == []
+    assert part in result["recalc_skipped"]
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=SUM(Data!C2:C4)",
+        '=CONCATENATE("a|b", "[1]", "file:x", "webservice(")',
+        '=Data!C2&"|"',
+        "=Table1[[#This Row],[2024]]",
+        "=SUM(Table1[[2024]:[2025]])+'Q1 (draft)'!A1",
+    ],
+)
+def test_ordinary_formulas_are_still_recalculated(data_book, tmp_path, formula):
+    data_book["Summary"]["B2"] = formula
+    calls, recalc = _recalc_spy()
+    result = check_workbook(
+        _save(data_book, tmp_path), opener=_open, recalculator=recalc
+    )
+    assert len(calls) == 1
+    assert "recalc_skipped" not in result
+
+
+def test_a_sheet_name_with_a_bar_is_not_a_link(tmp_path):
+    wb = openpyxl.Workbook()
+    wb.active.title = "In|Out"
+    wb.active["A1"] = 3
+    wb.create_sheet("Summary")["A1"] = "='In|Out'!A1*2"
+    calls, recalc = _recalc_spy()
+    check_workbook(_save(wb, tmp_path), opener=_open, recalculator=recalc)
+    assert len(calls) == 1
+
+
+def test_the_private_profile_never_updates_links_or_runs_macros():
+    profile = workbook_check._ALWAYS_RECALC_PROFILE
+    assert re.search(
+        r'Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1<', profile
+    )
+    assert re.search(r'"MacroSecurityLevel" oor:op="fuse"><value>3<', profile)
+    assert re.search(r'"DisableMacrosExecution" oor:op="fuse"><value>true<', profile)
