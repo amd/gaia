@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,19 @@ GaiaServer runningGaiaServer();
 /// server, GAIA's running server, GAIA's stopped server on its last port, then
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
+
+/// `s` itself unless it is GaiaStopped. Then GAIA's running daemon (found in
+/// GAIA_DAEMON_HOME, else <GAIA_HOME>/host) is asked to start the server, as
+/// the TUI and gaiapy ask it, and the server it started is returned
+/// (GaiaRunning). With no daemon running, `s` is returned unchanged; a running
+/// daemon that can't start it throws, saying why and where its log is.
+/// Only for a run or a message that needs the model now: a probe never starts it.
+GaiaServer startStoppedGaiaServer(GaiaServer s);
+
+/// A running GAIA daemon couldn't start GAIA's stopped server.
+struct GaiaServerStartFailed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
 /// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,

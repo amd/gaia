@@ -70,7 +70,13 @@ def test_a_relayed_progress_line_stays_a_plain_status():
 @pytest.mark.asyncio
 async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
     """A short turn ends in seconds; the warning must still be there on reopening."""
-    warning = {"type": "status", "status": "warning", "message": _NOTICE}
+    warning = {
+        "type": "status",
+        "status": "warning",
+        "message": _NOTICE,
+        "key": "chat.mcpLoadFailed",
+        "params": {"namesSuffix": ": weatherbox", "error": "bad JSON"},
+    }
     tool = {"type": "tool_start", "tool": "search_file", "detail": "notes"}
     result = {"type": "tool_result", "title": "Found 2 files", "success": True}
     progress = {"type": "status", "status": "working", "message": "Reading"}
@@ -83,3 +89,51 @@ async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
         ("tool", "Using search_file", True),
     ]
     assert not any(s["active"] for s in steps)
+    # The saved row keeps its key/params, so a reopened chat renders it in the
+    # reader's language instead of the stored English label (#7116).
+    assert steps[0]["key"] == "chat.mcpLoadFailed"
+    assert steps[0]["params"] == {"namesSuffix": ": weatherbox", "error": "bad JSON"}
+
+
+_PARAMS = {"namesSuffix": ": weatherbox", "error": "bad JSON"}
+
+
+def test_the_translator_keeps_a_warnings_key_and_params():
+    source = SSEOutputHandler()
+    source.print_warning(_NOTICE, key="chat.mcpLoadFailed", params=_PARAMS)
+    [event] = _drain(source)
+
+    translator = CanonicalTranslator(run_id="run-1", agent_id="gaia")
+    assert translator.translate(event) == [
+        {
+            "type": "status",
+            "message": _NOTICE,
+            "level": "warning",
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        }
+    ]
+
+
+def test_the_relay_keeps_a_warnings_key_and_params():
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": _NOTICE,
+            "level": "warning",
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        },
+        GAIA_PROFILE,
+    )
+    assert _drain(handler) == [
+        {
+            "type": "status",
+            "status": "warning",
+            "message": _NOTICE,
+            "key": "chat.mcpLoadFailed",
+            "params": _PARAMS,
+        }
+    ]
