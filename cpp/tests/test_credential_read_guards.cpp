@@ -433,3 +433,39 @@ TEST(CredentialReadGuards, AGluedDirectoriesValueIsNotAPatternOption) {
     }
     fs::remove_all(dir);
 }
+
+// The working folder is clean, but a folder written as a shell expansion may be any folder at all.
+TEST(CredentialReadGuards, ASearchOfAFolderOnlyTheShellCanNameIsRefused) {
+    const fs::path dir = freshDir("expansion");
+    put(dir / "notes.txt", "hello\n");
+    put(dir / "src" / "main.cpp", "int main() {}\n");
+    const std::string cwd = dir.u8string();
+
+    for (const char* cmd :
+         {"grep -r KEY $HOME", "grep -r KEY \"$HOME\"", "grep -r KEY ${HOME}", "grep -r KEY ${HOME}/projects",
+          "grep -r KEY $(pwd)/..", "grep -r KEY `pwd`", "grep -rn KEY src $HOME", "rg KEY $HOME", "rg -i KEY ${X}",
+          "rg -e KEY $HOME", "grep -r KEY %USERPROFILE%", "findstr /s KEY %USERPROFILE%\\*.txt",
+          "find $HOME -name x -exec cat {} +", "cat $HOME/*", "head -1 ${HOME}/*", "grep KEY $HOME/*",
+          "ls && grep -r KEY $HOME"}) {
+        const std::string refusal = shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true);
+        EXPECT_NE(refusal.find("only known once the shell expands it"), std::string::npos) << cmd << ": " << refusal;
+    }
+    // An expansion in the search text, or in a file named outright, is not a folder to search.
+    for (const char* cmd : {"grep -r '$HOME' src", "grep -rn \"${NAME}\" src", "rg '$scope' src", "rg 'x$' src",
+                            "cat $HOME/notes.txt", "grep -r 100% src", "grep -r -e $X src"}) {
+        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
+    }
+    fs::remove_all(dir);
+}
+
+// What a substitution runs is still read as its own command.
+TEST(CredentialReadGuards, ACommandInsideASubstitutionIsStillChecked) {
+    const fs::path dir = projectWithCredentials("substitution");
+    const std::string cwd = dir.u8string();
+    for (const char* cmd : {"echo $(cat .env)", "echo `cat .env`", "echo ${X:-$(cat server.key)}", "cat ${D}/.env",
+                            "echo `cat notes.txt` `cat id_rsa`"}) {
+        EXPECT_NE(shellCredentialReadRefusal(cmd, cwd), "") << cmd;
+    }
+    EXPECT_EQ(shellCredentialReadRefusal("echo $(cat notes.txt) `cat notes.txt`", cwd), "");
+    fs::remove_all(dir);
+}

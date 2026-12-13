@@ -601,6 +601,7 @@ ShellWords shellWords(const std::string& command) {
     bool inWord = false;
     enum class Next { Word, Input, Output, HereDoc } next = Next::Word;
     char quote = 0;
+    bool inBackquote = false;
     const auto endWord = [&] {
         if (inWord) {
             if (next == Next::Input) out.inputs.push_back(word);
@@ -627,12 +628,27 @@ ShellWords shellWords(const std::string& command) {
             inWord = true;
         } else if (c == ' ' || c == '\t') {
             endWord();
+        } else if (c == '$' && i + 1 < command.size() && command[i + 1] == '{' &&
+                   command.find('}', i + 2) != std::string::npos &&
+                   command.find_first_of("$`(){};|&<>'\" \t\r\n", i + 2) >= command.find('}', i + 2)) {
+            // ${NAME} stays in its word, so a check of the word sees the expansion.
+            const size_t close = command.find('}', i + 2);
+            word += command.substr(i, close - i + 1);
+            inWord = true;
+            i = close;
+        } else if ((c == '$' && i + 1 < command.size() && command[i + 1] == '(') || (c == '`' && !inBackquote)) {
+            // A substitution standing as a word leaves a mark there; what it runs is a segment of its own.
+            if (!inWord) {
+                word = c == '`' ? "`" : "$(";
+                inWord = true;
+            }
+            newSegment();
+            if (c == '`') inBackquote = true;
+            else ++i;
         } else if (c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '\n' ||
                    c == '\r' || c == '{' || c == '}') {
+            if (c == '`') inBackquote = false;
             newSegment();
-        } else if (c == '$' && i + 1 < command.size() && command[i + 1] == '(') {
-            newSegment();
-            ++i;
         } else if (c == '<' || c == '>') {
             // `2>`: the digit is the stream, not a word.
             if (c == '>' && inWord && word.find_first_not_of("0123456789") == std::string::npos) {
@@ -728,18 +744,28 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
             std::vector<std::string> words(seg.begin() + static_cast<std::ptrdiff_t>(at), seg.end());
             words[0] = program;
             const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string());
+            const std::string unchecked =
+                found.unresolved
+                    ? "which folder '" + found.folder + "' names is only known once the shell expands it, so it "
+                      "can't be checked for credential files (.env, *.pem, ...). Write the folder out instead."
+                    : "'" + found.folder + "' is too large or can't be read to its end, so it can't be checked "
+                      "for credential files (.env, *.pem, ...). Name the files, or search a smaller folder.";
             if (found.search) {
                 return "Not run: `" + seg[at] + "` searches every file under a folder, and " +
-                       (found.file.empty() ? "'" + found.folder + "' is too large or can't be read to its end, so it "
-                                             "can't be checked for credential files (.env, *.pem, ...)."
-                                           : "that takes in the credential file '" + found.file + "'.") +
+                       (found.file.empty() ? unchecked : "that takes in the credential file '" + found.file + "'.") +
                        " Credential files never take part in a search, even after approval.";
             }
             if (found) {
-                return "Not run: `" + seg[at] + "` reading a wildcard " +
-                       (found.file.empty() ? "in '" + found.folder + "' can't be checked for credential files "
-                                             "(.env, *.pem, ...)."
-                                           : "would put the credential file '" + found.file + "' in the output.") +
+                std::string why;
+                if (!found.file.empty()) {
+                    why = "would put the credential file '" + found.file + "' in the output.";
+                } else if (found.unresolved) {
+                    why = "in '" + found.folder + "' can't be checked for credential files (.env, *.pem, ...): where "
+                          "it points is only known once the shell expands it. Write the folder out instead.";
+                } else {
+                    why = "in '" + found.folder + "' can't be checked for credential files (.env, *.pem, ...).";
+                }
+                return "Not run: `" + seg[at] + "` reading a wildcard " + why +
                        " Shell commands may not read it, even after approval.";
             }
         }

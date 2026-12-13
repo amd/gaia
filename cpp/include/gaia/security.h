@@ -72,7 +72,8 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 /// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
 /// word counts only when that file exists, since grep's pattern is no file. With
 /// `folderWide`, a wildcard that matches a credential file and a search down a folder that
-/// holds one (grep -r, rg, find -exec) are refused too, as is one too large to check;
+/// holds one (grep -r, rg, find -exec) are refused too, as is one too large to check or
+/// aimed at a folder written as a shell expansion ($HOME, ${X}, $(pwd), %USERPROFILE%);
 /// without it they are left to the workspace check, which asks. No approval lifts this refusal.
 GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd,
                                                 bool folderWide = false);

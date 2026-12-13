@@ -31,6 +31,7 @@ struct FolderWideRead {
     std::string file;       // the credential file it reaches, "" for none
     std::string folder;     // the folder that could not be checked to its end, "" when it could
     bool search = false;    // a recursive search, not a wildcard
+    bool unresolved = false;  // `folder` is a shell expansion ($HOME, $(pwd), %USERPROFILE%) GAIA can't follow
     explicit operator bool() const { return !file.empty() || !folder.empty(); }
 };
 

@@ -1341,6 +1341,22 @@ size_t grepSearchTextIndex(const std::vector<std::string>& words) {
     return 0;
 }
 
+// A word the shell rewrites before the program sees it, as gaiapy's _UNRESOLVED_EXPANSION reads it.
+bool hasUnresolvedExpansion(const std::string& w) {
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (w[i] == '`') return true;
+        if (w[i] == '$' && i + 1 < w.size()) {
+            const unsigned char next = static_cast<unsigned char>(w[i + 1]);
+            if (next == '(' || next == '{' || next == '_' || std::isalpha(next)) return true;
+        }
+        if (w[i] == '%') {
+            const size_t close = w.find('%', i + 1);
+            if (close != std::string::npos && close > i + 1) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
     static const std::string option = "--include=";
     std::vector<std::string> includes;
@@ -1381,6 +1397,13 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
     const std::vector<std::string> includes = grep && searchesDown ? grepIncludes(words) : std::vector<std::string>{};
     const bool follows = followsLinks(grep ? asGrep : words);
     const size_t pattern = grep ? grepSearchTextIndex(asGrep) : 0;
+    // rg and the like take their pattern first: a $ in it is regex, not the shell's.
+    size_t searchText = pattern;
+    if (treeSearchers.count(program) && !has({"-e", "--regexp", "-f", "--file"})) {
+        for (size_t i = 1; i < words.size() && searchText == 0; ++i) {
+            if (!words[i].empty() && words[i][0] != '-') searchText = i;
+        }
+    }
     const fs::path base = fs::u8path(fromShellPath(cwd));
     size_t scanned = 0;
     const auto searched = [&](const fs::path& folder) {
@@ -1401,6 +1424,18 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
         }
         const bool wildcard = w.find_first_of("*?[") != std::string::npos;
         if (i == pattern && !wildcard) continue;
+        // Where it points is only known once the shell expands it, so it can't be checked.
+        // The value of an option that takes a pattern or a filter is not a place either.
+        static const std::set<std::string> valueOptions = {"-e", "--regexp", "-f", "--file", "-g", "--glob",
+                                                           "--include", "--exclude", "-t", "--type", "-m",
+                                                           "--max-count"};
+        const bool optionValue = valueOptions.count(words[i - 1]) != 0;
+        if ((searchesDown || wildcard) && i != searchText && !optionValue && hasUnresolvedExpansion(w)) {
+            out.folder = w;
+            out.search = searchesDown;
+            out.unresolved = true;
+            return out;
+        }
         const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
         const fs::path at = p.has_root_directory() || p.has_root_name() ? p : base / p;
         std::error_code ec;
