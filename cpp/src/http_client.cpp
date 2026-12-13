@@ -636,6 +636,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             });
         if (over) {
             cli.stop();  // the rest of the body is still on this connection
+            capped.truncated = true;
             // A long error page is still an error, not the content that was asked for.
             const bool redirect = capped.status >= 300 && capped.status < 400;
             if (!capped.ok() && !(redirect && config.returnRedirects)) {

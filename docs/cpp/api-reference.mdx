@@ -860,6 +860,7 @@ including `gaia/http_client.h` does not pull a 10k-line header into your build.
 
 struct HttpResponse {
     int status; std::string body; HttpHeaders headers;
+    bool truncated;                                   // body cut at maxResponseBytes
     bool ok() const;                                  // 2xx
     std::string header(const std::string& name,       // case-insensitive
                        const std::string& fallback = "") const;
@@ -922,7 +923,7 @@ request is in flight; once it returns true the request is dropped and
 `HttpError` is thrown, so a caller is never held for a whole read timeout.
 `LemonadeClient::setAbortCheck` sets it, which is how Stop ends a model load or
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
-returns what arrived.
+returns what arrived, with `truncated` set.
 
 `timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
 reply from a server that keeps sending. `postWithLimits` does: it throws
