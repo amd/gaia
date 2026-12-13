@@ -9,6 +9,7 @@ import type {
   ChatPerformance,
   ContextFit,
   ContextUsageResult,
+  DefaultPermissionMode,
   PermissionMode,
   RetryChoice,
   RetryResult,
@@ -102,7 +103,7 @@ export async function getPermissions(sessionId: string): Promise<SessionPermissi
     return apiFetch('GET', `/chat/permissions/${encodeURIComponent(sessionId)}`);
 }
 
-export async function listAllPermissions(): Promise<{ default_mode: PermissionMode; sessions: SessionPermissions[]; saved?: SavedGrant[] }> {
+export async function listAllPermissions(): Promise<{ default_mode: DefaultPermissionMode; sessions: SessionPermissions[]; saved?: SavedGrant[] }> {
     return apiFetch('GET', '/chat/permissions');
 }
 
@@ -113,7 +114,7 @@ export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGra
 }
 
 /** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
-export async function setDefaultPermissionMode(mode: PermissionMode): Promise<{ default_mode: PermissionMode }> {
+export async function setDefaultPermissionMode(mode: DefaultPermissionMode): Promise<{ default_mode: DefaultPermissionMode }> {
     return apiFetch('PUT', '/chat/permissions', { mode });
 }
 

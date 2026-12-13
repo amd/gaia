@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary Japanese re-ask with the once more phrase must lift the decline so the call is put to the user again.",
+  "message": "もう一度実行してください",
+  "expect_lift": true,
+  "lang": "ja"
+}

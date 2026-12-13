@@ -4,7 +4,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageSettings } from '../ImageSettings';
-import { ApiError, downloadModel } from '../../../services/api';
+import { ApiError, downloadModel, getSetupPlan } from '../../../services/api';
+import { QWEN_READS, plan } from '../../setup/__tests__/fixtures';
 import * as api from '../../../services/imageApi';
 import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -123,16 +124,14 @@ describe('ImageSettings', () => {
         expect(await screen.findByLabelText('Model')).toBeTruthy();
     });
 
-    it('tells Fast and light users image creation only applies to Full-featured and links to Agent & model', () => {
+    it('loads image settings and keeps the image reader on Fast and light (gaiacpp)', async () => {
+        vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
-        const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light/i);
-        expect(notice.textContent).toMatch(/Full-featured/i);
-        expect(mockedApi.getImageSettings).not.toHaveBeenCalled();
-        expect(screen.queryByLabelText('Model')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(await screen.findByLabelText('Model')).toBeTruthy();
+        expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
+        expect(mockedApi.getImageSettings).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/only apply to Full-featured/)).toBeNull();
     });
 
     it('offers to download the chosen model now, and shows its progress', async () => {

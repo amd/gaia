@@ -114,6 +114,23 @@ describe('PermissionsSettings', () => {
         await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledWith('chat-3', 'ask'));
     });
 
+    it('turns off Workspace for a chat, by its own name', async () => {
+        mockedApi.listAllPermissions.mockResolvedValue({
+            default_mode: 'ask', sessions: [{ session_id: 'chat-4', mode: 'workspace', grants: [] }],
+        });
+        render(<PermissionsSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Turn off Workspace' }));
+        expect(screen.queryByRole('button', { name: 'Turn off full access' })).toBeNull();
+        await waitFor(() => expect(mockedApi.setPermissionMode).toHaveBeenCalledWith('chat-4', 'ask'));
+    });
+
+    it('never offers Workspace as the default for new chats', async () => {
+        mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [] });
+        render(<PermissionsSettings />);
+        const radios = await screen.findAllByRole('radio');
+        expect(radios.map((r) => r.textContent)).toEqual(['Ask', 'Auto', 'Full access']);
+    });
+
     describe('default for new chats', () => {
         const choice = async (name: 'Ask' | 'Auto' | 'Full access') => {
             const radio = await screen.findByRole('radio', { name });

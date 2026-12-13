@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -90,6 +91,10 @@ type FlagshipModel struct {
 	gateChatModel string
 	// launchNotice is shown once in the first chat frame.
 	launchNotice string
+	// daemonNotice collects deferred-restart notes from the daemon client,
+	// which calls back off the Update goroutine; drained into launchNotice
+	// when the chat opens.
+	daemonNotice *noticeBox
 	// updateCheck asks the first chat to check for a newer GAIA release.
 	updateCheck bool
 	// terminalVersion is the release stamped into this TUI binary.
@@ -737,6 +742,26 @@ func (m FlagshipModel) logf(format string, args ...any) {
 	control.DevLogf(format, args...)
 }
 
+// launchWorkspace is whether this launch starts in workspace mode: the user
+// trusted the folder GAIA runs in (/workspace always), and the agent is one
+// that has the mode. A trust list that can't be read trusts nothing.
+func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
+	// Only the flagship has the mode; another agent never hears of it.
+	if m.fullAccess || agent.Native || agent.ID != catalog.FlagshipID {
+		return false
+	}
+	folder, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	saved := preflight.ReadWorkspaceFolders()
+	if saved.Err != nil {
+		m.logf("could not read the trusted workspace folders: %v", saved.Err)
+		return false
+	}
+	return saved.WorkspaceTrusted(folder)
+}
+
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
 	m.settleChatModel(agent)
@@ -750,6 +775,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 			Model:       m.launchModel(agent),
 			Trace:       m.trace,
 			FullAccess:  m.fullAccess,
+			Workspace:   m.launchWorkspace(agent),
 			UseClaude:   m.useClaude,
 			ClaudeModel: m.claudeModel,
 			HistoryFile: plan.file,
@@ -821,6 +847,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		// It explains this launch only; an /agents switch must not repeat it.
 		m.fullAccessNotice = ""
 	}
+	m = m.drainDaemonNotice()
 	if m.launchNotice != "" {
 		chatModel = chatModel.WithNotice(m.launchNotice)
 		m.launchNotice = ""

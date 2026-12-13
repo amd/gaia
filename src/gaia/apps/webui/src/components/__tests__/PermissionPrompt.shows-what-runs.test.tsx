@@ -9,7 +9,9 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificationStore';
+import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
+import type { SystemStatus } from '../../types';
 
 const originalRespond = useNotificationStore.getState().respondToPermission;
 
@@ -42,8 +44,9 @@ beforeEach(() => {
     useNotificationStore.setState({ notifications: [], respondToPermission: vi.fn() });
 });
 afterEach(() => {
-    vi.restoreAllMocks();
     useNotificationStore.setState({ notifications: [], respondToPermission: originalRespond });
+    useChatStore.setState({ systemStatus: null });
+    vi.restoreAllMocks();
 });
 
 describe('a permission card shows what will run', () => {
@@ -84,7 +87,30 @@ describe('a permission card shows what will run', () => {
         expect(screen.queryByTestId('perm-decoded')).not.toBeInTheDocument();
     });
 
-    it("shows cmd's reading of a caret-escaped command on Windows", () => {
+    it("shows cmd's reading of a caret-escaped command when GAIA runs on Windows", () => {
+        useChatStore.setState({ systemStatus: { host_os: 'windows' } as SystemStatus });
+        show({ toolArgs: { command: 'de^l plain.txt' } });
+        expect(screen.getByTestId('perm-cmd-reading')).toHaveTextContent('del plain.txt');
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Windows reads it as:');
+    });
+
+    it.each(['macos', 'linux'])('says nothing about Windows when GAIA runs on %s', (host_os) => {
+        useChatStore.setState({ systemStatus: { host_os } as SystemStatus });
+        const card = show({ toolArgs: { command: "pdftotext x.pdf - | grep -n '^Table 3'" } });
+        expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+        expect(card).not.toHaveTextContent('Windows');
+        expect(card).toHaveTextContent("grep -n '^Table 3'");
+    });
+
+    it("goes by this device when the backend's system is not known yet", () => {
+        useChatStore.setState({ systemStatus: null });
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+        show({ toolArgs: { command: "grep '^a' f" } });
+        expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+    });
+
+    it("goes by this device, on Windows, when the backend's system is not known yet", () => {
+        useChatStore.setState({ systemStatus: null });
         vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
         show({ toolArgs: { command: 'de^l plain.txt' } });
         expect(screen.getByTestId('perm-cmd-reading')).toHaveTextContent('del plain.txt');
@@ -96,6 +122,27 @@ describe('a permission card shows what will run', () => {
         show({ toolArgs: { command: 'echo hello^world && grep ^foo notes.txt' } });
         expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
         expect(screen.getByRole('alertdialog')).not.toHaveTextContent('Windows reads it as:');
+    });
+
+    // #10120/#10078: the reading is cmd.exe's, so only Windows offers it.
+    it.each([
+        ['Win32', true],
+        ['MacIntel', false],
+        ['Linux x86_64', false],
+    ])('on %s, the cmd reading is %s shown', (platform, shown) => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+        show({ toolArgs: { command: 'de^l plain.txt' } });
+        if (shown) {
+            expect(screen.getByTestId('perm-cmd-reading')).toHaveTextContent('del plain.txt');
+        } else {
+            expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+        }
+    });
+
+    it('shows no cmd reading when every caret is quoted, since the text did not change', () => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+        show({ toolArgs: { command: 'echo "a ^& b"' } });
+        expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
     });
 
     it('adds nothing to an ordinary command', () => {

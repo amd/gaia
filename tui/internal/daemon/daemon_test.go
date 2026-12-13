@@ -733,6 +733,9 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(2)
 		}
 	}
+	if output := os.Getenv("GAIA_TUI_TEST_OUTPUT"); output != "" {
+		fmt.Fprintln(os.Stderr, output)
+	}
 	if code := os.Getenv("GAIA_TUI_TEST_EXIT"); code != "" {
 		fmt.Fprintln(os.Stderr, "helper: simulated launcher failure")
 		n, _ := strconv.Atoi(code)

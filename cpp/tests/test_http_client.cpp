@@ -198,6 +198,20 @@ TEST(HttpClientTest, ReconnectsAfterAStreamIsStoppedEarly) {
     EXPECT_FALSE(http.get("/test/peer").body.empty());
 }
 
+TEST(HttpClientTest, ReconnectsAfterARequestThatFailed) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"error":"upstream exploded"})", 500);
+    HttpClient http(server.baseUrl());
+
+    const std::string first = http.get("/test/peer").body;
+    ASSERT_FALSE(first.empty());
+    EXPECT_THROW(http.post("/api/v1/chat/completions", "{}"), HttpError);
+
+    const std::string next = http.get("/test/peer").body;
+    EXPECT_FALSE(next.empty());
+    EXPECT_NE(next, first);
+}
+
 TEST(HttpClientTest, SeparateServersGetSeparateConnections) {
     bench::MockLlmServer a;
     bench::MockLlmServer b;
@@ -816,11 +830,32 @@ TEST(HttpClientTest, AResponseSizeLimitStopsTheDownload) {
     EXPECT_EQ(capped.status, 200);
     EXPECT_EQ(capped.body.size(), 1000u);
     EXPECT_EQ(capped.body, std::string(1000, 'x'));
+    EXPECT_TRUE(capped.truncated) << "a body cut at the cap must say so";
 
     HttpResponse next = http.get("/api/v1/health");
     EXPECT_TRUE(next.ok()) << "the connection must be usable after a download was cut short";
     EXPECT_FALSE(next.body.empty());
     EXPECT_NE(next.body[0], 'x') << "left-over bytes of the big body were read as this reply";
+}
+
+TEST(HttpClientTest, ABodyExactlyAtTheSizeLimitIsNotMarkedCut) {
+    bench::MockLlmServer server;
+    HttpClientConfig cfg;
+    cfg.baseUrl          = server.baseUrl();
+    cfg.maxResponseBytes = 4u * 1024u * 1024u;  // the size of /test/big
+    HttpClient http(cfg);
+    const HttpResponse whole = http.get("/test/big");
+    EXPECT_EQ(whole.body.size(), cfg.maxResponseBytes);
+    EXPECT_FALSE(whole.truncated);
+
+    cfg.maxResponseBytes -= 1;
+    HttpClient oneShort(cfg);
+    const HttpResponse cut = oneShort.get("/test/big");
+    EXPECT_EQ(cut.body.size(), cfg.maxResponseBytes);
+    EXPECT_TRUE(cut.truncated);
+
+    HttpClient uncapped(server.baseUrl());
+    EXPECT_FALSE(uncapped.get("/test/big").truncated);
 }
 
 TEST(HttpClientTest, AnErrorPageOverTheSizeLimitIsStillAnError) {

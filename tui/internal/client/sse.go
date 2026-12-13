@@ -129,6 +129,10 @@ type SSEOptions struct {
 	// Trace records every canonical event this client receives, verbatim. Nil
 	// means tracing is off (--trace not passed).
 	Trace *event.TraceWriter
+	// Workspace starts the conversation in workspace mode over the folder GAIA
+	// was started in (a folder the user trusted, /workspace always). It rides
+	// on the first /query, so that turn's first tool is already covered.
+	Workspace bool
 }
 
 // SSEClient drives one agent through the GAIA daemon's relay: it ensures the
@@ -178,6 +182,14 @@ type SSEClient struct {
 	sessionID string
 	// model is what every turn is sent with; SetTurnModel changes it.
 	model string
+	// workspace is the conversation's workspace mode (sse_workspace.go):
+	// workspaceSet once it was ever chosen, so every later /query carries it
+	// (on, or off) and a session rebuilt by the sidecar gets it back.
+	workspaceSet         bool
+	workspace            bool
+	workspaceFolder      string
+	workspaceAtLaunch    bool
+	workspaceCommandsAsk *string
 }
 
 // runHandle is the cancel side of the currently streaming run.
@@ -205,7 +217,7 @@ func NewSSEClient(agentID string, dc *daemon.Client, opts SSEOptions) *SSEClient
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
-	return &SSEClient{
+	s := &SSEClient{
 		agentID:    agentID,
 		daemon:     dc,
 		opts:       opts,
@@ -213,6 +225,10 @@ func NewSSEClient(agentID string, dc *daemon.Client, opts SSEOptions) *SSEClient
 		done:       make(chan struct{}),
 		cancelHTTP: &http.Client{Timeout: cancelTimeout},
 	}
+	if opts.Workspace {
+		s.startInWorkspace()
+	}
+	return s
 }
 
 type queryRequest struct {
@@ -240,6 +256,9 @@ type queryRequest struct {
 	// That same folder as the session's file scope, as `gaia -p` sends it, so
 	// the agent looks there first and reads there without asking.
 	AllowedPaths []string `json:"allowed_paths,omitempty"`
+	// Workspace mode (sse_workspace.go): a POINTER, because an empty list is
+	// a real answer ("off") and nil omits the key for a peer below 2.35.
+	WorkspaceFolders *[]string `json:"workspace_folders,omitempty"`
 }
 
 // Send starts one turn. The returned channel carries the canonical event types
@@ -314,6 +333,10 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		}
 		allowedPaths = []string{workingDirectory}
 	}
+	workspaceFolders, err := s.workspaceForQuery(peer)
+	if err != nil {
+		return nil, err
+	}
 
 	payload, err := json.Marshal(queryRequest{
 		Query:              query,
@@ -326,6 +349,7 @@ func (s *SSEClient) Send(ctx context.Context, query string) (<-chan interface{},
 		Surface:            surface,
 		WorkingDirectory:   workingDirectory,
 		AllowedPaths:       allowedPaths,
+		WorkspaceFolders:   workspaceFolders,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("could not encode the '%s' query request: %w", s.agentID, err)

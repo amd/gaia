@@ -720,6 +720,25 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.emitRunResult({{"status", "success"}, {"result", "a"}, {"steps_taken", 9}, {"tool_calls", 8},
+                     {"cleared_tool_results", 3}, {"cleared_tool_tokens", 5120}});
+    h.emitRunResult({{"status", "success"}, {"result", "b"}, {"steps_taken", 1},
+                     {"cleared_tool_results", 0}, {"cleared_tool_tokens", 0}});
+    h.emitRunResult({{"status", "cancelled"}, {"result", "c"}, {"cleared_tool_results", 2}});
+    expectStdioContract(sink.lines());
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 3u);
+    EXPECT_EQ(ev[0]["usage"]["cleared_tool_results"], 3);
+    EXPECT_EQ(ev[0]["usage"]["cleared_tool_tokens"], 5120);
+    EXPECT_FALSE(ev[1]["usage"].contains("cleared_tool_results")) << "a count of zero is left out";
+    EXPECT_FALSE(ev[1]["usage"].contains("cleared_tool_tokens"));
+    EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}})) << "a stopped turn reports nothing";
+}
+
 TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolResultPreview("bash_execute", {{"exit_code", 0}, {"stdout", ""}}), "Finished with no output");
     EXPECT_EQ(toolResultPreview("bash_execute", {{"exit_code", 2}, {"stderr", "boom"}}), "Failed (exit 2): boom");

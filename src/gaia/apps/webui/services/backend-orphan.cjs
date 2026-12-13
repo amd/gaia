@@ -13,6 +13,7 @@
 const realFs = require("fs");
 const path = require("path");
 const { spawnSync: realSpawnSync } = require("child_process");
+const { pidAlive } = require("./process-tree.cjs");
 
 // One record per running app, named for the app's pid: two copies of the app
 // sharing ~/.gaia (an installed app and a dev build) must not see each other's
@@ -86,16 +87,6 @@ function isGaiaBackendProcess(pid, deps = {}) {
   }
 
   return false;
-}
-
-function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: it exists but belongs to someone else.
-    return err.code === "EPERM";
-  }
 }
 
 function backendRecordPath(gaiaDir, ownerPid) {

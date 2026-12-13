@@ -390,6 +390,7 @@ struct Start {
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
+    int unsetWindow = 0;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -449,6 +450,7 @@ protected:
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
         so.launchEffort = s.launchEffort;
+        so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -1571,6 +1573,25 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
+// Workspace mode is the Python agent's (its commands run in an OS sandbox).
+// gaiacpp knows the verb so the shared contract holds, but changes nothing.
+TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-edits-" + std::to_string(rng()));
@@ -2385,6 +2406,44 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
     EXPECT_EQ(ping["model_remote"], true);
     EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
     EXPECT_TRUE(agent_->config().streaming);
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchSizesAnUnsetWindowToTheModel) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "a switch back to a local model drops the hosted window";
+
+    ask("/model venice.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072) << "a cloud model Lemonade routes is hosted too";
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchKeepsAWindowSetAtLaunch) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    start();  // unsetWindow 0: the launch named a window
+    ASSERT_TRUE(waitFor("status").is_object());
+    const int launch = agent_->config().contextSize;
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, launch);
     finish();
 }
 
