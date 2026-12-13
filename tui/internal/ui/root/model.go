@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -91,6 +92,9 @@ type FlagshipModel struct {
 	gateChatModel string
 	// launchNotice is shown once in the first chat frame.
 	launchNotice string
+	// launchTime is process start, handed to the first chat once for its
+	// ready-time clock (lastmodel.go). Zero when no caller set it.
+	launchTime time.Time
 	// daemonNotice collects deferred-restart notes from the daemon client,
 	// which calls back off the Update goroutine; drained into launchNotice
 	// when the chat opens.

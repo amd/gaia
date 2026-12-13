@@ -5,6 +5,7 @@ package root
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -169,6 +170,29 @@ func TestAPickAtTheGateIsHandedToTheChat(t *testing.T) {
 	defer m.preflight.Cancel()
 	if m.startupProvider != "amd" || m.startupModel != "amd.gpt-4.1" {
 		t.Fatalf("gate pick not handed on: provider=%q model=%q", m.startupProvider, m.startupModel)
+	}
+}
+
+// The process launch time is handed to the first chat once, at the same seam
+// as the startup turn and gate model. Clearing the root copy here is what
+// stops an /agents switch back to the flagship from counting the whole
+// session as its warm-up; the chat-side consumption itself is covered in
+// chat's warmup tests.
+func TestLaunchTimeIsHandedToTheFirstChatOnce(t *testing.T) {
+	agent := fixtureAgent(t, catalog.FlagshipID)
+	launch := time.Now().Add(-9 * time.Second)
+	m := NewFlagshipModel(agent, false).WithLaunchTime(launch)
+	if !m.launchTime.Equal(launch) {
+		t.Fatalf("launchTime = %v, want %v", m.launchTime, launch)
+	}
+	updated, _ := m.launchAgent(agent, true)
+	m = updated.(FlagshipModel)
+	if !m.launchTime.IsZero() {
+		t.Fatalf("launchTime must be consumed by the first chat, still %v", m.launchTime)
+	}
+	m2 := NewFlagshipModel(agent, false)
+	if !m2.launchTime.IsZero() {
+		t.Fatalf("a model with no launch time set must stay zero, got %v", m2.launchTime)
 	}
 }
 

@@ -341,6 +341,9 @@ type ChatModel struct {
 	warming    bool
 	warmHidden bool
 	warmStart  time.Time
+	// launchTime is process start, handed in by the host for the first
+	// warm-up only; startWarmUp consumes it (warmup.go).
+	launchTime time.Time
 	warmStep   string
 	warmDone   []string
 
