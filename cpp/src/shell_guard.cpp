@@ -858,7 +858,11 @@ std::string written(const Word& w) {
     for (const auto& p : w.parts) {
         std::string part;
         switch (p.kind) {
-            case Part::Lit: s += p.quoted ? requoted(p.text) : p.text; continue;
+            case Part::Lit:
+                // An empty quoted part only marks the word quoted; it stands alone only as ''.
+                if (p.quoted && p.text.empty() && w.parts.size() > 1) continue;
+                s += p.quoted ? requoted(p.text) : p.text;
+                continue;
             case Part::Var: part = "$" + p.text; break;
             case Part::Sub: part = "$(" + p.text + ")"; break;
             case Part::Unknown:
