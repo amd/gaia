@@ -9,10 +9,13 @@ sidecar credentials never leave the daemon for relayed traffic. The
 ``/daemon/v1/*`` control plane is untouched — this router is the second,
 data-plane mount over the same registry.
 
-Request bodies pass through unchanged, with one addition: a ``/query`` for a
-local model with no ``ctx_size``, to an agent that lists
-``capabilities.ctx_size``, gets the window GAIA sized for that model
-(``resolve_ctx_size``), as the Agent UI sends it.
+Request bodies pass through unchanged, with two additions, both as the Agent
+UI sends them: a ``/query`` for a local model with no ``ctx_size``, to an agent
+that lists ``capabilities.ctx_size``, gets the window GAIA sized for that model
+(``resolve_ctx_size``); and a ``/query`` naming a model with neither
+``vision_model`` nor ``vision_unavailable``, to an agent that lists
+``capabilities.vision_model``, gets the model that reads its pictures, or why
+none can (``vision_reader``).
 
 Behavior by upstream response type:
 
@@ -217,12 +220,12 @@ def _turn_model_is_local(model: str) -> bool:
     return cloud_model_provider(model, metadata) is None
 
 
-async def _accepts_turn_window(agent_id: str, base_url: str, bearer: str) -> bool:
-    """Whether the sidecar lists ``capabilities.ctx_size`` on its ``/version``.
+async def _sidecar_capabilities(agent_id: str, base_url: str, bearer: str) -> dict:
+    """What the sidecar lists under ``capabilities`` on its ``/version``.
 
-    An agent that doesn't would 422 on the unknown field. A sidecar that doesn't
-    answer gets the body unchanged: sending the turn then reports it, and a
-    crashed one is restarted and asked again.
+    An agent that doesn't list a field would 422 on it. A sidecar that doesn't
+    answer, or answers oddly, lists nothing: the body goes unchanged, sending
+    the turn then reports it, and a crashed one is restarted and asked again.
     """
     client = httpx.AsyncClient(timeout=httpx.Timeout(CONNECT_TIMEOUT))
     try:
@@ -232,31 +235,33 @@ async def _accepts_turn_window(agent_id: str, base_url: str, bearer: str) -> boo
         )
     except httpx.HTTPError as e:
         logger.info("daemon relay: agent '%s' /version did not answer: %s", agent_id, e)
-        return False
+        return {}
     finally:
         await client.aclose()
     if reply.status_code != 200:
-        return False
+        return {}
     try:
         version = reply.json()
     except ValueError:
-        return False
+        return {}
     capabilities = version.get("capabilities") if isinstance(version, dict) else None
-    return isinstance(capabilities, dict) and capabilities.get("ctx_size") is True
+    return capabilities if isinstance(capabilities, dict) else {}
 
 
 async def _with_turn_window(
     agent_id: str, path: str, method: str, body: bytes, base_url: str, bearer: str
 ) -> bytes:
-    """*body* with the context window GAIA sized for its model, for a turn to an
-    agent that takes one per turn (gaiacpp).
+    """*body* with what the Agent UI adds to a gaiacpp turn and a terminal-app
+    turn lacks: the context window GAIA sized for its model, and the model that
+    reads its pictures.
 
-    The Agent UI sends ``ctx_size`` itself; a terminal-app turn has none, so a
-    model unloaded while idle came back at the agent's small launch window. Only
-    a local model the body names, never over a window the body already carries.
+    Without the window, a model unloaded while idle came back at the agent's
+    small launch window; without the reader, pictures went to a chat model that
+    can't see them. Only for a model the body names, never over a field the
+    body already carries, and only to an agent that lists the capability.
 
     Raises:
-        HTTPException: 502 when the window can't be worked out.
+        HTTPException: 502 when either can't be worked out.
     """
     if method != "POST" or path != "query":
         return body
@@ -264,29 +269,57 @@ async def _with_turn_window(
         payload = json.loads(body)
     except ValueError:
         return body
-    if not isinstance(payload, dict) or "ctx_size" in payload:
+    if not isinstance(payload, dict):
         return body
     model = payload.get("model")
     if not isinstance(model, str) or not model.strip():
         return body
-    if not _turn_model_is_local(model):
+    wants_window = "ctx_size" not in payload and _turn_model_is_local(model)
+    wants_reader = "vision_model" not in payload and "vision_unavailable" not in payload
+    if not (wants_window or wants_reader):
         return body
-    if not await _accepts_turn_window(agent_id, base_url, bearer):
+    capabilities = await _sidecar_capabilities(agent_id, base_url, bearer)
+    wants_window = wants_window and capabilities.get("ctx_size") is True
+    wants_reader = wants_reader and capabilities.get("vision_model") is True
+    if not (wants_window or wants_reader):
         return body
     from gaia.config import GaiaConfigError
-    from gaia.llm.lemonade_client import LemonadeClientError, resolve_ctx_size
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        resolve_ctx_size,
+        vision_reader,
+    )
     from gaia.llm.model_fit import ModelFitError
 
-    try:
-        payload["ctx_size"] = await run_in_threadpool(resolve_ctx_size, model)
-    except (LemonadeClientError, ModelFitError, GaiaConfigError) as e:
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"Could not work out the context window for {model}, so the "
-                f"message was not sent: {e}"
-            ),
-        ) from e
+    if wants_window:
+        try:
+            payload["ctx_size"] = await run_in_threadpool(resolve_ctx_size, model)
+        except (LemonadeClientError, ModelFitError, GaiaConfigError) as e:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not work out the context window for {model}, so the "
+                    f"message was not sent: {e}"
+                ),
+            ) from e
+    if wants_reader:
+        try:
+            reader, why = await run_in_threadpool(
+                lambda: vision_reader(model, LemonadeClient(verbose=False))
+            )
+        except (LemonadeClientError, GaiaConfigError) as e:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not work out which model reads pictures for {model}, "
+                    f"so the message was not sent: {e}"
+                ),
+            ) from e
+        if reader:
+            payload["vision_model"] = reader
+        elif why:
+            payload["vision_unavailable"] = why
     return json.dumps(payload).encode("utf-8")
 
 
