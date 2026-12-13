@@ -233,6 +233,12 @@ export interface ConnectorRow {
     oauth_setup_fields: ConnectorConfigField[];
     /** Label, example and help for each ``mcp_env_keys`` entry. */
     config_fields?: ConnectorConfigField[];
+    /**
+     * GAIA can create this connector's credential itself (mint on Connect),
+     * so the tile offers **Generate** beside the paste field. Only connectors
+     * whose service exposes a key-creation endpoint set this.
+     */
+    can_generate?: boolean;
     /** The service's page that creates what the user pastes back (a pre-filled Slack app). */
     setup_url?: string | null;
     /**
