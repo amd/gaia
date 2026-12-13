@@ -78,7 +78,8 @@ still hold their data next week. Everything below serves that.
    Fix what fails, then read it again.
 7. **Report.** Give the file name and say it is open beside the chat and
    keeps what the user enters. It is already running there: don't open it
-   in a browser, write no helper script, and don't tell the user to copy it.
+   in a browser, write no helper script, and don't ask the user to copy it
+   anywhere.
 
 ## When the user edits
 
