@@ -264,6 +264,44 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     expect(journey.config().default_model).toBe(UNTESTED_CHAT_MODEL);
 });
 
+// #10328: with Experimental backends turned on in Customize, the Loom model is
+// offered with an Untested backend tag, and setup runs its Test on it.
+test('Experimental backends offers a Loom model tagged Untested backend, and setup tests it', async ({ page, journey, say, shot, open }) => {
+    const LOOM = 'Qwen4-35B-A3B-Loom';
+    await journey.startFake({ models: [...ALL_MODELS, LOOM] });
+    await journey.startBackend();
+    await open();
+    await pastChecks(page, say);
+    await page.getByRole('button', { name: say('setup.plan.customize') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
+    await expect(page.locator(`[title="${LOOM}"]`), 'off: no model on an untested backend').toHaveCount(0);
+
+    // The input is drawn as a track; a person clicks the row's label.
+    await page.locator('label.setting-row', { hasText: say('settings.server.experimental') }).click();
+    const sheet = page.getByRole('alertdialog');
+    await expect(sheet).toContainText(say('settings.server.experimentalConfirmBody'));
+    await shot('experimental-confirm');
+    await sheet.getByRole('button', { name: say('settings.server.experimentalConfirm') }).click();
+    await expect(page.getByRole('switch', { name: say('settings.server.experimental') })).toBeChecked();
+
+    const change = page.getByRole('button', { name: say('setup.models.change') });
+    if (await change.count()) await change.click();
+    const chat = page.locator('.mc-job').first();
+    const more = chat.locator('details.mc-more');
+    if (await more.count() && !(await more.getAttribute('open'))) await more.locator('summary').click();
+    const row = chat.locator('li.mc-row', { has: page.locator(`[title="${LOOM}"]`) });
+    await expect(row.locator('.mc-chip.is-untested-backend')).toHaveText(say('setup.label.untestedBackend'));
+    await row.locator('label').click();
+    await expect(row.getByRole('radio')).toBeChecked();
+    await shot('untested-backend-offered');
+
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await testToReady(page, say, shot);
+    await expectTestsPassed(page, journey.url, ['chat', 'embedding', 'agent']);
+    expect(journey.config().default_model).toBe(LOOM);
+    expect(journey.config().experimental_backends).toBe(true);
+});
+
 // #10112: an image model already on the user's server is offered, and setup saves it.
 test('an image model already on the server can create images instead of downloading SDXL-Turbo', async ({ page, journey, say, shot, open }) => {
     const NOISE = 'TheNoise-Flux-Schnell';
@@ -452,7 +490,8 @@ test.describe('setup with gaiacpp as the agent', () => {
         await testToReady(page, say, shot);
         await shot('ready-gaiacpp');
         await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
-        expect(journey.config().flagship_agent).toBe('gaiacpp');
+        // gaiacpp is the default here, so picking it may leave flagship_agent unset.
+        expect(journey.config().flagship_agent ?? 'gaiacpp').toBe('gaiacpp');
         expect(journey.agentProgram(), 'the program that answered setup\'s test chat').toBe('gaiacpp');
 
         await page.getByRole('button', { name: say('setup.ready.start') }).click();

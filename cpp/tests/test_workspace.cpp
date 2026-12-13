@@ -5,6 +5,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
@@ -399,6 +400,83 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     reg.registerTool(Workspace::confineShell(sh, ws));
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "find / -name x"}})["status"], "error");
     EXPECT_EQ(calls, 1);
+}
+
+// A loaded skill's folder: read without asking, never written.
+TEST(WorkspaceTest, ReadOnlyRootsOpenReadsButNeverWrites) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    std::vector<std::string> loaded;
+    ws->setReadOnlyRoots([&loaded] { return loaded; });
+    const std::string ref = (d.other / "references" / "guide.md").u8string();
+    EXPECT_FALSE(ws->forReading()->checkPath(ref).empty()) << "nothing loaded yet";
+
+    loaded = {d.other.u8string()};  // asked for at each check: a skill loaded later counts
+    EXPECT_EQ(ws->forReading()->checkPath(ref), "");
+    EXPECT_FALSE(ws->checkPath(ref).empty()) << "a write is still judged on the roots alone";
+    EXPECT_FALSE(ws->contains(ref));
+
+    ToolInfo t;
+    t.parameters = {{"path", ToolParamType::STRING, true, ""}};
+    int calls = 0;
+    t.callback = [&calls](const json&) -> json {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    ToolRegistry reg;
+    t.name = "read";
+    reg.registerTool(Workspace::confineRead(t, ws, {"path"}));
+    t.name = "write";
+    reg.registerTool(Workspace::confine(t, ws, {"path"}));
+    EXPECT_EQ(reg.executeTool("read", json{{"path", ref}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("write", json{{"path", ref}})["status"], "error");
+    EXPECT_EQ(calls, 1);
+
+    loaded.clear();  // unloading the skill closes its folder again
+    EXPECT_EQ(reg.executeTool("read", json{{"path", ref}})["status"], "error");
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    std::ofstream(d.other / "SKILL.md") << "x";
+    const std::vector<std::vector<std::string>> cat = {{"cat", (d.other / "SKILL.md").u8string()}};
+    EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
+    EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+// The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
+// may read a read-only root, and any other program naming it, or run from inside it, is outside.
+TEST(WorkspaceTest, ReadOnlyRootsAreReadButNotChangedThroughTheShellGuard) {
+    Dirs d;
+    std::ofstream(d.other / "SKILL.md") << "x";
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    const auto view = ws->forReading();
+    const std::string skill = d.other.generic_u8string();
+    const std::string work = d.work.u8string();
+    const auto judge = [&](const std::string& command) { return judgeShellCommand(command, work, {}, view.get()); };
+
+    EXPECT_TRUE(view->readOnlyAt((d.other / "SKILL.md").u8string()));
+    EXPECT_FALSE(view->readOnlyAt((d.work / "a.txt").u8string()));
+    EXPECT_FALSE(ws->readOnlyAt((d.other / "SKILL.md").u8string())) << "only a view has read-only roots";
+
+    for (const std::string& read : {"SK=\"" + skill + "\"; cat \"$SK/SKILL.md\"", "cd \"" + skill + "\" && grep -n x SKILL.md",
+                                    "cat \"" + skill + "/SKILL.md\" > notes.txt"}) {
+        EXPECT_TRUE(judge(read).inside()) << read << ": " << judge(read).outsideWord;
+    }
+    for (const std::string& write : {"SK=\"" + skill + "\"; echo x > \"$SK/new.md\"", "rm \"" + skill + "/SKILL.md\"",
+                                     "cd \"" + skill + "\" && touch new.md", "mkdir \"" + skill + "/sub\"",
+                                     "sed -i s/x/y/ \"" + skill + "/SKILL.md\"",
+                                     "find \"" + skill + "\" -name '*.md' -delete",
+                                     "uniq \"" + skill + "/SKILL.md\" \"" + skill + "/out.md\"",
+                                     "xxd -r \"" + skill + "/SKILL.md\" \"" + skill + "/out.bin\"",
+                                     "cd \"" + skill + "\" && git branch other"}) {
+        EXPECT_FALSE(judge(write).outsideWord.empty()) << write;
+    }
 }
 
 // Folders and paths are UTF-8 strings, whatever the machine's code page.
@@ -942,6 +1020,15 @@ std::string raw(const std::string& s) { return s; }
 std::string u8(const fs::path& p) { return p.u8string(); }
 
 }  // namespace
+
+TEST(AllowedPathsTest, ReadOnlyRootsAreHeldToTheSettingToo) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.work}));
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{u8(d.work)});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{u8(d.other)}; });
+    EXPECT_FALSE(ws->forReading()->checkPath(u8(d.other / "SKILL.md")).empty());
+    EXPECT_EQ(ws->forReading()->checkPath(u8(d.work / "a.txt")), "");
+}
 
 TEST(AllowedPathsTest, UnsetLeavesTheRootsAlone) {
     Dirs d;

@@ -4,6 +4,7 @@
 #include "gaia/file_tools.h"
 
 #include "path_utils.h"
+#include "settings.h"
 #include "sha256.h"
 #include "windows_name.h"
 
@@ -29,6 +30,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
@@ -650,20 +652,7 @@ static std::string utf16ToUtf8(const std::string& raw) {
             }
         }
         if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // half of a pair on its own
-        if (cp < 0x80) out.push_back(static_cast<char>(cp));
-        else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
+        detail::appendUtf8(out, cp);
     }
     return out;
 }
@@ -1428,7 +1417,7 @@ std::string writeBlockOf(const fs::path& p) {
             return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
         }
     }
-    const std::string settings = paths::trim(paths::envValue("GAIACPP_CONFIG"));
+    const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
     if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
@@ -1470,12 +1459,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
 namespace {
 fs::path homeFolder() {
 #ifdef _WIN32
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
-    return home && *home ? fs::path(home) : fs::path();
+    const std::string home = getEnvVar("USERPROFILE");
 #else
-    const char* home = std::getenv("HOME");
-    return home && *home ? fs::u8path(home) : fs::path();
+    const std::string home = getEnvVar("HOME");
 #endif
+    return home.empty() ? fs::path() : fs::u8path(home);
 }
 
 bool hiddenPart(const fs::path& p) {
@@ -1828,8 +1816,8 @@ ToolInfo FileIOTools::fileSearch() {
         "Search for files by name pattern and/or content. The pattern supports "
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore "
-        "and the .git directory are skipped. Optionally filter by "
+        "root, otherwise against the file name. Files excluded by .gitignore, "
+        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
         "content_pattern (substring match within file contents).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {

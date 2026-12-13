@@ -7,6 +7,7 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <string>
 
 #include "gaia/export.h"
@@ -21,7 +22,7 @@ namespace gaia {
 /// Provides five tools:
 ///   - bash_execute: Run a shell command with timeout and output capture
 ///   - env_inspect: Inspect the shell environment, OS, PATH, and installed tools
-///   - get_system_info: OS, CPU, memory and disk figures
+///   - get_system_info: OS, CPU model, GPU/NPU names, memory and disk figures
 ///   - get_shell_state: Read the shell session's current and starting working directory
 ///   - reset_shell_session: Return the shell session to its starting directory and clear exported variables
 ///
@@ -68,14 +69,24 @@ public:
     /// Returns: {"shell": string, "os": string, "path": [string], "tools": {"name": bool}}
     static ToolInfo envInspect();
 
+    /// How Python 3 starts on this machine.
+    struct Python {
+        std::string command;  ///< What to type in the shell: "python", "py -3" or "python3"; "" for none.
+        std::string program;  ///< What gaiacpp itself runs: on Windows the quoted full path, so nothing in the working folder runs instead.
+    };
+
+    /// Python 3 as found on PATH now, skipping the Store's `python` alias, which runs nothing.
+    /// Only a name that may not be Python 3 (`python3` on Windows, `python` elsewhere) is started to check.
+    static Python findPython();
+
     /// get_system_info: the Python agent's tool of the same name, so "how much free disk space
     /// or memory do I have?" needs no shell command and no folder.
     /// Args: {} (no args)
     /// Policy: ALLOW (read-only, names no file)
-    /// Returns: {"status": "success", "os", "cpu_count", "cpu_percent", "memory_total_gb",
+    /// Returns: {"status": "success", "os", "cpu_model"?, "gpu_devices", "npu_devices", "cpu_count", "cpu_percent", "memory_total_gb",
     ///           "memory_available_gb", "memory_used_pct", "disk_total_gb", "disk_free_gb",
     ///           "disk_used_pct"}, with "note" naming any figure this machine would not give.
-    static ToolInfo systemInfo();
+    static ToolInfo systemInfo(std::function<json()> hardwareInfo = {});
 
     /// get_shell_state: Read the shell session's working directory without running a command.
     /// Args: {} (no args)
@@ -93,7 +104,7 @@ private:
     // Implementation callbacks
     static json doBashExecute(ShellSession& session, const json& args);
     static json doEnvInspect(const json& args);
-    static json doSystemInfo(const json& args);
+    static json doSystemInfo(const json& args, const std::function<json()>& hardwareInfo);
 
     /// Check if a command is available on PATH.
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.

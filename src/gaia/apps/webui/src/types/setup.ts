@@ -107,6 +107,8 @@ export interface SetupCatalogEntry {
     chat_choice: boolean;
     /** `verified`: GAIA's evals cover it. null for an optional model. */
     support: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested; separate from `support`. */
+    backend_untested?: boolean;
     /** GAIA reads images with this model itself, so no second model loads. */
     reads_images: boolean;
     /** Lemonade labels it `vision`; GAIA may not have tested it for reading images. */
@@ -320,6 +322,8 @@ export interface SetupPlan {
     lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean; models_folder?: string | null };
     chat_model: { id: string; user_set: boolean; size_gb: number | null; downloaded: boolean | null };
     recommended_model: string | null;
+    /** Backends GAIA hasn't tested, and their models, are offered. */
+    experimental_backends?: boolean;
     /** GAIA's own server isn't running yet, so the final pick comes once it is. */
     decided_after_server: boolean;
     /** GB of RAM other apps keep with the recommended model loaded; null when the model has its own GPU memory. */

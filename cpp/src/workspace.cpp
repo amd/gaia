@@ -124,9 +124,7 @@ const std::vector<std::string>& systemDirs() {
 std::string expandHome(const std::string& p) {
     if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
 #ifdef _WIN32
-        // Read wide: the narrow environment is in the code page, not UTF-8.
-        const wchar_t* profile = _wgetenv(L"USERPROFILE");
-        const std::string home = profile ? fs::path(profile).u8string() : std::string();
+        const std::string home = getEnvVar("USERPROFILE");
 #else
         const std::string home = getEnvVar("HOME");
 #endif
@@ -160,10 +158,10 @@ std::string expandCmdVariables(const std::string& command) {
         const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
             return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
         });
-        const wchar_t* value = plain ? _wgetenv(std::wstring(name.begin(), name.end()).c_str()) : nullptr;
+        std::string value;
         out.append(command, at, open - at);
-        if (value) {
-            out += fs::path(value).u8string();
+        if (plain && readEnvVar(name.c_str(), value)) {
+            out += value;
             at = close + 1;
         } else {
             out += '%';
@@ -511,6 +509,53 @@ void Workspace::addRoot(const std::string& path) {
 void Workspace::setRemedy(std::string remedy) {
     std::lock_guard<std::mutex> lock(mu_);
     remedy_ = std::move(remedy);
+}
+
+void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provider) {
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnly_ = std::move(provider);
+}
+
+std::shared_ptr<const Workspace> Workspace::forReading() const {
+    std::vector<std::string> roots;
+    std::function<std::vector<std::string>()> provider;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        provider = readOnly_;
+        remedy = remedy_;
+    }
+    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    if (!provider) return view;
+    for (const auto& extra : provider()) {
+        if (extra.empty()) continue;
+        for (auto& kept : view->withinCeiling(normalized(fs::u8path(expandHome(extra))))) {
+            std::lock_guard<std::mutex> lock(view->mu_);
+            if (std::find(view->roots_.begin(), view->roots_.end(), kept) != view->roots_.end()) continue;
+            view->roots_.push_back(kept);
+            view->readOnlyRoots_.push_back(std::move(kept));
+        }
+    }
+    return view;
+}
+
+bool Workspace::readOnlyAt(const std::string& real) const {
+    if (real.empty()) return false;
+    const std::string abs = spelled(fs::u8path(real));
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto readOnly = [&](const std::string& r) {
+        return std::find(readOnlyRoots_.begin(), readOnlyRoots_.end(), r) != readOnlyRoots_.end();
+    };
+    bool inReadOnly = false;
+    for (const auto& r : roots_) {
+        if (!under(abs, r)) continue;
+        if (!readOnly(r)) return false;
+        inReadOnly = true;
+    }
+    return inReadOnly;
 }
 
 bool Workspace::contains(const std::string& path) const {
@@ -1343,8 +1388,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
-        const char* cdPath = std::getenv("CDPATH");
-        if (cd && cdPath != nullptr && *cdPath != '\0') return false;
+        if (cd && !getEnvVar("CDPATH").empty()) return false;
         if (follows) {
             bool named = false;
             for (size_t i = 1; i < words.size(); ++i) {
@@ -1479,16 +1523,32 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
     return tool;
 }
 
+ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs) {
+    ToolCallback inner = std::move(tool.callback);
+    tool.callback = [inner, ws, pathArgs](const json& args) -> json {
+        const std::shared_ptr<const Workspace> view = ws->forReading();
+        for (const auto& name : pathArgs) {
+            if (!args.contains(name) || !args[name].is_string()) continue;
+            const std::string why = view->checkPath(args[name].get<std::string>());
+            if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+        }
+        return inner(args);
+    };
+    return tool;
+}
+
 ToolInfo Workspace::confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                                  std::string commandArg, bool posixShell,
                                  std::function<bool(const json&)> provenInside,
-                                 std::function<std::string()> shellCwd) {
+                                 std::function<std::string()> shellCwd,
+                                 std::function<std::shared_ptr<const Workspace>(const std::string&)> scopeFor) {
     ToolCallback inner = std::move(tool.callback);
-    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd](const json& args) -> json {
+    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd, scopeFor](const json& args) -> json {
         if (args.contains(commandArg) && args[commandArg].is_string() && !(provenInside && provenInside(args))) {
-            const std::string why = ws->judgeCommand(args[commandArg].get<std::string>(), posixShell,
-                                                     shellCwd ? shellCwd() : "")
-                                        .refusal;
+            const std::string command = args[commandArg].get<std::string>();
+            const std::shared_ptr<const Workspace> scope = scopeFor ? scopeFor(command) : ws;
+            const std::string why = scope->judgeCommand(command, posixShell, shellCwd ? shellCwd() : "").refusal;
             if (!why.empty()) return json{{"status", "error"}, {"error", why}};
         }
         return inner(args);
