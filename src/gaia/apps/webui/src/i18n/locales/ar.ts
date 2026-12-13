@@ -3899,6 +3899,8 @@ const messages: Messages = {
     'server.reply.openingFailed': 'فشل استدعاء النموذج عند الخطوة {n}، لذلك هذا الطلب غير مكتمل.',
     'server.reply.openingServerStopped': 'توقف خادم النماذج أثناء الإجابة، ولم يتمكن GAIA من إعادة تشغيله، لذلك هذا الطلب غير مكتمل.',
     'server.reply.nothingRun': 'لم يعمل شيء بعد.',
+    'server.reply.doneBefore.one': 'أُنجز قبل التوقف: {count} استدعاء أداة ({tools})؛ وما غيّرته بقي محفوظًا.',
+    'server.reply.doneBefore.other': 'أُنجز قبل التوقف: {count} من استدعاءات الأدوات ({tools})؛ وما غيّرته بقي محفوظًا.',
     'server.reply.pressStartAgain': 'اضغط «تشغيل خادم النماذج» أدناه، ثم أرسل رسالتك مرة أخرى.',
     'server.reply.nativeStopped': 'توقف خادم النماذج في GAIA، لذلك لم تُجب عن هذه الرسالة. اضغط «تشغيل خادم النماذج» أدناه، ثم أرسل رسالتك مرة أخرى.',
     'banner.restartHint': 'إذا استمرّ على هذه الحال، فأعد تشغيله:',

@@ -19,6 +19,7 @@ const SERVER_STOPPED_OPENING = 'The model server stopped while answering, and GA
 const NATIVE_STOPPED = "GAIA's model server stopped, so this message wasn't answered. "
     + 'Press Start the model server below, then send your message again.';
 const OPENING_RE = /^The model (stopped responding|call failed) at step (\d+), so this request is unfinished\./;
+const DONE_BEFORE_RE = /Done before it stopped: (\d+) tool calls? \(([^)]+)\); what they changed is kept\./;
 
 type CauseGroups = { subject: string; url?: string; provider?: string };
 
@@ -115,6 +116,13 @@ export function localizeServerDownReply(t: Translate, content: string, failure?:
     if (cause?.groups) {
         const groups = cause.groups as CauseGroups;
         text = `${text.slice(0, cause.index)}${t(causeKey('cause', groups), paramsOf(groups))}${text.slice(cause.index + cause[0].length)}`;
+    }
+    const doneBefore = DONE_BEFORE_RE.exec(text);
+    if (doneBefore) {
+        const translated = t.plural('server.reply.doneBefore', Number(doneBefore[1]), {
+            count: doneBefore[1], tools: doneBefore[2],
+        });
+        text = `${text.slice(0, doneBefore.index)}${translated}${text.slice(doneBefore.index + doneBefore[0].length)}`;
     }
     if (text.includes(NOTHING_RUN)) text = replaceOnce(text, NOTHING_RUN, t('server.reply.nothingRun'));
     if (text.includes(START_AGAIN)) text = replaceOnce(text, START_AGAIN, t('server.reply.startAgain'));

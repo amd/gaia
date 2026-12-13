@@ -53,6 +53,8 @@ REPLY_KEYS = [
     "server.reply.openingFailed",
     "server.reply.openingServerStopped",
     "server.reply.nothingRun",
+    "server.reply.doneBefore.one",
+    "server.reply.doneBefore.other",
     "server.reply.pressStartAgain",
     "server.reply.nativeStopped",
 ]
@@ -167,6 +169,32 @@ def test_reply_opening_and_tail_match_the_model_failure_answer():
         name_service=False,
     )
     assert failed.startswith(_reply("server.reply.openingFailed", n="1") + " ")
+
+    def done_line(conversation):
+        answer = Agent._model_failure_answer(
+            host,
+            conversation,
+            2,
+            stopped_responding=True,
+            cause=cause,
+            advice=_en_template("server.reply.startAgain"),
+            name_service=False,
+        )
+        return answer.split("\n\n")[1]
+
+    def tool(name):
+        return {"role": "tool", "name": name}
+
+    assert done_line([tool("read_file")]) == _reply(
+        "server.reply.doneBefore.one", count="1", tools="read_file 1x"
+    )
+    assert done_line(
+        [tool("read_file"), tool("read_file"), tool("run_shell_command")]
+    ) == _reply(
+        "server.reply.doneBefore.other",
+        count="3",
+        tools="read_file 2x, run_shell_command 1x",
+    )
 
 
 def test_reply_server_stopped_opening_matches_the_agent_and_native_wording():

@@ -3838,6 +3838,8 @@ const messages: Messages = {
     'server.reply.openingFailed': 'A chamada do modelo falhou na etapa {n}, então esta solicitação está inacabada.',
     'server.reply.openingServerStopped': 'O servidor de modelos parou enquanto respondia, e o GAIA não conseguiu reiniciá-lo, então esta solicitação está inacabada.',
     'server.reply.nothingRun': 'Nada tinha sido executado ainda.',
+    'server.reply.doneBefore.one': 'Feito antes de parar: {count} chamada de ferramenta ({tools}); o que foi alterado está mantido.',
+    'server.reply.doneBefore.other': 'Feito antes de parar: {count} chamadas de ferramenta ({tools}); o que foi alterado está mantido.',
     'server.reply.pressStartAgain': 'Pressione “Iniciar o servidor de modelos” abaixo e envie sua mensagem de novo.',
     'server.reply.nativeStopped': 'O servidor de modelos do GAIA parou, então esta mensagem não foi respondida. Pressione “Iniciar o servidor de modelos” abaixo e envie sua mensagem de novo.',
     'banner.restartHint': 'Se continuar assim, reinicie-o:',

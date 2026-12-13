@@ -35,6 +35,9 @@ const CAUSE = `The local model server at ${URL} isn't answering, so the message 
 const ENGINE = en('server.engineStartFailed');
 const RELAY_GAIA = `${en('server.serverDown')} ${en('server.serverDownHint')}`;
 const RELAY_OTHER = `${en('server.serverDown')} ${en('server.otherServerDownHint')}`;
+const TOOLS_ONE = 'Done before it stopped: 1 tool call (read_file 1x); what they changed is kept.';
+const TOOLS_MANY = 'Done before it stopped: 3 tool calls (read_file 2x, run_shell_command 1x); what they changed is kept.';
+const EMBEDDED_TOOLS = (done: string) => `${OPENING_FAILED} ${CAUSE}.\n\n${done}\n\n${START_AGAIN}`;
 const SERVER_STOPPED = 'The model server stopped while answering, and GAIA could not restart it, so this request is unfinished.'
     + `\n\nNothing had run yet.\n\nPress Start the model server below, then send your message again.`;
 const NATIVE_STOPPED = "GAIA's model server stopped, so this message wasn't answered. "
@@ -72,10 +75,14 @@ describe('localizeServerDownReply', () => {
         expect(tEn('server.reply.pressStartAgain'))
             .toBe('Press Start the model server below, then send your message again.');
         expect(tEn('server.reply.nativeStopped')).toBe(NATIVE_STOPPED);
+        expect(tEn.plural('server.reply.doneBefore', 1, { count: '1', tools: 'read_file 1x' })).toBe(TOOLS_ONE);
+        expect(tEn.plural('server.reply.doneBefore', 3, { count: '3', tools: 'read_file 2x, run_shell_command 1x' }))
+            .toBe(TOOLS_MANY);
     });
 
     it('renders every matched backend variant byte-identical in English', () => {
         for (const text of [...FULL, EMBEDDED(OPENING_FAILED, CAUSE), EMBEDDED(OPENING_STOPPED, CAUSE),
+            EMBEDDED_TOOLS(TOOLS_ONE), EMBEDDED_TOOLS(TOOLS_MANY),
             RELAY_GAIA, RELAY_OTHER, ENGINE, SERVER_STOPPED, NATIVE_STOPPED]) {
             expect(localizeServerDownReply(en, text, 'model_server_down'), text).toBe(text);
         }
@@ -98,6 +105,34 @@ describe('localizeServerDownReply', () => {
         expect(out).toContain('لم يعمل شيء بعد.');
         expect(out).toContain('شغّل خادم النماذج، ثم أرسل رسالتك مرة أخرى.');
         expect(out).toContain(NOTE);
+    });
+
+    it('translates the done-before line after one tool call and after several, tool list untouched', () => {
+        const one = localizeServerDownReply(ar, EMBEDDED_TOOLS(TOOLS_ONE), 'model_server_down');
+        expect(stripIsolates(one)).toContain('أُنجز قبل التوقف: 1 استدعاء أداة (read_file 1x)؛ وما غيّرته بقي محفوظًا.');
+        expect(one).toContain('\u2068read_file 1x\u2069');
+        const many = localizeServerDownReply(ar, `${EMBEDDED_TOOLS(TOOLS_MANY)}\n\n${NOTE}`, 'model_server_down');
+        const stripped = stripIsolates(many);
+        expect(stripped).toContain('أُنجز قبل التوقف: 3 من استدعاءات الأدوات (read_file 2x, run_shell_command 1x)؛ وما غيّرته بقي محفوظًا.');
+        expect(many).toContain('\u2068read_file 2x, run_shell_command 1x\u2069');
+        // The English sentence survives only as the bracketed gloss of its translation.
+        expect(stripped).not.toContain(`\n\n${TOOLS_MANY}\n\n`);
+        expect(stripped).toContain(NOTE);
+    });
+
+    it('translates the done-before line in German, Spanish and Portuguese, tool list untouched', () => {
+        const cases = [
+            ['de', 'Vor dem Abbruch erledigt: 3 Toolaufrufe (read_file 2x, run_shell_command 1x); die Änderungen bleiben erhalten.'],
+            ['es-419', 'Hecho antes de detenerse: 3 llamadas a herramientas (read_file 2x, run_shell_command 1x); lo que cambió se conserva.'],
+            ['pt-BR', 'Feito antes de parar: 3 chamadas de ferramenta (read_file 2x, run_shell_command 1x); o que foi alterado está mantido.'],
+        ] as const;
+        for (const [locale, sentence] of cases) {
+            const out = localizeServerDownReply(translator(locale), EMBEDDED_TOOLS(TOOLS_MANY), 'model_server_down');
+            expect(out, locale).toContain(sentence);
+            expect(out, locale).toContain('read_file 2x, run_shell_command 1x');
+        }
+        const deOne = localizeServerDownReply(translator('de'), EMBEDDED_TOOLS(TOOLS_ONE), 'model_server_down');
+        expect(deOne).toContain('Vor dem Abbruch erledigt: 1 Toolaufruf (read_file 1x); die Änderungen bleiben erhalten.');
     });
 
     it('keeps the fault note under a standalone sentence, in English as written', () => {
@@ -135,5 +170,8 @@ describe('localizeServerDownReply', () => {
         expect(localizeServerDownReply(ar, FULL[0], 'model_unavailable')).toBe(FULL[0]);
         expect(localizeServerDownReply(ar, FULL[0], undefined)).toBe(FULL[0]);
         expect(localizeServerDownReply(ar, FULL[0], null)).toBe(FULL[0]);
+        const malformed = EMBEDDED_TOOLS('Done before it stopped: many tool calls (read_file); what they changed is kept.');
+        expect(stripIsolates(localizeServerDownReply(ar, malformed, 'model_server_down')))
+            .toContain('Done before it stopped: many tool calls (read_file); what they changed is kept.');
     });
 });

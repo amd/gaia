@@ -3838,6 +3838,8 @@ const messages: Messages = {
     'server.reply.openingFailed': 'La llamada al modelo falló en el paso {n}, así que esta solicitud quedó sin terminar.',
     'server.reply.openingServerStopped': 'El servidor de modelos se detuvo mientras respondía y GAIA no pudo reiniciarlo, así que esta solicitud quedó sin terminar.',
     'server.reply.nothingRun': 'Todavía no se había ejecutado nada.',
+    'server.reply.doneBefore.one': 'Hecho antes de detenerse: {count} llamada a herramienta ({tools}); lo que cambió se conserva.',
+    'server.reply.doneBefore.other': 'Hecho antes de detenerse: {count} llamadas a herramientas ({tools}); lo que cambió se conserva.',
     'server.reply.pressStartAgain': 'Presiona «Iniciar el servidor de modelos» abajo y envía tu mensaje otra vez.',
     'server.reply.nativeStopped': 'El servidor de modelos de GAIA se detuvo, así que este mensaje no fue respondido. Presiona «Iniciar el servidor de modelos» abajo y envía tu mensaje otra vez.',
     'banner.restartHint': 'Si sigue así, reinícialo:',

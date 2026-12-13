@@ -3728,6 +3728,8 @@ const messages: Messages = {
     'server.reply.openingFailed': 'Der Modellaufruf ist bei Schritt {n} fehlgeschlagen, sodass diese Anfrage unvollendet ist.',
     'server.reply.openingServerStopped': 'Der Modellserver ist während der Antwort ausgefallen, und GAIA konnte ihn nicht neu starten, sodass diese Anfrage unvollendet ist.',
     'server.reply.nothingRun': 'Noch nichts wurde ausgeführt.',
+    'server.reply.doneBefore.one': 'Vor dem Abbruch erledigt: {count} Toolaufruf ({tools}); die Änderungen bleiben erhalten.',
+    'server.reply.doneBefore.other': 'Vor dem Abbruch erledigt: {count} Toolaufrufe ({tools}); die Änderungen bleiben erhalten.',
     'server.reply.pressStartAgain': 'Drücke unten auf „Modellserver starten“ und sende deine Nachricht dann erneut.',
     'server.reply.nativeStopped': 'GAIAs Modellserver ist ausgefallen, sodass diese Nachricht nicht beantwortet wurde. Drücke unten auf „Modellserver starten“ und sende deine Nachricht dann erneut.',
     'banner.restartHint': 'Wenn es so bleibt, starte ihn neu:',

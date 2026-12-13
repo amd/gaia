@@ -3901,6 +3901,8 @@ export const enMessages = {
     'server.reply.openingFailed': 'The model call failed at step {n}, so this request is unfinished.',
     'server.reply.openingServerStopped': 'The model server stopped while answering, and GAIA could not restart it, so this request is unfinished.',
     'server.reply.nothingRun': 'Nothing had run yet.',
+    'server.reply.doneBefore.one': 'Done before it stopped: {count} tool call ({tools}); what they changed is kept.',
+    'server.reply.doneBefore.other': 'Done before it stopped: {count} tool calls ({tools}); what they changed is kept.',
     'server.reply.pressStartAgain': 'Press Start the model server below, then send your message again.',
     'server.reply.nativeStopped': "GAIA's model server stopped, so this message wasn't answered. Press Start the model server below, then send your message again.",
     'banner.restartHint': 'If it stays this way, restart it:',
