@@ -7,6 +7,7 @@
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
+#include "gaia/local_only.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -930,6 +931,18 @@ UsageStats extractUsage(const json& responseJson) {
     return usage;
 }
 } // namespace
+
+std::string errorKindOf(const std::exception& e) {
+    if (dynamic_cast<const ModelNotListed*>(&e)) return "model_missing";
+    if (dynamic_cast<const CloudDisabledError*>(&e)) return "refused";
+    if (dynamic_cast<const ReplyLimitReached*>(&e) || dynamic_cast<const TimeLimitReached*>(&e)) return "limit";
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+        if (http->status() == 0) return "model_unreachable";
+        if (http->status() == 401 || http->status() == 403) return "auth";
+        if (http->status() == 429) return "limit";
+    }
+    return "";
+}
 
 namespace {
 bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
@@ -3929,6 +3942,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int lastLimit = cfg.replyTokenLimit();
     int lastBudget = cfg.reasoningBudget;  // the reasoning budget of the last request
     std::string llmError;       // the model call failure that ended the loop
+    std::string llmErrorKind;   // its errorKindOf, "" when none applies
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The server has no model by that name.
     bool modelNotListed = false;
@@ -4335,6 +4349,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             console_->printError(std::string("LLM error: ") + e.what());
             llmError = e.what();
+            llmErrorKind = errorKindOf(e);
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
@@ -5209,6 +5224,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
+    if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {

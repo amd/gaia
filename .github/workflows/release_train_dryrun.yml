@@ -309,13 +309,77 @@ jobs:
   #
   # `tag` names the version to stamp, which isn't a tag yet, so `ref` keeps the
   # checkout on this commit.
-  ui-rc:
-    name: Agent UI installers (rc)
-    needs: [plan, sidecar]
+  # ── The frozen GAIA core, once per flavor, as publish.yml freezes it ───────
+  # Frozen as the run starts; the real-engine check then waits for the sidecar
+  # (rc) and every packer below takes these cores instead of freezing its own.
+  # darwin-x64 is here because the dry run's terminal call packs it too.
+  core-rc:
+    name: GAIA core (rc)
+    needs: plan
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
+      needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 darwin-x64 linux-x64 linux-arm64'
+      tag: ${{ needs.plan.outputs.rc_tag }}
+      ref: ${{ github.sha }}
+      artifact_prefix: rc-
+      stage: freeze
+
+  core-rc-check:
+    name: GAIA core on a real engine (rc)
+    needs: [plan, core-rc, sidecar]
+    if: >-
+      !cancelled() &&
+      needs.core-rc.result == 'success' &&
       needs.sidecar.result == 'success'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 darwin-x64 linux-x64 linux-arm64'
+      tag: ${{ needs.plan.outputs.rc_tag }}
+      ref: ${{ github.sha }}
+      artifact_prefix: rc-
+      stage: check
+      flagship: artifact
+
+  core-final:
+    name: GAIA core (final)
+    needs: plan
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 darwin-x64 linux-x64 linux-arm64'
+      tag: ${{ needs.plan.outputs.final_tag }}
+      ref: ${{ github.sha }}
+      artifact_prefix: final-
+      stage: freeze
+
+  core-final-check:
+    name: GAIA core on a real engine (final)
+    needs: [plan, core-final]
+    if: >-
+      !cancelled() &&
+      needs.core-final.result == 'success'
+    uses: ./.github/workflows/build_core.yml
+    with:
+      platforms: 'win32-x64 darwin-arm64 darwin-x64 linux-x64 linux-arm64'
+      tag: ${{ needs.plan.outputs.final_tag }}
+      ref: ${{ github.sha }}
+      artifact_prefix: final-
+      stage: check
+
+  ui-rc:
+    name: Agent UI installers (rc)
+    needs: [plan, core-rc-check]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.core-rc-check.result == 'success'
     permissions:
       contents: write
       id-token: write
@@ -325,15 +389,15 @@ jobs:
       ref: ${{ github.sha }}
       artifact_prefix: rc-
       publish_to_release: false
-      flagship: artifact
+      core_from_run: true
 
   ui-final:
     name: Agent UI installers (final)
-    needs: plan
+    needs: [plan, core-final-check]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
-      needs.plan.outputs.build == 'true'
+      needs.core-final-check.result == 'success'
     permissions:
       contents: write
       id-token: write
@@ -343,6 +407,7 @@ jobs:
       ref: ${{ github.sha }}
       artifact_prefix: final-
       publish_to_release: false
+      core_from_run: true
 
   # ── Terminal binaries and installers ───────────────────────────────────────
   # The binaries need no sidecar, so they build at once, as publish.yml's
@@ -381,11 +446,12 @@ jobs:
 
   tui-rc:
     name: Terminal (rc)
-    needs: [plan, sidecar, tui-rc-binaries]
+    needs: [plan, sidecar, tui-rc-binaries, core-rc-check]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.sidecar.result == 'success' &&
+      needs.core-rc-check.result == 'success' &&
       needs.tui-rc-binaries.outputs.binaries_ok == 'true'
     uses: ./.github/workflows/tui_installers.yml
     with:
@@ -395,14 +461,16 @@ jobs:
       gaiacpp: stub
       artifact_prefix: rc-
       build_binaries: false
+      core_from_run: true
 
   tui-final:
     name: Terminal (final)
-    needs: [plan, sidecar, tui-final-binaries]
+    needs: [plan, sidecar, tui-final-binaries, core-final-check]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.sidecar.result == 'success' &&
+      needs.core-final-check.result == 'success' &&
       needs.tui-final-binaries.outputs.binaries_ok == 'true'
     uses: ./.github/workflows/tui_installers.yml
     with:
@@ -411,6 +479,7 @@ jobs:
       gaiacpp: stub
       artifact_prefix: final-
       build_binaries: false
+      core_from_run: true
 
   # Go builds with -trimpath and the commit's date are reproducible, which is
   # what lets a final promote the candidate's twins without trusting one runner.
@@ -583,6 +652,10 @@ jobs:
       - core-smoke
       - sidecar
       - flagship-npm-tests
+      - core-rc
+      - core-rc-check
+      - core-final
+      - core-final-check
       - ui-rc
       - ui-final
       - tui-rc-binaries

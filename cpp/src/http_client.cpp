@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/http_client.h"
+#include "gaia/secrets.h"
 #include "gaia/types.h"
 #include "text_util.h"
 
@@ -478,7 +479,7 @@ struct HttpClient::Impl {
 
     void logRequest(const char* method, const Target& t) const {
         if (config.debug) {
-            std::cerr << "[HttpClient] " << method << " " << t.url << std::endl;
+            std::cerr << "[HttpClient] " << method << " " << redactCredentials(t.url) << std::endl;
         }
     }
 

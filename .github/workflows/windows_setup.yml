@@ -89,7 +89,7 @@ on:
         default: ''
         type: string
       core_artifact:
-        description: "Take the frozen core from this artifact of the caller's own run: the win32-x64 build_core.yml froze and real-engine checked for the desktop app. Empty freezes one here."
+        description: "Take the frozen core from this artifact of the caller's own run: the win32-x64 core build_core.yml froze once and real-engine checked. Empty freezes one here."
         required: false
         default: ''
         type: string

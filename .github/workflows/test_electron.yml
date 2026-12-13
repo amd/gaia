@@ -15,6 +15,7 @@ on:
       - 'tests/electron/**'
       # Repo files the Electron and Agent UI tests read outside their own trees.
       - 'tests/fixtures/browser_pane/**'
+      - 'tests/fixtures/webui/**'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
@@ -40,6 +41,7 @@ on:
       - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
       - 'tests/fixtures/browser_pane/**'
+      - 'tests/fixtures/webui/**'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
