@@ -3,6 +3,7 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/agent.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
@@ -859,23 +860,28 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
         // Without show_all, the catalog leaves out every model that isn't downloaded.
         catalog = client.listModels(true);
     } catch (const std::exception& e) {
-        throw std::runtime_error(serverFailure(url, origin, e));
+        const std::string kind = errorKindOf(e);
+        throw SetupError(kind == "auth" || kind == "limit" ? kind : "model_unreachable", serverFailure(url, origin, e));
     }
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
-        throw std::runtime_error(answeredWrong(url, origin, 0, "not a model list"));
+        throw SetupError("model_unreachable", answeredWrong(url, origin, 0, "not a model list"));
     }
     if (model.empty() || model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0) return;
 
     const json* entry = catalogEntry(catalog, model);
     if (!entry) {
-        throw std::runtime_error(model + " isn't a model the model server at " + url +
-                                 " knows, so gaiacpp can't run it. Run `gaiacpp models list` to see the "
-                                 "models it has, and pass one with --model.");
+        throw SetupError("model_missing", model + " isn't a model the model server at " + url +
+                                              " knows, so gaiacpp can't run it. Run `gaiacpp models list` to see "
+                                              "the models it has, and pass one with --model.");
     }
     if (entry->value("recipe", "") == "cloud") return;
     if (onDisk(*entry)) return;
 
-    downloadAfterYes(client, model, entry, yes, prompt, "--model with a model you have");
+    try {
+        downloadAfterYes(client, model, entry, yes, prompt, "--model with a model you have");
+    } catch (const std::exception& e) {
+        throw SetupError("model_missing", e.what());
+    }
     std::ostream& err = prompt.err ? *prompt.err : std::cerr;
     err << "gaiacpp: downloaded " << model << "\n" << std::flush;
 }

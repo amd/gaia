@@ -20,7 +20,13 @@ cd src/gaia/apps/webui
 npm test            # components
 npm run test:rtl    # right-to-left layout rules, no baselines, runs in CI
 npm run test:visual # pixel baselines, Windows, local only
+npm run perf        # interaction speed on a 400-chat, 160-message profile, local only
 ```
+
+`perf` times real clicks and keystrokes with the CPU slowed 4× and writes
+`visual/perf-results/<PERF_LABEL>.json`. Timings swing with machine load, so compare
+two builds in alternating runs (`PERF_DIST=<other dist>` serves another build), never
+one run against an old number.
 
 `test:rtl` lives in `visual/rtl.visual.ts`. **When a review finds a bug it missed, add
 the rule there first and watch it fail**, then fix the bug. **Every top-level screen,
@@ -93,7 +99,7 @@ To test a build without touching the user's install:
    `build-installers.yml` run, and `gaia-agent-win32-x64` from `build_gaiapy.yml`.
 2. Unpack the installer into a scratch folder, and point `USERPROFILE`, `HOME`, `APPDATA`
    and `LOCALAPPDATA` at an empty profile.
-3. Set `GAIA_LOCAL_WHEEL` to the wheel and launch `gaia-desktop.exe --remote-debugging-port=9333`.
+3. Set `GAIA_LOCAL_WHEEL` to the wheel and launch `gaia-ui.exe --remote-debugging-port=9333`.
 4. Attach with Playwright's `connectOverCDP`.
 
 **Never put a test window in front of the person without saying so, and never call

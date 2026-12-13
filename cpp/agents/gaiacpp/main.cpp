@@ -1709,7 +1709,22 @@ std::string unattendedRefusal(const std::string& tool) {
            "nobody to ask. " + remedy;
 }
 
+// The -p record's error_kind: why the run failed, in words a caller can branch on; null when it didn't.
+gaia::json printErrorKind(bool isError, const std::string& status, bool refused, const gaia::json& result) {
+    if (refused) return "refused";
+    if (!isError) return nullptr;
+    if (status == "cancelled") return "cancelled";
+    if (result.contains("error_kind") && result["error_kind"].is_string()) return result["error_kind"];
+    const gaia::json stop = result.value("stop_reason", gaia::json());
+    for (const char* limit : {"step_limit", "time", "reply_limit", "time_limit_reached", "token_limit_reached"}) {
+        if (stop == limit) return "limit";
+    }
+    return "task_failed";
+}
+
 int runPrint(const Cli& cli) {
+    // Another program reads this run's output: colour codes would only be noise in it.
+    gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
     else if (!cli.promptFile.empty()) {
@@ -1900,6 +1915,7 @@ int runPrint(const Cli& cli) {
     }
     // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
     if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
+    out["error_kind"] = printErrorKind(out["is_error"].get<bool>(), status, !refusal.empty(), result);
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
@@ -2292,7 +2308,11 @@ int main(int argc, char** argv) {
                 } catch (const std::exception& e) {
                     // A JSON reader parses stdout whether or not the run got as far as an answer.
                     if (cli.outputFormat == "json") {
+                        const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
+                        std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
+                        if (kind.empty()) kind = "setup";
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
+                                                {"error_kind", kind},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
                                                 {"num_tool_calls", 0}, {"error_count", 0},

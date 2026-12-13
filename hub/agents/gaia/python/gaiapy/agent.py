@@ -678,6 +678,7 @@ class GaiaAgent(
                 agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
                 excluded_names=excluded,
                 project_dir=self._project_map_root(),
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
 

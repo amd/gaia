@@ -117,6 +117,8 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["result"], "all done");
     EXPECT_EQ(out["status"], "success");
+    ASSERT_TRUE(out.contains("error_kind")) << out.dump();
+    EXPECT_TRUE(out["error_kind"].is_null()) << out.dump();
     EXPECT_EQ(out["num_steps"], 2);
     EXPECT_EQ(out["num_llm_calls"], 2);
     EXPECT_EQ(out["num_tool_calls"], 1);
@@ -769,6 +771,7 @@ TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "limit") << out.dump();
     EXPECT_EQ(out["result"], "all read");
 }
 
@@ -785,6 +788,7 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
     EXPECT_EQ(out["is_error"], false) << out.dump();
+    EXPECT_TRUE(out["error_kind"].is_null()) << "a caveat is not a failure: " << out.dump();
     EXPECT_EQ(out["caveats_only"], true) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
@@ -801,6 +805,7 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "error") << out.dump();
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "refused") << out.dump();
     EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
     EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
@@ -857,6 +862,7 @@ TEST_F(GaiacppCli, ARunThatThrowsStillPrintsOneJsonRecord) {
     ASSERT_TRUE(out.is_object()) << "stdout is not one JSON record: " << r.stdout_output;
     EXPECT_EQ(out["status"], "error");
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "setup") << out.dump();
     EXPECT_NE(out.value("result", "").find("GAIA_TURN_LOG"), std::string::npos) << out.dump();
     EXPECT_NE(r.stderr_output.find("GAIA_TURN_LOG"), std::string::npos) << r.stderr_output;
 }
@@ -963,6 +969,42 @@ TEST_F(GaiacppCli, EveryFailureAfterParsingEndsStdoutWithAnErrorRecord) {
     const fs::path oneRetry = dir_ / "one-retry.json";
     std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
     expectRecord(run(mock, "", " --config \"" + oneRetry.string() + "\""), "model failure");
+}
+
+// error_kind comes from the failure's HTTP status, so a caller can branch on it.
+TEST_F(GaiacppCli, AModelFailureNamesItsErrorKindFromTheStatusNotTheWording) {
+    const fs::path oneRetry = dir_ / "one-retry.json";
+    std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
+    const std::string args = " --config \"" + oneRetry.string() + "\"";
+    const auto kindFor = [&](int status, const std::string& message) {
+        bench::MockLlmServer mock;
+        for (int i = 0; i < 4; ++i) mock.pushResponse(json{{"error", {{"message", message}}}}.dump(), status);
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 1) << status << ": " << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        if (!out.is_object()) return "stdout is not one JSON record: " + r.stdout_output;
+        EXPECT_EQ(out.value("is_error", false), true) << r.stdout_output;
+        return out.value("error_kind", json()).dump();
+    };
+    EXPECT_EQ(kindFor(401, "invalid api key"), "\"auth\"");
+    EXPECT_EQ(kindFor(403, "forbidden"), "\"auth\"");
+    // Words that read like another kind must not change it.
+    EXPECT_EQ(kindFor(400, "401 Unauthorized: connection refused, model not found"), "\"task_failed\"");
+}
+
+TEST_F(GaiacppCli, AModelServerThatDoesNotAnswerIsModelUnreachable) {
+    const fs::path oneRetry = dir_ / "one-retry.json";
+    std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url http://127.0.0.1:9/v1 --output-format json --no-memory "
+              "--no-skills --no-web --config \"" + oneRetry.string() + "\"",
+        60000, (dir_ / "work").string(), isolated());
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << r.stdout_output;
+    EXPECT_EQ(out["error_kind"], "model_unreachable") << out.dump();
 }
 
 // A default settings file is read by every mode: its "yolo"/"bare" must not quietly take the
