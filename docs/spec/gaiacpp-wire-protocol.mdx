@@ -247,7 +247,7 @@ The request carries the whole conversation; the server keeps nothing between req
 
 A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `steps_taken` and `steps_limit`. **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, and the agent's summary as `message`.
 
-With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `error`, `warning`). The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
+With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
 
 SIGTERM or Ctrl+C stops the server and cancels a run in flight; on Linux and macOS it exits 10 seconds later if it hasn't stopped.
 

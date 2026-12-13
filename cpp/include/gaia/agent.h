@@ -432,6 +432,11 @@ public:
     /// Get a copy of the current config (thread-safe snapshot).
     AgentConfig config() const;
 
+    /// Whether a final answer may be sent back to the model before it is accepted, so a
+    /// transport that can't take back streamed text holds the answer until the turn ends.
+    /// True for an unattended run's final check; an agent that reviews answers says so too.
+    virtual bool reviewsAnswers() const;
+
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
     /// Changes take effect on the next processQuery() call.

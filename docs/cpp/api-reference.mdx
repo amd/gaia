@@ -472,6 +472,12 @@ public:
     std::vector<std::string> skillSetLoaded() const;
     void setSkillLoader(SkillLoader* loader);
 
+    // Whether a final answer may be sent back before it is accepted. The API
+    // server then holds streamed reply text until a tool starts or the turn
+    // ends. True for an unattended run's final check; override it to return
+    // true when reviewFinalAnswer() can send an answer back.
+    virtual bool reviewsAnswers() const;
+
 protected:
     virtual void registerTools() {}           // override to register domain tools
     virtual std::string getSystemPrompt() const;  // override for agent-specific instructions
