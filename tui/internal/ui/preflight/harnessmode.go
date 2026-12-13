@@ -290,23 +290,65 @@ func SyncChatModel(ctx context.Context) (ChatModelSync, error) {
 }
 
 // FeaturesNoticeDue reports whether the user is still to be told that GAIA
-// picked less than Full for this PC, with the setup it picked: the mode is
-// automatic, is not full, and features_notice_seen is not true.
+// now runs less than the Full an earlier launch ran, with the setup it
+// picked: the saved last mode is full, the mode is automatic, is not full,
+// and features_notice_seen is not true. A first launch has no saved last
+// mode, so it is never due. It reads only; RecordHarnessLaunch saves.
 func FeaturesNoticeDue() (catalog.HarnessSetup, bool, error) {
 	setup, raw, _, err := readHarnessSetup(realHostProbe())
-	if err != nil || !setup.Auto || setup.Mode == catalog.FullHarnessMode {
+	if err != nil {
 		return setup, false, err
 	}
-	var doc struct {
-		Seen json.RawMessage `json:"features_notice_seen"`
+	lastMode, seen, err := harnessNoticeState(raw)
+	if err != nil {
+		return setup, false, err
 	}
-	// readHarnessSetup parsed raw already, so this cannot fail on its JSON.
+	due := lastMode == catalog.FullHarnessMode && setup.Auto &&
+		setup.Mode != catalog.FullHarnessMode && !seen
+	return setup, due, nil
+}
+
+// harnessNoticeState reads from raw config.json text the mode the last launch
+// ran, "" when none is saved, and whether the user has been told.
+func harnessNoticeState(raw []byte) (lastMode string, seen bool, err error) {
+	var doc struct {
+		Seen     json.RawMessage `json:"features_notice_seen"`
+		LastMode json.RawMessage `json:"harness_last_mode"`
+	}
+	// The caller parsed raw already, so this cannot fail on its JSON.
 	if len(strings.TrimSpace(string(raw))) > 0 {
 		if err := json.Unmarshal(raw, &doc); err != nil {
-			return setup, false, err
+			return "", false, err
 		}
 	}
-	return setup, string(doc.Seen) != "true", nil
+	seen = string(doc.Seen) == "true"
+	if len(doc.LastMode) == 0 || string(doc.LastMode) == "null" {
+		return "", seen, nil
+	}
+	if err := json.Unmarshal(doc.LastMode, &lastMode); err != nil {
+		return "", seen, err
+	}
+	return lastMode, seen, nil
+}
+
+// RecordHarnessLaunch saves the mode this launch runs, so that a later drop
+// from Full is told. A first launch already below Full has nothing earlier to
+// have dropped from, so it counts as told; one that runs Full keeps the notice
+// for a later drop. Every other key is left as it was.
+func RecordHarnessLaunch(setup catalog.HarnessSetup) (string, error) {
+	_, raw, _, err := readHarnessSetup(realHostProbe())
+	if err != nil {
+		return "", err
+	}
+	lastMode, _, err := harnessNoticeState(raw)
+	if err != nil {
+		return "", err
+	}
+	save := map[string]any{catalog.HarnessLastModeKey: setup.Mode}
+	if lastMode == "" && setup.Mode != catalog.FullHarnessMode {
+		save[catalog.FeaturesNoticeSeenKey] = true
+	}
+	return writeConfigKeys(save)
 }
 
 // MarkFeaturesNoticeSeen saves that the notice was shown, leaving every other key as it was.

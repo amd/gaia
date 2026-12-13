@@ -35,6 +35,7 @@ login driver talks about "the one-time code" rather than about gh.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess  # nosec B404 - argv comes from the policy table, never a caller
 import sys
@@ -185,6 +186,31 @@ class SetupError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
+def _pinned(argv: Sequence[str]) -> list:
+    """*argv* with a bare program name replaced by the file PATH alone finds.
+
+    Windows looks in the current folder before PATH, and GAIA's current folder
+    may be a project it was started in.
+
+    Raises:
+        FileNotFoundError: PATH has no runnable program by that name.
+    """
+    if sys.platform != "win32":
+        return list(argv)
+    from gaia.agents.tools.shell_tools import _pin_argv_program
+
+    return _pin_argv_program(list(argv), os.getcwd())
+
+
+def _popen(argv: Sequence[str], **kwargs) -> subprocess.Popen:
+    """:class:`subprocess.Popen` on :func:`_pinned` *argv*."""
+    return (
+        subprocess.Popen(  # nosec B603 - fixed argv from BINARY_POLICIES, shell=False
+            _pinned(argv), **kwargs
+        )
+    )
+
+
 def _run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess:
     """Run *argv* with no shell and no stdin, returning the completed process.
 
@@ -195,7 +221,7 @@ def _run(argv: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess:
     a pipe no human is holding, and hangs until the timeout instead of failing.
     """
     return subprocess.run(  # nosec B603 - fixed argv from BINARY_POLICIES, shell=False
-        list(argv),
+        _pinned(argv),
         capture_output=True,
         stdin=subprocess.DEVNULL,
         encoding="utf-8",
@@ -589,7 +615,7 @@ def _without_code(text: str, code: str) -> str:
 def start_device_login(
     policy: BinaryPolicy,
     *,
-    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    popen: Callable[..., subprocess.Popen] = _popen,
     code_wait_s: float = _CODE_WAIT_S,
 ) -> DeviceLogin:
     """Start the browser sign-in and capture the one-time code it prints.

@@ -111,7 +111,7 @@ REQUIRED_PATHS = {"/v1/gaia/query", "/v1/gaia/init"}
 #: which is why "no arguments" has to mean the stdio wire.
 STDIO_ARGV: list[str] = []
 
-#: Agent construction (embedding validation, two FAISS index rebuilds, the
+#: Agent construction (embedding validation, two vector index rebuilds, the
 #: scratchpad DB, the filesystem index) runs before the opening event, and a
 #: cold one-file binary unpacks itself first. Generous on purpose: a slow
 #: runner must not read as a broken binary.
@@ -643,7 +643,7 @@ except diarize.DiarizationError as e:
 print("MODELS_OK")
 """
 
-#: Diarizes generated audio, end to end in the binary, on the fetched models.
+#: Diarizes generated audio in a relaunch of the binary, as the agent does.
 DIARIZE_SCRIPT = """import math, struct, wave
 from gaia.audio import diarize
 diarize.ensure_ready(print)
@@ -655,7 +655,7 @@ with wave.open("tones.wav", "wb") as out:
     out.setsampwidth(2)
     out.setframerate(rate)
     out.writeframes(struct.pack(f"<{len(frames)}h", *frames))
-spans = diarize.diarize("tones.wav")
+spans = diarize.diarize_in_child("tones.wav")
 print("DIARIZE_OK", len(spans))
 """
 

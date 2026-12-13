@@ -42,6 +42,7 @@ function activity(overrides = {}) {
     running: [],
     needsYou: [],
     recent: [],
+    setupRunning: false,
     ...overrides,
   };
 }
@@ -674,6 +675,16 @@ describe("live state on the tray", () => {
     mgr.setActivity(activity());
     expect(mgr.tray.setContextMenu.mock.calls.length).toBe(before + 1);
     expect(menuLabels(mgr)[0]).toBe("Gemma-4-E4B-it on GPU · idle");
+  });
+
+  test("setup starting and ending rebuilds the menu, even with a chat waiting", () => {
+    const { mgr } = liveTray("linux");
+    const waiting = { needsYou: [{ id: "a", title: "A", reason: "approval" }] };
+    mgr.setActivity(activity(waiting));
+    mgr.setActivity(activity({ ...waiting, setupRunning: true }));
+    expect(menuLabels(mgr)).toContain("New chat — finish setup first");
+    mgr.setActivity(activity(waiting));
+    expect(menuLabels(mgr)).toContain("New chat");
   });
 
   test("tray:set-activity rejects a malformed snapshot and keeps the last good one", async () => {

@@ -95,7 +95,9 @@ even when the session's allowed folders don't include it — a skill installed i
 `~/.gaia/skills` is not in an Agent UI session's scope otherwise. It is
 read-only: the agent still cannot write there, a path that uses `..` to leave
 the folder is refused, files that look like secrets (`.env`, keys) stay blocked,
-and `unload_skill` takes the access back.
+and `unload_skill` takes the access back. A trusted skill's `scripts/` folder
+may also be run with `execute_python_file`; a captured skill not yet promoted
+with `gaia skill promote` can't run its scripts.
 
 ### Read a reference file from Python
 

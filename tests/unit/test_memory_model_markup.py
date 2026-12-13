@@ -110,8 +110,8 @@ class _Agent(MemoryMixin, _Host):
         self._memory_context = "global"
         self._memory_write_failures = {}
         self._embedding_dim = 8
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         raise RuntimeError("no embedder in unit tests")

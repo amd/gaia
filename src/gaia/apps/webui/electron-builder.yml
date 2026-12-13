@@ -82,8 +82,9 @@ extraResources:
     to: licenses
 
 asar: true
-# Nothing currently needs to be unpacked from the asar.
-asarUnpack: []
+# node-pty's compiled add-on and its helper programs can't load from inside the asar.
+asarUnpack:
+  - node_modules/node-pty/**
 
 # afterPack hook: prune Chromium locales to en-US only (~45 MB savings).
 # electron-builder only loads hooks from inside this app's own folder.

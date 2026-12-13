@@ -49,8 +49,8 @@ class _Host(MemoryMixin):
         self._memory_context = "work"
         self._embedding_dim = DIM
         self._vectors = vectors
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         return self._vectors[text]
@@ -109,7 +109,7 @@ class TestRelevantMemoriesAreSurfaced:
             _axis(3),
             category="note",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         ctx = host.get_memory_dynamic_context()
@@ -131,7 +131,7 @@ class TestRelevantMemoriesAreSurfaced:
                 _axis(0, lean=0.1 * (i + 1)),
                 category="fact",
             )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         ctx = host.get_memory_dynamic_context()
@@ -148,7 +148,7 @@ class TestRelevantMemoriesAreSurfaced:
             category="fact",
             confidence=0.9,
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         stable = host.get_memory_system_prompt()
@@ -166,7 +166,7 @@ class TestRelevantMemoriesAreSurfaced:
             category="note",
             confidence=0.4,
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         host.get_memory_dynamic_context()
@@ -186,7 +186,7 @@ class TestContextScope:
             category="note",
             context="personal",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         assert "personal-context row" not in host.get_memory_dynamic_context()
@@ -200,7 +200,7 @@ class TestContextScope:
             category="note",
             context="personal",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_context = "global"
         host._memory_turn_query = QUERY
 
@@ -218,7 +218,7 @@ class TestWhatIsNeverSurfaced:
     )
     def test_excluded_rows(self, host, store, kwargs):
         _remember(store, host.vectors, "toybox CI secret-ish row", _axis(0), **kwargs)
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         assert "toybox CI secret-ish row" not in host.get_memory_dynamic_context()
@@ -241,7 +241,7 @@ class TestWhatIsNeverSurfaced:
             source=LESSON_SOURCE,
             context="workspace:/some/other/project",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_context = "global"
         host._memory_turn_query = QUERY
 
@@ -263,7 +263,7 @@ class TestWhatIsNeverSurfaced:
             domain=LESSON_DOMAIN,
             source="llm_extract",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         assert "nightly image" in host.get_memory_dynamic_context()
@@ -276,7 +276,7 @@ class TestWhatIsNeverSurfaced:
             _axis(0, lean=2.0, towards=5),
             category="note",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         assert "tabs over spaces" not in host.get_memory_dynamic_context()
@@ -289,7 +289,7 @@ class TestWhatIsNeverSurfaced:
             _axis(0),
             category="note",
         )
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         ctx = host.get_memory_dynamic_context()
@@ -299,7 +299,7 @@ class TestWhatIsNeverSurfaced:
 
     def test_an_embedding_failure_still_returns_the_time(self, host, store):
         _remember(store, host.vectors, "toybox CI note", _axis(0), category="note")
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = "a query the embedder cannot handle"
 
         ctx = host.get_memory_dynamic_context()
@@ -352,7 +352,7 @@ class TestTruncatedItemsStayRecallable:
 
     def test_a_left_out_memory_is_still_offered_to_the_turn(self, host, store):
         self._saturate(host, store)
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
 
         stable = host.get_memory_system_prompt()
@@ -407,7 +407,7 @@ def test_the_memory_rides_on_the_user_message_not_the_system_prompt(store):
     _remember(
         store, vectors, "toybox CI needs a frozen clock", _axis(0), category="note"
     )
-    host._rebuild_faiss_index()
+    host._rebuild_vector_index()
 
     host.process_query(QUERY)
 
@@ -454,7 +454,7 @@ def _seed_field(store, vectors, cos: float, count: int = 8) -> None:
 
 
 def _surfaced(host) -> str:
-    host._rebuild_faiss_index()
+    host._rebuild_vector_index()
     host._memory_turn_query = QUERY
     return host.get_memory_dynamic_context()
 
@@ -706,7 +706,7 @@ class TestWhatThisChatSavedIsShown:
         return kid
 
     def _context(self, host):
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
         host._memory_turn_query = QUERY
         return host.get_memory_dynamic_context()
 

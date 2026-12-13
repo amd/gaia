@@ -10,6 +10,7 @@ import type { Session } from '../../../types';
 
 vi.mock('../../../services/api');
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const mockedApi = vi.mocked(api);
 
@@ -330,6 +331,16 @@ describe('PrivacySettings delete all chats', () => {
         expect(mockedApi.deleteSession).toHaveBeenNthCalledWith(1, 'trip');
         expect(mockedApi.deleteSession).toHaveBeenNthCalledWith(2, 'taxes');
         expect(useChatStore.getState().sessions).toEqual([]);
+    });
+
+    it('puts focus on the deleted line where the eye already is, so the pane does not jump to its top', async () => {
+        render(<PrivacySettings />);
+        askToDelete();
+        confirmDelete();
+
+        const done = await screen.findByRole('status');
+        expect(done).toHaveTextContent('All chats deleted.');
+        expect(done).toHaveFocus();
     });
 
     it('keeps the count it asked about while the chats are being deleted', async () => {

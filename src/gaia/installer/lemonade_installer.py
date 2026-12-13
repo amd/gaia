@@ -51,8 +51,8 @@ GITHUB_RELEASE_TAG_BASE = "https://github.com/lemonade-sdk/lemonade/releases/tag
 # tests/integration/test_lemonade_embeddable_assets.py checks them against the
 # live release.
 INSTALLER_SHA256 = {
-    "v2026.48.3/lemonade.msi": "341efd07422e2abdc17541f664a6eff35aa19d530b6c5c36b8ad3f2bd69d018e",
-    "v2026.48.3/lemonade-server-minimal.msi": "35d2c504d64268fc672152993713b5ba4252b6b62f560a75dda2201c455e04ed",
+    "v2026.50.3/lemonade.msi": "4ac1c303a35bb981ad4fb7c87daee239d51919a69d6d8cd5e1ecc263eb93112a",
+    "v2026.50.3/lemonade-server-minimal.msi": "2edf84ef7ab8ad12d0a7bc5362c20367a8438da89805488097bf0d30f96c75eb",
 }
 
 #: The oldest Lemonade release GAIA can remove when it upgrades a PC. Older
@@ -123,6 +123,12 @@ LEGACY_MSI_SHA256 = {
     "v2026.46.2/lemonade.msi": "7ba0f67682960a0e189122efe6e2825f8c2b8e0fd52cd51554f51dd9bf9dbd27",
     "v2026.47.1/lemonade-server-minimal.msi": "bd6f227239f1d9410fb936f994552959cf06580c3a9c2bbc0d591fdab2f3f083",
     "v2026.47.1/lemonade.msi": "55aa9533ab559601136188a023252794cda1b80ee2fdfb1c57d0f66c2dcfd089",
+    "v2026.48.3/lemonade.msi": "341efd07422e2abdc17541f664a6eff35aa19d530b6c5c36b8ad3f2bd69d018e",
+    "v2026.48.3/lemonade-server-minimal.msi": "35d2c504d64268fc672152993713b5ba4252b6b62f560a75dda2201c455e04ed",
+    "v2026.49.0/lemonade-server-minimal.msi": "fb6c6312dc4ab2548f8b66eb910d464bf8d169a4ab2f1f5f85f81569a8997a3d",
+    "v2026.49.0/lemonade.msi": "5fa7991a3e7d50bc89751fd59cffc3884be7174c85fc76c30be5da30cbac4789",
+    "v2026.50.2/lemonade-server-minimal.msi": "459b067132eae065a80adeb52394fa72de53138258736c73d47d44faba49b0bb",
+    "v2026.50.2/lemonade.msi": "1ea44beb251bf9c6f161409e81ff4c36f2ba3ba6c1920313744db300c1c5d3c8",
 }
 
 # platform.machine() varies by OS/libc for the same hardware.
@@ -136,7 +142,14 @@ _PPA_INDEX_HOST = "ppa.launchpadcontent.net/lemonade-team"
 _LAUNCHPAD_KEY_ERROR = "GPGKeyTemporarilyNotFoundError"
 
 _PPA_FETCH_FAILURE = re.compile(
-    r"Failed to fetch \S*" + re.escape(_PPA_INDEX_HOST) + r"\S*[ \t]*(?P<reason>[^\n]*)"
+    r"Failed to fetch (?P<url>\S*"
+    + re.escape(_PPA_INDEX_HOST)
+    + r"\S*)[ \t]*(?P<reason>[^\n]*)"
+)
+
+# Launchpad sheds load with 5xx bursts; the same fetch usually succeeds minutes later.
+_PPA_SERVER_ERROR = re.compile(
+    r"Failed to fetch \S*" + re.escape(_PPA_INDEX_HOST) + r"\S*[ \t]+5\d\d\b"
 )
 
 # add-apt-repository looks the PPA up through launchpadlib before apt sees it.
@@ -194,11 +207,25 @@ def diagnose_launchpad_outage(output: str) -> Optional[str]:
     if match:
         raw = match.group("reason").split("[IP:")[0]
         reason = " ".join(raw.split()) or "no reason given"
+        if match.group("url").endswith(".deb"):
+            return _launchpad_outage_message(
+                f"apt could not download a {LEMONADE_PPA} package from Launchpad "
+                f"({reason}), so lemonade-server was not installed."
+            )
         return _launchpad_outage_message(
             f"apt could not fetch the {LEMONADE_PPA} package index from Launchpad "
             f"({reason}), so lemonade-server is not visible to apt."
         )
     return None
+
+
+def is_launchpad_server_error(output: str) -> bool:
+    """True when Launchpad answered an apt fetch from the PPA with a 5xx.
+
+    Only these are worth retrying: a 4xx or a local network failure will not
+    clear up by asking again.
+    """
+    return _PPA_SERVER_ERROR.search(output) is not None
 
 
 class LemonadeAssetError(RuntimeError):

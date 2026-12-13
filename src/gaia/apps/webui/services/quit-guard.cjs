@@ -74,13 +74,15 @@ const RESTART_FOR_UPDATE = Object.freeze({
 /**
  * The warning for this work, or null when nothing would be lost.
  *
- * @param {{answers: Array<{title: string|null}>, indexing: Array<{filename: string|null}>, setup?: boolean}} work
+ * @param {{answers: Array<{title: string|null}>, indexing: Array<{filename: string|null}>, setup?: boolean, terminals?: number}} work
  * @param {string} [verb] "Quitting" or "Restarting".
  */
 function describeWork(work, verb = QUIT.verb) {
   const answers = work.answers.map((a) => a.title || "a chat");
   const files = work.indexing.map((d) => d.filename || "a document");
-  if (answers.length === 0 && files.length === 0 && !work.setup) return null;
+  // Terminal tabs with a command still running (services/terminal-manager.cjs).
+  const terminals = work.terminals || 0;
+  if (answers.length === 0 && files.length === 0 && !work.setup && terminals === 0) return null;
 
   const lines = [];
   if (work.setup) {
@@ -94,8 +96,19 @@ function describeWork(work, verb = QUIT.verb) {
   if (files.length > 0) {
     lines.push(`Indexing ${quoteList(files)} stops too; add ${files.length === 1 ? "it" : "them"} again later.`);
   }
+  if (terminals > 0) {
+    lines.push(
+      terminals === 1
+        ? `${verb} stops the command running in the terminal.`
+        : `${verb} stops the commands running in ${terminals} terminal tabs.`
+    );
+  }
   let message;
-  if (work.setup && answers.length === 0 && files.length === 0) {
+  if (terminals > 0 && answers.length === 0 && files.length === 0 && !work.setup) {
+    message = "A command is still running in the terminal.";
+  } else if (terminals > 0) {
+    message = "GAIA is still working.";
+  } else if (work.setup && answers.length === 0 && files.length === 0) {
     message = "GAIA is still setting up.";
   } else if (work.setup) {
     message = "GAIA is still working.";

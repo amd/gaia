@@ -15,7 +15,7 @@ import email.policy
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -1664,12 +1664,15 @@ def test_a_retry_after_a_no_is_not_asked_and_an_edit_asks_with_its_own_text(
 def test_a_yes_to_a_reroute_question_still_shows_the_exact_email(
     mailbox, agent_for, monkeypatch
 ):
-    """Lifting an earlier no is not approval of a message nobody has seen."""
+    """Lifting an earlier no is not approval of a message nobody has seen.
+
+    A send that repeats a declined effect goes on to its own card, which
+    carries the whole message; nothing else approves it.
+    """
     gmail = _Gmail()
     console = _Asked(answer=False)
     agent = agent_for(console, gmail)
-    agent._denied_effects = MagicMock()
-    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: (None, True))
+    monkeypatch.setattr(agent, "_check_denied_effects", lambda *_: None)
     result = agent._execute_tool("send_now", SEND_NOW)
     assert result["status"] == "denied"
     assert console.shown[0][1][EXACT_TEXT_ARG].startswith(FROM)

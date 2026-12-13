@@ -14,7 +14,6 @@ import shutil
 import pytest
 
 np = pytest.importorskip("numpy")
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
 
 from gaia.code_index.sdk import (  # noqa: E402
     CodeIndexCacheError,
@@ -170,7 +169,7 @@ def test_reindexing_repairs_an_inconsistent_cache(tmp_path, repo, cache):
     for row, chunk_dict in enumerate(loaded._metadata["chunks"]):
         text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk_dict))
         np.testing.assert_array_equal(
-            loaded._faiss_index.reconstruct(row), np.float32(_vector(text))
+            loaded._vector_index.reconstruct(row), np.float32(_vector(text))
         )
 
 

@@ -282,6 +282,8 @@ class CppAgentBackend(AgentBackend):
 
 A new `OutputHandler` subclass (~150 lines) that emits JSON lines to stdout matching the SSE event protocol. Each `OutputHandler` method maps to one JSON event (see mapping table above).
 
+> **Since then:** the SSE schema below is still the default. Constructed with `JsonEventSchema::Stdio`, the handler writes the `gaiacpp --stdio` events instead (`status`, `token`, `tool_call`, `tool_result` with `preview`, `needs_confirmation`, `final`, `error`) and answers approvals through `answerConfirmation()`. See [the API reference](../cpp/api-reference.mdx#jsoneventoutputhandler).
+
 ```cpp
 class JsonEventOutputHandler : public OutputHandler {
 public:

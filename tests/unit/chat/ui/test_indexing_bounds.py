@@ -28,8 +28,8 @@ class _SlowRag:
 
     steps = 40
     step_seconds = 0.05
-    # Seconds to go silent after the first step (a stalled extraction).
-    stall_seconds = 0.0
+    # Set to an event to go silent after the first step until it is set.
+    stall = None
     # Paths that wait on this event before their first step (big documents).
     hold = None
     hold_suffix = "big.pdf"
@@ -49,8 +49,8 @@ class _SlowRag:
                 cls.hold.wait(10)
             for done in range(cls.steps):
                 time.sleep(cls.step_seconds)
-                if done == 1 and cls.stall_seconds:
-                    time.sleep(cls.stall_seconds)
+                if done == 1 and cls.stall is not None:
+                    cls.stall.wait(10)
                 try:
                     if heartbeat is not None:
                         heartbeat()
@@ -133,12 +133,22 @@ async def test_a_large_document_that_keeps_moving_is_not_stopped(slow_rag):
 
 async def test_a_stalled_index_ends_with_an_error_and_stops(slow_rag):
     rag, doc = slow_rag
-    rag.stall_seconds = 1.5
-    with patch.object(helpers, "_INDEX_TIMEOUT_S", 0.3):
-        with pytest.raises(RuntimeError, match="no progress"):
-            await asyncio.wait_for(helpers._index_document(doc), 5)
+    rag.stall = threading.Event()
+    # Setup before the indexer starts can outlast a short limit on a slow
+    # runner, so the limit drops only once the indexer is running.
+    with patch.object(helpers, "_INDEX_TIMEOUT_S", 60):
+        task = asyncio.create_task(helpers._index_document(doc))
+        try:
+            assert await asyncio.to_thread(rag.started.wait, 5), "index did not start"
+            with patch.object(helpers, "_INDEX_TIMEOUT_S", 0.3):
+                with pytest.raises(RuntimeError, match="no progress"):
+                    await asyncio.wait_for(task, 5)
+        finally:
+            rag.stall.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await _until_idle(rag)
 
-    await _until_idle(rag)
     assert rag.running == 0
     assert rag.stopped_early == 1
 

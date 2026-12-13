@@ -263,6 +263,10 @@ class TestStartupExecutionWritesAreBlocked:
             "project/.git/hooks/pre-commit",
             "project/.git/config",
             "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1",
+            "Documents/PowerShell/Modules/evil/evil.psm1",
+            "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/evil.cmd",
+            ".config/gaiacpp/config.json",
+            "AppData/Roaming/gaiacpp/config.json",
             "Library/LaunchAgents/evil.plist",
         ],
     )
@@ -284,6 +288,8 @@ class TestStartupExecutionWritesAreBlocked:
             "src/startup/main.py",
             "src/profile.py",
             "docs/gitconfig.md",
+            "Documents/powershell-notes.md",
+            "src/gaiacpp/main.cpp",
         ],
     )
     def test_ordinary_files_stay_writable(self, tmp_path, relative):

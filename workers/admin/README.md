@@ -15,7 +15,8 @@ The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
   and P90), pending contributors (people with an issue or pull request still open, how long
   they have waited, and who they are), commits, lines of code, contributors (with a filter to
   hide chosen people or bots), stars and forks.
-- **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health.
+- **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health,
+  and line coverage per area against the baseline CI holds it to.
 - **Evals** (`/admin/evals`): agent-eval pass rate per run and tier, tied to the commit, tag
   or branch measured; per-category and per-scenario results with regressions; SWE-bench.
 
@@ -209,6 +210,8 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   needed: a source that has never succeeded reads its whole history). It is about 170 GitHub
   pages, so run it on its own rather than with `full=1`. First-response figures
   stay hidden until it has.
+  After `0013_coverage.sql`, run one collection with `only=coverage` to read the 90 days
+  of coverage artifacts GitHub still holds.
 
 ### If something is wrong
 
@@ -272,6 +275,11 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   database is the only long-term record. Re-read one source with `?only=evals`.
 - SWE-bench tasks whose model backend never answered are stored as `INFRA_ERROR`, not
   `FAIL`, so a broken backend does not look like a broken agent.
+- Test coverage comes from the `coverage-areas-<lang>` artifacts that `test_unit.yml`,
+  `build_tui.yml` and `test_electron.yml` upload on main (`src/coverage.ts`): one point per
+  area per day, the day's latest run. The floor beside it is `tests/coverage-baseline.json`
+  on main. Those artifacts last 90 days; re-read with `?only=coverage`. Until a main push
+  has uploaded every language, the coverage source reports which ones are missing.
 
 ## Tests
 

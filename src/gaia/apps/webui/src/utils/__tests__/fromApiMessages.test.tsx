@@ -18,6 +18,12 @@ describe('fromApiMessages', () => {
         expect(fromApiMessages([row({ stopped: true })])[0].stopState).toBe('stopped');
     });
 
+    it('keeps whether a failed reply can be retried', () => {
+        expect(fromApiMessages([row({ failed: true, retryable: false })])[0].retryable).toBe(false);
+        expect(fromApiMessages([row({ failed: true, retryable: true })])[0].retryable).toBe(true);
+        expect(fromApiMessages([row({ failed: true })])[0].retryable).toBeUndefined();
+    });
+
     it('leaves a finished reply unmarked', () => {
         expect(fromApiMessages([row({ stopped: false })])[0].stopState).toBeUndefined();
         expect(fromApiMessages([row()])[0].stopState).toBeUndefined();
@@ -29,5 +35,40 @@ describe('fromApiMessages', () => {
         expect(screen.getByRole('note')).toHaveTextContent('Stopped');
         expect(screen.getByRole('button', { name: 'Stopped after 8 s' })).toBeInTheDocument();
         expect(document.body).not.toHaveTextContent('Answered in');
+    });
+
+    it("reads a saved command's whole text, output and exit code back under the view's names", () => {
+        const command = `cd /work && ${'python3 -m pytest tests/test_x.py -x && '.repeat(8)}echo done`;
+        const [message] = fromApiMessages([row({ agent_steps: [{
+            id: 1, type: 'tool', label: 'Using run_shell_command', tool: 'run_shell_command',
+            detail: `command: ${command.slice(0, 150)}...`, result: 'line 0', success: true,
+            commandOutput: {
+                command, stdout: 'line 0\nline 1\n', stderr: '', return_code: 0, cwd: '/work',
+                duration_seconds: 1.5, truncated: false,
+            },
+        }] })]);
+        expect(message.agentSteps?.[0].commandOutput).toEqual({
+            command, stdout: 'line 0\nline 1\n', stderr: '', returnCode: 0, cwd: '/work',
+            durationSeconds: 1.5, truncated: false, expectedExit: undefined,
+        });
+    });
+
+    it('keeps a structured warning key and params on saved steps', () => {
+        const [message] = fromApiMessages([row({ agent_steps: [{
+            id: 1, type: 'status', label: 'Memory is unavailable this session', success: false,
+            key: 'chat.memoryNotPulledRetry',
+            params: { model: 'embed-model', detailSuffix: '', url: 'https://amd-gaia.ai/docs/reference/troubleshooting' },
+        }] })]);
+        expect(message.agentSteps?.[0].key).toBe('chat.memoryNotPulledRetry');
+        expect(message.agentSteps?.[0].params).toEqual({
+            model: 'embed-model', detailSuffix: '',
+            url: 'https://amd-gaia.ai/docs/reference/troubleshooting',
+        });
+    });
+
+    it('leaves a command step that is already under those names alone', () => {
+        const commandOutput = { command: 'ls', stdout: 'a\n', stderr: '', returnCode: 2 };
+        const [message] = fromApiMessages([row({ agentSteps: [{ id: 1, type: 'tool', label: 'x', commandOutput }] })]);
+        expect(message.agentSteps?.[0].commandOutput).toEqual(commandOutput);
     });
 });

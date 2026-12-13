@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 
 # ---------------------------------------------------------------------------
 # Device -> embedder resolution
@@ -170,7 +169,7 @@ def _init_with_embedder(host, db_path, *, model, dim):
 
 class TestDynamicDim:
     def test_dim_derived_from_live_embedder(self, tmp_path, monkeypatch):
-        """A 512-dim embedder yields a 512-dim FAISS index — no hardcoded 768."""
+        """A 512-dim embedder yields a 512-dim vector index — no hardcoded 768."""
         monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
         host = _make_host()
         _init_with_embedder(
@@ -178,11 +177,9 @@ class TestDynamicDim:
         )
         assert host._embedding_dim == 512
         assert host._embedding_model == "embed-gemma-300m-FLM"
-        # When faiss is available, the index is built at the derived dim, not
-        # the module default. faiss is optional, so skip this leg without it.
-        require_faiss()
-        assert host._faiss_index is not None
-        assert host._faiss_index.d == 512
+        # The index is built at the derived dim, not the module default.
+        assert host._vector_index is not None
+        assert host._vector_index.d == 512
 
     def test_default_embedder_when_unspecified(self, tmp_path, monkeypatch):
         monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
