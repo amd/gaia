@@ -372,7 +372,7 @@ The counters use the same names as `gaia -p --output-format json`, so one script
 | `cached_tokens` | The part of `input_tokens` the provider served from its cache. A local model reports none, so this is 0 |
 | `output_tokens` | Tokens the model wrote, the helpers' included |
 | `peak_context_tokens` | The largest single request, prompt plus reply: how full the context window got |
-| `cleared_tool_results` | Older tool results cleared from the request during the turn so it stayed inside the window (each leaves a stub the model can read back) |
+| `cleared_tool_results` | Older tool results cleared from the request at the head of a step, before the window filled (each leaves a stub the model can read back). Results shortened after an overflow are not counted |
 | `cleared_tool_tokens` | Tokens those clearings freed, estimated from the text |
 
 The token fields are 0 when the server reports no usage. The token totals, here and in `usage`, include the helpers' requests. `num_steps`, `num_llm_calls` and `peak_context_tokens` are the agent's own, and `num_tool_calls` counts a `delegate_task` call once and not the tools its helpers ran.
