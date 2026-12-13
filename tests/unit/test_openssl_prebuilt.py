@@ -262,7 +262,9 @@ def test_only_a_dispatch_from_main_publishes_and_never_over_a_release():
     assert publish["needs"] == "build"
     cond = publish["if"]
     assert cond.startswith("${{ !cancelled() && needs.build.result == 'success' && ")
-    assert "github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in cond
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in cond
+    )
     assert publish["permissions"] == {"contents": "write"}
     guard = publish["steps"][1]["run"]
     assert '"${GITHUB_REF}" != "refs/heads/main"' in guard
