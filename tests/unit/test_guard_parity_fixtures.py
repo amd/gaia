@@ -40,8 +40,6 @@ def guarded_home(tmp_path, monkeypatch):
     """A temporary home with the fixture's relocations, and the guard's lists rebuilt for it."""
     home = tmp_path / "home"
     home.mkdir()
-    # macOS's temp folder sits behind the /var -> /private/var link; a real home doesn't.
-    home = home.resolve()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
@@ -141,3 +139,17 @@ def test_port_list_matches_the_shared_fixture(case, allow_private):
     assert bool(refusal) == case["blocked"], refusal or "allowed"
     if case["blocked"]:
         assert refusal == f"Blocked port: {case['port']}"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="macOS /private paths are POSIX paths")
+def test_user_content_stays_open_when_gaia_home_is_reached_through_private(
+    monkeypatch,
+):
+    """macOS resolves /var to /private/var; GAIA's state dir may be listed either way."""
+    state = "/private/var/gaia-test-home/.gaia"
+    monkeypatch.setattr(security, "BLOCKED_DIRECTORIES", {state})
+    monkeypatch.setattr(security, "GAIA_STATE_DIRECTORIES", {state})
+    monkeypatch.setattr(security, "SECRET_DIRECTORIES", set())
+
+    assert security.protected_directory_of(f"{state}/documents/note.txt") is None
+    assert security.protected_directory_of(f"{state}/config.json") == state
