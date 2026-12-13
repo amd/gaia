@@ -28,12 +28,12 @@ final class GaiaTransportNativeTests: XCTestCase {
   func testPinnedRequestMatchesTheLeafCertificateDER() throws {
     let certificateDER = try fixtureCertificateDER()
     let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, certificateDER as CFData))
-    var trust: SecTrust?
+    var trustReference: SecTrust?
     XCTAssertEqual(
-      SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &trust),
+      SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &trustReference),
       errSecSuccess
     )
-    let trust = try XCTUnwrap(trust)
+    let trust = try XCTUnwrap(trustReference)
     XCTAssertEqual(SecTrustSetAnchorCertificates(trust, [certificate] as CFArray), errSecSuccess)
     XCTAssertEqual(SecTrustSetAnchorCertificatesOnly(trust, true), errSecSuccess)
     XCTAssertEqual(
