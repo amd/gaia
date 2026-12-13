@@ -272,7 +272,7 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     }
 }
 
-TEST(ContextEviction, TheTurnResultCountsTheClearedResultsAndANewTurnStartsAtZero) {
+TEST(ContextEviction, TheTurnResultCountsTheClearedResultsOfThatTurnOnly) {
     CleanEvictionEnv clean;
     constexpr int kReads = 12;
     bench::MockLlmServer mock;
@@ -303,9 +303,12 @@ TEST(ContextEviction, TheTurnResultCountsTheClearedResultsAndANewTurnStartsAtZer
     EXPECT_EQ(r.value("cleared_tool_tokens", 0L), loggedTokens);
     EXPECT_GT(r.value("cleared_tool_tokens", 0L), 0);
 
+    // The next turn may clear turn one's results again, which history keeps whole; it reports only its own.
+    loggedResults = 0;
+    loggedTokens = 0;
     const json next = agent.processQuery("anything else?");
-    EXPECT_EQ(next.value("cleared_tool_results", -1L), 0) << "the counts are the turn's own, not the chat's";
-    EXPECT_EQ(next.value("cleared_tool_tokens", -1L), 0);
+    EXPECT_EQ(next.value("cleared_tool_results", -1L), loggedResults) << "the counts are the turn's own, not the chat's";
+    EXPECT_EQ(next.value("cleared_tool_tokens", -1L), loggedTokens);
 }
 
 TEST(ContextEviction, OffSendsEveryResultWhole) {
