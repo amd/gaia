@@ -640,6 +640,8 @@ class SessionResponse(BaseModel):
     title_is_custom: bool = False
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered. The
+    # model that answered each turn is in usage_turns.model.
     model: str
     # The model a turn actually runs: custom override, agent preference, device.
     effective_model: Optional[str] = None
