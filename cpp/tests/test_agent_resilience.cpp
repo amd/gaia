@@ -1162,6 +1162,34 @@ TEST(AgentTelemetry, ResultCountsCallsCachedTokensAndPeakContext) {
     EXPECT_EQ(tools[1]["ok"], false);
 }
 
+TEST(AgentTelemetry, ToolCallArgumentsAreMaskedInTheTelemetryAndTheStepLog) {
+    const std::string token = "sk-ant-api03-TELEMETRYSECRET0123456789";
+    bench::MockLlmServer mock;
+    // Nested in an array, and placed past where long strings are clipped.
+    const json args = {{"a", 1}, {"b", 2}, {"notes", json::array({"plain words", "key " + token})},
+                       {"zlong", std::string(5000, 'y') + " " + token}};
+    mock.pushResponse(call("c1", "add", args.dump()));
+    mock.pushResponse(answer("done"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::string stepArgs;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "tool") stepArgs = step.value("args", "");
+    });
+    json r = agent.processQuery("go");
+
+    const json& tools = r["telemetry"]["tool_calls"];
+    ASSERT_EQ(tools.size(), 1u);
+    const std::string logged = tools[0]["args"].get<std::string>();
+    EXPECT_EQ(logged.find("TELEMETRYSECRET"), std::string::npos) << logged;
+    EXPECT_NE(logged.find("plain words"), std::string::npos) << "masking hid more than the credential: " << logged;
+    EXPECT_EQ(tools[0]["refused"], false);
+    const std::string sent = "(" + std::to_string(args.dump().size()) + " bytes)";
+    EXPECT_NE(logged.find(sent), std::string::npos) << "the cut names the size sent, not the clipped size: " << logged;
+    EXPECT_FALSE(stepArgs.empty());
+    EXPECT_EQ(stepArgs.find("TELEMETRYSECRET"), std::string::npos) << stepArgs;
+}
+
 TEST(AgentTelemetry, UsageWithoutCacheDetailsReportsZeroCached) {
     bench::MockLlmServer mock;
     json body = json::parse(answer("hi"));

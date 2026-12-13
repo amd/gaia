@@ -2400,6 +2400,30 @@ std::optional<std::string> toolFailure(const json& r);  // defined with the loop
 }  // namespace
 
 namespace {
+// Clipped first so a long file body doesn't make masking slow; the traces show less than this anyway.
+json maskedStrings(json v) {
+    constexpr size_t kMaskedChars = 4000;
+    if (v.is_string()) {
+        const std::string& text = v.get_ref<const std::string&>();
+        return maskCredentials(text.size() > kMaskedChars ? utf8Clip(text, kMaskedChars) + "..." : text);
+    }
+    if (v.is_object() || v.is_array()) {
+        for (auto& e : v) e = maskedStrings(std::move(e));
+    }
+    return v;
+}
+
+// A tool call's arguments as a trace may show them: credentials masked, or withheld when masking fails.
+std::string maskedArgsText(const json& args) {
+    try {
+        return redactToolOutput(maskedStrings(args)).dump(-1, ' ', false, json::error_handler_t::replace);
+    } catch (const std::exception& e) {
+        return std::string("[arguments withheld: they could not be checked for secrets (") + e.what() + ")]";
+    }
+}
+} // namespace
+
+namespace {
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
@@ -3559,6 +3583,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
+    size_t clearedResults = 0;
+    long clearedTokens = 0;
     if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
         evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
         evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
@@ -4195,6 +4221,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const std::vector<size_t> stale = evictor->select(messages, stepsTaken, live, evictWindow);
             if (!stale.empty()) {
                 const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+                clearedResults += stale.size();
+                clearedTokens += freed;
                 if (stepLogger_) {
                     stepLogger_({{"kind", "context_evict"},
                                  {"step", stepsTaken},
@@ -5174,7 +5202,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()},
         {"llm_retries", turnLlmRetries_},
-        {"rate_limited", turnRateLimited_}
+        {"rate_limited", turnRateLimited_},
+        // Old tool results cleared from the request this turn so it stayed inside the window.
+        {"cleared_tool_results", clearedResults},
+        {"cleared_tool_tokens", clearedTokens}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
@@ -5182,16 +5213,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = call.args.dump(-1, ' ', false, json::error_handler_t::replace);
+        std::string args = maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
-            args = utf8Clip(args, kMaxLoggedArgs) + "... (" + std::to_string(args.size()) + " bytes)";
+            // The size of the arguments as sent: masking clipped long strings already.
+            const size_t sent = call.args.dump(-1, ' ', false, json::error_handler_t::replace).size();
+            args = utf8Clip(args, kMaxLoggedArgs) + "... (" + std::to_string(sent) + " bytes)";
         }
         toolCallLog.push_back({{"step", call.step},
                                {"name", call.name},
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
-                               {"ok", call.succeeded}});
+                               {"ok", call.succeeded},
+                               {"refused", !call.executed}});
         if (call.approvalWaitSeconds > 0) {
             toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;
         }

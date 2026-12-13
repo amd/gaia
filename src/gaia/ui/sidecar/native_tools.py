@@ -168,6 +168,9 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
     if not isinstance(data, dict):
         return None
     if is_native_denied(tool, data):
+        # GAIA's own redirect (read the file first, a guarded file): nobody was asked.
+        if data.get("declined_by") == "agent":
+            return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
         return "Declined by user"

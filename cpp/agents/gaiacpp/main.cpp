@@ -1889,7 +1889,9 @@ int runPrint(const Cli& cli) {
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
-                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
+                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)},
+                      {"cleared_tool_results", result.value("cleared_tool_results", 0)},
+                      {"cleared_tool_tokens", result.value("cleared_tool_tokens", 0L)}};
     // The limit the turn ran under (null: none), and whether it is what ended the turn.
     if (result.contains("steps_limit") && result["steps_limit"].is_number_integer()) {
         const int stepsLimit = result["steps_limit"].get<int>();
@@ -1910,6 +1912,9 @@ int runPrint(const Cli& cli) {
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
+    // Each call with its masked arguments, so a run can be audited from stdout alone.
+    out["tool_calls"] = result.contains("telemetry") ? result["telemetry"].value("tool_calls", gaia::json::array())
+                                                     : gaia::json::array();
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";

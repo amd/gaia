@@ -386,6 +386,7 @@ class SessionResponse(BaseModel):
     title: str
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered
     model: str
     # The model a turn runs: custom override, agent preference, device config
     effective_model: Optional[str] = None
@@ -1014,6 +1015,12 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     the chat runs on now (the `custom_model` setting wins over the session's
     stored `model`). The JSON `session` object carries that current model as
     `effective_model`, and each message keeps its own `inference_stats`.
+
+    A session's `model` (the `sessions.model` column in `gaia_chat.db`) is the
+    chat model: the one the chat is set to use. A Settings override or a
+    hybrid pick can answer a turn with another model and leaves it unchanged.
+    The model that answered each turn is in `usage_turns.model`, and in the
+    answer's `inference_stats.model`.
 
     **Query params:** `format` ("markdown" or "json", default "markdown")
   </Accordion>
