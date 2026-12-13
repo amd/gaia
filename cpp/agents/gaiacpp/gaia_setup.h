@@ -194,7 +194,7 @@ struct SetupError : std::runtime_error {
 /// model that is not downloaded is downloaded only after a yes (`yes`, or the
 /// question answered y); otherwise this throws and nothing is downloaded.
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
-/// Throws SetupError: "model_unreachable", "auth" or "model_missing".
+/// Throws SetupError: "model_unreachable", "auth", "limit" (HTTP 429) or "model_missing".
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
 

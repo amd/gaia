@@ -860,7 +860,8 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
         // Without show_all, the catalog leaves out every model that isn't downloaded.
         catalog = client.listModels(true);
     } catch (const std::exception& e) {
-        throw SetupError(errorKindOf(e) == "auth" ? "auth" : "model_unreachable", serverFailure(url, origin, e));
+        const std::string kind = errorKindOf(e);
+        throw SetupError(kind == "auth" || kind == "limit" ? kind : "model_unreachable", serverFailure(url, origin, e));
     }
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw SetupError("model_unreachable", answeredWrong(url, origin, 0, "not a model list"));

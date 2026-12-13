@@ -38,7 +38,7 @@ gaiacpp -p "How many CSV files are in this folder?" --output-format json
 With `--output-format text` (the default), stdout is the answer. With `json` it is one line:
 
 ```json
-{"status":"success","is_error":false,"result":"There is one CSV file: data.csv.","model":"…",
+{"status":"success","is_error":false,"error_kind":null,"result":"There is one CSV file: data.csv.","model":"…",
  "steps":2,"num_steps":2,"num_llm_calls":2,"num_tool_calls":1,"tool_errors":0,"error_count":0,
  "input_tokens":200,"cached_tokens":0,"output_tokens":20,"peak_context_tokens":110,
  "cleared_tool_results":0,"cleared_tool_tokens":0,
@@ -50,6 +50,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | Field | Meaning |
 |---|---|
 | `status`, `is_error` | The turn's [status](#how-a-turn-ends); `is_error` is true for anything but `success` |
+| `error_kind` | Why the run failed, for a caller to branch on instead of matching `result`: `model_unreachable`, `model_missing`, `auth`, `refused`, `limit`, `cancelled`, `setup` or `task_failed` ([what each means](/cpp/gaia-agent#headless-runs)); `null` when `is_error` is false |
 | `result` | The answer, or the reason it failed |
 | `model` | The model id the run used |
 | `steps`, `num_steps` | Steps of the agent loop |
