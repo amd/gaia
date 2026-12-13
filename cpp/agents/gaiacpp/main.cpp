@@ -45,6 +45,7 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "delegation.h"
 #include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
@@ -953,12 +954,16 @@ struct Settings {
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
+    bool windowSet = false;  // --ctx-size, --provider, GAIA_CONTEXT_SIZE or the settings file chose the window
 };
+
+// The window a model starts from when nobody set one, before its own floor.
+constexpr int kUnsetWindow = 32768;
 
 Settings buildSettings(const Cli& cli) {
     // The model and server default to what GAIA set up, resolved below only when nothing names them.
     gaia::ServerOrigin server;
-    gaia::json merged = {{"contextSize", 32768},
+    gaia::json merged = {{"contextSize", kUnsetWindow},
                          // No message-count cap: history is fitted to the loaded window instead.
                          {"maxHistoryMessages", 0},
                          {"temperature", 0.2},
@@ -1145,16 +1150,15 @@ Settings buildSettings(const Cli& cli) {
         const std::string saved = gaia::savedThinkingLevel(model);
         if (!saved.empty()) merged["reasoningEffort"] = saved;
     }
-    if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
-        merged["contextSize"] = 131072;
-    } else if (!windowGiven) {
-        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
-        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
-        // /model switch keeps this launch window and is not floored again.
-        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
+    if (!windowGiven) {
+        // A hosted model gets its provider's window; a model GAIA lists is never loaded below
+        // the window GAIA guarantees it. The sidecar and a --stdio /model switch size the same way.
+        merged["contextSize"] =
+            gaia::unsetWindowFor(model, merged.value("baseUrl", ""), merged["contextSize"].get<int>());
     }
 
     Settings s;
+    s.windowSet = windowGiven;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
@@ -1501,6 +1505,7 @@ int runStdio(const Cli& cli) {
         so.memory = options.memory;
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
+        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
