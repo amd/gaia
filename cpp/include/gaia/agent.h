@@ -49,7 +49,8 @@ namespace gaia {
 ///   - processQuery() main loop
 ///   - JSON parsing with multi-strategy fallback
 ///   - Error recovery with loop detection
-/// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
+/// Drop <think>…</think> reasoning (and the text before a lone </think>) from a reply.
+/// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
@@ -431,6 +432,11 @@ public:
 
     /// Get a copy of the current config (thread-safe snapshot).
     AgentConfig config() const;
+
+    /// Whether a final answer may be sent back to the model before it is accepted, so a
+    /// transport that can't take back streamed text holds the answer until the turn ends.
+    /// True for an unattended run's final check; an agent that reviews answers says so too.
+    virtual bool reviewsAnswers() const;
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.

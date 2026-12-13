@@ -22,6 +22,7 @@ const {
   parsePosixTable,
   parseWindowsTable,
   taskkillExe,
+  pidAlive: sharedPidAlive,
 } = require("../../src/gaia/apps/webui/services/process-tree.cjs");
 const { killBackend } = require("../../src/gaia/apps/webui/services/port-manager.cjs");
 
@@ -391,6 +392,19 @@ describe("listProcesses on a loaded PC", () => {
     // slow PowerShell start on a busy machine, not just an idle one.
     expect(listTimeoutMs("win32")).toBeGreaterThanOrEqual(15000);
     expect(seen.timeout).toBe(listTimeoutMs("win32"));
+  });
+});
+
+describe("pidAlive", () => {
+  test("is true for a running process and false once it has exited", async () => {
+    expect(sharedPidAlive(process.pid)).toBe(true);
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    spawned.push(child);
+    expect(sharedPidAlive(child.pid)).toBe(true);
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await exited;
+    expect(await waitFor(() => !sharedPidAlive(child.pid))).toBe(true);
   });
 });
 

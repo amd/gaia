@@ -43,6 +43,8 @@ struct ShellJudgement {
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
+    /// The command on the line that made it opaque, roughly as written. "" = the whole line.
+    std::string opaqueAt;
     /// Set when what runs is decided while the command runs (a program name from a
     /// variable, eval, text piped into a shell): nothing can be said about it at all.
     std::string hidden;

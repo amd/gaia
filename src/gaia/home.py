@@ -4,13 +4,14 @@
 
 A leaf module — standard library only — so :mod:`gaia.logger`, which every
 other module imports, can resolve the home without an import cycle.
-:mod:`gaia.config` re-exports :func:`gaia_home` and :func:`default_gaia_home`.
+:mod:`gaia.config` re-exports :func:`gaia_home`, :func:`default_gaia_home`
+and :func:`devices_dir`.
 """
 
 import os
 import stat
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 #: The Agent UI's chat data below the GAIA home: every chat's database, the
 #: files attached to messages, and the copy of each document dragged into a
@@ -46,6 +47,13 @@ def default_gaia_home() -> Path:
     """``~/.gaia``: the home of a process with no ``GAIA_HOME``, and so of the
     machine's default daemon and its Lemonade Server."""
     return Path.home() / ".gaia"
+
+
+def devices_dir(home: Optional[Path] = None) -> Path:
+    """The owner-only folder for paired devices: the listener's key, its
+    certificate and the device table, under *home* (default: :func:`gaia_home`).
+    """
+    return (home or gaia_home()) / "devices"
 
 
 def chat_data_dirs() -> List[Path]:

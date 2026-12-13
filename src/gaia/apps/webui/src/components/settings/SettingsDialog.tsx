@@ -24,6 +24,7 @@ import { useT } from '../../i18n/useT';
 import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { useDeviceStore } from '../../stores/deviceStore';
 import { searchSettings, SETTINGS_SECTIONS as SECTIONS, type SearchEntry } from './settingsSearch';
 
 // The heaviest panes, and ones most people never open, load on first open.
@@ -31,6 +32,7 @@ const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ defa
 const MessagingPane = lazy(() => import('./MessagingSettings').then((m) => ({ default: m.MessagingSettings })));
 const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => ({ default: m.AutomationsSettings })));
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
+const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 /** One settings window with a section list on the left. */
@@ -40,6 +42,9 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
+    // Paired devices stay out of sight unless device_pairing is on and this is the PC.
+    const devicesAvailable = useDeviceStore((s) => s.available === true);
+    const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
@@ -118,16 +123,16 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
-        const at = SECTIONS.indexOf(section);
-        const to = e.key === 'ArrowDown' ? (at + 1) % SECTIONS.length
-            : e.key === 'ArrowUp' ? (at - 1 + SECTIONS.length) % SECTIONS.length
+        const at = sections.indexOf(section);
+        const to = e.key === 'ArrowDown' ? (at + 1) % sections.length
+            : e.key === 'ArrowUp' ? (at - 1 + sections.length) % sections.length
                 : e.key === 'Home' ? 0
-                    : e.key === 'End' ? SECTIONS.length - 1
+                    : e.key === 'End' ? sections.length - 1
                         : null;
         if (to === null) return;
         e.preventDefault();
-        open(SECTIONS[to]);
-        panel.current?.querySelector<HTMLElement>(`[data-section="${SECTIONS[to]}"]`)?.focus();
+        open(sections[to]);
+        panel.current?.querySelector<HTMLElement>(`[data-section="${sections[to]}"]`)?.focus();
     };
 
     const pane = (() => {
@@ -142,6 +147,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'connectors': return <ConnectorsPane />;
             case 'messaging': return <MessagingPane />;
+            case 'devices': return devicesAvailable ? <DevicesPane /> : null;
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
             case 'notifications': return <NotificationSettings />;
@@ -184,7 +190,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                     {searching && hits.length === 0 && (
                         <p className="settings-hint settings-nav-empty" role="status">{t('settings.search.none', { query: query.trim() })}</p>
                     )}
-                    {!searching && SECTIONS.map((id) => (
+                    {!searching && sections.map((id) => (
                         <button
                             key={id}
                             type="button"

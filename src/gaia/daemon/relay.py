@@ -41,8 +41,8 @@ stops occupying the single-tenant LLM slot. Best-effort by design: the sidecar
 may already be dead, so transport failures are logged, never raised.
 
 Loud errors, no silent fallbacks: unknown agent → 404 naming the registered
-ids; registered-but-not-running, or alive but no longer answering its own
-``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
+ids; registered-but-not-running, being started, stopped or installed, or
+alive but no longer answering its own ``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
 carrying the transport error. The one restart: a sidecar whose process died on
 its own before a request reached it is started again and the request sent once
 more; a response that has begun is never resent.
@@ -53,7 +53,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from typing import Optional
+import weakref
+from typing import Callable, Optional
 
 # Module-level on purpose (matches sidecars/routes.py): this module is itself
 # imported lazily from create_app, and the endpoint annotations below must be
@@ -124,10 +125,11 @@ _WATCHER_BUFFER_CAP = 16 << 20
 
 
 class RelayTurns:
-    """How many relayed agent streams are open right now.
+    """How many relayed agent requests are open right now.
 
-    A stream stays open while its turn waits on a tool or an approval, so this
-    is what tells a client the daemon still has a turn in flight.
+    A request counts from the moment the relay accepts it, and a stream stays
+    open while its turn waits on a tool or an approval, so this is what tells a
+    client the daemon still has a turn in flight.
     """
 
     def __init__(self) -> None:
@@ -146,6 +148,20 @@ class RelayTurns:
     def closed(self) -> None:
         with self._lock:
             self._open -= 1
+
+    def hold(self) -> Callable[[], None]:
+        """Count one open turn; the returned call ends it, once."""
+        ended = threading.Event()
+
+        def _end() -> None:
+            with self._lock:
+                if ended.is_set():
+                    return
+                ended.set()
+                self._open -= 1
+
+        self.opened()
+        return _end
 
 
 def _agent_name(agent_id: str) -> str:
@@ -400,6 +416,32 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
     @router.api_route("/v1/{agent_id}/{path:path}", methods=RELAY_METHODS)
     async def relay(agent_id: str, path: str, request: Request):
+        end_turn: Callable[[], None] = lambda: None
+        if turns is not None:
+            # Counted under the agent's lock, so an idle stop either sees this
+            # turn or has finished before it reaches the agent.
+            held: list = []
+            try:
+                await run_in_threadpool(
+                    registry.open_turn, agent_id, lambda: held.append(turns.hold())
+                )
+            except UnknownAgentError as e:
+                raise HTTPException(status_code=404, detail=str(e)) from e
+            except SidecarNotRunningError as e:
+                raise HTTPException(status_code=503, detail=str(e)) from e
+            end_turn = held[0]
+        streaming = False
+        try:
+            response = await _relay(agent_id, path, request, end_turn)
+            streaming = isinstance(response, StreamingResponse)
+            return response
+        finally:
+            if not streaming:
+                end_turn()
+
+    async def _relay(
+        agent_id: str, path: str, request: Request, end_turn: Callable[[], None]
+    ):
         body = await request.body()
         try:
             read_timeout = agent_read_timeout()
@@ -538,8 +580,6 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
         async def _relay_sse():
             disconnected = False
-            if turns is not None:
-                turns.opened()
             try:
                 try:
                     async for chunk in upstream.aiter_bytes():
@@ -601,13 +641,15 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                                 terminate_partial=watcher.mid_frame,
                             )
             finally:
-                if turns is not None:
-                    turns.closed()
+                end_turn()
                 if not disconnected:
                     await _finalize("stream finished")
 
+        stream = _relay_sse()
+        # A stream the server never starts never runs its finally.
+        weakref.finalize(stream, end_turn)
         return StreamingResponse(
-            _relay_sse(),
+            stream,
             status_code=upstream.status_code,
             headers=response_headers,
         )
