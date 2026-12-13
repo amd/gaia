@@ -521,7 +521,7 @@ TEST(MCPHttpDebugTest, DebugOutputMasksCredentialsInTheUrlArgumentsAndReply) {
 
     ASSERT_TRUE(connected) << client.lastError();
     // The server got, and returned, the real values: only what is printed is masked.
-    EXPECT_EQ(result["content"][0]["text"], "Sunny in " + token);
+    EXPECT_EQ(result["content"], "Sunny in " + token);
     EXPECT_TRUE(contains(printed, "[MCP] Arguments:"));
     EXPECT_TRUE(contains(printed, "[MCP] Received:"));
     EXPECT_TRUE(contains(printed, "Sunny in "));
