@@ -502,7 +502,7 @@ export interface Message {
     stopState?: 'stopped' | 'unconfirmed';
     /** Error the server reported while a stopped turn was closing. */
     stopError?: string;
-    /** Client-side: this reply stands in for a turn that failed before answering. */
+    /** A model failure ended this turn (saved by the server, or on `done`), or, client-side, this reply stands in for a turn that failed before answering. */
     failed?: boolean;
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
@@ -1428,13 +1428,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'auto' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

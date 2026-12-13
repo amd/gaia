@@ -66,6 +66,16 @@ labelled vision accepts an image. Environment:
                                    the oldest, as Lemonade's one chat slot does
                                    (default: no limit)
     FAKE_LEMONADE_NPU              1: /system-info reports a ready NPU
+    FAKE_LEMONADE_FLM_STATE       installed (default) | installable | update_required |
+                                   unsupported: what /system-info says of flm:npu. Unless
+                                   it is installed, the real server hides FLM models and
+                                   400s their pull, and so does this one
+    FAKE_LEMONADE_LOAD_ERROR      comma-separated model ids whose /load answers 200 with
+                                   {"status": "error", "message": ...}, as the real one can
+    FAKE_LEMONADE_TOKENIZE_UNSUPPORTED
+                                   comma-separated model ids whose /tokenize answers the
+                                   real 400 unsupported_operation; * for every model
+    FAKE_LEMONADE_EMPTY_CATALOG   1: /models lists nothing, as a server with no catalog
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -258,11 +268,35 @@ def _is_downloaded(model_id: Optional[str]) -> bool:
     return not _catalog or bool(_downloaded.get(_listed_id(model_id)))
 
 
+def _flm_state() -> str:
+    """The flm:npu state /system-info reports."""
+    return os.environ.get("FAKE_LEMONADE_FLM_STATE") or "installed"
+
+
+def _flm_hidden() -> bool:
+    """The real server lists FLM models only when the state is exactly installed."""
+    return _flm_state() != "installed"
+
+
+def _is_flm(model_id: Optional[str]) -> bool:
+    return bool(model_id) and _recipe(model_id) == "flm"
+
+
+def _named_models(name: str) -> set:
+    """The model ids in the comma-separated list *name*, or {"*"} for all."""
+    return {m.strip() for m in (os.environ.get(name) or "").split(",") if m.strip()}
+
+
 def _known_models(show_all: bool = False) -> List[str]:
     with _lock:
         if not _catalog:
             return sorted(_loaded)
-        return sorted(_catalog) if show_all else sorted(_downloaded)
+        ids = sorted(_catalog) if show_all else sorted(_downloaded)
+    if os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1":
+        return []
+    if _flm_hidden():
+        ids = [m for m in ids if not _is_flm(m)]
+    return ids
 
 
 def _fake_png() -> bytes:
@@ -384,7 +418,7 @@ def _system_info() -> Dict[str, Any]:
                         "backends": {
                             "npu": {
                                 "devices": ["amd_npu"],
-                                "state": "installed",
+                                "state": _flm_state(),
                                 "tier": "core",
                             }
                         },
@@ -728,7 +762,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path.startswith("/models/"):
             model_id = path[len("/models/") :]
-            if _catalog and _listed_id(model_id) not in _catalog:
+            if (
+                os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1"
+                or (_flm_hidden() and _is_flm(model_id))
+                or (_catalog and _listed_id(model_id) not in _catalog)
+            ):
                 self._refuse(404, f"no model {model_id}", {})
                 return
             if not _catalog:
@@ -751,6 +789,14 @@ class Handler(BaseHTTPRequestHandler):
         model = body.get("model") or body.get("model_name")
         if path in _NEEDS_A_DOWNLOADED_MODEL and not _is_downloaded(model):
             self._refuse(404, f"{model} is not downloaded", body)
+            return
+        if path == "/pull" and _flm_hidden() and _is_flm(model):
+            # The real server refuses a model it does not list.
+            self._refuse(
+                400,
+                f"{model} needs the FLM backend, which is {_flm_state()}, not installed",
+                body,
+            )
             return
         if path == "/pull" and _catalog:
             problem = _pull_problem(body, model)
@@ -786,6 +832,15 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/load", "/chat/completions") and _load_fails(model):
             # A chat request loads its model first, as Lemonade's does.
             self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
+        if path == "/load" and _listed_id(model) in _named_models(
+            "FAKE_LEMONADE_LOAD_ERROR"
+        ):
+            # Lemonade can report a failed load inside an HTTP 200, which the
+            # client reads as {"status": "error", "message": ...}.
+            self._json(
+                200, {"status": "error", "message": f"Failed to load model {model}"}
+            )
             return
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
@@ -866,6 +921,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/install":
             _installed_backends[f"{body.get('recipe')}:{body.get('backend')}"] = True
             self._json(200, {"status": "success"})
+        elif path == "/tokenize":
+            unsupported = _named_models("FAKE_LEMONADE_TOKENIZE_UNSUPPORTED")
+            if "*" in unsupported or _listed_id(model) in unsupported:
+                # The real server has no tokenizer for an NPU model (#10089).
+                self._json(
+                    400,
+                    {
+                        "error": {
+                            "message": f"Operation 'tokenize' is not supported for model {model}",
+                            "type": "unsupported_operation",
+                        }
+                    },
+                )
+                return
+            text = str(body.get("content") or "")
+            self._json(200, {"tokens": list(range(len(text.split()) or 1))})
         elif path in ("/params", "/uninstall"):
             self._json(200, {"status": "success"})
         else:

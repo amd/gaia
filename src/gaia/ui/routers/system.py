@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -52,6 +52,7 @@ from ..models import (
     SystemStatus,
     UnloadModelResponse,
     WarmUpStatus,
+    WireModel,
     WorkInProgress,
 )
 from ..run_manager import run_manager
@@ -1842,7 +1843,18 @@ async def update_settings(
     )
 
 
-@router.get("/api/health")
+class AgentUiHealthResponse(WireModel):
+    """The server is up."""
+
+    status: Literal["ok"]
+    service: Literal["gaia-agent-ui"]
+
+
+@router.get(
+    "/api/health",
+    response_model=AgentUiHealthResponse,
+    response_model_exclude_unset=True,
+)
 async def health():
     """Liveness probe. Needs no token, so it returns nothing about the user."""
     return {"status": "ok", "service": "gaia-agent-ui"}
@@ -2044,7 +2056,20 @@ def _chats_answering() -> list:
     return run_manager.active_sessions()
 
 
-@router.post("/api/system/load-model", status_code=202)
+class LoadModelResponse(WireModel):
+    """The load started in the background."""
+
+    status: Literal["loading"]
+    model: str
+    ctx_size: int
+
+
+@router.post(
+    "/api/system/load-model",
+    status_code=202,
+    response_model=LoadModelResponse,
+    response_model_exclude_unset=True,
+)
 async def load_model_endpoint(body: LoadModelRequest):
     """Trigger loading a model on Lemonade server (non-blocking).
 
@@ -2242,7 +2267,19 @@ async def dismiss_download_failure(body: DismissDownloadRequest):
     }
 
 
-@router.post("/api/system/download-model", status_code=202)
+class DownloadModelResponse(WireModel):
+    """The download started in the background."""
+
+    status: Literal["downloading"]
+    model: str
+
+
+@router.post(
+    "/api/system/download-model",
+    status_code=202,
+    response_model=DownloadModelResponse,
+    response_model_exclude_unset=True,
+)
 async def download_model_endpoint(body: DownloadModelRequest):
     """Trigger downloading a model via Lemonade server (non-blocking).
 
