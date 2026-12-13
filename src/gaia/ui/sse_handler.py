@@ -1342,14 +1342,17 @@ class SSEOutputHandler(OutputHandler):
             event["recoverable"] = True
         self._emit(event)
 
-    def print_warning(self, warning_message: str):
-        self._emit(
-            {
-                "type": "status",
-                "status": "warning",
-                "message": warning_message,
-            }
-        )
+    def print_warning(self, warning_message: str, key=None, params=None):
+        event: Dict[str, Any] = {
+            "type": "status",
+            "status": "warning",
+            "message": warning_message,
+        }
+        if key:
+            event["key"] = key
+            if params:
+                event["params"] = params
+        self._emit(event)
 
     def print_info(self, message: str):
         self._emit(

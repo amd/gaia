@@ -126,6 +126,20 @@ def test_key_file_created_0600_atomically(tmp_path):
     assert "holds credentials" in secret_read_refusal(real_table)
 
 
+def test_mobile_swift_pin_fixture_matches_pc_certificate_pin():
+    fixture_dir = (
+        Path(__file__).resolve().parents[4]
+        / "src/gaia/apps/mobile/modules/gaia-transport/tests/SwiftTests/Fixtures"
+    )
+    certificate = (fixture_dir / "pc-certificate.pem").read_bytes()
+    expected = (fixture_dir / "pc-certificate.pin").read_text(encoding="ascii").strip()
+
+    assert len(expected) == 64
+    assert expected == expected.lower()
+    assert all(char in "0123456789abcdef" for char in expected)
+    assert pin_of(certificate) == expected
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="real NTFS ACLs")
 def test_device_folder_acl_is_owner_only_on_windows(tmp_path):
     from gaia.utils.owner_only import windows_acl_problem

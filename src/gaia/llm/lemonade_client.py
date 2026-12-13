@@ -4550,9 +4550,7 @@ def _untested_engine_hint(recipe: Optional[str]) -> str:
     )
 
 
-def _untested_tool_call_hint(
-    recipe: Optional[str], llamacpp_backend: Optional[str] = None
-) -> str:
+def _untested_tool_call_hint(recipe: Optional[str]) -> str:
     """Names an untested engine or llama.cpp backend when a tool-call request fails."""
     from gaia.llm.backend_support import (
         TESTED_CHAT_RECIPES,
@@ -4564,6 +4562,10 @@ def _untested_tool_call_hint(
             f" (running on Lemonade's {recipe} backend, which GAIA hasn't tested "
             "for tool calling)"
         )
+    # Only a llama.cpp model runs on the saved llama.cpp backend; FLM and cloud don't.
+    if (recipe or "").lower() != "llamacpp":
+        return ""
+    llamacpp_backend = preferred_llamacpp_backend()
     if llamacpp_backend and llamacpp_backend_untested(llamacpp_backend):
         return (
             f" (running on llama.cpp's {llamacpp_backend} backend, which GAIA hasn't "
@@ -7818,11 +7820,7 @@ class LemonadeClient:
                 # The body stays last: the overflow classifier parses JSON from
                 # its first brace to the end of the text.
                 tool_hint = (
-                    _untested_tool_call_hint(
-                        self._known_recipe(model), preferred_llamacpp_backend()
-                    )
-                    if tools
-                    else ""
+                    _untested_tool_call_hint(self._known_recipe(model)) if tools else ""
                 )
                 error_msg = (
                     f"Error in chat completions "
@@ -8356,11 +8354,7 @@ class LemonadeClient:
                 ) from None
             error_type = e.__class__.__name__
             tool_hint = (
-                _untested_tool_call_hint(
-                    self._known_recipe(model), preferred_llamacpp_backend()
-                )
-                if tools
-                else ""
+                _untested_tool_call_hint(self._known_recipe(model)) if tools else ""
             )
             error_msg = f"OpenAI {error_type}{self._from_server()}{tool_hint}: {e}"
             self.log.error(error_msg)
@@ -9433,6 +9427,13 @@ class LemonadeClient:
             model,
             endpoint=_endpoint_label(self.base_url),
             body=body,
+        )
+        # Status and GAIA's own reading only: an upstream body can reflect secrets, so it never reaches disk.
+        log.warning(
+            "Cloud call to %s failed (HTTP %s, %s)",
+            model,
+            status,
+            type(error).__name__,
         )
         if (
             status == 400
