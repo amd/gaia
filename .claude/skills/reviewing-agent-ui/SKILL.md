@@ -20,7 +20,13 @@ cd src/gaia/apps/webui
 npm test            # components
 npm run test:rtl    # right-to-left layout rules, no baselines, runs in CI
 npm run test:visual # pixel baselines, Windows, local only
+npm run perf        # interaction speed on a 400-chat, 160-message profile, local only
 ```
+
+`perf` times real clicks and keystrokes with the CPU slowed 4× and writes
+`visual/perf-results/<PERF_LABEL>.json`. Timings swing with machine load, so compare
+two builds in alternating runs (`PERF_DIST=<other dist>` serves another build), never
+one run against an old number.
 
 `test:rtl` lives in `visual/rtl.visual.ts`. **When a review finds a bug it missed, add
 the rule there first and watch it fail**, then fix the bug. **Every top-level screen,
