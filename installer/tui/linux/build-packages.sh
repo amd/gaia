@@ -36,6 +36,7 @@ PAYLOAD_BINARIES=(gaia-cli gaia-agent)
 # when the payload holds it. tui_installers.yml stages it wherever one is built,
 # and its smoke test fails a package that should carry it and does not.
 readonly NATIVE_AGENT="gaiacpp"
+readonly AGENT_RECORD="gaia-agent.install.json"
 # The frozen `gaia` core (installer/core/freeze.py): an executable and its
 # _internal folder, installed together and linked onto PATH.
 readonly CORE_DIR="usr/lib/gaia"
@@ -68,14 +69,9 @@ installer/tui/linux/README.md.
 EOF
 }
 
-die() {
-    printf 'build-packages.sh: %s\n' "$1" >&2
-    shift
-    for line in "$@"; do
-        printf '  %s\n' "$line" >&2
-    done
-    exit 1
-}
+# die and check_agent_record, shared with the other Unix package builder.
+# shellcheck source=installer/tui/lib.sh
+. "${SCRIPT_DIR}/../lib.sh"
 
 # ── Arguments ───────────────────────────────────────────────────────────────
 
@@ -147,6 +143,14 @@ else
     echo "build-packages.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
 fi
 
+if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
+    check_agent_record
+    SHIPPED_RECORD=1
+else
+    SHIPPED_RECORD=0
+    echo "build-packages.sh: WARNING - the payload has no ${AGENT_RECORD}, so GAIA's daemon will refuse this package's gaia-agent (fine for a stand-in, never for a release)" >&2
+fi
+
 [ "$WITHOUT_CORE" -eq 1 ] || { [ -f "${PAYLOAD_DIR}/core/gaia" ] && [ -d "${PAYLOAD_DIR}/core/_internal" ]; } || die \
     "payload is missing the frozen gaia core: ${PAYLOAD_DIR}/core/gaia and core/_internal." \
     "Unpack the gaia-core-linux-x64 build (.github/workflows/build_core.yml) into ${PAYLOAD_DIR}/core." \
@@ -201,6 +205,8 @@ install -d -m 0755 "${STAGE}/usr/bin" "${STAGE}/usr/share/applications" \
 for binary in "${SHIPPED_BINARIES[@]}"; do
     install -m 0755 "${PAYLOAD_DIR}/${binary}" "${STAGE}/usr/bin/${binary}"
 done
+# Beside gaia-agent: the daemon reads the record next to the gaia-agent on PATH.
+[ "$SHIPPED_RECORD" -eq 0 ] || install -m 0644 "${PAYLOAD_DIR}/${AGENT_RECORD}" "${STAGE}/usr/bin/${AGENT_RECORD}"
 
 if [ "$WITHOUT_CORE" -eq 0 ]; then
     install -d -m 0755 "${STAGE}/${CORE_DIR}"

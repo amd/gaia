@@ -41,6 +41,8 @@ KEPT_IDS = frozenset(
         "mcp-brave-search",
         # Keyless; launch-checked like the other search connectors.
         "mcp-keenable",
+        # cloudish-mcp stdio server.
+        "mcp-cloudish",
     }
 )
 

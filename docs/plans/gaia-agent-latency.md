@@ -193,7 +193,7 @@ per-turn.
 
 | | seconds |
 |---|---:|
-| `import gaia_agent` (faiss, RAG deps) | 6.3 |
+| `import gaiapy` (faiss, RAG deps) | 6.3 |
 | `GaiaAgent()` construction | 2.1 |
 | **agent cold start** | **8.4** |
 
@@ -415,10 +415,10 @@ arithmetic, not observation — which is exactly why row 2 is owed.
 
 ### Not blocked, just out of scope
 
-- `CodeAgent` builds its own `==== AVAILABLE TOOLS ====` block inside
+- `CodeAgent` built its own `==== AVAILABLE TOOLS ====` block inside
   `_get_system_prompt` (`hub/agents/code/python/gaia_agent_code/agent.py`), so it
-  still duplicates its schemas for a native tool-calling model. Same fix applies;
-  it is a different agent and a different eval.
+  duplicated its schemas for a native tool-calling model. That agent has since been
+  deleted; its work is now the flagship's `coding` skill.
 
 ## Reproducing
 

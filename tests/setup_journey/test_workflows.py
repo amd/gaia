@@ -51,7 +51,21 @@ class TestPrJourney:
         assert set(self.job["strategy"]["matrix"]["os"]) == OS_MATRIX
         assert self.job["strategy"]["fail-fast"] is False
         assert DRAFT_GATE in self.job["if"]
-        assert self.wf["permissions"] == {"contents": "read"}
+        # Read-only; actions: read is for fetching main's gaiacpp build.
+        assert self.wf["permissions"] == {"contents": "read", "actions": "read"}
+
+    def test_the_gaiacpp_journeys_get_a_real_gaiacpp(self):
+        names = [s.get("name", "") for s in self.job["steps"]]
+        fetch = self.job["steps"][names.index("Fetch main's gaiacpp")]
+        assert names.index("Fetch main's gaiacpp") < names.index("Walk first-run setup")
+        assert "util/fetch_ci_gaiacpp.py" in fetch["run"]
+        assert "GAIA_E2E_GAIACPP=" in fetch["run"]
+        journeys = (
+            REPO / "src" / "gaia" / "apps" / "webui" / "e2e" / "setup.journey.ts"
+        ).read_text(encoding="utf-8")
+        assert "Customize picks gaiacpp" in journeys
+        # On CI a missing gaiacpp fails those journeys; it never skips them.
+        assert "test.skip(!GAIACPP && !process.env.CI" in journeys
 
     def test_nothing_hides_a_failure(self):
         assert "continue-on-error" not in (
@@ -131,6 +145,34 @@ class TestInstallerSetupPhase:
                 encoding="utf-8"
             )
             assert "GAIA_SKIP_GAIA_INIT" in text and "setup" in text
+
+
+class TestJourneyScriptChecks:
+    """The hardware journeys' own assertions, which no PR lane can execute."""
+
+    def _script(self, name: str) -> str:
+        return (REPO / "installer" / "headless" / name).read_text(encoding="utf-8")
+
+    def test_the_windows_flm_check_matches_the_refusal_sentence(self):
+        text = self._script("windows-journey.ps1")
+        # Both fragments, on one line: a bare FastFlowLM progress line is not a refusal.
+        assert "FastFlowLM.*isn't ready|isn't ready.*FastFlowLM" in text
+        assert "-Pattern 'FastFlowLM' -Quiet" not in text
+        assert "-not $pulls -and -not $refusedFastFlow" in text
+        # A hang is still a failure: bounded exits 124 and neither refusal matches.
+        assert "$journey bounded --seconds 300" in text
+
+    def test_the_fedora_init_keeps_the_one_shot_request_log(self):
+        text = self._script("posix-journey.sh")
+        assert 'rm -f "${LOGS}/fake-requests.jsonl"' not in text
+        assert "init-fake-requests.jsonl" in text
+        # The init checks read this run's slice; the one-shot's lines stay in place.
+        assert text.count('"${requests}"') >= 3
+        assert 'tail -n "+$((before + 1))" "${LOGS}/fake-requests.jsonl"' in text
+
+    def test_the_install_sh_branch_has_no_stale_comment(self):
+        text = self._script("posix-journey.sh")
+        assert "The extra checks need the same PATH" not in text
 
 
 class TestChecker:

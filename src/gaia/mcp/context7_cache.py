@@ -48,7 +48,6 @@ class Context7Cache:
     # TTL values
     TTL_LIBRARY_ID = timedelta(days=7)
     TTL_DOCUMENTATION = timedelta(hours=24)
-    TTL_FAILED = timedelta(hours=1)
 
     def __init__(self, cache_dir: Optional[Path] = None):
         """Initialize Context7 cache.
@@ -274,14 +273,6 @@ class Context7RateLimiter:
                 self.state.tokens = max(0, self.state.tokens - 1)
             self._save_state()
         return can_proceed, reason
-
-    def consume_token(self):
-        """Consume a token for a request."""
-        with file_lock(self.state_file):
-            self.state = self._load_state()
-            self._refill_tokens()
-            self.state.tokens = max(0, self.state.tokens - 1)
-            self._save_state()
 
     def record_success(self):
         """Record successful request."""

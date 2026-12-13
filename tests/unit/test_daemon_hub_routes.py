@@ -601,7 +601,8 @@ def test_install_without_trust_is_refused_with_403_naming_the_flag(
         assert r.status_code == 403, f"body {body!r} must not authorize an install"
         detail = r.json()["detail"]
         assert "experimental" in detail
-        assert "--trust" in detail  # names the remedy
+        assert "trusted=true" in detail  # names the remedy
+        assert "gaia hub" not in detail
 
     # The gate runs before any download and leaves nothing behind.
     assert not any(ARTIFACT_NAME in c for c in fetcher.calls)
@@ -670,7 +671,7 @@ def test_unknown_id_message_leads_with_the_actionable_clause(monkeypatch):
     assert detail.startswith("no installable agent 'nope'")
     # The useful clause is up front, not buried behind the internals.
     assert detail.index("installable: notes") < detail.index("builtin_specs")
-    assert "gaia hub list" in detail
+    assert "gaia hub" not in detail
     # The internal symbol survives only as an explicitly-labelled dev note.
     note = detail[detail.index("(Developer note:") :]
     assert "builtin_specs" in note
@@ -1202,7 +1203,7 @@ def test_uninstall_not_installed_is_404(install_root):
     # carries two: what failed, and where to look.
     assert "not installed" in detail  # what failed
     assert ".installed" in detail  # where to look
-    assert "gaia hub list --installed" in detail  # what to do next
+    assert "check the agent id" in detail  # what to do next
 
 
 def test_uninstall_of_an_unsupervised_but_installed_agent_still_works(install_root):
@@ -1254,11 +1255,11 @@ def test_installed_layout_is_what_the_sidecar_fetch_accepts(monkeypatch, install
     assert result.version == "0.5.0"
 
 
-def test_cold_fetch_without_an_install_names_the_hub_install_remedy(
+def test_cold_fetch_without_an_install_says_it_is_not_published(
     monkeypatch, install_root
 ):
     """No install and no lock (the pip-installed wheel's real state) must say
-    'run gaia hub install', not 'your binaries.lock.json is broken'."""
+    the agent is not installed, not 'your binaries.lock.json is broken'."""
     from gaia.daemon.sidecars import fetch as fetchmod
     from gaia.daemon.sidecars.errors import BinaryNotFoundError
 
@@ -1266,7 +1267,7 @@ def test_cold_fetch_without_an_install_names_the_hub_install_remedy(
         "gaia.daemon.sidecars.platform.default_lock_path",
         lambda agent_id="notes": install_root / "missing" / "binaries.lock.json",
     )
-    with pytest.raises(BinaryNotFoundError, match="gaia hub install notes"):
+    with pytest.raises(BinaryNotFoundError, match="no 'notes' download"):
         fetchmod.fetch_binary(
             out_dir=install_root / "notes",
             platform_key=PLATFORM_KEY,
@@ -1624,9 +1625,43 @@ def test_cold_fetch_of_the_flagship_names_gaia_init(monkeypatch, install_root):
 
 @pytest.mark.parametrize(
     "agent_id, expected",
-    [("gaia", "gaia init"), ("notes", "gaia hub install notes")],
+    [("gaia", "gaia init"), ("notes", None)],
 )
 def test_install_command_names_init_only_for_the_flagship(agent_id, expected):
     from gaia.daemon.sidecars.fetch import install_command
 
     assert install_command(agent_id) == expected
+
+
+@pytest.mark.parametrize("marker", ["1", "true", "0", " "])
+def test_cli_hub_install_refuses_an_agent_started_process(monkeypatch, capsys, marker):
+    """The daemon installs unmarked, so the caller's agent marker is checked first."""
+    import argparse
+
+    from gaia.skills.human_only import AGENT_CHILD_ENV
+
+    cli_mod, calls = _canned_cli(
+        monkeypatch, [_CannedResp(202, {"agent_id": "notes", "status": "queued"})]
+    )
+    monkeypatch.setenv(AGENT_CHILD_ENV, marker)
+    with pytest.raises(SystemExit) as exc:
+        cli_mod._handle_hub_install(
+            argparse.Namespace(agent_id="notes", version=None, trusted=True)
+        )
+    assert exc.value.code == 1
+    assert calls == []  # never reached the daemon
+    assert "own terminal" in capsys.readouterr().err
+
+
+def test_cli_hub_install_refuses_inside_an_in_process_agent_tool(monkeypatch, capsys):
+    import argparse
+
+    from gaia.skills.human_only import AGENT_CHILD_ENV, agent_tool_running
+
+    cli_mod, calls = _canned_cli(
+        monkeypatch, [_CannedResp(202, {"agent_id": "notes", "status": "queued"})]
+    )
+    monkeypatch.delenv(AGENT_CHILD_ENV, raising=False)
+    with agent_tool_running(), pytest.raises(SystemExit):
+        cli_mod._handle_hub_install(argparse.Namespace(agent_id="notes", version=None))
+    assert calls == []

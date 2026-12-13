@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
-from gaia.daemon.sidecars import fetch, native_fetch
+from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
     KIND_NO_RELEASE,
@@ -27,6 +27,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.logger import get_logger
 from gaia.ui.security import FLAGSHIP_AGENT_ID, require_local_pc, require_ui_header
+from gaia.ui.utils import refuse_while_busy
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -74,7 +75,7 @@ def _measure() -> None:
         logger.warning("agent programs: no size for gaiapy: %s", e)
         values[fetch.PYTHON_FLAGSHIP] = None
     try:
-        values[fetch.NATIVE_FLAGSHIP] = native_fetch.download_info().size
+        values[fetch.NATIVE_FLAGSHIP] = gaiacpp_fetch.download_info().size
         reasons[fetch.NATIVE_FLAGSHIP] = None
     except PlatformError as e:
         logger.warning("agent programs: gaiacpp cannot be downloaded: %s", e)
@@ -104,7 +105,7 @@ def _measure() -> None:
 
 def _gaiapy_installed() -> bool:
     """True when the Python agent can answer: importable, or a binary setup installed."""
-    if importlib.util.find_spec("gaia_agent") is not None:
+    if importlib.util.find_spec("gaiapy") is not None:
         return True
     if fetch.installer_placed_flagship() is not None:
         return True
@@ -118,6 +119,70 @@ def _gaiapy_installed() -> bool:
         )
         return False
     return hub is not None
+
+
+#: ``chosen_agent_problem()`` codes: why the chosen gaiacpp can't be started.
+GAIACPP_MISSING = "gaiacpp_missing"
+GAIACPP_INVALID = "gaiacpp_invalid"
+
+
+def chosen_agent_problem() -> Optional[Dict[str, str]]:
+    """Why the agent the user chose can't start, as ``{"code", "detail"}``; else ``None``.
+
+    Only gaiacpp has such a reason of its own: it is chosen but not on this
+    PC, or no longer matches what was downloaded.
+    """
+    if fetch.chosen_flagship() != fetch.NATIVE_FLAGSHIP:
+        return None
+    try:
+        binary = fetch.verified_native_flagship()
+    except IntegrityError as e:
+        return {"code": GAIACPP_INVALID, "detail": str(e)}
+    if binary is None:
+        looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
+        return {
+            "code": GAIACPP_MISSING,
+            "detail": (
+                "gaiacpp is the GAIA agent but it is not installed on this "
+                f"PC (looked in: {looked})."
+            ),
+        }
+    return None
+
+
+def _fails_check() -> bool:
+    """True when the gaiacpp on this PC no longer matches what was downloaded."""
+    try:
+        fetch.verified_native_flagship()
+    except IntegrityError as e:
+        logger.warning("agent programs: gaiacpp failed its check: %s", e)
+        return True
+    return False
+
+
+def _installed_version(binary) -> Optional[str]:
+    """The version of the gaiacpp on this PC, for the Agent card; ``None`` when it can't be read."""
+    try:
+        return gaiacpp_fetch.installed_version(binary)
+    except (SidecarError, OSError) as e:
+        logger.warning("agent programs: no version for %s: %s", binary, e)
+        return None
+
+
+def running_program() -> Optional[str]:
+    """The program the GAIA agent answers on: the one running, else the one a terminal pinned it to.
+
+    ``None`` when neither applies or the daemon can't be asked.
+    """
+    from gaia.ui.sidecar import daemon_client
+
+    try:
+        return (
+            daemon_client.running_program(FLAGSHIP_AGENT_ID) or fetch.pinned_flagship()
+        )
+    except SidecarError as e:
+        logger.warning("agent programs: could not ask which program runs: %s", e)
+        return None
 
 
 def _job_view() -> Dict[str, Any]:
@@ -142,11 +207,15 @@ def _listing() -> Dict[str, Any]:
     native_path = fetch.native_flagship()
     native_size = values.get(fetch.NATIVE_FLAGSHIP)
     native_reason = reasons.get(fetch.NATIVE_FLAGSHIP)
-    update = native_path is not None and native_fetch.update_available(native_path)
+    update = native_path is not None and gaiacpp_fetch.update_available(native_path)
+    # A copy that fails its check is replaced the same way a missing one is had.
+    broken = native_path is not None and _fails_check()
     if native_path is not None and native_size is None:
         native_size = native_path.stat().st_size
     return {
-        "current": fetch.chosen_flagship(),
+        "current": fetch.saved_flagship(),
+        # Can differ from the saved choice: a terminal session may have started the other one.
+        "running": running_program(),
         "programs": [
             {
                 "id": fetch.PYTHON_FLAGSHIP,
@@ -156,18 +225,27 @@ def _listing() -> Dict[str, Any]:
                 "update_available": False,
                 "unavailable_reason": None,
                 "unavailable_code": None,
+                "version": None,
+                "release_version": None,
             },
             {
                 "id": fetch.NATIVE_FLAGSHIP,
                 "installed": native_path is not None,
                 "size_bytes": native_size,
-                "can_download": (native_path is None or update)
+                "can_download": (native_path is None or update or broken)
                 and native_reason is None,
                 "update_available": update and native_reason is None,
                 "unavailable_reason": (
-                    None if native_path is not None else native_reason
+                    native_reason if native_path is None or broken else None
                 ),
-                "unavailable_code": None if native_path is not None else native_code,
+                "unavailable_code": (
+                    native_code if native_path is None or broken else None
+                ),
+                # Both set and different when the copy is from another release.
+                "version": (
+                    _installed_version(native_path) if native_path is not None else None
+                ),
+                "release_version": gaiacpp_fetch.release_version(),
             },
         ],
         "download": _job_view(),
@@ -187,12 +265,12 @@ def _on_progress(done: int, total: Optional[int]) -> None:
 
 def _run_download() -> None:
     try:
-        if fetch.chosen_flagship() == fetch.NATIVE_FLAGSHIP:
+        if fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
             # An update replaces the file the running agent was started from.
             from gaia.ui.sidecar import daemon_client
 
             daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
-        native_fetch.download(_on_progress)
+        gaiacpp_fetch.download(_on_progress)
     except Exception as e:  # noqa: BLE001 - reported to the UI through the job
         logger.warning("agent programs: gaiacpp download failed: %s", e)
         with _lock:
@@ -216,34 +294,30 @@ def _require_gaiacpp(program_id: str) -> None:
 
 def _refuse_while_agent_is_busy() -> None:
     """An update stops the running gaiacpp; refuse while it is answering or under test."""
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "GAIA is still setting up and testing the agent. Update gaiacpp "
-                "once setup has finished."
-            ),
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                "that answer off. Let it finish or stop it, then update."
-            ),
-        )
+    refuse_while_busy(
+        "gaiacpp_update",
+        "GAIA is still setting up and testing the agent. Update gaiacpp "
+        "once setup has finished.",
+        "GAIA is answering in a chat, and updating gaiacpp now would cut "
+        "that answer off. Let it finish or stop it, then update.",
+    )
 
 
 def _start_download() -> Dict[str, Any]:
     installed = fetch.native_flagship()
-    if installed is not None and not native_fetch.update_available(installed):
+    if (
+        installed is not None
+        and not gaiacpp_fetch.update_available(installed)
+        and not _fails_check()
+    ):
         raise HTTPException(
-            status_code=409, detail="gaiacpp is already installed on this PC."
+            status_code=409,
+            detail={
+                "status": "gaiacpp_already_installed",
+                "message": "gaiacpp is already installed on this PC.",
+            },
         )
-    if installed is not None and fetch.chosen_flagship() == fetch.NATIVE_FLAGSHIP:
+    if installed is not None and fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
         _refuse_while_agent_is_busy()
     with _lock:
         if _job["state"] == "downloading":

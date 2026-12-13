@@ -33,8 +33,10 @@ exit codes are listed in `gaia-setup.nsi` and [Install GAIA](../../docs/guides/i
 | macOS arm64 / x64 | [`macos/build-pkg.sh`](macos/build-pkg.sh) | `gaia-<version>-darwin-<arch>.pkg` |
 | Linux x64 | [`linux/build-packages.sh`](linux/build-packages.sh) | `gaia_<version>_amd64.deb`, `gaia-<version>.x86_64.rpm` |
 
+The macOS and Linux builders source [`lib.sh`](lib.sh) from this folder for the helpers they share, so it must sit beside their folders wherever they run.
+
 **No installer is built for `win-arm64` or `linux-arm64`** — the flagship agent
-publishes no build for either, and [`fetch_sidecar.py`](fetch_sidecar.py) refuses
+publishes no build for either, and [`fetch_gaiapy.py`](fetch_gaiapy.py) refuses
 those platform keys rather than let a half-empty installer get built.
 
 ## Staging a payload
@@ -52,16 +54,23 @@ second:
 ```bash
 cd tui && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../stage/gaia-cli ./cmd/gaia && cd ..
 cp LICENSE.md stage/
-python installer/tui/fetch_sidecar.py --platform linux-x64 --out stage
+python installer/tui/fetch_gaiapy.py --platform linux-x64 --out stage
 ```
 
-`fetch_sidecar.py` verifies the downloaded sidecar's SHA-256 against the digest
+`fetch_gaiapy.py` verifies the downloaded sidecar's SHA-256 against the digest
 committed in `hub/agents/gaia/npm/binaries.lock.json` — never against one served
 by the same host as the download, which would only prove the host agrees with
 itself. A mismatch deletes the file and exits non-zero, and a placeholder digest
 in the lock is refused outright rather than downgraded to that weaker check. Same
 contract as `hub/agents/gaia/npm/src/fetch.ts`. There is no unverified path; do
 not add one.
+
+Beside the agent it writes `gaia-agent.install.json` (its version and SHA-256),
+and every package installs that file next to `gaia-agent`. GAIA's daemon starts
+the packaged agent only when it still matches the record, as it does for the
+one-line installers' copy. A builder refuses a payload whose record does not
+match its `gaia-agent`, and warns when there is none: that is only right for a
+stand-in agent, never for a release.
 
 The committed lock carries real hashes only once a flagship release fills it in:
 `release_agent_gaia.yml` regenerates it with

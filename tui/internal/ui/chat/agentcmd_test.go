@@ -109,17 +109,23 @@ func TestPaletteOffersAgentAheadOfAgents(t *testing.T) {
 }
 
 // The space after /agent turns the palette into the two-program picker.
-func TestPaletteAgentPickerListsBothProgramsAndMarksBeta(t *testing.T) {
+func TestPaletteAgentPickerListsBothProgramsWithoutBeta(t *testing.T) {
 	m := typeInto(t, hostedGaiaModel(t), "/agent ")
 	rows := m.paletteFiltered()
 	names := paletteNames(rows)
 	if len(names) != 3 || !containsAll(names, "/agent", "/agent gaiapy", "/agent gaiacpp") {
 		t.Fatalf("\"/agent \" should offer the listing and both programs, got %v", names)
 	}
+	wantDesc := map[string]string{
+		"/agent gaiapy":  "Full-featured",
+		"/agent gaiacpp": "Fast and light",
+	}
 	for _, row := range rows {
-		beta := strings.Contains(row.Desc, "Beta")
-		if (row.Name == "/agent gaiacpp") != beta {
-			t.Errorf("%s: Beta marking is wrong in %q", row.Name, row.Desc)
+		if strings.Contains(row.Desc, "Beta") {
+			t.Errorf("%s: no program is beta any more: %q", row.Name, row.Desc)
+		}
+		if want, ok := wantDesc[row.Name]; ok && !strings.Contains(row.Desc, want) {
+			t.Errorf("%s: the description does not name %q: %q", row.Name, want, row.Desc)
 		}
 	}
 

@@ -30,16 +30,19 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+import httpx
+
 from gaia.config import mcp_servers_path
 from gaia.connectors import keyring_access
 from gaia.connectors._keyring import keyring  # actionable error if missing (#1621)
 from gaia.connectors.errors import (
     ConfigurationError,
     ConnectorsError,
+    CredentialAlreadyExistsError,
     InvalidConfigValueError,
 )
 from gaia.connectors.handler import register_handler
-from gaia.connectors.spec import ConnectorSpec
+from gaia.connectors.spec import ConnectorSpec, MintSpec
 from gaia.connectors.store import SERVICE_NAME
 
 logger = logging.getLogger(__name__)
@@ -67,6 +70,41 @@ def _checked_value(spec: ConnectorSpec, env_key: str, raw: Any) -> str:
             f"The {label}{expected}. Copy it again from the setup steps."
         )
     return value
+
+
+async def _post_mint(mint: MintSpec) -> str:
+    """Ask the service to create a credential; return the key it sends back.
+
+    The key is returned to this process only, so the caller can store it in the
+    keyring and show it once. Nothing here logs it.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.post(mint.url, json=dict(mint.body))
+    except httpx.HTTPError as e:
+        raise ConnectorsError(
+            f"Could not reach {mint.url} to create a key: {e}. Check your "
+            "network and try again, or paste a key you already have."
+        ) from e
+    if response.status_code >= 400:
+        raise ConnectorsError(
+            f"Could not create a key: {mint.url} answered "
+            f"{response.status_code}. Try again, or paste a key you already have."
+        )
+    try:
+        payload = response.json()
+    except ValueError as e:
+        raise ConnectorsError(
+            f"{mint.url} did not answer with JSON, so GAIA cannot read the key "
+            "it created. Try again, or paste a key you already have."
+        ) from e
+    key = payload.get("key") if isinstance(payload, dict) else None
+    if not isinstance(key, str) or not key.strip():
+        raise ConnectorsError(
+            f"{mint.url} returned no key. Try again, or paste a key you "
+            "already have."
+        )
+    return key.strip()
 
 
 def _write_mcp_servers_json(servers: Dict[str, Any]) -> None:
@@ -234,6 +272,60 @@ def is_mcp_server_enabled(connector_id: str) -> bool:
     return not (entry or {}).get("disabled", False)
 
 
+def custom_mcp_specs() -> List[ConnectorSpec]:
+    """
+    Return a spec for each server the user added to ``mcp_servers.json`` themselves.
+
+    These are the entries whose id the catalog doesn't know. They are listed
+    and switched on or off like a catalog server, but GAIA holds no setup form
+    or credentials for them: the user's own entry is the whole configuration.
+    """
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+
+    specs = []
+    for name, entry in sorted(_read_mcp_servers_json().items()):
+        if name in REGISTRY or not isinstance(entry, dict):
+            continue
+        args = entry.get("args")
+        specs.append(
+            ConnectorSpec(
+                id=name,
+                display_name=name,
+                icon="",
+                category="custom",
+                tier=9,
+                type="mcp_server",
+                description="",
+                mcp_command=str(entry.get("command", "")),
+                mcp_args=tuple(str(a) for a in args) if isinstance(args, list) else (),
+            )
+        )
+    return specs
+
+
+def find_connector_spec(connector_id: str) -> ConnectorSpec:
+    """
+    Return the catalog spec for ``connector_id``, or a user-added server's.
+
+    Raises ``KeyError`` when it is neither.
+    """
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+
+    if connector_id in REGISTRY:
+        return REGISTRY.get(connector_id)
+    for spec in custom_mcp_specs():
+        if spec.id == connector_id:
+            return spec
+    raise KeyError(connector_id)
+
+
+def is_custom_mcp_server(connector_id: str) -> bool:
+    """True if ``connector_id`` is a server the user added to ``mcp_servers.json``."""
+    return any(spec.id == connector_id for spec in custom_mcp_specs())
+
+
 class McpServerHandler:
     """
     Handles ``type="mcp_server"`` connectors.
@@ -304,6 +396,29 @@ class McpServerHandler:
             "command": spec.mcp_command,
             "args": list(spec.mcp_args),
         }
+
+    async def generate(self, spec: ConnectorSpec) -> Dict[str, Any]:
+        """
+        Mint the credential ``spec.mcp_mint`` names and store it in the keyring.
+
+        Refuses when a key is already stored: minting again would switch the
+        account to a new owner and orphan what was deployed under the old key.
+        The returned ``key`` is the one-time reveal the UI shows; it is never
+        logged and lives nowhere but the keyring afterwards.
+        """
+        mint = spec.mcp_mint
+        if mint is None:
+            raise ConnectorsError(
+                f"{spec.id!r} declares no mcp_mint endpoint, so GAIA cannot "
+                "create its credential. Paste a key instead."
+            )
+        # Also covers a locked/unusable keyring: read() raises rather than
+        # looking empty, so GAIA never mints a key it cannot store.
+        if _saved_secret(spec, mint.env_key) is not None:
+            raise CredentialAlreadyExistsError(spec.id, spec.display_name)
+        key = _checked_value(spec, mint.env_key, await _post_mint(mint))
+        state = await self.configure(spec, {mint.env_key: key})
+        return {**state, "key": key}
 
     async def configure(
         self,

@@ -19,11 +19,6 @@ button.context-meter:hover {
     color: var(--text-primary);
 }
 
-.context-meter.is-empty {
-    color: var(--text-muted);
-    cursor: default;
-}
-
 .context-meter-bar {
     position: relative;
     width: 40px;
@@ -177,8 +172,14 @@ button.context-meter:hover {
     }
 }
 
-.context-meter-details {
+.context-meter-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
     margin-top: 10px;
+}
+
+.context-meter-details {
     padding: 0;
     color: var(--accent);
     font-size: 12px;

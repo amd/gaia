@@ -5,6 +5,10 @@ description: Test the flagship GAIA agent end-to-end through the Go TUI — laun
 
 # Testing the flagship GAIA agent through the TUI
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Companion to `driving-the-tui` (which covers the control API mechanics). This one
 covers **what to test and how to know it actually worked** — written from a full
 session of driving the live agent, including every trap that cost an hour.
@@ -211,7 +215,7 @@ or the TUI cannot find `gaia-agent`.
 
 ### 1c. The flagship ships with NO skills
 
-`gaia_agent/skills/` holds only `.gitkeep`, nothing stages `hub/skills/` into it, and
+`gaiapy/skills/` holds only `.gitkeep`, nothing stages `hub/skills/` into it, and
 every `skills:` / `skill_sets:` / `default_skill_set:` key in `gaia-agent.yaml` is
 commented out. So **L5–L7 cannot pass on a clean checkout** — not because the agent is
 broken, but because it has nothing to load.

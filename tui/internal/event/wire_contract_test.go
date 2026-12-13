@@ -19,8 +19,10 @@ type canonicalEventsFixture struct {
 		Fields         []string `json:"fields"`
 		StdioExtension []string `json:"stdio_extension"`
 		PhaseExtension []string `json:"phase_extension"`
+		Warning        []string `json:"warning_extension"`
 		HistoryCut     []string `json:"history_cut_extension"`
 		Plan           []string `json:"plan_extension"`
+		RetractsAnswer []string `json:"retracts_answer_extension"`
 	} `json:"events"`
 }
 
@@ -65,6 +67,8 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 		CanonicalTypeFinal:             CanonicalFinalEvent{},
 		CanonicalTypeError:             CanonicalErrorEvent{},
 		CanonicalTypeContextUsage:      CanonicalContextUsageEvent{},
+		CanonicalTypeDraft:             CanonicalDraftEvent{},
+		CanonicalTypeSpeed:             CanonicalSpeedEvent{},
 	}
 	if len(structs) != len(f.Events) {
 		t.Errorf("the TUI knows %d canonical types, the fixture lists %d", len(structs), len(f.Events))
@@ -76,7 +80,8 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 			continue
 		}
 		want := append(append(append([]string(nil), spec.Fields...), spec.StdioExtension...), spec.PhaseExtension...)
-		want = append(append(want, spec.HistoryCut...), spec.Plan...)
+		want = append(append(append(want, spec.HistoryCut...), spec.Plan...), spec.Warning...)
+		want = append(want, spec.RetractsAnswer...)
 		sort.Strings(want)
 		if got := jsonFields(v); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s decodes %v, fixture says %v", etype, got, want)

@@ -148,6 +148,24 @@ describe('Sidebar row menu', () => {
         fireEvent.click(more('Trip plan'));
         expect(within(menu()).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
     });
+
+    it('copies session ID and title from the phone menu', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        setPhone(true);
+        render(<Sidebar onNewChat={vi.fn()} />);
+
+        fireEvent.click(more('Trip plan'));
+        fireEvent.click(within(menu()).getByRole('button', { name: 'Copy session ID' }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith('a'));
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.getByText('Session ID copied')).toBeInTheDocument();
+
+        fireEvent.click(more('Tax questions'));
+        fireEvent.click(within(menu()).getByRole('button', { name: 'Copy title' }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith('Tax questions'));
+        expect(screen.getByText('Title copied')).toBeInTheDocument();
+    });
 });
 
 describe('Phone rename and pin feedback', () => {

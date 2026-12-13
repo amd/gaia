@@ -51,9 +51,14 @@ _HOSTNAME_RE = re.compile(
 )
 
 
+def _sessions_path() -> Path:
+    """``~/.gaia/browser/sessions``, without creating it."""
+    return Path.home() / ".gaia" / "browser" / "sessions"
+
+
 def sessions_dir() -> Path:
     """``~/.gaia/browser/sessions``, created 0700 on first use."""
-    d = Path.home() / ".gaia" / "browser" / "sessions"
+    d = _sessions_path()
     d.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         try:
@@ -90,11 +95,11 @@ def _slug(origin: str) -> str:
 
 
 def _load_key() -> bytes:
-    """Fetch the session key, minting one on first use."""
+    """Fetch the session key from the encrypted vault, minting one on first use."""
     from gaia.connectors.errors import ConnectorsError
 
     try:
-        from gaia.connectors import keyring_access
+        from gaia.connectors import vault
     except ConnectorsError as e:
         raise SessionStoreError(
             "Saving a browser session needs the 'keyring' package, which "
@@ -102,7 +107,7 @@ def _load_key() -> bytes:
         ) from e
 
     try:
-        existing = keyring_access.read(KEYRING_SERVICE, KEYRING_USERNAME)
+        existing = vault.get(KEYRING_USERNAME)
     except ConnectorsError as e:
         raise SessionStoreError(str(e)) from e
     except Exception as e:  # noqa: BLE001 — backend failure, re-raised actionably
@@ -130,7 +135,7 @@ def _load_key() -> bytes:
 
     key = os.urandom(_KEY_BYTES)
     try:
-        keyring_access.write(KEYRING_SERVICE, KEYRING_USERNAME, key.hex())
+        vault.put(KEYRING_USERNAME, key.hex(), mirror=vault.MIRROR_BACKGROUND)
     except ConnectorsError as e:
         raise SessionStoreError(str(e)) from e
     except Exception as e:  # noqa: BLE001 — re-raised actionably
@@ -222,6 +227,12 @@ def load(url: str) -> Optional[Dict[str, Any]]:
             f"{path} and sign in again."
         ) from e
     return json.loads(plaintext.decode("utf-8"))
+
+
+def has_saved(url: str) -> bool:
+    """Whether a sign-in is saved for ``url``'s origin. Decrypts and creates nothing."""
+    origin = origin_of(url)
+    return (_sessions_path() / f"{_slug(origin)}.enc").is_file()
 
 
 def forget(url: str) -> bool:

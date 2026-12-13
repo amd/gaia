@@ -6,7 +6,6 @@
 import json
 import logging
 import os
-import re
 import sqlite3
 import threading
 import uuid
@@ -34,11 +33,12 @@ from gaia.agents.base.memory_store import (
     check_memory_content,
     is_about_user,
 )
-from gaia.llm.reasoning import strip_reasoning
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import WireModel
+from ..security import refuse_on_device_listener
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -224,6 +224,260 @@ class KnowledgeUpdate(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Response models
+# ---------------------------------------------------------------------------
+
+
+class MemoryEmbeddingCoverage(WireModel):
+    """Share of active knowledge rows that have an embedding."""
+
+    total_items: int
+    with_embedding: int
+    without_embedding: int
+    coverage_pct: float
+
+
+class MemoryKnowledgeStats(WireModel):
+    """Knowledge-table aggregates for the dashboard header."""
+
+    total: int
+    total_retrievals: int
+    by_category: Dict[str, int]
+    by_context: Dict[str, int]
+    sensitive_count: int
+    entity_count: int
+    avg_confidence: float
+    oldest: Optional[str]
+    newest: Optional[str]
+
+
+class MemoryConversationStats(WireModel):
+    """Conversation-table aggregates."""
+
+    total_turns: int
+    total_sessions: int
+    first_session: Optional[str]
+    last_session: Optional[str]
+
+
+class MemoryToolStats(WireModel):
+    """Tool-history aggregates."""
+
+    total_calls: int
+    unique_tools: int
+    overall_success_rate: float
+    total_errors: int
+    denied_calls: int
+
+
+class MemoryTemporalStats(WireModel):
+    """Counts of time-sensitive knowledge rows."""
+
+    upcoming_count: int
+    overdue_count: int
+
+
+class MemoryProcedureStats(WireModel):
+    """Procedural-memory aggregates."""
+
+    total: int
+    active: int
+    last_recalled: Optional[str]
+
+
+class MemoryStatsResponse(WireModel):
+    """Memory dashboard header stats."""
+
+    knowledge: MemoryKnowledgeStats
+    conversations: MemoryConversationStats
+    tools: MemoryToolStats
+    temporal: MemoryTemporalStats
+    procedures: MemoryProcedureStats
+    db_size_bytes: int
+    embedding: Optional[MemoryEmbeddingCoverage]
+    embedding_error: Optional[str] = None
+
+
+class MemoryActivityDay(WireModel):
+    """One day of the activity chart."""
+
+    date: str
+    conversations: int
+    tool_calls: int
+    knowledge_added: int
+    errors: int
+
+
+class MemoryKnowledgeItem(WireModel):
+    """One knowledge row (the embedding BLOB is never sent)."""
+
+    id: str
+    category: str
+    content: str
+    domain: Optional[str]
+    source: str
+    confidence: float
+    metadata: Any  # free-form per-row JSON, None when absent or corrupt
+    use_count: int
+    context: str
+    sensitive: bool
+    entity: Optional[str]
+    created_at: str
+    updated_at: str
+    last_used: Optional[str]
+    due_at: Optional[str]
+    reminded_at: Optional[str]
+    superseded_by: Optional[str]
+
+
+class MemoryKnowledgePage(WireModel):
+    """A page of knowledge rows."""
+
+    items: List[MemoryKnowledgeItem]
+    total: int
+    offset: int
+    limit: int
+
+
+class MemoryKnowledgeWriteResponse(WireModel):
+    """Result of creating, editing or deleting a knowledge row."""
+
+    status: Literal["created", "updated", "deleted"]
+    knowledge_id: str
+    embedded: Optional[bool] = None
+    embed_error: Optional[str] = None
+    knowledge_ids: Optional[List[str]] = None
+
+
+class MemoryEntity(WireModel):
+    """An entity with how many rows mention it."""
+
+    entity: str
+    count: int
+    last_updated: str
+
+
+class MemoryToolSummary(WireModel):
+    """Per-tool performance stats."""
+
+    tool_name: str
+    total_calls: int
+    success_count: int
+    failure_count: int
+    denied_count: int
+    success_rate: float
+    avg_duration_ms: Optional[int]
+    last_used: str
+    last_error: Optional[str]
+
+
+class MemorySession(WireModel):
+    """A conversation session summary."""
+
+    session_id: str
+    turn_count: int
+    started_at: str
+    last_activity: str
+    first_message: str
+
+
+class MemoryConversationTurn(WireModel):
+    """One stored conversation turn."""
+
+    id: int
+    session_id: str
+    role: str
+    content: str
+    context: Optional[str]
+    timestamp: str
+
+
+class MemoryConsolidateResponse(WireModel):
+    """Counts from a consolidation run."""
+
+    consolidated: int
+    windows: int
+    extracted_items: int
+
+
+class MemoryRebuildEmbeddingsResponse(WireModel):
+    """Counts from an embedding backfill."""
+
+    backfilled: int
+    total_without: int
+
+
+class MemoryReconcileResponse(WireModel):
+    """Counts from a reconciliation run."""
+
+    pairs_checked: int
+    reinforced: int
+    contradicted: int
+    weakened: int
+    neutral: int
+
+
+class MemoryRebuildFtsResponse(WireModel):
+    """Result of an FTS rebuild."""
+
+    status: Literal["rebuilt"]
+
+
+class MemoryClearCounts(WireModel):
+    """Rows deleted per table."""
+
+    knowledge: int
+    tool_history: int
+    conversations: int
+
+
+class MemoryPruneResponse(WireModel):
+    """Rows pruned per table, and conversation turns kept for pending summaries."""
+
+    tool_history_deleted: int
+    conversations_deleted: int
+    knowledge_deleted: int
+    conversations_retained: int
+
+
+class MemorySystemContextRefresh(WireModel):
+    """Result of a system-context refresh; ``error`` only when discovery failed."""
+
+    stored: int
+    skipped: Optional[bool] = None
+    reason: Optional[str] = None
+    error: Optional[str] = None
+
+
+class MemoryReinitializeResponse(WireModel):
+    """Result of wiping memory and re-running discovery."""
+
+    cleared: MemoryClearCounts
+    system_context: MemorySystemContextRefresh
+
+
+class MemoryCommitResponse(WireModel):
+    """How many approved items were stored."""
+
+    stored: int
+
+
+class MemorySettingsResponse(WireModel):
+    """Memory feature settings."""
+
+    memory_enabled: bool
+    mcp_memory_enabled: bool
+    system_discovery_consent: bool
+
+
+class MemorySettingsUpdateResponse(MemorySettingsResponse):
+    """Settings after an update, plus the consent-triggered refresh outcome."""
+
+    system_context_refresh: Optional[MemorySystemContextRefresh] = None
+    system_context_error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
 # MemoryStore access
 # ---------------------------------------------------------------------------
 
@@ -238,7 +492,7 @@ _store_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 # Agent-provided operation callbacks
 # ---------------------------------------------------------------------------
-# Operations that require a live LLM + FAISS (consolidation, reconciliation)
+# Operations that require a live LLM + vector index (consolidation, reconciliation)
 # cannot run from the standalone MemoryStore.  When a ChatAgent with
 # MemoryMixin is active it registers its methods here so the dashboard can
 # trigger them.  Set to None when no agent is running (→ 503).
@@ -282,11 +536,44 @@ def close_store() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Which agent the page serves
+# ---------------------------------------------------------------------------
+#
+# Both agents keep one memory (memory.db), so the page always reads it here.
+# Goals run with either agent: gaiacpp through its set_loop_state tool.
+
+_GAIACPP = "gaiacpp"
+_GAIAPY = "gaiapy"
+
+
+def _memory_agent() -> str:
+    """``gaiacpp`` when it is the saved agent, else ``gaiapy``."""
+    from gaia.daemon.sidecars import fetch
+
+    if fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
+        return _GAIACPP
+    return _GAIAPY
+
+
+@router.get("/api/memory/store")
+def memory_store_info() -> Dict:
+    """The selected agent, and whether it runs goals (both do).
+
+    Reads the saved choice only; it never starts or asks an agent.
+    """
+    return {"agent": _memory_agent(), "supports": {"goals": True}}
+
+
+# ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/stats")
+@router.get(
+    "/api/memory/stats",
+    response_model=MemoryStatsResponse,
+    response_model_exclude_unset=True,
+)
 def memory_stats() -> Dict:
     """Aggregate stats for dashboard header cards.
 
@@ -309,7 +596,11 @@ def memory_stats() -> Dict:
     return stats
 
 
-@router.get("/api/memory/activity")
+@router.get(
+    "/api/memory/activity",
+    response_model=List[MemoryActivityDay],
+    response_model_exclude_unset=True,
+)
 def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
     """Daily activity timeline for the activity chart."""
     return _get_store().get_activity_timeline(days=days)
@@ -320,7 +611,11 @@ def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/knowledge")
+@router.get(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgePage,
+    response_model_exclude_unset=True,
+)
 def list_knowledge(
     category: Optional[List[str]] = Query(None),
     context: Optional[str] = None,
@@ -455,7 +750,11 @@ def _embed_row(store, knowledge_id: str) -> Dict[str, Any]:
     return {"embedded": True}
 
 
-@router.post("/api/memory/knowledge")
+@router.post(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
 def create_knowledge(body: KnowledgeCreate) -> Dict:
     """Create a knowledge entry from the dashboard and embed it."""
     store = _get_store()
@@ -481,7 +780,11 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
     }
 
 
-@router.put("/api/memory/knowledge/{knowledge_id}")
+@router.put(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
 def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
     """Edit a knowledge entry from the dashboard; re-embed changed content."""
     kwargs = {k: v for k, v in body.model_dump().items() if v is not None}
@@ -502,7 +805,11 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
     return result
 
 
-@router.delete("/api/memory/knowledge/{knowledge_id}")
+@router.delete(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
 def delete_knowledge(knowledge_id: str) -> Dict:
     """Delete an entry; one about the user is also recorded as forgotten.
 
@@ -515,7 +822,8 @@ def delete_knowledge(knowledge_id: str) -> Dict:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
     if is_about_user(item):
         # Copies of the same fact go too, or the deleted fact is still recalled.
-        deleted = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        deleted = gone.ids if gone else []
     elif store.delete(knowledge_id, allow_privileged=True):
         deleted = [knowledge_id]
     else:
@@ -528,7 +836,11 @@ def delete_knowledge(knowledge_id: str) -> Dict:
     return result
 
 
-@router.get("/api/memory/knowledge/{knowledge_id}")
+@router.get(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeItem,
+    response_model_exclude_unset=True,
+)
 def get_knowledge_item(knowledge_id: str) -> Dict:
     """Fetch one knowledge entry by ID, including superseded rows.
 
@@ -576,7 +888,9 @@ def _require_memory_admin() -> None:
         )
 
 
-@router.post("/api/memory/admin/clear")
+@router.post(
+    "/api/memory/admin/clear", dependencies=[Depends(refuse_on_device_listener)]
+)
 def admin_clear(body: AdminClearRequest) -> Dict:
     """Wipe memory for an eval scenario reset.  Eval-only.
 
@@ -601,7 +915,9 @@ def admin_clear(body: AdminClearRequest) -> Dict:
     return {"scope": body.scope, "cleared": cleared}
 
 
-@router.post("/api/memory/admin/seed")
+@router.post(
+    "/api/memory/admin/seed", dependencies=[Depends(refuse_on_device_listener)]
+)
 def admin_seed(body: AdminSeedRequest) -> Dict:
     """Bulk-insert knowledge items, bypassing dedup.  Eval-only.
 
@@ -634,7 +950,11 @@ def admin_seed(body: AdminSeedRequest) -> Dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/entities")
+@router.get(
+    "/api/memory/entities",
+    response_model=List[MemoryEntity],
+    response_model_exclude_unset=True,
+)
 def list_entities(limit: int = Query(100, ge=1, le=500)) -> List[Dict]:
     """List all unique entities with their knowledge counts."""
     return _get_store().get_entities(limit=limit)
@@ -651,7 +971,11 @@ def get_entity(entity: str, limit: int = Query(20, ge=1, le=200)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/tools")
+@router.get(
+    "/api/memory/tools",
+    response_model=List[MemoryToolSummary],
+    response_model_exclude_unset=True,
+)
 def tool_summary() -> List[Dict]:
     """Per-tool performance stats."""
     return _get_store().get_tool_summary()
@@ -662,13 +986,21 @@ def tool_summary() -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/conversations")
+@router.get(
+    "/api/memory/conversations",
+    response_model=List[MemorySession],
+    response_model_exclude_unset=True,
+)
 def list_sessions(limit: int = Query(20, ge=1, le=100)) -> List[Dict]:
     """List conversation sessions with timestamps and turn counts."""
     return _get_store().get_sessions(limit=limit)
 
 
-@router.get("/api/memory/conversations/search")
+@router.get(
+    "/api/memory/conversations/search",
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
+)
 def search_conversations(
     query: str = Query(..., min_length=1, max_length=500),
     limit: int = Query(20, ge=1, le=100),
@@ -677,7 +1009,11 @@ def search_conversations(
     return _get_store().search_conversations(query, limit=limit)
 
 
-@router.get("/api/memory/conversations/{session_id}")
+@router.get(
+    "/api/memory/conversations/{session_id}",
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
+)
 def get_session(
     session_id: str,
     limit: int = Query(200, ge=1, le=500),
@@ -691,7 +1027,11 @@ def get_session(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/upcoming")
+@router.get(
+    "/api/memory/upcoming",
+    response_model=List[MemoryKnowledgeItem],
+    response_model_exclude_unset=True,
+)
 def upcoming_items(
     days: int = Query(7, ge=1, le=90),
     include_sensitive: bool = Query(
@@ -713,7 +1053,11 @@ def upcoming_items(
 # ---------------------------------------------------------------------------
 
 
-@router.post("/api/memory/consolidate")
+@router.post(
+    "/api/memory/consolidate",
+    response_model=MemoryConsolidateResponse,
+    response_model_exclude_unset=True,
+)
 def trigger_consolidation(
     max_sessions: int = Query(5, ge=1, le=50),
 ) -> Dict:
@@ -738,7 +1082,11 @@ def trigger_consolidation(
         raise HTTPException(500, f"Consolidation failed: {type(exc).__name__}")
 
 
-@router.post("/api/memory/rebuild-embeddings")
+@router.post(
+    "/api/memory/rebuild-embeddings",
+    response_model=MemoryRebuildEmbeddingsResponse,
+    response_model_exclude_unset=True,
+)
 def rebuild_embeddings() -> Dict:
     """Trigger embedding backfill for items missing embeddings.
 
@@ -761,35 +1109,22 @@ def rebuild_embeddings() -> Dict:
         )
 
 
-_RECONCILIATION_PROMPT = """\
-Given these two memory items from the same user, classify their relationship.
-Return JSON: {{"relationship": "reinforce|contradict|weaken|neutral", "action": "description"}}
-
-Item A (stored {date_a}): {content_a}
-Item B (stored {date_b}): {content_b}"""
-
-_RECONCILE_SIMILARITY_THRESHOLD = 0.85
-
-
-@router.post("/api/memory/reconcile")
+@router.post(
+    "/api/memory/reconcile",
+    response_model=MemoryReconcileResponse,
+    response_model_exclude_unset=True,
+)
 def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
     """Manually trigger background memory reconciliation.
 
     Compares knowledge entries for contradictions and reinforcements using
-    FAISS similarity search + LLM classification.  Works standalone — no
-    active ChatAgent session required.
+    vector similarity search + LLM classification.  Works standalone — no
+    active ChatAgent session required. Both paths run
+    ``gaia.agents.base.memory.reconcile_memories``, so they agree.
 
     Returns ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
     """
-    result = {
-        "pairs_checked": 0,
-        "reinforced": 0,
-        "contradicted": 0,
-        "weakened": 0,
-        "neutral": 0,
-    }
-
-    # If an active agent session is available, prefer it (uses cached FAISS index)
+    # If an active agent session is available, prefer it (uses its cached index)
     if _reconcile_fn is not None:
         try:
             return _reconcile_fn(max_pairs=max_pairs)
@@ -801,183 +1136,42 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
                 "Check the GAIA server log for the traceback.",
             ) from exc
 
-    # Standalone path — build a temporary FAISS index from stored embeddings
     try:
-        import numpy as np
-
-        try:
-            import faiss
-        except ImportError:
-            raise HTTPException(503, "faiss not installed — run: pip install faiss-cpu")
-
-        from gaia.agents.base.memory import _blob_to_embedding
+        from gaia.agents.base.memory import (
+            RECONCILIATION_SYSTEM_PROMPT,
+            reconcile_memories,
+            reconciliation_max_tokens,
+        )
         from gaia.llm import create_client
+        from gaia.llm.lemonade_client import (
+            no_thinking_kwargs,
+            resolve_local_chat_model,
+        )
 
         store = _get_store()
-        items = store.get_items_for_reconciliation(limit=200)
+        llm: Dict[str, Any] = {}
 
-        if len(items) < 2:
-            return result  # Not enough items with embeddings
-
-        # Dimension is derived from the stored vectors, not a hardcoded constant
-        # — the active embedder (e.g. the NPU FLM embedder) may differ from the
-        # GGUF default (#1744). The first valid vector sets the expected dim;
-        # any vector of a different dim (a stale pre-switch embedding) is skipped.
-        ids: List[str] = []
-        vectors: List[np.ndarray] = []
-        item_map: Dict[str, Any] = {}
-        expected_dim: Optional[int] = None
-        undecodable = 0
-
-        for item in items:
-            try:
-                vec = _blob_to_embedding(item["embedding"])
-                if expected_dim is None:
-                    expected_dim = int(vec.shape[0])
-                if vec.shape[0] != expected_dim:
-                    continue
-                norm = np.linalg.norm(vec)
-                if norm > 0:
-                    vec = vec / norm
-                ids.append(item["id"])
-                vectors.append(vec)
-                item_map[item["id"]] = item
-            except (ValueError, TypeError, KeyError) as exc:
-                undecodable += 1
-                logger.debug(
-                    "[memory router] skipping item %s: %s", item.get("id"), exc
-                )
-
-        if undecodable:
-            logger.warning(
-                "[memory router] reconcile skipped %d item(s) with an unreadable "
-                "embedding; POST /api/memory/rebuild-embeddings to include them",
-                undecodable,
-            )
-
-        if len(vectors) < 2 or expected_dim is None:
-            return result
-
-        mat = np.stack(vectors).astype(np.float32)
-        index = faiss.IndexFlatIP(expected_dim)
-        index.add(mat)
-
-        n_neighbors = min(5, len(vectors))
-        scores_all, indices_all = index.search(mat, n_neighbors)
-
-        # Collect high-similarity pairs
-        pairs: List[tuple] = []
-        seen: set = set()
-        for i in range(len(vectors)):
-            for j_pos in range(n_neighbors):
-                j = int(indices_all[i][j_pos])
-                if j == i:
-                    continue
-                sim = float(scores_all[i][j_pos])
-                if sim >= _RECONCILE_SIMILARITY_THRESHOLD:
-                    key = tuple(sorted((ids[i], ids[j])))
-                    if key not in seen:
-                        seen.add(key)
-                        pairs.append((ids[i], ids[j], sim))
-
-        pairs.sort(key=lambda x: x[2], reverse=True)
-        pairs = pairs[:max_pairs]
-
-        if not pairs:
-            return result
-
-        llm = create_client()
-        # One metadata dict per id for the whole run: a memory in several
-        # pairs must keep every marker, not just the last pair's.
-        metas: Dict[str, Dict[str, Any]] = {}
-
-        def _meta(knowledge_id: str) -> Dict[str, Any]:
-            if knowledge_id not in metas:
-                raw_meta = item_map[knowledge_id].get("metadata") or {}
-                if isinstance(raw_meta, str):
-                    try:
-                        raw_meta = json.loads(raw_meta) if raw_meta else {}
-                    except json.JSONDecodeError as exc:
-                        raise ValueError(
-                            f"memory {knowledge_id} has unreadable metadata "
-                            f"({exc}); fix or delete that entry, then retry"
-                        ) from exc
-                meta = dict(raw_meta)
-                meta["reconciled_with"] = list(meta.get("reconciled_with") or [])
-                metas[knowledge_id] = meta
-            return metas[knowledge_id]
-
-        for id_a, id_b, _sim in pairs:
-            item_a = item_map.get(id_a)
-            item_b = item_map.get(id_b)
-            if not item_a or not item_b:
-                continue
-
-            # Skip already-reconciled pairs
-            meta_a = _meta(id_a)
-            meta_b = _meta(id_b)
-            if id_b in meta_a["reconciled_with"] or id_a in meta_b["reconciled_with"]:
-                continue
-
-            prompt = _RECONCILIATION_PROMPT.format(
-                date_a=str(item_a.get("created_at", "unknown"))[:10],
-                content_a=str(item_a.get("content", ""))[:500],
-                date_b=str(item_b.get("created_at", "unknown"))[:10],
-                content_b=str(item_b.get("content", ""))[:500],
-            )
-            # An LLM that is down fails the run; only an unparseable reply skips a pair.
-            raw = llm.chat(
-                [{"role": "user", "content": prompt}],
+        def classify(prompt: str) -> str:
+            # Created on first use: a run with no new pairs needs no LLM.
+            if not llm:
+                llm["model"] = resolve_local_chat_model()
+                llm["client"] = create_client()
+            model = llm["model"]
+            raw = llm["client"].chat(
+                [
+                    {"role": "system", "content": RECONCILIATION_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                model=model,
                 temperature=0.1,
-                max_new_tokens=128,
+                max_tokens=reconciliation_max_tokens(model),
+                **no_thinking_kwargs(model),
             )
             if hasattr(raw, "__iter__") and not isinstance(raw, str):
                 raw = "".join(raw)
-            raw = strip_reasoning(raw)
-            if raw.startswith("```"):
-                raw = re.sub(r"^```(?:json)?\s*", "", raw)
-                raw = re.sub(r"\s*```$", "", raw).strip()
-            try:
-                classification = json.loads(raw)
-                relationship = classification.get("relationship", "neutral")
-            except (json.JSONDecodeError, AttributeError) as exc:
-                logger.warning(
-                    "[memory router] skipping pair %s/%s: unparseable reply (%s)",
-                    id_a,
-                    id_b,
-                    exc,
-                )
-                continue
+            return raw
 
-            result["pairs_checked"] += 1
-
-            if relationship == "reinforce":
-                store.update_confidence(id_a, 0.05)
-                store.update_confidence(id_b, 0.05)
-                result["reinforced"] += 1
-            elif relationship == "contradict":
-                # Weaken both slightly; log in metadata
-                store.update_confidence(id_a, -0.1)
-                store.update_confidence(id_b, -0.1)
-                result["contradicted"] += 1
-            elif relationship == "weaken":
-                store.update_confidence(id_b, -0.05)
-                result["weakened"] += 1
-            else:
-                result["neutral"] += 1
-
-            # An unrecorded pair is re-classified, and re-penalised, next run.
-            meta_a["reconciled_with"].append(id_b)
-            meta_b["reconciled_with"].append(id_a)
-            for knowledge_id, meta in ((id_a, meta_a), (id_b, meta_b)):
-                if not store.update(knowledge_id, metadata=meta):
-                    raise RuntimeError(
-                        f"could not mark memory {knowledge_id} as reconciled: "
-                        "the entry no longer exists"
-                    )
-
-        logger.info("[memory router] standalone reconcile: %s", result)
-        return result
+        return reconcile_memories(store, classify, max_pairs=max_pairs)
 
     except HTTPException:
         raise
@@ -986,7 +1180,11 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
         raise HTTPException(500, f"Reconciliation failed: {type(exc).__name__}: {exc}")
 
 
-@router.get("/api/memory/embedding-coverage")
+@router.get(
+    "/api/memory/embedding-coverage",
+    response_model=MemoryEmbeddingCoverage,
+    response_model_exclude_unset=True,
+)
 def embedding_coverage() -> Dict:
     """Return embedding status for all knowledge items.
 
@@ -1003,7 +1201,11 @@ def embedding_coverage() -> Dict:
         )
 
 
-@router.post("/api/memory/rebuild-fts")
+@router.post(
+    "/api/memory/rebuild-fts",
+    response_model=MemoryRebuildFtsResponse,
+    response_model_exclude_unset=True,
+)
 def rebuild_fts() -> Dict:
     """Rebuild all FTS5 indexes from source tables.
 
@@ -1017,7 +1219,11 @@ def rebuild_fts() -> Dict:
         raise HTTPException(500, f"FTS rebuild failed: {type(exc).__name__}")
 
 
-@router.post("/api/memory/prune")
+@router.post(
+    "/api/memory/prune",
+    response_model=MemoryPruneResponse,
+    response_model_exclude_unset=True,
+)
 def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
     """Prune old tool history, conversations, and low-confidence knowledge.
 
@@ -1030,7 +1236,12 @@ def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
         raise HTTPException(500, f"Prune failed: {type(exc).__name__}")
 
 
-@router.delete("/api/memory/all", dependencies=[Depends(_require_ui_header)])
+@router.delete(
+    "/api/memory/all",
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemoryClearCounts,
+    response_model_exclude_unset=True,
+)
 def clear_all_memory() -> Dict:
     """Permanently delete all knowledge, tool history, and conversation data.
 
@@ -1047,7 +1258,12 @@ def clear_all_memory() -> Dict:
         raise HTTPException(500, f"Clear failed: {type(exc).__name__}")
 
 
-@router.post("/api/memory/reinitialize", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/api/memory/reinitialize",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryReinitializeResponse,
+    response_model_exclude_unset=True,
+)
 def reinitialize_memory() -> Dict:
     """Wipe all memory and re-run initialization from scratch.
 
@@ -1136,7 +1352,12 @@ def _do_system_context_refresh() -> Dict:
     return {"stored": stored, "skipped": False}
 
 
-@router.post("/api/memory/refresh-system-context")
+@router.post(
+    "/api/memory/refresh-system-context",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemorySystemContextRefresh,
+    response_model_exclude_unset=True,
+)
 def refresh_system_context() -> Dict:
     """Re-collect OS, hardware, installed apps, and version facts.
 
@@ -1276,7 +1497,9 @@ def _downloaded_on_this_pc(model_id: str) -> bool:
     )
 
 
-@router.get("/api/memory/stream-discovery")
+@router.get(
+    "/api/memory/stream-discovery", dependencies=[Depends(refuse_on_device_listener)]
+)
 def stream_discovery():
     """Stream system discovery findings as SSE.
 
@@ -1385,7 +1608,9 @@ def stream_discovery():
     )
 
 
-@router.get("/api/memory/stream-inference")
+@router.get(
+    "/api/memory/stream-inference", dependencies=[Depends(refuse_on_device_listener)]
+)
 def stream_inference(include_browser: bool = Query(False)):
     """Stream LLM-assisted profile inference as SSE.
 
@@ -1741,7 +1966,12 @@ class InferenceCommit(BaseModel):
     insights: List[InferenceCommitItem]
 
 
-@router.post("/api/memory/commit-discovery")
+@router.post(
+    "/api/memory/commit-discovery",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
+)
 def commit_discovery(body: DiscoveryCommit) -> Dict:
     """Store approved discovery findings. Returns ``{stored: int}``.
 
@@ -1781,7 +2011,12 @@ def commit_discovery(body: DiscoveryCommit) -> Dict:
     return {"stored": stored}
 
 
-@router.post("/api/memory/commit-inference")
+@router.post(
+    "/api/memory/commit-inference",
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
+)
 def commit_inference(body: InferenceCommit) -> Dict:
     """Store approved inference insights, replacing old inferred entries.
 
@@ -1989,7 +2224,11 @@ def set_embedder(body: EmbedderBody) -> Dict[str, Any]:
     return {**_embedder_view(), "changed": changed}
 
 
-@router.get("/api/memory/settings")
+@router.get(
+    "/api/memory/settings",
+    response_model=MemorySettingsResponse,
+    response_model_exclude_unset=True,
+)
 def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     """Return memory-related feature settings.
 
@@ -2002,7 +2241,12 @@ def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     return _get_memory_settings_dict(db)
 
 
-@router.put("/api/memory/settings", dependencies=[Depends(_require_ui_header)])
+@router.put(
+    "/api/memory/settings",
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemorySettingsUpdateResponse,
+    response_model_exclude_unset=True,
+)
 def update_memory_settings(
     body: MemorySettingsBody,
     db: ChatDatabase = Depends(get_db),

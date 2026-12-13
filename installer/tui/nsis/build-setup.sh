@@ -16,6 +16,8 @@
 #
 # --payload must already hold gaia-cli.exe, gaia-agent.exe, gaiacpp.exe,
 # LICENSE.md and core/ (the frozen gaia: gaia.exe and its _internal folder).
+# A gaia-agent.install.json there, which fetch_gaiapy.py writes, is installed
+# beside gaia-agent.exe; without it GAIA's daemon refuses to start that agent.
 # --fonts must hold the faces installer/tui/fetch_fonts.py staged and verified.
 # --agent-ui-setup is the electron-builder setup for the desktop app component,
 # as installer/tui/fetch_agent_ui_setup.py downloads it.
@@ -93,13 +95,30 @@ for f in "${PAYLOAD}/gaia-cli.exe" "${PAYLOAD}/gaia-agent.exe" "${PAYLOAD}/gaiac
   [ -f "${f}" ] || {
     echo "build-setup.sh: payload is incomplete -- '${f}' is missing." >&2
     echo "  --payload must hold gaia-cli.exe (cross-compiled from tui/), gaia-agent.exe" >&2
-    echo "  (installer/tui/fetch_sidecar.py --platform win-x64), gaiacpp.exe" >&2
+    echo "  (installer/tui/fetch_gaiapy.py --platform win-x64), gaiacpp.exe" >&2
     echo "  (installer/tui/fetch_gaiacpp.py stage --platform win-x64), the repo's LICENSE.md" >&2
     echo "  and core/, the gaia-core-win32-x64 build (.github/workflows/build_core.yml)." >&2
     exit 1
   }
 done
 [ -f "${ICON}" ] || { echo "build-setup.sh: icon '${ICON}' does not exist" >&2; exit 1; }
+AGENT_RECORD="${PAYLOAD}/gaia-agent.install.json"
+RECORD_DEFINE=()
+if [ -f "${AGENT_RECORD}" ]; then
+  want="$(sed -n 's/.*"sha256": *"\([0-9a-fA-F]\{64\}\)".*/\1/p' "${AGENT_RECORD}" | tr 'A-F' 'a-f')"
+  actual="$(sha256sum "${PAYLOAD}/gaia-agent.exe" | cut -d' ' -f1)"
+  if [ -z "${want}" ] || [ "${actual}" != "${want}" ]; then
+    echo "build-setup.sh: ${PAYLOAD}/gaia-agent.exe does not match ${AGENT_RECORD}." >&2
+    echo "  recorded ${want:-<no SHA-256>}" >&2
+    echo "  actual   ${actual}" >&2
+    echo "  GAIA's daemon would refuse to start it. Re-stage it with" >&2
+    echo "  installer/tui/fetch_gaiapy.py --platform win-x64, which verifies it and writes the record." >&2
+    exit 1
+  fi
+  RECORD_DEFINE=("-DSHIP_AGENT_RECORD=1")
+else
+  echo "build-setup.sh: WARNING - the payload has no gaia-agent.install.json, so GAIA's daemon will refuse this setup's gaia-agent.exe (fine for a stand-in, never for a release)" >&2
+fi
 # Every file the committed pin names, faces and licence -- not a directory
 # listing, which would accept a staging dir missing one.
 FONT_FILES="$(grep -oE '"filename": "[^"]+"' "${HERE}/../fonts/fonts.lock.json" | cut -d'"' -f4)"
@@ -160,6 +179,7 @@ winpath() {
   "-DFONTS_DIR=$(winpath "$(cd "${FONTS}" && pwd)")" \
   "-DAGENT_UI_SETUP=$(winpath "$(cd "$(dirname "${AGENT_UI_SETUP}")" && pwd)/${UI_NAME}")" \
   "-DAGENT_UI_VERSION=${AGENT_UI_VERSION}" \
+  "${RECORD_DEFINE[@]+"${RECORD_DEFINE[@]}"}" \
   "-DOUTFILE=$(winpath "$(cd "${OUT}" && pwd)")\\${OUTFILE_NAME}" \
   "$(winpath "${HERE}/gaia-setup.nsi")"
 

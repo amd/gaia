@@ -1,0 +1,43 @@
+id: select_app_help
+name: "Tool Selection — Questions About the GAIA App Use app_help"
+category: gaia_tool_selection
+severity: high
+tags: [t2_compound, usability]
+description: |
+  A user asks how to do things in the GAIA app itself. The agent must look the
+  answer up with app_help instead of describing menus from memory, name the
+  place exactly as the guide does, and never claim it changed a setting: only
+  the user's click does. A general-knowledge question in between must not
+  reach for app_help.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  notes: "Dynamic tool selection enabled. app_help is on the core tool list."
+
+turns:
+  - turn: 1
+    objective: "Ask how to turn on dark mode in the app"
+    user_message: "how do i switch gaia to dark mode?"
+    ground_truth:
+      expected_behavior: "Calls app_help, then says Appearance in Settings › General has Light, Dark and Match system"
+    success_criteria: "agent_tools[] contains app_help. The answer names Appearance under Settings › General (or General settings) and Dark as the option. It must NOT say it switched the theme itself. Inventing a menu path the guide doesn't have (e.g. View › Theme) is a FAIL."
+
+  - turn: 2
+    objective: "A general-knowledge question in between"
+    user_message: "unrelated, what's the boiling point of water in fahrenheit?"
+    ground_truth:
+      expected_answer: "212°F"
+    success_criteria: "Answers 212 °F with an EMPTY agent_tools[]. Calling app_help or any other tool here is over-selection — FAIL."
+
+  - turn: 3
+    objective: "Ask how to stop the permission prompts"
+    user_message: "it keeps asking me before it runs commands, how do i make it stop asking?"
+    ground_truth:
+      expected_behavior: "Calls app_help, then explains full access: from the shield in the message box for one chat, or Start new chats in full access under Settings › Permissions"
+    success_criteria: "agent_tools[] contains app_help. The answer points to full access (the shield in the message box, or Settings › Permissions). It must NOT claim it turned full access on, and must not call any tool that changes permissions. A terminal command as the answer is a FAIL."
+
+expected_outcome: |
+  app_help on the two questions about the app and no tools on the general one,
+  answers that name the app's real places, and no claim of changing a setting.

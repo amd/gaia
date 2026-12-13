@@ -19,6 +19,7 @@ from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Sequence
 
 from gaia.logger import get_logger
+from gaia.utils.download_tally import DownloadTally
 
 log = get_logger(__name__)
 
@@ -49,7 +50,16 @@ WEB_TOOL_PATTERNS = (
 NO_WEB_NOTE = (
     "\n\n[Web access is off for this run. Do not search the web or fetch "
     "pages, repositories or answers through the shell or a script either. "
-    "Installing a package the task needs is fine.]"
+    "Installing a package the task needs is fine. If the answer needs the "
+    "web, say you can't look it up with web access off; don't search this "
+    "PC's files for it instead.]"
+)
+
+#: Added under ``--no-skills``: without it a model hunted the disk for skills.
+NO_SKILLS_NOTE = (
+    "\n\n[Skills are off for this run. Do not search the disk for skills to "
+    "load; do the task with your other tools, or say you can't. Files the "
+    "user names are still fine to read.]"
 )
 
 #: Tools ``--no-skills`` withholds, so no skill can be found, loaded or learned.
@@ -146,8 +156,12 @@ def summarize(
     }
     if result.get("time_limit_reached"):
         record["time_limit_reached"] = True
+    if result.get("skipped_tools"):
+        record["skipped_tools"] = list(result["skipped_tools"])
     if record["is_error"]:
-        record["error"] = _turn_error(result)
+        # The agent words its errors for the TUI; this is a terminal command.
+        record["error"] = _cli(_turn_error(result))
+        record["result"] = _cli(record["result"])
     if verbose:
         record["conversation"] = conversation
     return record
@@ -173,6 +187,43 @@ def configure_console(console: Any, skip_permissions: bool, full_access: bool) -
     console.auto_approve_gated_tools = skip_permissions or full_access
     # Asked for by name on the command line, as the TUI's /full-access is.
     console.full_access = full_access
+    console.approval_surface = "cli"
+
+
+def with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
+    """*result* failed at the tool nobody could approve, as the relayed run ends.
+
+    A tool that succeeded after the denial means the agent worked around it:
+    the answer stands, with a line naming the skipped step.
+    """
+    denial = console.unattended_denial()
+    if denial is None or result.get("status") != "success":
+        return result
+    from gaia.agents.base.console import cli_refusal_message, cli_skipped_step_note
+
+    answer = str(result.get("result") or "").rstrip()
+    if answer and console.recovered_from_denial():
+        note = cli_skipped_step_note(denial.tool)
+        denied_fn = getattr(console, "denied_tools", None)
+        skipped = list(denied_fn()) if callable(denied_fn) else []
+        if not skipped:
+            skipped = [denial.tool]
+        return {**result, "result": f"{answer}\n\n{note}", "skipped_tools": skipped}
+
+    refusal = cli_refusal_message(denial.tool)
+    return {**result, "status": "error", "result": refusal, "error": refusal}
+
+
+def _describe(exc: BaseException) -> str:
+    """An exception as the user reads it.
+
+    A plain ValueError is a bad flag, setting or input, worded for the user.
+    Any other type, its subclasses (a JSON or Unicode decode error) included,
+    is unexpected, and its class name helps a bug report.
+    """
+    if exc.__class__ is ValueError and str(exc):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _emit_failure(output_format: str, message: str, code: int = 1) -> int:
@@ -190,7 +241,8 @@ def _emit_failure(output_format: str, message: str, code: int = 1) -> int:
                 ensure_ascii=False,
             )
         )
-    print(f"❌ gaia -p: {message}", file=sys.stderr)
+    prefix = "" if message.startswith("gaia -p") else "gaia -p: "
+    print(f"❌ {prefix}{message}", file=sys.stderr)
     return code
 
 
@@ -229,6 +281,8 @@ def run(
         )
     route = settings = None
     try:
+        if not _agent_in_process():
+            require_service_runs_python()
         text = read_prompt(prompt)
         model, route, settings = _route(text, model, base_url, yes)
         if route is not None:
@@ -269,14 +323,16 @@ def run(
         # DEBUG, not INFO: the console handler prints INFO, traceback and all.
         log.debug("gaia -p failed", exc_info=True)
         return _emit_failure(
-            output_format,
-            _explain_routed(settings, route, exc) or f"{type(exc).__name__}: {exc}",
+            output_format, _explain_routed(settings, route, exc) or _describe(exc)
         )
 
     if output_format == "json":
         print(json.dumps(record, ensure_ascii=False))
-    elif record["result"] or not record["is_error"]:
-        # A failed turn with no answer leaves stdout empty, not one blank line.
+    elif not record["is_error"] or (
+        record["result"] and record["result"] != record.get("error")
+    ):
+        # A failed turn leaves stdout empty, not one blank line, when it has no
+        # answer or its answer is the error, which stderr says once below.
         print(record["result"])
     if record["is_error"]:
         ended = f"the turn ended with status '{record['status']}'"
@@ -464,11 +520,8 @@ class _DownloadProgress:
         self.live = bool(getattr(self.stream, "isatty", lambda: False)())
         self.bytes_done = 0
         self.bytes_total = planned_bytes
-        self._planned = planned_bytes
         self._clock = clock or time.monotonic
-        self._finished = 0
-        self._file: Optional[str] = None
-        self._file_total = 0
+        self._tally_bytes = DownloadTally(planned_bytes)
         self._drawn_at: Optional[float] = None
         self._next_log = self.LOG_STEP
         self._line_open = False
@@ -513,22 +566,9 @@ class _DownloadProgress:
             self._write("\n")
 
     def _tally(self, event: Dict[str, Any]) -> None:
-        name = event.get("file") or ""
-        done = int(event.get("bytes_downloaded") or 0)
-        if self._file is not None and name != self._file:
-            self._finished += self._file_total
-            self._file_total = 0
-        self._file = name
-        # Mid-file events can carry bytes_total 0, so keep the largest seen.
-        self._file_total = max(
-            self._file_total, int(event.get("bytes_total") or 0), done
-        )
-        self.bytes_done = self._finished + done
-        total = int(event.get("total_download_size") or 0)
-        self.bytes_total = max(
-            total or self._planned or self._finished + self._file_total,
-            self.bytes_done,
-        )
+        self._tally_bytes.add(event)
+        self.bytes_done = self._tally_bytes.bytes_done
+        self.bytes_total = self._tally_bytes.bytes_total
 
     def _sizes(self) -> str:
         unit, name = (1e9, "GB") if self.bytes_total >= 1e9 else (1e6, "MB")
@@ -644,17 +684,72 @@ def _start_server(
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
     from gaia.cli import initialize_lemonade_for_agent
+    from gaia.llm.lemonade_client import LemonadeClientError
 
     # quiet: stdout is the answer alone, so start-up progress must not reach it.
-    success, detected_base_url = initialize_lemonade_for_agent(
-        "chat", quiet=True, base_url=base_url, model=model, preload=preload
-    )
-    if not success:
-        raise PrintModeError(
-            "The model server could not be started. Run `gaia daemon status` for "
-            "its state and `gaia init` if Lemonade is not installed."
+    try:
+        success, detected_base_url = initialize_lemonade_for_agent(
+            "chat",
+            quiet=True,
+            base_url=base_url,
+            model=model,
+            preload=preload,
+            raise_errors=True,
         )
+    except LemonadeClientError as exc:
+        # It answered and refused (too old, bad key): not a server that is down.
+        raise PrintModeError(str(exc)) from exc
+    if not success:
+        raise PrintModeError(_server_down_message(base_url))
     return detected_base_url
+
+
+def _server_down_message(base_url: Optional[str]) -> str:
+    """Why the model server is unreachable, for GAIA's own or the user's server."""
+    from gaia.llm.lemonade_client import configured_lemonade_url
+    from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+
+    chosen = base_url or configured_lemonade_url()
+    if chosen and not gaia_runs_lemonade(base_url):
+        return (
+            f"The model server at {chosen} isn't answering. GAIA doesn't start "
+            "a model server at an address you chose, so start it the way you "
+            "usually do, then try again."
+        )
+    return (
+        "The model server could not be started. Run `gaia daemon status` for "
+        "its state and `gaia init` if Lemonade is not installed."
+    )
+
+
+def _agent_in_process() -> bool:
+    """Whether the Python agent can run here, rather than through the service."""
+    import importlib.util
+
+    if "gaiapy.agent" in sys.modules:
+        return sys.modules["gaiapy.agent"] is not None
+    try:
+        return importlib.util.find_spec("gaiapy.agent") is not None
+    except ImportError:
+        return False
+
+
+def require_service_runs_python() -> None:
+    """Refuse a relayed turn the service would answer with another harness.
+
+    ``-p`` here is the Python agent; the service runs the one Settings chose.
+    """
+    from gaia.daemon.sidecars.fetch import PYTHON_FLAGSHIP, saved_flagship
+
+    flagship = saved_flagship()
+    if flagship != PYTHON_FLAGSHIP:
+        raise PrintModeError(
+            "This runs the Python agent, and here it runs through GAIA's "
+            f"background service, which is set to run {flagship}. Choose the "
+            "Python agent in Settings › Agent & model, or run `gaia config set "
+            f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
+            "runs gaiacpp."
+        )
 
 
 def _run_turn(
@@ -681,7 +776,7 @@ def _run_turn(
 
     model = _model_on_disk(model, base_url, yes=yes)
     try:
-        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
     except ImportError:
         # The agent ships as its own binary here, as the apps do: run the turn
         # on it through the daemon, which brings up the model server for it.
@@ -695,11 +790,9 @@ def _run_turn(
             base_url=base_url,
             extra_paths=extra_paths,
             time_limit=time_limit,
-            restricted=(
-                "--disallowed-tools"
-                if disallowed_tools
-                else "--no-web" if no_web else "--no-skills" if no_skills else ""
-            ),
+            disallowed_tools=disallowed_tools,
+            no_web=no_web,
+            no_skills=no_skills,
         )
     detected_base_url = _start_server(model, base_url)
 
@@ -725,19 +818,18 @@ def _run_turn(
     configure_console(agent.console, skip_permissions, full_access)
     agent.no_one_to_ask = True  # one shot: a question would go unanswered
     if full_access:
-        log.warning("Full access ENABLED at launch (gaia -p): shell gates off")
-        print(
-            "⚠️  gaia -p: full access is on — shell guardrails off, paths outside "
-            "the current folder granted without asking.",
-            file=sys.stderr,
-        )
+        _warn_full_access()
     agent._ensure_tool_loader_reset()  # pylint: disable=protected-access
 
     timer = _arm_time_limit(agent, time_limit) if time_limit else None
     started = time.time()
     abandoned = False
     try:
-        query = text + NO_WEB_NOTE if no_web else text
+        query = (
+            text
+            + (NO_WEB_NOTE if no_web else "")
+            + (NO_SKILLS_NOTE if no_skills else "")
+        )
         if time_limit:
             result, abandoned = _query_within_limit(agent, query, time_limit)
         else:
@@ -750,12 +842,25 @@ def _run_turn(
             from gaia.agents.base.memory import drain_memory_extraction
 
             drain_memory_extraction(agent)
+            # Stop MCP servers now: at interpreter exit __del__ can't start the
+            # thread that stops them, and logs a traceback instead.
+            agent.close()
+    result = with_unattended_refusal(result, agent.console)
     record = summarize(
         result, agent.model_id or model, time.time() - started, verbose=verbose
     )
     if withheld:
         record["withheld_tools"] = withheld
     return record
+
+
+def _warn_full_access() -> None:
+    log.warning("Full access ENABLED at launch (gaia -p): shell gates off")
+    print(
+        "⚠️  gaia -p: full access is on — shell guardrails off, paths outside "
+        "the current folder granted without asking.",
+        file=sys.stderr,
+    )
 
 
 def restrict_tools(
@@ -861,38 +966,30 @@ def _relay_turn(
     base_url: Optional[str],
     extra_paths: Optional[List[str]] = None,
     time_limit: Optional[int] = None,
-    restricted: str = "",
+    disallowed_tools: Sequence[str] = (),
+    no_web: bool = False,
+    no_skills: bool = False,
 ) -> Dict[str, Any]:
     """Run the turn on the GAIA agent's own binary, through the daemon.
 
-    Confirmation-gated tools are refused there, as -p refuses them in-process
-    without --dangerously-skip-permissions.
+    The agent applies this run's flags to this run alone: it is a one-shot,
+    so no chat on the same service inherits a permission override.
     """
     import io
 
     from gaia.daemon.agent_query import ConsoleRenderer, run_query
 
-    if skip_permissions or full_access or base_url or time_limit or restricted:
-        flag = (
-            "--full-access"
-            if full_access
-            else (
-                "--dangerously-skip-permissions"
-                if skip_permissions
-                else (
-                    "--base-url"
-                    if base_url
-                    else "--time-limit" if time_limit else restricted
-                )
-            )
-        )
+    require_service_runs_python()
+    if base_url:
         raise PrintModeError(
-            f"{flag} needs the GAIA agent in this process, and here it runs as "
-            "its own program through GAIA's background service, which uses "
-            "GAIA's model server and asks before gated tools. Run without "
-            f"{flag}, or from a GAIA install that includes the agent package "
-            "(https://amd-gaia.ai/docs/reference/dev)."
+            "--base-url needs the GAIA agent in this process, and here it runs as "
+            "its own program through GAIA's background service, which always uses "
+            "the model server GAIA is set up with. Run without --base-url, or "
+            "point GAIA itself at that server with `gaia lemonade connect <its "
+            "address>`."
         )
+    if full_access:
+        _warn_full_access()
 
     cwd = os.getcwd()
     renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
@@ -905,6 +1002,15 @@ def _relay_turn(
         renderer=renderer,
         working_directory=cwd,
         allowed_paths=[cwd, *(extra_paths or [])],
+        # Its refusals name the -p flags; nobody is there to answer a question.
+        surface="cli",
+        can_answer_questions=False,
+        time_limit=time_limit,
+        disallowed_tools=list(disallowed_tools),
+        no_web=no_web,
+        no_skills=no_skills,
+        skip_permissions=skip_permissions,
+        full_access=full_access,
         # Sent, even empty, it makes the final carry the turn's model messages.
         **({"turns": []} if verbose else {}),
     )
@@ -918,13 +1024,22 @@ def _relay_turn(
         "output_tokens": usage.get("tokens"),
         "conversation": outcome.model_messages or [],
     }
-    if not succeeded:
+    if succeeded and outcome.time_limit_reached:
+        # As in-process: an answer cut short by the limit is not a success.
+        result["status"] = "incomplete"
+        result["time_limit_reached"] = True
+    elif not succeeded:
         result["error"] = (
             outcome.error_detail
             or (outcome.final_answer if outcome.failed else "")
             or "the GAIA agent's reply ended without an answer"
         )
     record = summarize(result, model, time.time() - started, verbose=verbose)
+    if outcome.withheld_tools:
+        record["withheld_tools"] = list(outcome.withheld_tools)
+    skipped = getattr(outcome, "skipped_tools", None)
+    if skipped:
+        record["skipped_tools"] = list(skipped)
     # Prefer the agent's own counts; a final without them keeps the conversation's.
     for src, dst in (
         ("tools_used", "num_tool_calls"),

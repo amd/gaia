@@ -50,7 +50,8 @@ func TestAgentProgramFlagOverridesTheEnvironment(t *testing.T) {
 		t.Fatal("--agent-program is not registered")
 	}
 	for _, must := range []string{catalog.NativeAgentBinary, catalog.PythonAgentBinary, catalog.AgentEnv,
-		"/agent", preflight.FlagshipAgentKey} {
+		"/agent", preflight.FlagshipAgentKey, catalog.HarnessLabel(catalog.NativeAgentBinary),
+		catalog.HarnessLabel(catalog.PythonAgentChoice)} {
 		if !strings.Contains(f.Usage, must) {
 			t.Errorf("--agent-program help text does not mention %q: %q", must, f.Usage)
 		}
@@ -59,8 +60,10 @@ func TestAgentProgramFlagOverridesTheEnvironment(t *testing.T) {
 	cleanAgentChoice(t)
 	savedAgentConfig(t, "")
 
-	if got := mustChoice(t); got != (ui.AgentChoice{}) {
-		t.Errorf("with nothing set the choice is %+v, want the catalog's own pick", got)
+	// Nothing set runs the default program, unpinned, so a missing gaiacpp opens recovery.
+	want := ui.AgentChoice{Program: preflight.FlagshipAgentProgram(catalog.DefaultFlagshipChoice())}
+	if got := mustChoice(t); got != want {
+		t.Errorf("with nothing set the choice is %+v, want the default %+v", got, want)
 	}
 	t.Setenv(catalog.AgentEnv, catalog.PythonAgentBinary)
 	if got := mustChoice(t); got.Program != catalog.PythonAgentBinary || got.Pin != catalog.AgentEnv {

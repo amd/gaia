@@ -8,7 +8,12 @@ icon: "comments"
 
 > **Target release:** v0.23.0
 >
-> **Status:** Planning (no implementation)
+> **Status:** Partly shipped. Telegram, Slack and Discord adapters exist in
+> `src/gaia/messaging/`, each with its own command (`gaia telegram`, `gaia slack`,
+> `gaia discord`) rather than the single `gaia messaging` daemon sketched below.
+> Signal and WhatsApp are not implemented. Setup guides:
+> [Telegram](/guides/telegram-adapter), [Slack](/guides/slack),
+> [Discord](/guides/discord). Where this plan and the code differ, the code wins.
 >
 > **Priority:** P2
 >

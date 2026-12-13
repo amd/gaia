@@ -35,8 +35,8 @@ _SLASH_LOOKALIKES = "\u2044\u2215\u29f5\u29f8\u29f9\ufe68\uff0f\uff3c"
 _JOINERS = "\u200c\u200d"
 
 
-def _unsafe_name_char(c: str) -> bool:
-    """Whether *c* must not appear in a stored attachment name."""
+def unsafe_name_char(c: str) -> bool:
+    """Whether *c* must not appear in a stored attachment or document name."""
     return (
         c in _ILLEGAL_NAME_CHARS
         or c in _SHELL_QUOTING_CHARS
@@ -67,7 +67,7 @@ def upload_copy_stem(original_name: str) -> str:
     """
     base = re.split(r"[\\/]", original_name)[-1]
     stem = "".join(
-        "_" if _unsafe_name_char(c) else c
+        "_" if unsafe_name_char(c) else c
         for c in unicodedata.normalize("NFC", Path(base).stem)
     )
     stem = _clip_name(stem).strip(" ._-")
@@ -182,3 +182,20 @@ def upload_original_name(file_path: str) -> Optional[str]:
 def display_file_name(file_path: str) -> str:
     """Return the name to show or cite for *file_path*."""
     return upload_original_name(file_path) or Path(file_path).name
+
+
+def attachment_label(file_path: str) -> str:
+    """Return the name to show a person for *file_path*, marking a clipped one.
+
+    An attachment's stored name is cut at the length limit, which can land
+    mid-word, so a clipped name ends at its last whole word with an ellipsis.
+    """
+    name = display_file_name(file_path)
+    path = Path(file_path)
+    if path.parent.name != "uploads" or path.parent.parent.name != "chat":
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(stem) < _NAME_CHARS and len(stem.encode("utf-8")) <= _NAME_BYTES - 3:
+        return name
+    whole_words = stem.rsplit(" ", 1)[0] if " " in stem else stem
+    return f"{whole_words.rstrip(' ._-')}…{ext}"

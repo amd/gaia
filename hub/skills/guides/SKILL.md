@@ -1,8 +1,8 @@
 ---
 name: guides
-description: Show a recipe, workout, how-to, checklist or trip itinerary as an interactive card. Use for recipes and cooking or baking, workouts, fixing, installing or setting something up, shopping, packing or to-do lists, and travel plans.
+description: Show a recipe, workout, how-to, checklist or trip itinerary as an interactive card. Use for recipes and cooking or baking, workouts, fixing, installing or setting something up, shopping, packing or to-do lists, and travel plans. Not for using GAIA itself (its settings, sessions or models), which app_help answers.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
@@ -138,7 +138,9 @@ written reply stays short.
      ingredients, steps).
    - An exercise routine or training plan → `guides/show_workout`.
    - Fixing, repairing, installing or setting something up →
-     `guides/show_how_to`.
+     `guides/show_how_to`. A question about using GAIA itself, the app you are
+     running in (where a setting is, sessions, models), is not a how-to: call
+     `app_help` and answer from it.
    - A shopping, packing or to-do list → `guides/show_checklist`.
    - A trip plan or day-by-day schedule → `guides/show_itinerary`, one line per
      day, the day and place first.

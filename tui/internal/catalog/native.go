@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // The flagship has two programs behind it: the native C++ agent and the Python
@@ -46,32 +48,16 @@ func isPythonAgentBinary(path string) bool {
 	return strings.TrimSuffix(name, ".exe") == PythonAgentBinary
 }
 
-// gaiaHomeBin is the bin folder of GAIA's home, where the Agent UI downloads
-// gaiacpp. It mirrors gaia.home.gaia_home: GAIA_HOME, then GAIA_CONFIG_DIR,
-// then ~/.gaia. Empty when no home directory can be found.
+// gaiaHome is GAIA's home folder (gaiahome.Dir).
+func gaiaHome() string { return gaiahome.Dir() }
+
+// gaiaHomeBin is the bin folder of GAIA's home, where gaiacpp is downloaded.
 func gaiaHomeBin() string {
-	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return filepath.Join(expandHome(os.ExpandEnv(dir)), "bin")
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := gaiaHome()
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "bin")
-}
-
-// expandHome replaces a leading ~ with the user's home directory.
-func expandHome(dir string) string {
-	if dir != "~" && !strings.HasPrefix(dir, "~/") && !strings.HasPrefix(dir, `~\`) {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return dir
-	}
-	return filepath.Join(home, dir[1:])
+	return filepath.Join(home, "bin")
 }
 
 // FindNative locates gaiacpp, in the order the Agent UI's backend uses
@@ -250,11 +236,12 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 		choice, NativeAgentBinary, PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
 }
 
-// DaemonPythonNotice tells a user who named the Python agent (gaiapy or
-// gaia-agent) that, on their install, it is reached through the daemon rather
-// than spawned.
-const DaemonPythonNotice = "[!] The Python agent was asked for. On this install it " +
-	"runs through the GAIA background service, so that is what answers. To run one particular " +
+// DaemonPythonNotice tells a user who named Full-featured, the Python agent
+// (gaiapy or gaia-agent), that on their install it is reached through the
+// daemon rather than spawned.
+var DaemonPythonNotice = "[!] You asked for " + HarnessLabel(PythonAgentChoice) + " (the Python agent). " +
+	"On this install it runs in the GAIA background service, which is moved onto it if it was running " + NativeAgentBinary +
+	"; the Agent UI's chats then use it too. To run one particular " +
 	PythonAgentBinary + " program instead, give its full path."
 
 // AgentChoiceDocsURL explains which agent program the terminal UI runs.
@@ -277,9 +264,18 @@ func (e *MissingProgramError) Error() string {
 	}
 	return fmt.Sprintf(
 		"%v: %s was asked for, but it is not on this machine.\nLooked in:  %s\n"+
-			"Fix:        install it in one of those places, or drop the request to run the agent that is installed\n"+
+			"Fix:        %s\n"+
 			"look:       %s",
-		ErrNoExecutable, e.Binary, strings.Join(e.Lookup.Looked, ", "), AgentChoiceDocsURL)
+		ErrNoExecutable, e.Binary, strings.Join(e.Lookup.Looked, ", "), e.fix(), AgentChoiceDocsURL)
+}
+
+// fix is what to do about it. GAIA downloads gaiacpp itself; nothing else is.
+func (e *MissingProgramError) fix() string {
+	if e.Binary == NativeAgentBinary {
+		return "start GAIA without that request and choose " + NativeAgentBinary +
+			" with /agent, which downloads it; or put a build of your own in one of those places"
+	}
+	return "install it in one of those places, or drop the request to run the agent that is installed"
 }
 
 func missingChoiceError(binary string, l Lookup) error {

@@ -839,6 +839,17 @@ class TestPrintWarning:
             "message": "Low disk space",
         }
 
+    def test_emits_key_and_params_when_given(self, handler):
+        handler.print_warning(
+            "Memory is unavailable",
+            key="chat.memoryUnreachable",
+            params={"detailSuffix": " (timed out)"},
+        )
+        events = _drain(handler)
+        assert events[0]["key"] == "chat.memoryUnreachable"
+        assert events[0]["params"] == {"detailSuffix": " (timed out)"}
+        assert events[0]["message"] == "Memory is unavailable"
+
 
 # ===========================================================================
 # SSEOutputHandler.print_info
@@ -1099,40 +1110,6 @@ class TestPrintCompletion:
         assert event["message"] == "Completed in 5 steps"
         assert event["steps"] == 5
         assert event["elapsed"] >= 0.9
-
-
-# ===========================================================================
-# SSEOutputHandler.print_step_paused
-# ===========================================================================
-
-
-class TestPrintStepPaused:
-    """Tests for SSEOutputHandler.print_step_paused."""
-
-    def test_is_noop(self, handler):
-        handler.print_step_paused("Pausing for user input")
-        events = _drain(handler)
-        assert len(events) == 0
-
-
-# ===========================================================================
-# SSEOutputHandler.print_command_executing
-# ===========================================================================
-
-
-class TestPrintCommandExecuting:
-    """Tests for SSEOutputHandler.print_command_executing."""
-
-    def test_emits_tool_start_with_detail(self, handler):
-        handler.print_command_executing("git status")
-        events = _drain(handler)
-        assert len(events) == 1
-        assert events[0] == {
-            "type": "tool_start",
-            "tool": "run_shell_command",
-            "detail": "git status",
-            "narration": "Running command: git status",
-        }
 
 
 # ===========================================================================
@@ -1766,6 +1743,24 @@ class TestFormatToolArgs:
         result = _format_tool_args("tool", {"fields": ["a", "b"], "file": "x.html"})
         assert result == "fields: a, b\nfile: x.html"
 
+    def test_multiline_value_forces_one_row_per_argument(self):
+        result = _format_tool_args(
+            "write_file", {"file_path": "a.py", "content": "def f():\n    return 1"}
+        )
+        assert result == "file_path: a.py\ncontent: def f():\n      return 1"
+
+    def test_continuation_lines_never_start_at_column_zero(self):
+        yaml_text = "version: '3'\nservices:\n  web:\n    image: x"
+        py_text = "if a:\n    x = 1\nelse:\n    x = 2"
+        for value in (yaml_text, py_text):
+            result = _format_tool_args(
+                "write_file", {"file_path": "f", "content": value}
+            )
+            first, *rest = result.split("\n")
+            assert first == "file_path: f"
+            assert rest[0].startswith("content: ")
+            assert all(line.startswith("  ") for line in rest[1:])
+
     def test_numeric_values(self):
         result = _format_tool_args("tool", {"count": 42})
         assert "count: 42" in result
@@ -1800,6 +1795,19 @@ class TestSummarizeToolResult:
     def test_non_dict_list(self):
         result = _summarize_tool_result([1, 2, 3])
         assert "1" in result
+
+    # --- Image reading ---
+
+    def test_an_image_answer_shows_what_was_read_not_a_bare_success(self):
+        # gaiacpp's analyze_image returns "answer"; gaiapy's returns "description".
+        cpp = {"status": "success", "model": "m", "answer": "The word is APPLE."}
+        py = {"status": "success", "image_path": "/x.png", "description": "APPLE"}
+        assert _summarize_tool_result(cpp) == "The word is APPLE."
+        assert _summarize_tool_result(py) == "APPLE"
+
+    def test_a_long_image_answer_is_cut_to_the_summary_cap(self):
+        data = {"status": "success", "answer": "word " * 200}
+        assert len(_summarize_tool_result(data)) <= 300
 
     # --- Tabular analysis results ---
 
@@ -2195,6 +2203,17 @@ class TestSummarizeToolResult:
         result = _summarize_tool_result(data)
         msg_part = result.split(": ", 1)[1]
         assert len(msg_part) == 200
+        assert msg_part.endswith("…")
+
+    def test_status_error_truncates_on_word_boundary_with_ellipsis(self):
+        words = " ".join(f"word{i}" for i in range(60))
+        data = {"status": "error", "error": words}
+        result = _summarize_tool_result(data)
+        msg_part = result.split(": ", 1)[1]
+        assert len(msg_part) <= 200
+        assert msg_part.endswith("…")
+        body = msg_part[:-1]
+        assert words.startswith(body + " ")
 
     # --- Generic fallback ---
 

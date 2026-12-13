@@ -22,6 +22,7 @@ import (
 var (
 	_ ToolPermissionResponder = (*SubprocessClient)(nil)
 	_ FullAccessSetter        = (*SubprocessClient)(nil)
+	_ WorkspaceSetter         = (*SubprocessClient)(nil)
 	_ AgentCanceler           = (*SubprocessClient)(nil)
 	_ LocalAgentStopper       = (*SubprocessClient)(nil)
 	_ CapabilityReporter      = (*SubprocessClient)(nil)
@@ -37,8 +38,6 @@ const closeGrace = 2 * time.Second
 // last turns' memories first; killing it sooner drops them. A child with
 // nothing to save exits at once, so this only costs time when it is needed.
 const agentExitGrace = 20 * time.Second
-
-var subprocessLemonadePorts = []string{"13305"}
 
 // markEmbedded reports whether the URL handed to the child is GAIA's own
 // server, which moves port and key when the daemon restarts it.
@@ -63,7 +62,7 @@ func detectLemonadeURL() string {
 	if lemonade.GAIARunsLemonade() {
 		return ""
 	}
-	for _, port := range subprocessLemonadePorts {
+	for _, port := range lemonade.LocalPorts {
 		url := "http://localhost:" + port + "/api/v1"
 		client := lemonade.New(url)
 		client.HTTP.Timeout = 2 * time.Second
@@ -78,7 +77,7 @@ func detectLemonadeURL() string {
 // child gets the terminal UI's decision for each and never an inherited value:
 // a key this process chose not to use would otherwise ride along to a server
 // it was not meant for.
-var nativeEnvOwned = []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_BASE_URL", "GAIA_API_KEY"}
+var nativeEnvOwned = []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY"}
 
 // nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
 // plus the model server's address and its key when it has one. The Python
@@ -241,6 +240,8 @@ type SubprocessClient struct {
 	// acceptEdits is the session's "accept edits" mode, carried into a
 	// respawned child's argv the same way fullAccess is.
 	acceptEdits bool
+	// workspace is the session's workspace mode, carried the same way.
+	workspace bool
 	// respawned records that the child now backing this client is a REPLACEMENT
 	// for one that was killed. Read and cleared by the next Send, which reports
 	// it: the replacement has no loaded skills, no "always" grants and no prompt
@@ -268,6 +269,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 		exitGrace: agentExitGrace,
 	}
 	c.fullAccess = c.FullAccessAtLaunch()
+	c.workspace = c.WorkspaceAtLaunch()
 	return c
 }
 
@@ -282,7 +284,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	out := make([]string, 0, len(s.args)+1)
 	for _, a := range s.args {
-		if a == FullAccessFlag || a == AcceptEditsFlag {
+		if a == FullAccessFlag || a == AcceptEditsFlag || a == WorkspaceFlag {
 			continue
 		}
 		out = append(out, a)
@@ -292,6 +294,9 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	}
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
+	}
+	if s.workspace {
+		out = append(out, WorkspaceFlag)
 	}
 	return out
 }
@@ -746,7 +751,7 @@ const queryKey = "gaia_query"
 // RespondToolPermission/SetFullAccess do) would sit unread in the OS
 // pipe buffer until some LATER, unrelated Send() call started scanning again —
 // at which point it would be misread as the first event of THAT turn. This is
-// why live model switching (`/model`, gaia_agent.stdio.run_model_command) does
+// why live model switching (`/model`, gaiapy.stdio.run_model_command) does
 // NOT use this channel despite looking like a natural fit: it needs an actual
 // response (the switched-to model, or why the switch was refused), so it rides
 // the ordinary query channel (Send) like a real turn instead, guaranteeing a
@@ -901,6 +906,45 @@ func (s *SubprocessClient) AgentStarted() bool {
 	return s.started
 }
 
+// SetWorkspace turns workspace mode on or off for the session. Recorded on the
+// client like SetAcceptEdits, so a respawned child comes back in the same mode.
+func (s *SubprocessClient) SetWorkspace(enabled bool) error {
+	s.mu.Lock()
+	started := s.started
+	if !enabled || !started {
+		s.workspace = enabled
+	}
+	s.mu.Unlock()
+	if !started {
+		return nil
+	}
+	if err := s.writeControl(map[string]interface{}{
+		controlKey: "workspace",
+		"enabled":  enabled,
+	}); err != nil {
+		return err
+	}
+	if enabled {
+		s.mu.Lock()
+		s.workspace = true
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// WorkspaceAtLaunch reports whether the child was spawned in workspace mode,
+// for a folder the user trusted, so the UI says so from the first frame.
+func (s *SubprocessClient) WorkspaceAtLaunch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.args {
+		if a == WorkspaceFlag {
+			return true
+		}
+	}
+	return false
+}
+
 // FullAccessAtLaunch reports whether the child was spawned with full access already on,
 // so the UI can show the warning from the very first frame rather than only
 // after a toggle.
@@ -913,6 +957,13 @@ func (s *SubprocessClient) FullAccessAtLaunch() bool {
 		}
 	}
 	return false
+}
+
+// LaunchArgs is the command line the child is started with.
+func (s *SubprocessClient) LaunchArgs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.args...)
 }
 
 // ClaudeAtLaunch reports whether the child was spawned with --use-claude, so
@@ -937,7 +988,7 @@ func (s *SubprocessClient) ClaudeAtLaunch() bool {
 // could disagree. It is what lets the chip say "claude · haiku-4.5" from the
 // first frame instead of a bare "claude" -- the agent's own model-state ping
 // is authoritative, but it is not read until the first turn (see
-// gaia_agent.stdio.main), which on a session that opens and waits is never.
+// gaiapy.stdio.main), which on a session that opens and waits is never.
 func (s *SubprocessClient) ClaudeModelAtLaunch() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

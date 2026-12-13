@@ -970,6 +970,17 @@ class TestResolveMcpConfig:
         ]["args"]
         assert args[-2:] == ["--backend", BACKEND]
 
+    def test_the_agent_ui_server_reads_the_runs_api_token(self, tmp_path):
+        from gaia.ui.api_token import token_path
+
+        resolved = runner.resolve_mcp_config(tmp_path, BACKEND)
+
+        env = json.loads(resolved.read_text(encoding="utf-8"))["mcpServers"][
+            "gaia-agent-ui"
+        ]["env"]
+        assert env["GAIA_UI_TOKEN_FILE"] == str(token_path())
+        assert env["GAIA_MEMORY_ADMIN"] == "1"
+
     def test_a_template_without_the_agent_ui_server_is_refused(
         self, tmp_path, monkeypatch
     ):
@@ -1393,8 +1404,8 @@ class TestModelRequirements:
         [
             ("Gemma-4-E4B-it-GGUF", "requires_full_tier", True),
             ("Gemma-4-E4B-it-GGUF", "requires_compact_tier", False),
-            ("Qwen3.6-35B-A3B-GGUF", "requires_full_tier", False),
-            ("Qwen3.6-35B-A3B-GGUF", "requires_compact_tier", True),
+            ("Qwen4-35B-A3B-GGUF", "requires_full_tier", False),
+            ("Qwen4-35B-A3B-GGUF", "requires_compact_tier", True),
         ],
     )
     def test_tier_tags_follow_the_pinned_agent_model(

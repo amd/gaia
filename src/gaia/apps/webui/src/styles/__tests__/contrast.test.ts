@@ -202,6 +202,9 @@ const CASES: Case[] = [
     // token, which flips too.
     ['--accent-fill-text', '--accent-fill', 'onFill'],
     ['--accent-fill-text', '--accent-fill-hover', 'onFill'],
+    // The primary action is --bg-primary on --text-primary, and on --text-secondary when hovered.
+    ['--bg-primary', '--text-primary', 'onFill'],
+    ['--bg-primary', '--text-secondary', 'onFill'],
     ['--text-inverse', '--danger', 'onFill'],
     ['--text-inverse', '--accent', 'onFill'],
     ['--text-inverse', '--accent-yellow', 'onFill'],
@@ -392,7 +395,7 @@ describe('keyboard focus stays visible', () => {
         '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
-        '.msg-edit-input:focus-visible': { ring: '.msg-user:has(.msg-edit-input:focus-visible) .msg-inner', why: 'rings the message being edited' },
+        '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
 
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -537,7 +540,7 @@ describe('component stylesheets route colour through tokens', () => {
     const LITERAL_ALLOWED: Record<string, string> = {
         '/src/utils/logger.ts':
             'DevTools `%c` category palette -- never painted in the app',
-        '/src/utils/palette.ts':
+        '/src/utils/palette.core.ts':
             'derives every token from the two colors a person picks, and previews each palette as a swatch before it applies',
         '/src/utils/theme.ts':
             '<meta name="theme-color"> has no cascade to read --bg-primary from; both values are pinned to it below',
@@ -872,6 +875,24 @@ describe('component rules, on the surface they actually land on', () => {
                     `${path}  ${selector} (${via} ${bg}): ${fg} is ${ratio.toFixed(2)}:1, floor ${floor}:1`,
                 );
         }
+        expect([...new Set(offenders)]).toEqual([]);
+    });
+
+    // Muted text is recessive on the canvas and on a card, where the row repeats
+    // what it says. On the two darker fills it is a badge's only label, so it
+    // owes the text floor. A disabled or cancelled state is exempt, as in WCAG.
+    it.each(['light', 'dark'] as const)('%s theme: a label on a darker fill clears the text floor', (theme) => {
+        const DARKER = new Set(['--bg-tertiary', '--bg-active']);
+        // An empty list must mean no offenders, not that the walk stopped finding these fills.
+        expect(pairs.filter((p) => DARKER.has(p.bg)).length).toBeGreaterThan(5);
+        const offenders = pairs
+            .filter((p) => RECESSIVE.has(p.fg) && DARKER.has(p.bg) && !/disabled|cancelled/.test(p.selector))
+            .map((p) => {
+                const back = resolve(theme, p.bg);
+                return { ...p, ratio: contrast(resolve(theme, p.fg, back), back) };
+            })
+            .filter((p) => p.ratio < FLOOR.text)
+            .map((p) => `${p.path}  ${p.selector} (${p.via} ${p.bg}): ${p.fg} is ${p.ratio.toFixed(2)}:1, use --text-secondary`);
         expect([...new Set(offenders)]).toEqual([]);
     });
 });

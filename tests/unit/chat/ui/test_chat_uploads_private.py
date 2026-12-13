@@ -25,14 +25,6 @@ from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
     """A fake home, and a GAIA_HOME inside it as ``~/.gaia`` normally is."""
@@ -334,7 +326,7 @@ def test_a_withheld_folder_still_points_at_environment(tmp_path):
 
 def _index(tmp_path, validator):
     """A real index with fake vectors, checking paths with *validator*."""
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
+    pytest.importorskip("pypdf", reason="needs the [rag] extra")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(
@@ -416,7 +408,7 @@ def test_a_shared_index_cache_does_not_hand_over_another_chats_copy(tmp_path, co
 
 def test_a_relayed_chat_drops_a_detached_copy_for_good(tmp_path, copies):
     """The sidecar path: taken off, the copy is refused; attached again, it reads."""
-    server = pytest.importorskip("gaia_agent.server")
+    server = pytest.importorskip("gaiapy.server")
     _, mine, theirs = copies
     validator, asked = _chat_validator(mine, theirs)
     agent = _Agent(_index(tmp_path, validator), validator)

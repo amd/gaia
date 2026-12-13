@@ -41,8 +41,12 @@ class TestDiffLedgers:
         assert diff_ledgers({}, {"mcp-x": {"a": True}}) == [("mcp-x", "a", True)]
 
     def test_deactivation_removed(self):
-        # Deactivate deletes the entry; absence => inactive.
+        # A removed entry (the connector was disconnected) reads as inactive.
         assert diff_ledgers({"mcp-x": {"a": True}}, {}) == [("mcp-x", "a", False)]
+
+    def test_first_recorded_as_off_counts(self):
+        # A user-added server is on for GAIA until an explicit off is stored.
+        assert diff_ledgers({}, {"toy": {"a": False}}) == [("toy", "a", False)]
 
     def test_no_change_returns_empty(self):
         assert diff_ledgers({"mcp-x": {"a": True}}, {"mcp-x": {"a": True}}) == []
@@ -111,3 +115,71 @@ class TestPollOnce:
         changes = await watcher.poll_once()
 
         assert changes == [("mcp-x", "builtin:code", True)]
+
+
+class TestUnreadableLedger:
+    async def test_corrupt_ledger_between_good_reads_emits_no_off(
+        self, recording_emitter
+    ):
+        activations.activate_agent("mcp-x", "builtin:chat")
+        watcher = ActivationWatcher()
+        assert await watcher.poll_once() == [("mcp-x", "builtin:chat", True)]
+        recording_emitter.events.clear()
+
+        path = activations.activations_path()
+        good = path.read_text(encoding="utf-8")
+        path.write_text("{ not json", encoding="utf-8")
+        assert await watcher.poll_once() == []
+
+        path.write_text(good, encoding="utf-8")
+        assert await watcher.poll_once() == []
+        assert recording_emitter.events == []
+
+    async def test_unreadable_ledger_keeps_last_known_state(
+        self, recording_emitter, monkeypatch
+    ):
+        activations.activate_agent("mcp-x", "builtin:chat")
+        watcher = ActivationWatcher()
+        await watcher.poll_once()
+        recording_emitter.events.clear()
+
+        def _locked():
+            raise activations.ConnectorsError("Could not read activations ledger")
+
+        with monkeypatch.context() as m:
+            m.setattr(activations, "load_activations", _locked)
+            assert await watcher.poll_once() == []
+
+        assert await watcher.poll_once() == []
+        assert recording_emitter.events == []
+
+    async def test_non_utf8_ledger_reads_as_unreadable(self, recording_emitter):
+        activations.activate_agent("mcp-x", "builtin:chat")
+        watcher = ActivationWatcher()
+        await watcher.poll_once()
+        recording_emitter.events.clear()
+
+        activations.activations_path().write_bytes(b"\xff\xfe{")
+        with pytest.raises(activations.ActivationsLedgerCorrupt):
+            activations.load_activations()
+        assert await watcher.poll_once() == []
+        assert recording_emitter.events == []
+
+    async def test_other_errors_are_not_swallowed(self, monkeypatch):
+        watcher = ActivationWatcher()
+
+        def _boom():
+            raise RuntimeError("bug")
+
+        monkeypatch.setattr(activations, "load_activations", _boom)
+        with pytest.raises(RuntimeError):
+            await watcher.poll_once()
+
+    async def test_missing_file_still_reads_as_empty(self, recording_emitter):
+        activations.activate_agent("mcp-x", "builtin:chat")
+        watcher = ActivationWatcher()
+        await watcher.poll_once()
+
+        activations.activations_path().unlink()
+
+        assert await watcher.poll_once() == [("mcp-x", "builtin:chat", False)]

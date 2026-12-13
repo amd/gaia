@@ -9,10 +9,21 @@ editable-checkout command that is wrong for a pip install and contradicts the
 
 import logging
 
-from gaia_agent.chat_agent import _UNSET, ChatAgent
+from gaiapy.chat_agent import _UNSET, ChatAgent
 
 import gaia.rag.sdk as rag_sdk
 from gaia.agents import install_hints
+
+
+def _rag_warnings(caplog):
+    # Other tests' background memory-extraction threads can log into this
+    # test's capture, so count only the RAG warning under test.
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+        and r.getMessage().startswith("RAG not available")
+    ]
 
 
 def _bare():
@@ -24,12 +35,12 @@ def _bare():
 def test_missing_extra_logs_the_exceptions_own_hint_once(caplog):
     agent = _bare()
     exc = ImportError(
-        "Missing required RAG dependencies: faiss-cpu\n\nGAIA[rag] isn't bundled"
+        "Missing required RAG dependencies: pypdf (or PyPDF2)\n\nGAIA[rag] isn't bundled"
     )
     with caplog.at_level(logging.WARNING):
         agent._record_rag_failure(exc, missing=True)
         agent._record_rag_failure(exc, missing=True)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = _rag_warnings(caplog)
     assert len(warnings) == 1
     assert "isn't bundled" in warnings[0]
     assert "pip install -e" not in warnings[0]
@@ -38,7 +49,7 @@ def test_missing_extra_logs_the_exceptions_own_hint_once(caplog):
 
 def _real_missing_extra_warning(caplog, monkeypatch, *, frozen, editable_root):
     """Warning text when the real RAGSDK dependency check fails on this build."""
-    monkeypatch.setattr(rag_sdk, "faiss", None)
+    monkeypatch.setattr(rag_sdk, "PdfReader", None)
     monkeypatch.setattr(install_hints, "_frozen", lambda: frozen)
     monkeypatch.setattr(install_hints, "editable_gaia_root", lambda: editable_root)
     agent = _bare()
@@ -51,7 +62,7 @@ def _real_missing_extra_warning(caplog, monkeypatch, *, frozen, editable_root):
     with caplog.at_level(logging.WARNING):
         assert agent.rag is None
         assert agent.rag is None
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = _rag_warnings(caplog)
     assert len(warnings) == 1
     return warnings[0]
 

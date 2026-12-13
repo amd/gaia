@@ -428,11 +428,11 @@ def _replay_cloud_key(model_id: str) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
     from gaia.llm.gateway import GatewayError
 
-    provider = str(model_id or "").lower().split(".", 1)[0]
-    if "." not in str(model_id or "") or provider not in PROVIDERS:
+    provider = str(model_id or "").split(".", 1)[0]
+    if "." not in str(model_id or "") or provider not in known_providers():
         return False
     from gaia.llm.local_only import CloudDisabledError
 
@@ -461,13 +461,9 @@ def extract_loaded_ctx(loaded_models: List[dict], model_id: str) -> Optional[int
         if _model_ids_match(entry.get("model_name"), model_id) or _model_ids_match(
             entry.get("checkpoint"), model_id
         ):
-            recipe_options = entry.get("recipe_options")
-            if not isinstance(recipe_options, dict):
-                return None
-            ctx = recipe_options.get("ctx_size")
-            if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
-                return ctx
-            return None
+            from gaia.llm.model_server_info import entry_ctx_size
+
+            return entry_ctx_size(entry)
     return None
 
 

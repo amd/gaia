@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/components"
 )
 
@@ -43,6 +44,11 @@ type modelSwitchRecorder interface {
 func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bool) {
 	switch e := evt.(type) {
 	case event.CanonicalStatusEvent:
+		if e.RetractsAnswer {
+			// Not narration: dropped, so the next tool call never files it as a note.
+			m.buffer = ""
+			m.markDirty()
+		}
 		if e.Skills != nil {
 			m.setReportedSkills(e.Skills)
 			if e.ModelID == "" && e.Message == "" {
@@ -87,6 +93,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced, not merged: a respawned agent may be another build.
 			m.agentVersion = reportedVersion(e.AgentVersion)
 			m.gaiaVersion = reportedVersion(e.GaiaVersion)
+			// Replaced too: what a respawned build offers is what it says now.
+			m.permissionModes = e.PermissionModes
+			m.commandsAsk = e.CommandsAsk
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -94,6 +103,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				// The agent shows the address without its sign-in part; requests need the user's own setting.
+				if lemonade.SignInHidden(e.LemonadeBaseURL) {
+					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
+				}
 			}
 			// Keep the legacy flag in sync — renderClaudeChip is still the
 			// pre-first-event fallback (see renderModelChip).
@@ -105,8 +118,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.updatePlan(planFromWire(e.Plan.Steps, e.Plan.CurrentStep))
 		}
 
-		// Kept in the transcript, not the live line: it explains later answers.
-		if e.HistoryCut != nil {
+		// Kept in the transcript, not the live line, so later progress cannot
+		// erase a notice about the turn or what the agent is able to do.
+		if e.HistoryCut != nil || e.Level == "warning" {
 			m.messages = append(m.messages, Message{
 				Role:    RoleStatus,
 				Content: truncateRunes(clean(e.Message), narrationMax),
@@ -225,9 +239,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		m.awaitApproval(e.Action)
 
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
-			WithRisk(e.Risk)
+			WithRisk(e.Risk).
+			WithRerunQuestion(e.RerunQuestion).
+			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
-			cm = cm.WithLiveChannel(e.ConfirmID, e.AlwaysScope)
+			cm = cm.WithLiveChannel(e.ConfirmID, grantShown(e.AlwaysLabel, e.AlwaysScope))
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -252,6 +268,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			return m, nil, true
 		}
 		usage := event.CanonicalUsageOf(e)
+		m.takeFinalContext(e)
 		// ttft is the BACKEND's own measurement or nothing — see
 		// CanonicalUsage. The client used to stamp it when the first token
 		// reached the screen, which on a multi-step turn is the time the agent
@@ -389,6 +406,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalContextUsageEvent:
 		m.takeContextUsage(e)
+
+	case event.CanonicalDraftEvent:
+		// The Agent UI's file preview; the tool call that follows says what was written.
+	case event.CanonicalSpeedEvent:
+		// The Agent UI's speed meter; the TUI shows the measured speed once the answer ends.
 
 	case event.CanonicalUnsupportedEvent:
 		// Contract §7: a newer agent's event type is shown, never dropped.
@@ -548,6 +570,22 @@ func (m ChatModel) respondToolPermission(msg components.ConfirmationDecidedMsg) 
 		err := responder.RespondToolPermission(msg.ConfirmID, decision)
 		return confirmActionResultMsg{Action: msg.Action, Approved: msg.Approved, err: err}
 	}
+}
+
+// grantShown is what an "always" answer grants, for one line of the card: the
+// agent's wording when it sent one, and a multi-line command by its first line
+// and "…", as the card above it already shows every line. gaiacpp writes a
+// line break in a grant as [U+000A].
+func grantShown(label, scope string) string {
+	shown := label
+	if shown == "" {
+		shown = scope
+	}
+	shown = strings.ReplaceAll(shown, "[U+000A]", "\n")
+	if first, _, multi := strings.Cut(shown, "\n"); multi {
+		return strings.TrimRight(first, " \t\r") + " …"
+	}
+	return shown
 }
 
 // confirmationOutcomeText is the outcome recorded on a confirmed step — a word

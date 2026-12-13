@@ -74,6 +74,8 @@ export interface AgentCapabilities {
     tools: AgentTool[];
     /** Loaded skills, in load order; null when the agent runs elsewhere and doesn't report them. */
     skills?: ActiveSkill[] | null;
+    /** The program running the relayed GAIA agent; null for any other agent. */
+    program?: 'gaiapy' | 'gaiacpp' | null;
 }
 
 export interface ChatFileChange {
@@ -125,6 +127,8 @@ export interface GitRepo {
     ignored: string[];
     draft: { title: string; body: string };
     pr_blocked: string | null;
+    /** Why `uncommitted` is empty without asking git: its repo config names programs. */
+    status_unchecked?: string | null;
 }
 
 export interface SessionGit {

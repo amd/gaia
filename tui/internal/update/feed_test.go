@@ -128,9 +128,14 @@ func sumsOf(names ...string) string {
 	return b.String()
 }
 
-// tuiFiles publishes tag's script-install files.
+// tuiFiles publishes tag's script-install files: the terminal binary and
+// checksums, plus the one-line installer and the checksums it is verified
+// against.
 func tuiFiles(tag string) map[string]string {
-	return map[string]string{tag + "/" + tuiSums: sumsOf("gaia-linux-amd64", "gaia-windows-amd64.exe")}
+	return map[string]string{
+		tag + "/" + tuiSums:       sumsOf("gaia-linux-amd64", "gaia-windows-amd64.exe"),
+		tag + "/" + installerSums: sumsOf("install.sh", "install.ps1"),
+	}
 }
 
 func merged(ms ...map[string]string) map[string]string {
@@ -191,16 +196,16 @@ func TestCheckNeverConsultsTheRateLimitedAPI(t *testing.T) {
 
 func TestPinningAnOldTagNeverConsultsTheAPIOrTheFeed(t *testing.T) {
 	withScriptInstall(t)
-	f := &fakeGitHub{sums: tuiFiles("v0.20.0")}
+	f := &fakeGitHub{sums: tuiFiles("v0.25.1")}
 	withGitHub(t, f)
-	p, err := PlanTag(context.Background(), "v0.20.0")
+	p, err := PlanTag(context.Background(), "v0.25.1")
 	if err != nil || !p.Pin || p.Kind != KindScript {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
 	want := []string{
-		"GET " + page + "/download/v0.20.0/" + installerSums,
-		"GET " + page + "/download/v0.20.0/" + tuiSums,
-		"HEAD " + page + "/download/v0.20.0/gaia-linux-amd64",
+		"GET " + page + "/download/v0.25.1/" + installerSums,
+		"GET " + page + "/download/v0.25.1/" + tuiSums,
+		"HEAD " + page + "/download/v0.25.1/gaia-linux-amd64",
 	}
 	if got := f.seen(); !slices.Equal(got, want) {
 		t.Errorf("requests = %q, want %q", got, want)

@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
-from gaia.home import gaia_home
+from gaia.home import gaia_home, harden_gaia_home
 from gaia.log_rotation import SharedRotatingFileHandler
 from gaia.tool_cancellation import AbandonedWorkerLogFilter
 
@@ -34,6 +34,15 @@ def _home_log_file():
         return gaia_home() / "gaia.log"
     except RuntimeError:
         return None
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """Whether *a* and *b* name one file; a path that won't resolve (a symlink
+    loop) counts as the same, so the broken one isn't tried twice."""
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):
+        return True
 
 
 def configure_console_encoding():
@@ -105,6 +114,14 @@ class GaiaLogger:
                 # the file-handler try/except below which falls back to
                 # a tempfile.
                 pass
+            try:
+                harden_gaia_home()
+            except OSError as e:
+                print(
+                    f"[gaia] Could not make GAIA's data private to your account: {e}. "
+                    "Run `chmod -R go-rwx ~/.gaia` to fix it by hand.",
+                    file=sys.stderr,
+                )
 
         self.log_file = Path(log_file)
         self.loggers = {}
@@ -155,9 +172,8 @@ class GaiaLogger:
             fallback_candidates = []
 
             home_fallback = _home_log_file()
-            if (
-                home_fallback is not None
-                and Path(self.log_file).resolve() != home_fallback.resolve()
+            if home_fallback is not None and not _same_path(
+                Path(self.log_file), home_fallback
             ):
                 fallback_candidates.append(home_fallback)
 
@@ -234,12 +250,6 @@ class GaiaLogger:
         phonemizer_logger = logging.getLogger("phonemizer")
         phonemizer_logger.addFilter(self.filter_phonemizer)
 
-        # Suppress faiss.loader AVX512/AVX2 fallback noise — faiss tries
-        # optimized SWIG backends in order and logs each failed attempt at
-        # INFO level, which looks like an error to users.
-        faiss_loader_logger = logging.getLogger("faiss.loader")
-        faiss_loader_logger.addFilter(self.filter_faiss_loader)
-
     def add_color_filter(self, record):
         record.color = self.colors.get(record.levelname, "")
         record.reset = self.colors["RESET"]
@@ -264,24 +274,6 @@ class GaiaLogger:
     def filter_phonemizer(self, record):
         message = record.getMessage()
         return "words count mismatch" not in message
-
-    def filter_faiss_loader(self, record):
-        """Suppress faiss loader's AVX512→AVX2→generic fallback messages.
-
-        faiss.loader tries ``swigfaiss_avx512``, then ``swigfaiss_avx2``,
-        then ``swigfaiss`` — logging each failed attempt at INFO.  The
-        fallback is expected on most PyPI wheels; the noise makes users
-        think something is broken.  We keep "Successfully loaded" so our
-        own summary in server.py can cross-check if needed.
-        """
-        msg = record.getMessage()
-        if "Could not load" in msg:
-            return False
-        if msg.startswith("Loading faiss with"):
-            return False
-        if msg == "Loading faiss.":
-            return False
-        return True
 
     def get_logger(self, name):
         if name not in self.loggers:

@@ -68,6 +68,7 @@ Spec open questions surfaced in this file:
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -77,11 +78,15 @@ from gaia.agents.base.call_risk import (
     CODE_RISK_NOTE,
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
+    TOOL_NOTES,
     plain_risk_note,
 )
+from gaia.agents.base.person_approval import visible, visible_line, visible_strict
 from gaia.agents.base.tool_grants import (
+    NAME_ARGS,
     PATH_ACCESS_PROMPT_TOOL,
     PATH_TOOLS,
     PROJECT_TRUST_PROMPT_TOOL,
@@ -260,7 +265,8 @@ class CanonicalTranslator:
         must still emit — it is what fills the long silence while a local model
         composes its answer.
         """
-        if any(e.get("type") != "status" for e in out):
+        # A speed meter is not progress a repeated status line should follow.
+        if any(e.get("type") not in ("status", "speed") for e in out):
             self._last_status = None
         return out
 
@@ -404,6 +410,10 @@ class CanonicalTranslator:
         if out and event.get("status") == "warning":
             # The one sub-field kept: a client shows a warning, not just a live line.
             out[0]["level"] = "warning"
+            if isinstance(event.get("key"), str):
+                out[0]["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    out[0]["params"] = event["params"]
         phase = event.get("phase")
         if out and isinstance(phase, str) and phase:
             out[0]["phase"] = phase
@@ -417,13 +427,14 @@ class CanonicalTranslator:
         return out
 
     def _on_draft(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
-        return [
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        ]
+        draft = {
+            "type": "draft",
+            "tool": str(event.get("tool", "")),
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        return [draft]
 
     def _on_step(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
         step = event.get("step")
@@ -607,7 +618,7 @@ class CanonicalTranslator:
             # prompt's, that its text holds characters that don't show.
             note = str(args.get(RISK_NOTE_ARG) or "")
         else:
-            note = ""
+            note = TOOL_NOTES.get(tool, "")
         if note:
             summary = f"{summary}\n{note}"
         # confirm_url omitted: stateless stop-and-hand-off (D1, spec §5 / Q4).
@@ -642,6 +653,17 @@ class CanonicalTranslator:
         tool_label = event.get("tool_label")
         if tool_label:
             canonical["tool_label"] = str(tool_label)
+        # A re-run of a call the user declined (#9855): what the card says, and
+        # that only a person may answer it. A front-end shows the question as
+        # the card's own text, so it is not left to the summary to carry.
+        rerun_question = event.get("rerun_question")
+        if isinstance(rerun_question, str) and rerun_question.strip():
+            canonical["rerun_question"] = rerun_question
+        if event.get("needs_person") is True:
+            canonical["needs_person"] = True
+        full_summary = self._uncut_summary(tool, args, summary)
+        if full_summary:
+            canonical["full_summary"] = full_summary
         # The call itself, so a front-end can show all of what it is approving
         # (the summary shortens code) and word a path prompt for what is there.
         call_args = _model_call_args(event, args)
@@ -657,6 +679,8 @@ class CanonicalTranslator:
             prompt_context["working_directory"] = str(folder)
         if args.get(RISK_NOTE_ARG):
             prompt_context["risk_note"] = str(args[RISK_NOTE_ARG])
+        if args.get(NEEDS_PERSON_ARG):
+            canonical.setdefault("needs_person", True)
         if args.get(SITE_ARG):
             prompt_context["site"] = str(args[SITE_ARG])
         # A calendar card shows the checked values: the addresses as notified,
@@ -725,7 +749,33 @@ class CanonicalTranslator:
         """
         return [dict(event)]
 
+    def _on_speed(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """How fast the model is writing: tokens after its first, ms since it."""
+        tokens, ms = event.get("tokens"), event.get("ms")
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            for v in (tokens, ms)
+        ):
+            raise ValueError(f"speed event needs whole tokens and ms, got {event!r}")
+        return [{"type": "speed", "tokens": tokens, "ms": ms}]
+
     # -- confirmation summary ----------------------------------------------
+
+    def _uncut_summary(self, tool: str, args: Dict[str, Any], summary: str) -> str:
+        """*summary* with nothing cut, or "" when the summary already shows it all.
+
+        A front-end that can scroll shows this instead, so no line of the call
+        is approved unseen.
+        """
+        cut = self._render_args_summary(tool, args)
+        token = _UNCUT.set(True)
+        try:
+            uncut = self._render_args_summary(tool, args)
+        finally:
+            _UNCUT.reset(token)
+        if uncut == cut or not summary.startswith(cut):
+            return ""
+        return uncut + summary[len(cut) :]
 
     def _render_args_summary(self, tool: str, args: Dict[str, Any]) -> str:
         """Render a human-readable confirmation prompt for a gated tool call.
@@ -761,6 +811,10 @@ class CanonicalTranslator:
             return f"{label}?\n{blocks}"
         return f"{label} with {inline}?{newline}{blocks}"
 
+    def _on_permission_resolved(self, _event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        # Internal replay-clearing signal for the Agent UI; not a canonical wire event.
+        return []
+
     # Dispatch table: every top-level source type sse_handler.py emits.
     _DISPATCH = {
         "status": _on_status,
@@ -777,18 +831,20 @@ class CanonicalTranslator:
         "agent_error": _on_agent_error,
         "policy_alert": _on_policy_alert,
         "permission_request": _on_permission_request,
+        "permission_resolved": _on_permission_resolved,
         "user_input_request": _on_user_input_request,
         "tool_confirm_denied": _on_tool_confirm_denied,
         "agent_created": _on_agent_created,
         "skill_use": _on_skill_use,
         "context_usage": _on_context_usage,
+        "speed": _on_speed,
         # tool_args is handled before dispatch (merges into the pending tool_call).
     }
 
 
 def _path_access_question(args: Dict[str, Any]) -> str:
     """The question an ``allow_path_access`` prompt asks, worded for its kind."""
-    path = args.get("path")
+    path = visible_strict(args["path"])
     kind = args.get("kind")
     if kind == "folder":
         return f"Allow GAIA to use the folder {path} and everything in it for this session?"
@@ -800,9 +856,13 @@ def _path_access_question(args: Dict[str, Any]) -> str:
 def _project_trust_question(args: Dict[str, Any]) -> str:
     """The question a ``trust_project_folder`` prompt asks, naming what it would read."""
     files = args.get("files")
-    shown = ", ".join(str(f) for f in files) if isinstance(files, list) else "its files"
+    shown = (
+        ", ".join(visible_strict(str(f)) for f in files)
+        if isinstance(files, list)
+        else "its files"
+    )
     return (
-        f"Trust {args['folder']}? GAIA would put {shown} in the model's prompt "
+        f"Trust {visible_strict(args['folder'])}? GAIA would put {shown} in the model's prompt "
         "as that project's instructions, now and every time you work in this "
         "folder. They come from the folder, not from you."
     )
@@ -863,6 +923,12 @@ SUMMARY_LOCATION_CHARS = 48
 SUMMARY_CODE_LINES = 12
 
 
+#: Set while rendering a prompt's uncut copy (``full_summary``): nothing is elided.
+_UNCUT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "gaia_prompt_uncut", default=False
+)
+
+
 #: Longest one argument value a ``needs_confirmation`` carries in ``args``.
 #: Generous on purpose: this is what the user reads before approving code.
 PROMPT_ARG_VALUE_CHARS = 64_000
@@ -876,6 +942,7 @@ PROMPT_ONLY_ARGS = frozenset(
         EXACT_TEXT_ARG,
         RESOLVED_PATH_ARG,
         NEEDS_PERSON_ARG,
+        RERUN_QUESTION_ARG,
         SCRIPT_ARG,
         SITE_ARG,
     }
@@ -922,7 +989,7 @@ def bounded_prompt_args(args: Dict[str, Any]) -> "tuple[Dict[str, Any], bool]":
 
 def _elide_middle(text: str, limit: int) -> str:
     """Keep the head and the tail of *text*, saying how much was cut."""
-    if len(text) <= limit:
+    if len(text) <= limit or _UNCUT.get():
         return text
     head = limit * 3 // 5
     tail = limit - head
@@ -946,7 +1013,7 @@ def _short_location(path: str, workspace: str) -> str:
     shown = os.path.normpath(path)
     if home and os.path.normcase(shown).startswith(os.path.normcase(home) + os.sep):
         shown = "~" + shown[len(home) :]
-    if len(shown) <= SUMMARY_LOCATION_CHARS:
+    if len(shown) <= SUMMARY_LOCATION_CHARS or _UNCUT.get():
         return shown
     parts = shown.replace("\\", "/").split("/")
     if len(parts) <= 4:
@@ -1009,11 +1076,10 @@ def _code_summary(code: str, unseen: int = 0, where: str = "") -> str:
     ]
     read_it = f": open {where} to read them" if where else ""
     if unseen:
-        hidden = max(len(lines) - SUMMARY_CODE_LINES, 0) + unseen
-        lines = lines[:SUMMARY_CODE_LINES] + [
-            f"…[{hidden} more lines not shown{read_it}]"
-        ]
-    elif len(lines) > SUMMARY_CODE_LINES:
+        keep = len(lines) if _UNCUT.get() else SUMMARY_CODE_LINES
+        hidden = max(len(lines) - keep, 0) + unseen
+        lines = lines[:keep] + [f"…[{hidden} more lines not shown{read_it}]"]
+    elif len(lines) > SUMMARY_CODE_LINES and not _UNCUT.get():
         hidden = len(lines) - SUMMARY_CODE_LINES
         lines = (
             lines[: SUMMARY_CODE_LINES - 4]
@@ -1096,6 +1162,9 @@ def render_command_summary(
         RISK_NOTE_ARG,
         SCRATCH_ARG,
         SCRIPT_ARG,
+        # The re-run question is the card's own text, carried as
+        # ``rerun_question``; shown here it would be an unshortened "extra".
+        RERUN_QUESTION_ARG,
     }
     if args.get(RISK_NOTE_ARG) and tool in COMMAND_SUMMARY_TOOLS:
         # GAIA's checks did not vouch for this line, so the user approves the
@@ -1106,15 +1175,20 @@ def render_command_summary(
             for key in sorted(args)
             if key not in shown_keys and args[key] not in (None, "")
         ]
-        tail = f"\n({', '.join(others)})" if others else ""
-        return f"{args.get('command') or ''}\nin {folder}{tail}"
+        tail = f"\n({visible_line(', '.join(others))})" if others else ""
+        command = "\n".join(
+            visible_strict(line) for line in str(args.get("command") or "").split("\n")
+        )
+        return f"{command}\nin {visible_strict(folder)}{tail}"
     if tool in CODE_SUMMARY_TOOLS:
         if isinstance(args.get("code"), str):
             body = _code_summary(args["code"])
             script = ""
         else:
             path = str(args.get("file_path") or "")
-            body = _short_location(path, workspace) or os.path.basename(path)
+            body = visible_strict(
+                _short_location(path, workspace) or os.path.basename(path)
+            )
             # A path does not say what the file does: its code follows.
             script = _script_summary(args.get(SCRIPT_ARG), path)
         location = ""
@@ -1128,8 +1202,10 @@ def render_command_summary(
         # Paths are shortened only relative to the folder the command runs in —
         # stripping any other prefix would name a different file.
         command = _strip_base(command, folder or workspace)
-        body = _elide_middle(" ".join(command.split()), SUMMARY_COMMAND_CHARS)
-        location = _short_location(folder, workspace) if folder else ""
+        body = visible_strict(
+            _elide_middle(" ".join(command.split()), SUMMARY_COMMAND_CHARS)
+        )
+        location = visible_strict(_short_location(folder, workspace)) if folder else ""
         script = ""
 
     extras = [
@@ -1139,7 +1215,7 @@ def render_command_summary(
     ]
     out = body
     if extras:
-        out += f"  ({', '.join(extras)})"
+        out += f"  ({visible_line(', '.join(extras))})"
     if script:
         out += f"\n{script}"
     if location:
@@ -1191,17 +1267,21 @@ def render_invocation(args: Dict[str, Any]) -> str:
     blocks = []
     for key in sorted(args):
         value = args[key]
-        if isinstance(value, str) and "\n" in value.strip():
+        name = key in NAME_ARGS
+        # A name stays one line, its tab, CR and LF shown as codes.
+        if not name and isinstance(value, str) and "\n" in value.strip():
             blocks.append(_render_block(key, value))
             continue
         text = value if isinstance(value, str) else json.dumps(value, default=str)
-        text = " ".join(text.split())
+        # A name reads as exactly one name, coded before any whitespace is
+        # squashed; other text keeps emoji and scripts.
+        text = visible_strict(text) if name else visible_line(" ".join(text.split()))
         if len(text) > INVOCATION_VALUE_CHARS:
             hidden = len(text) - INVOCATION_VALUE_CHARS
             # Never a bare "…". A silent cut reads as the whole value, so the
             # user approves text they were never shown and does not know it.
             text = f"{text[:INVOCATION_VALUE_CHARS]}… [+{hidden:,} more characters not shown]"
-        parts.append(f"{key}={_quote_value(text)}")
+        parts.append(f"{visible_strict(key)}={_quote_value(text)}")
     clause = ", ".join(parts)
     if len(clause) > INVOCATION_TOTAL_CHARS:
         hidden = len(clause) - INVOCATION_TOTAL_CHARS
@@ -1215,11 +1295,13 @@ def render_invocation(args: Dict[str, Any]) -> str:
 def _render_block(key: str, value: str) -> str:
     """Render a multi-line value as an indented block, so its lines stay lines."""
     lines = value.strip("\n").splitlines()
+    # A command's words get the name rule; a body keeps its script.
+    shown_as = visible_strict if key == "command" else visible
     shown = []
     for line in lines[:INVOCATION_BLOCK_LINES]:
         # Tabs as spaces so indentation survives; other controls shown, not obeyed.
-        line = _CONTROL_CHARS.sub(
-            lambda c: f"\\x{ord(c.group()):02x}", line.expandtabs(4)
+        line = shown_as(
+            _CONTROL_CHARS.sub(lambda c: f"\\x{ord(c.group()):02x}", line.expandtabs(4))
         )
         if len(line) > INVOCATION_BLOCK_LINE_CHARS:
             hidden = len(line) - INVOCATION_BLOCK_LINE_CHARS
@@ -1228,7 +1310,7 @@ def _render_block(key: str, value: str) -> str:
     if len(lines) > INVOCATION_BLOCK_LINES:
         hidden = len(lines) - INVOCATION_BLOCK_LINES
         shown.append(f"    … [+{hidden:,} more lines not shown]")
-    return f"\n{key}:\n" + "\n".join(shown)
+    return f"\n{visible_strict(key)}:\n" + "\n".join(shown)
 
 
 __all__ = [

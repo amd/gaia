@@ -27,9 +27,9 @@ from gaia.llm.inference_location import (
     resolve_inference_location,
 )
 
-pytest.importorskip("gaia_agent")
+pytest.importorskip("gaiapy")
 
-from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The resolver
@@ -222,14 +222,14 @@ def test_the_prompt_composes_before_the_chat_client_exists():
 
 
 def test_a_claude_session_names_the_claude_model_before_the_client_exists():
-    """``model_id`` holds the LOCAL id on a Claude session; the config knows."""
+    """``model_id`` holds the LOCAL id on a Claude session; the agent kept both."""
     cfg = ChatAgentConfig(rag_documents=[], streaming=False, silent_mode=True)
-    cfg.use_claude = True
-    cfg.claude_model = "claude-sonnet-5"
-    cfg.model_id = "Gemma-4-E4B-it-GGUF"
     with patch("gaia.agents.base.agent.Agent.__init__", return_value=None):
         agent = ChatAgent.__new__(ChatAgent)
         agent.config = cfg
+        agent._use_claude = True
+        agent._claude_model = "claude-sonnet-5"
+        agent.model_id = "Gemma-4-E4B-it-GGUF"
         agent.rag = type("R", (), {"indexed_files": set()})()
         agent.library_documents = []
 
@@ -324,7 +324,7 @@ def test_a_switch_to_a_discovered_cloud_model_names_its_provider_in_the_prompt(
     model is served by Fireworks. The prompt rebuilt during the switch is what
     the model reads on the next turn, so it must name Fireworks too, not say
     the session runs locally."""
-    from gaia_agent import stdio
+    from gaiapy import stdio
 
     from gaia.llm import lemonade_client
 

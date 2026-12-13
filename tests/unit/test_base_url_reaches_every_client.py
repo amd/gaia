@@ -57,7 +57,6 @@ def test_enable_rag_keeps_an_explicit_rag_base_url(monkeypatch):
 
 
 def test_rag_llm_chunking_client_uses_the_configured_base_url(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     from gaia.rag.sdk import RAGSDK, RAGConfig
 
     with patch("gaia.rag.sdk.AgentSDK"):
@@ -76,7 +75,6 @@ def test_rag_llm_chunking_client_uses_the_configured_base_url(tmp_path):
 
 
 def test_rag_embedder_and_chat_use_the_configured_base_url(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     from gaia.rag.sdk import RAGSDK, RAGConfig
 
     with patch("gaia.rag.sdk.AgentSDK") as chat_sdk:
@@ -130,7 +128,9 @@ def test_print_mode_points_every_client_at_the_base_url(monkeypatch):
         return 0
 
     monkeypatch.setattr(print_mode, "run", fake_run)
-    monkeypatch.setattr(sys, "argv", ["gaia", "-p", "hi", "--base-url", DEAD])
+    monkeypatch.setattr(
+        sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", "--base-url", DEAD]
+    )
     with pytest.raises(SystemExit) as exc:
         cli.main()
 
