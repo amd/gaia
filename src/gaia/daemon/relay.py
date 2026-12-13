@@ -138,11 +138,17 @@ class RelayTurns:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._open = 0
+        self._by_agent: "dict[str, int]" = {}
 
     @property
     def count(self) -> int:
         with self._lock:
             return self._open
+
+    def count_for(self, agent_id: str) -> int:
+        """Open turns relayed to *agent_id*."""
+        with self._lock:
+            return self._by_agent.get(agent_id, 0)
 
     def opened(self) -> None:
         with self._lock:
@@ -152,8 +158,8 @@ class RelayTurns:
         with self._lock:
             self._open -= 1
 
-    def hold(self) -> Callable[[], None]:
-        """Count one open turn; the returned call ends it, once."""
+    def hold(self, agent_id: Optional[str] = None) -> Callable[[], None]:
+        """Count one open turn (to *agent_id*, when named); the returned call ends it, once."""
         ended = threading.Event()
 
         def _end() -> None:
@@ -162,8 +168,13 @@ class RelayTurns:
                     return
                 ended.set()
                 self._open -= 1
+                if agent_id is not None:
+                    self._by_agent[agent_id] -= 1
 
-        self.opened()
+        with self._lock:
+            self._open += 1
+            if agent_id is not None:
+                self._by_agent[agent_id] = self._by_agent.get(agent_id, 0) + 1
         return _end
 
 
@@ -456,7 +467,9 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             held: list = []
             try:
                 await run_in_threadpool(
-                    registry.open_turn, agent_id, lambda: held.append(turns.hold())
+                    registry.open_turn,
+                    agent_id,
+                    lambda: held.append(turns.hold(agent_id)),
                 )
             except UnknownAgentError as e:
                 raise HTTPException(status_code=404, detail=str(e)) from e

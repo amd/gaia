@@ -8,6 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`GET /health` reports `active_runs`.** The number of turns running or
+  waiting on an answer, so GAIA's background service never restarts the agent
+  on another program in the middle of someone's answer.
 - **Workspace access: a chat's folders without asking** (contract 2.35).
   `POST /v1/gaia/sessions/{session_id}/workspace` and `/query`'s
   `workspace_folders` turn it on for the given folders: file edits there, and

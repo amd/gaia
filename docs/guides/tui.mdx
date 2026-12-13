@@ -1331,6 +1331,19 @@ GAIA_TUI_AGENT=gaia-agent gaia-cli
 That session is then pinned: `/agent gaiacpp` in it saves the choice for later
 launches and says the session keeps running what the flag or variable named.
 
+The Python agent runs in the GAIA background service, which the Agent UI shares.
+When the Agent UI has it on `gaiacpp`, a launch on `gaiapy` (by `/agent`, the
+flag, the variable or the saved choice) restarts it on `gaiapy`, and the Agent
+UI's chats use `gaiapy` too until you choose again in its Settings. It is never
+restarted in the middle of an answer: while another window is answering with
+`gaiacpp`, the readiness check says so and stops, and the session stays as it
+was. Press `r` once that answer finishes, or switch from that window. The
+agent stays on `gaiapy` when it stops on its own (a restart of the background
+service, a crash, or an idle stop): it comes back on `gaiapy` with your next
+message. Only a switch made elsewhere, in the Agent UI's Settings or another
+terminal, moves it off: your next message is then refused with what runs now,
+rather than answered by the other program.
+
 Which program a launch runs is decided in this order:
 
 1. `--agent-program`
