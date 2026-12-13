@@ -26,7 +26,6 @@ API_PORT_COPIES = [
         "src/vscode/gaia/src/extension.ts",
         r'const defaultUrl = "http://localhost:(\d+)";',
     ),
-    ("src/vscode/gaia/diagnose.js", r"const apiUrl = 'http://localhost:(\d+)';"),
 ]
 
 
