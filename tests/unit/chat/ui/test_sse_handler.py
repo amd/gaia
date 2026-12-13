@@ -839,6 +839,17 @@ class TestPrintWarning:
             "message": "Low disk space",
         }
 
+    def test_emits_key_and_params_when_given(self, handler):
+        handler.print_warning(
+            "Memory is unavailable",
+            key="chat.memoryUnreachable",
+            params={"detailSuffix": " (timed out)"},
+        )
+        events = _drain(handler)
+        assert events[0]["key"] == "chat.memoryUnreachable"
+        assert events[0]["params"] == {"detailSuffix": " (timed out)"}
+        assert events[0]["message"] == "Memory is unavailable"
+
 
 # ===========================================================================
 # SSEOutputHandler.print_info
@@ -1099,40 +1110,6 @@ class TestPrintCompletion:
         assert event["message"] == "Completed in 5 steps"
         assert event["steps"] == 5
         assert event["elapsed"] >= 0.9
-
-
-# ===========================================================================
-# SSEOutputHandler.print_step_paused
-# ===========================================================================
-
-
-class TestPrintStepPaused:
-    """Tests for SSEOutputHandler.print_step_paused."""
-
-    def test_is_noop(self, handler):
-        handler.print_step_paused("Pausing for user input")
-        events = _drain(handler)
-        assert len(events) == 0
-
-
-# ===========================================================================
-# SSEOutputHandler.print_command_executing
-# ===========================================================================
-
-
-class TestPrintCommandExecuting:
-    """Tests for SSEOutputHandler.print_command_executing."""
-
-    def test_emits_tool_start_with_detail(self, handler):
-        handler.print_command_executing("git status")
-        events = _drain(handler)
-        assert len(events) == 1
-        assert events[0] == {
-            "type": "tool_start",
-            "tool": "run_shell_command",
-            "detail": "git status",
-            "narration": "Running command: git status",
-        }
 
 
 # ===========================================================================

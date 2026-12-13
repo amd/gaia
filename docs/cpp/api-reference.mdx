@@ -37,7 +37,7 @@ The return value on LLM failure:
 }
 ```
 
-A run also returns `llm_calls` and `tool_calls` (counts), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time.
+A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran.
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
 
@@ -296,6 +296,8 @@ Copying, printing or comparing a JSON value recurses once per level of nesting, 
 
 Conversation history persists between `processQuery()` calls on the same agent. Previous queries and tool results are visible to subsequent LLM calls. For multi-user scenarios, create a new `Agent` instance per user session to prevent data leakage.
 
+With `historyCompaction` on, a turn may fold the oldest turns into a summary at the start of the first kept user message (see [Long Conversations](/cpp/overview#long-conversations)). A host that keeps the chat itself and hands it back with `setHistory()` each turn finds the turn's own messages at `history()` from `before - messagesRemovedLastTurn()`, where `before` is the size it set, and strips the summary with `gaia::history_summary::withoutSummary()`. Handed the same chat again, the agent reuses the summary it wrote instead of writing a new one, until `clearHistory()`.
+
 ---
 
 ## Production Deployment
@@ -469,6 +471,12 @@ public:
     std::optional<std::string> activeSkillSet() const;
     std::vector<std::string> skillSetLoaded() const;
     void setSkillLoader(SkillLoader* loader);
+
+    // Whether a final answer may be sent back before it is accepted. The API
+    // server then holds streamed reply text until a tool starts or the turn
+    // ends. True for an unattended run's final check; override it to return
+    // true when reviewFinalAnswer() can send an answer back.
+    virtual bool reviewsAnswers() const;
 
 protected:
     virtual void registerTools() {}           // override to register domain tools
@@ -717,7 +725,7 @@ public:
     bool isConnected() const;
 
     std::vector<MCPToolSchema> listTools(bool refresh = false);
-    json callTool(const std::string& toolName, const json& arguments);
+    json callTool(const std::string& toolName, const json& arguments);  // see below
 
     void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
     void setProgressCallback(std::function<void(const json&)> onProgress);
@@ -725,6 +733,14 @@ public:
     void setProgressLineCallback(std::function<void(const std::string&)> show);
 };
 ```
+
+**What `callTool` returns.** The server's `content[]` blocks come back joined into one
+`content` string, so the model reads the tool's answer rather than protocol JSON: text as
+written, a text resource's text, and a short line in place of an image, audio, binary resource
+or link (their data is not passed on). A block of a type the client doesn't know is kept as
+JSON. `structuredContent` is kept as sent. A result with `isError: true` comes back as
+`{"isError": true, "error": "<the text>"}`, and one with no `content` array is returned as the
+server sent it. `mcpToolResultForModel()` does the same to a result you got another way.
 
 **How long a call may run.** A server entry may set `"timeout"` in seconds (a number
 above 0 and at most 600, rounded up to whole seconds); anything else is an error naming the
@@ -858,6 +874,7 @@ including `gaia/http_client.h` does not pull a 10k-line header into your build.
 
 struct HttpResponse {
     int status; std::string body; HttpHeaders headers;
+    bool truncated;                                   // body cut at maxResponseBytes
     bool ok() const;                                  // 2xx
     std::string header(const std::string& name,       // case-insensitive
                        const std::string& fallback = "") const;
@@ -920,7 +937,7 @@ request is in flight; once it returns true the request is dropped and
 `HttpError` is thrown, so a caller is never held for a whole read timeout.
 `LemonadeClient::setAbortCheck` sets it, which is how Stop ends a model load or
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
-returns what arrived.
+returns what arrived, with `truncated` set.
 
 `timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
 reply from a server that keeps sending. `postWithLimits` does: it throws

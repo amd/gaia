@@ -410,9 +410,19 @@ def test_add_passes_the_chosen_names_and_code_opt_in(client, monkeypatch):
 
     seen = {}
 
+    added = {
+        "name": "deslop",
+        "updated": False,
+        "path": "/skills/deslop",
+        "verdict": "pass",
+        "has_code": True,
+        "code_trusted": True,
+        "findings": [],
+    }
+
     def fake_add(url, names, *, allow_code, force, pin):
         seen.update(url=url, names=names, allow_code=allow_code, force=force, pin=pin)
-        return link.LinkAddResult(added=[{"name": "deslop"}], failed={"x": "why"})
+        return link.LinkAddResult(added=[added], failed={"x": "why"})
 
     monkeypatch.setattr(link, "add_from_link", fake_add)
     body = client.post(
@@ -432,7 +442,7 @@ def test_add_passes_the_chosen_names_and_code_opt_in(client, monkeypatch):
         "force": False,
         "pin": "commit:" + "a" * 40,
     }
-    assert body == {"added": [{"name": "deslop"}], "failed": {"x": "why"}}
+    assert body == {"added": [added], "failed": {"x": "why"}}
 
 
 def test_featured_libraries_include_pstack(client):
@@ -552,7 +562,20 @@ def test_adding_instruction_only_skills_over_mobile_access_still_works(monkeypat
     monkeypatch.setattr(
         link,
         "add_from_link",
-        lambda *a, **k: link.LinkAddResult(added=[{"name": "x"}], failed={}),
+        lambda *a, **k: link.LinkAddResult(
+            added=[
+                {
+                    "name": "x",
+                    "updated": False,
+                    "path": "/skills/x",
+                    "verdict": "pass",
+                    "has_code": False,
+                    "code_trusted": False,
+                    "findings": [],
+                }
+            ],
+            failed={},
+        ),
     )
     r = TestClient(
         _app(), client=LOCAL_PEER, headers={"X-Forwarded-For": "203.0.113.7"}

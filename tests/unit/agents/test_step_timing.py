@@ -19,7 +19,7 @@ import pytest
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.step_timing import StepTimer
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.chat.sdk import AgentConfig, AgentSDK
 from gaia.llm.base_client import LLMClient
 from gaia.llm.lemonade_client import LemonadeClient
@@ -444,14 +444,6 @@ class TestLemonadeClientStreamUsage:
 # ─────────────────────────── the agent loop ────────────────────────────────
 
 
-@pytest.fixture
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _TimedAgent(Agent):
     def _get_system_prompt(self) -> str:
         return "You are a test agent."
@@ -464,7 +456,7 @@ LLM_DELAY = 0.05
 TOOL_DELAY = 0.03
 
 
-def test_process_query_trace_and_summary_carry_the_breakdown(_clean_registry):
+def test_process_query_trace_and_summary_carry_the_breakdown():
     @tool
     def slow_lookup() -> dict:
         """Look something up slowly."""
@@ -536,7 +528,7 @@ def test_process_query_trace_and_summary_carry_the_breakdown(_clean_registry):
     assert agent.chat.llm_call_sink is None
 
 
-def test_a_step_whose_tool_fails_still_records_its_stats(_clean_registry):
+def test_a_step_whose_tool_fails_still_records_its_stats():
     """The error-recovery path used to skip the step's record, losing its tool and tokens."""
 
     @tool
@@ -599,9 +591,7 @@ def _native_tool_calls(*names):
     [("flaky_lookup",), ("good_lookup", "flaky_lookup"), ("flaky_lookup",) * 2],
     ids=["one-failing", "one-of-two-failing", "all-failing"],
 )
-def test_a_step_whose_native_tool_call_fails_still_records_its_stats(
-    _clean_registry, calls
-):
+def test_a_step_whose_native_tool_call_fails_still_records_its_stats(calls):
     """Native ``tool_calls`` (Gemma, Qwen, cloud) take a separate error path."""
 
     @tool
@@ -670,7 +660,7 @@ class _FinishPerCall(FakeProvider):
         return super().chat(messages, model=model, stream=stream, **kwargs)
 
 
-def test_a_step_cut_off_and_continued_keeps_its_tokens(_clean_registry):
+def test_a_step_cut_off_and_continued_keeps_its_tokens():
     """Any early exit after a model call records the step, not just tool failures."""
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = _TimedAgent(silent_mode=True, skip_lemonade=True)
@@ -733,7 +723,7 @@ def _footer_output_tokens(agent):
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
-def test_cut_offs_in_a_row_are_each_recorded_once(_clean_registry, streaming):
+def test_cut_offs_in_a_row_are_each_recorded_once(streaming):
     provider = _FinishPerCall(
         ["The value", "is still", json.dumps({"thought": "d", "answer": "Done."})],
         ["length", "length", "stop"],
@@ -750,7 +740,7 @@ def test_cut_offs_in_a_row_are_each_recorded_once(_clean_registry, streaming):
     assert sum(r["performance_stats"]["completion_tokens"] for r in records) == 60
 
 
-def test_a_step_that_records_itself_is_not_recorded_again(_clean_registry):
+def test_a_step_that_records_itself_is_not_recorded_again():
     """The boundary check must not add a second record for an ordinary step."""
     provider = _FinishPerCall(
         [json.dumps({"thought": "d", "answer": "Done."})],
@@ -767,9 +757,7 @@ def test_a_step_that_records_itself_is_not_recorded_again(_clean_registry):
 _REJECTED_PLAN = json.dumps({"thought": "plan", "plan": [{"description": "no tool"}]})
 
 
-def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer(
-    _clean_registry,
-):
+def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer():
     """Out of steps right after a rejected plan: the closing answer's footer
     and the trace both carry the rejected step's tokens."""
     provider = _FinishPerCall(
@@ -787,9 +775,7 @@ def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer(
     assert _footer_output_tokens(agent) == 40
 
 
-def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats(
-    _clean_registry,
-):
+def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats():
     """A rejected step with no stats of its own must not be filled with the
     step-cap call's numbers, which already have their own record."""
     provider = _UsagePerCall(
@@ -811,7 +797,7 @@ def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats(
     assert result["timing_summary"]["llm_calls"] == 2
 
 
-def test_a_failed_call_keeps_its_time_and_borrows_no_tokens(_clean_registry):
+def test_a_failed_call_keeps_its_time_and_borrows_no_tokens():
     """The server still reports the previous turn's request; a step whose own
     call raised must not claim those tokens."""
     provider = _FinishPerCall(
@@ -849,7 +835,7 @@ _CLOSING = json.dumps({"thought": "d", "answer": "Here is what I did."})
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 @pytest.mark.parametrize("answered", [True, False], ids=["after-answer", "no-answer"])
 def test_a_statless_step_ended_by_the_turn_scope_does_not_borrow_the_closing_stats(
-    _clean_registry, streaming, answered
+    streaming, answered
 ):
     """A tool that ends the turn: the closing call's 20 tokens are counted once."""
 
@@ -877,7 +863,7 @@ def test_a_statless_step_ended_by_the_turn_scope_does_not_borrow_the_closing_sta
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 def test_a_statless_step_stopped_by_the_loop_guard_does_not_borrow_the_closing_stats(
-    _clean_registry, streaming
+    streaming,
 ):
     """Repeated identical calls end the turn: the closing call is counted once."""
 
@@ -907,7 +893,7 @@ def test_a_statless_step_stopped_by_the_loop_guard_does_not_borrow_the_closing_s
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 def test_a_step_that_saved_its_stats_is_not_recorded_again_by_the_closing_call(
-    _clean_registry, streaming
+    streaming,
 ):
     """With stats of its own, the ending step is recorded once and keeps them."""
 
@@ -932,7 +918,7 @@ def test_a_step_that_saved_its_stats_is_not_recorded_again_by_the_closing_call(
     assert _footer_output_tokens(agent) == 40
 
 
-def test_a_failing_closing_call_still_leaves_the_step_recorded_once(_clean_registry):
+def test_a_failing_closing_call_still_leaves_the_step_recorded_once():
     """The closing call raises: the ending step keeps one record, no borrowed tokens."""
 
     @tool

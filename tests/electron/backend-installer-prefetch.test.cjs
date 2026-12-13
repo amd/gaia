@@ -10,6 +10,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(
@@ -54,6 +55,7 @@ function loadInstaller(exitFor = () => 0) {
     console: { log: jest.fn(), error: jest.fn(), warn: jest.fn() },
     process: { platform: "linux", arch: "x64", env: {} },
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), name), context);
       if (name === "path") return path.posix;
       if (name === "os") return { ...os, homedir: () => home };
       if (name === "child_process")

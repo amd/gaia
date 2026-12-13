@@ -426,10 +426,10 @@ except Exception as e:
 ### Example 1: Adding Watch Directory
 
 ```python
-from gaiapy.chat_agent import ChatAgent
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
-# Create Chat Agent
-agent = ChatAgent(model="Qwen3-0.6B-GGUF")
+# Create Chat Agent (model_id=None uses the default chat model)
+agent = ChatAgent(ChatAgentConfig(model_id="Qwen3.5-4B-GGUF"))
 
 # Add directory to watch list
 result = agent.add_watch_directory("/home/user/Documents/medical")
@@ -490,8 +490,10 @@ FileToolsMixin requires a PathValidator instance for security:
 from gaia.security import PathValidator
 
 self.path_validator = PathValidator(
-    session_manager=self.session_manager,
-    console=self.console
+    config.allowed_paths,
+    on_prompt_start=lambda: self.console.pause_progress(),
+    on_prompt_end=lambda: self.console.resume_progress(),
+    interactive_check=self._console_accepts_stdin_prompts,
 )
 ```
 

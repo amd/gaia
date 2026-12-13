@@ -395,7 +395,7 @@ describe('keyboard focus stays visible', () => {
         '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
-        '.msg-edit-input:focus-visible': { ring: '.msg-user:has(.msg-edit-input:focus-visible) .msg-inner', why: 'rings the message being edited' },
+        '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
 
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -540,7 +540,7 @@ describe('component stylesheets route colour through tokens', () => {
     const LITERAL_ALLOWED: Record<string, string> = {
         '/src/utils/logger.ts':
             'DevTools `%c` category palette -- never painted in the app',
-        '/src/utils/palette.ts':
+        '/src/utils/palette.core.ts':
             'derives every token from the two colors a person picks, and previews each palette as a swatch before it applies',
         '/src/utils/theme.ts':
             '<meta name="theme-color"> has no cascade to read --bg-primary from; both values are pinned to it below',

@@ -61,7 +61,7 @@ Context window is sized per model, not pinned per device: a model that declares 
 | llamacpp | llama.cpp | GPU via Vulkan |
 | FLM (FastFlowLM) | NPU-native LLM runtime | Ryzen AI NPU (`gemma4-it-e4b-FLM` chat; its `embed-gemma-300m-FLM` embedder isn't used: its search ranked at chance on FLM 1.0.7) |
 
-GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **FastFlowLM** for the NPU (`GaiaConfig.TESTED_LLAMACPP_BACKENDS` in `src/gaia/config.py`). Lemonade may report ROCm, CPU or other backends; don't offer them to users. Documents and memory embed with the GGUF embedder even when chat runs on the NPU: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model. While chat runs on the NPU, image reading is off rather than loading a second model.
+GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **FastFlowLM** for the NPU (`GaiaConfig.TESTED_LLAMACPP_BACKENDS` in `src/gaia/config.py`). Lemonade may report ROCm, CPU or other backends; don't offer them to users, except behind the `experimental_backends` setting, tagged Untested backend. Documents and memory embed with the GGUF embedder even when chat runs on the NPU: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model. While chat runs on the NPU, image reading is off rather than loading a second model.
 
 ## Python integration via GAIA
 

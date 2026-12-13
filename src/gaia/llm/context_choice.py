@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from gaia.llm.per_model_config import per_model_value, set_per_model_value
+
 #: Sizes offered between a model's floor and the most that fits.
 CONTEXT_STEPS = (32768, 65536, 131072, 262144, 524288, 1048576)
 
@@ -184,15 +186,7 @@ def context_range(
 
 def saved_context_size(model_id: Optional[str]) -> Optional[int]:
     """The size the user chose for *model_id*, or None for automatic."""
-    if not model_id:
-        return None
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
-    for name, tokens in GaiaConfig.load().context_sizes.items():
-        if _model_ids_match(name, model_id):
-            return tokens
-    return None
+    return per_model_value("context_sizes", model_id)
 
 
 def check_saved_size(model_id: str, tokens: int, capacity) -> None:
@@ -224,9 +218,6 @@ def save_context_size(
     model_id: str, tokens: Optional[int], capacity, trained_max: Optional[int] = None
 ) -> None:
     """Remember *tokens* for *model_id*; None returns it to automatic."""
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
     if tokens is not None:
         span = context_range(model_id, capacity, trained_max)
         if span is None:
@@ -242,17 +233,4 @@ def save_context_size(
                 f"Choose one of: {choices}."
             )
 
-    def _apply(doc: Dict[str, Any]) -> None:
-        sizes = {
-            k: v
-            for k, v in (doc.get("context_sizes") or {}).items()
-            if not _model_ids_match(k, model_id)
-        }
-        if tokens is not None:
-            sizes[model_id] = tokens
-        if sizes:
-            doc["context_sizes"] = sizes
-        else:
-            doc.pop("context_sizes", None)
-
-    GaiaConfig.edit_doc(_apply)
+    set_per_model_value("context_sizes", model_id, tokens)

@@ -369,6 +369,31 @@ class ScratchpadService(DatabaseMixin):
 
         return result
 
+    def columns(self, table: str) -> List[str]:
+        """Column names of a scratchpad table, in declared order.
+
+        Array rows in ``insert_data`` map onto this order. An
+        ``INTEGER PRIMARY KEY`` is just the column it was declared as: pass
+        ``None`` in its position to let SQLite assign the value.
+
+        Args:
+            table: Table name (without prefix).
+
+        Returns:
+            Column names in the order ``CREATE TABLE`` declared them.
+
+        Raises:
+            ValueError: If the table does not exist or the name is invalid.
+        """
+        safe_name = self._validate_name(table)
+        full_name = f"{self.TABLE_PREFIX}{safe_name}"
+        if not self.table_exists(full_name):
+            raise ValueError(
+                f"Table '{safe_name}' does not exist. "
+                "Create it first with create_table()."
+            )
+        return [name for name, *_rest in self._table_info(full_name)]
+
     def row_count(self, name: str) -> int:
         """Rows the table *name* (without prefix) holds now."""
         return self._get_row_count(f"{self.TABLE_PREFIX}{self._validate_name(name)}")

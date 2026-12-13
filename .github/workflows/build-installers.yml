@@ -1343,6 +1343,8 @@ jobs:
     name: Publish assets for ${{ matrix.platform }}
     needs: build
     if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
       github.event_name != 'pull_request' &&
       inputs.publish_to_release == true &&
       inputs.tag != ''

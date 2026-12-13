@@ -22,7 +22,12 @@ import os
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-DEFAULT_HARNESS = "gaiapy"
+#: The GAIA agent when ``flagship_agent`` is unset, on a PC a release builds it for.
+DEFAULT_HARNESS = "gaiacpp"
+#: The full-featured Python agent: the default on every other PC.
+PYTHON_HARNESS = "gaiapy"
+#: Platform keys (``gaia.daemon.sidecars.platform``) each release attaches a gaiacpp for.
+NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64")
 
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
 
@@ -34,7 +39,7 @@ class Harness:
     native: bool
     #: What the apps call it.
     label: str
-    #: "recommended" or "beta".
+    #: "recommended" (the default), "available" or "beta".
     status: str
     runnable: bool
 
@@ -44,14 +49,33 @@ HARNESSES: Tuple[Harness, ...] = (
         "gaiapy",
         native=False,
         label="Full-featured",
-        status="recommended",
+        status="available",
         runnable=True,
     ),
     Harness(
-        "gaiacpp", native=True, label="Fast and light", status="beta", runnable=True
+        "gaiacpp",
+        native=True,
+        label="Fast and light",
+        status="recommended",
+        runnable=True,
     ),
     Harness("gaiacode", native=True, label="Coding", status="beta", runnable=False),
 )
+
+
+def default_harness(platform_key: Optional[str] = None) -> str:
+    """The GAIA agent for a user who never chose: gaiacpp where a release builds it, else gaiapy.
+
+    *platform_key* defaults to this PC's. A PC with no gaiacpp build can never
+    download one, so defaulting it there would leave the agent unable to start.
+    """
+    if platform_key is None:
+        from gaia.daemon.sidecars.platform import current_platform_key
+
+        platform_key = current_platform_key()
+    return (
+        DEFAULT_HARNESS if platform_key in NATIVE_DEFAULT_PLATFORMS else PYTHON_HARNESS
+    )
 
 
 def harness(name: Optional[str]) -> Optional[Harness]:

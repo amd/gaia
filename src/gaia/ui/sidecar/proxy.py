@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json as _json
 import os
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 from urllib.parse import quote
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -428,6 +428,25 @@ class SidecarProxy:
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
                 f"could not reach the {self.agent_id} sidecar to set full "
+                f"access: {exc}"
+            ) from exc
+
+    def set_workspace(self, session_id: str, folders: List[str]) -> dict:
+        """Turn the sidecar session's workspace access on over *folders*, or off
+        with none (contract >= 2.35).
+
+        Raises on any failure, including the 404 for a session the sidecar has
+        not created yet.
+        """
+        import requests
+
+        path = f"{self.prefix}/sessions/{session_id}/workspace"
+        body = {"enabled": bool(folders), "folders": list(folders)}
+        try:
+            return self._post(path, body)
+        except requests.exceptions.RequestException as exc:
+            raise SidecarError(
+                f"could not reach the {self.agent_id} sidecar to set workspace "
                 f"access: {exc}"
             ) from exc
 

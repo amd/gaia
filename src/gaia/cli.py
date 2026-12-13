@@ -49,6 +49,7 @@ from gaia.mcp.ports import (
 from gaia.perf_analysis import run_perf_visualization
 from gaia.ports import (
     AGENT_UI_PORT,
+    API_SERVER_PORT,
     is_killable_process,
     is_lemonade_process,
     listeners_on_port,
@@ -1876,8 +1877,8 @@ def build_parser():
     api_parser.add_argument(
         "--port",
         type=int,
-        default=8080,
-        help="Port for API server (default: 8080)",
+        default=API_SERVER_PORT,
+        help=f"Port for API server (default: {API_SERVER_PORT})",
     )
     api_parser.add_argument(
         "--debug",
@@ -9773,6 +9774,11 @@ def _handle_daemon_start():
         print(f"❌ {e}")
         sys.exit(1)
     print(f"✅ GAIA daemon running (pid {inst.pid}, port {inst.port})")
+    # The TUI captures this output; a deferred restart is worth showing there,
+    # not only in the log (#6002).
+    notice = client.deferred_restart_notice()
+    if notice:
+        print(notice, file=sys.stderr)
 
 
 def _handle_daemon_status():

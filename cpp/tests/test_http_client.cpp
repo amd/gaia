@@ -34,6 +34,13 @@
 #include <openssl/x509v3.h>
 #endif
 
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 using namespace gaia;
 
 namespace {
@@ -189,6 +196,20 @@ TEST(HttpClientTest, ReconnectsAfterAStreamIsStoppedEarly) {
     http.postStreaming("/test/peer", "{}", [](const char*, std::size_t) { return false; });
 
     EXPECT_FALSE(http.get("/test/peer").body.empty());
+}
+
+TEST(HttpClientTest, ReconnectsAfterARequestThatFailed) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"error":"upstream exploded"})", 500);
+    HttpClient http(server.baseUrl());
+
+    const std::string first = http.get("/test/peer").body;
+    ASSERT_FALSE(first.empty());
+    EXPECT_THROW(http.post("/api/v1/chat/completions", "{}"), HttpError);
+
+    const std::string next = http.get("/test/peer").body;
+    EXPECT_FALSE(next.empty());
+    EXPECT_NE(next, first);
 }
 
 TEST(HttpClientTest, SeparateServersGetSeparateConnections) {
@@ -809,11 +830,32 @@ TEST(HttpClientTest, AResponseSizeLimitStopsTheDownload) {
     EXPECT_EQ(capped.status, 200);
     EXPECT_EQ(capped.body.size(), 1000u);
     EXPECT_EQ(capped.body, std::string(1000, 'x'));
+    EXPECT_TRUE(capped.truncated) << "a body cut at the cap must say so";
 
     HttpResponse next = http.get("/api/v1/health");
     EXPECT_TRUE(next.ok()) << "the connection must be usable after a download was cut short";
     EXPECT_FALSE(next.body.empty());
     EXPECT_NE(next.body[0], 'x') << "left-over bytes of the big body were read as this reply";
+}
+
+TEST(HttpClientTest, ABodyExactlyAtTheSizeLimitIsNotMarkedCut) {
+    bench::MockLlmServer server;
+    HttpClientConfig cfg;
+    cfg.baseUrl          = server.baseUrl();
+    cfg.maxResponseBytes = 4u * 1024u * 1024u;  // the size of /test/big
+    HttpClient http(cfg);
+    const HttpResponse whole = http.get("/test/big");
+    EXPECT_EQ(whole.body.size(), cfg.maxResponseBytes);
+    EXPECT_FALSE(whole.truncated);
+
+    cfg.maxResponseBytes -= 1;
+    HttpClient oneShort(cfg);
+    const HttpResponse cut = oneShort.get("/test/big");
+    EXPECT_EQ(cut.body.size(), cfg.maxResponseBytes);
+    EXPECT_TRUE(cut.truncated);
+
+    HttpClient uncapped(server.baseUrl());
+    EXPECT_FALSE(uncapped.get("/test/big").truncated);
 }
 
 TEST(HttpClientTest, AnErrorPageOverTheSizeLimitIsStillAnError) {
@@ -952,6 +994,45 @@ TEST(HttpClientTest, AHostNameCanBePinnedToAnAddress) {
     HttpClient http(cfg);
     EXPECT_TRUE(http.get("/api/v1/health").ok());
 }
+
+#ifndef _WIN32
+// A connection a proxy drops long before the read timeout is reported as dropped, with how long it
+// waited, not as "no complete response within the 900s read timeout". From Terminal-Bench (DeepSWE):
+// Harbor's egress proxy dropped a 60 s reply and the error blamed a 900 s timeout.
+TEST(HttpClientTest, AConnectionDroppedBeforeTheTimeoutSaysSoAndHowLongItWaited) {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listener, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof addr), 0);
+    ASSERT_EQ(::listen(listener, 1), 0);
+    socklen_t len = sizeof addr;
+    ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+    const int port = ntohs(addr.sin_port);
+    std::thread proxy([listener] {
+        const int conn = ::accept(listener, nullptr, nullptr);
+        if (conn < 0) return;
+        char buf[4096];
+        (void)::recv(conn, buf, sizeof buf, 0);  // the request
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        ::close(conn);  // dropped, no response
+    });
+    HttpClient http("http://127.0.0.1:" + std::to_string(port));
+    try {
+        http.post("/v1/chat/completions", "{}", {}, /*timeoutSec=*/30);
+        FAIL() << "expected HttpError";
+    } catch (const HttpError& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("the connection was closed after 1s"), std::string::npos) << what;
+        EXPECT_NE(what.find("a proxy or the server dropped it"), std::string::npos) << what;
+        EXPECT_EQ(what.find("no complete response within"), std::string::npos) << what;
+    }
+    proxy.join();
+    ::close(listener);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // A user:password@ part in the address: sent as Basic authorization, never shown
