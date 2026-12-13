@@ -45,6 +45,7 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "delegation.h"
 #include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
@@ -161,6 +162,9 @@ struct Cli {
     int ctxSize = 0;
     int maxTokens = 0;
     int reasoningBudget = -1;  // -1 = not given
+    int timeLimit = -1;        // -1 = not given
+    bool noFinalCheck = false;
+    bool noResendReasoning = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -227,8 +231,19 @@ void printUsage() {
         "  --temperature T           Sampling temperature\n"
         "  --reasoning-budget N      Stop a reply whose reasoning passes about N tokens\n"
         "                            before any tool call or answer, and ask the model to\n"
-        "                            act (0 = no budget; default 16384 with -p, none\n"
+        "                            act (0 = no budget; default 32768 with -p, none\n"
         "                            otherwise; env GAIA_REASONING_BUDGET)\n"
+        "  --time-limit SECONDS      The whole task's time limit: the model is told, hears\n"
+        "                            at half and 80% of it, tools are cut to it, and the run\n"
+        "                            stops for a closing answer just before (0 = none, the\n"
+        "                            default; env GAIA_TIME_LIMIT)\n"
+        "  --max-minutes N           The same limit in whole minutes, as gaiacode takes it\n"
+        "  --no-final-check          With -p, take the first answer as given: don't send it\n"
+        "                            back once to be checked against the task (env\n"
+        "                            GAIA_FINAL_CHECK=0)\n"
+        "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
+        "                            of the turn (sent only when the server returned it; env\n"
+        "                            GAIA_RESEND_REASONING=0)\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
         "                            reasoning_effort: a word the model takes, such as\n"
         "                            low or high; the levels differ by model, and one\n"
@@ -271,7 +286,7 @@ void printUsage() {
         "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
-        "  --image-model ID          Image model for generate_image (e.g. SDXL-Turbo on Lemonade)\n"
+        "  --image-model ID          Override the image model (default: image_model in config.json, else SDXL-Turbo); also enables image tools on compact models\n"
         "  --embedding-model ID      Embedding model for document search (default with\n"
         "                            --provider fireworks; otherwise keyword search)\n"
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
@@ -558,6 +573,20 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
+        else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
+        else if (a == "--time-limit") {
+            const std::string v = need(i, a);
+            cli.timeLimit = toInt(a, v);
+            if (cli.timeLimit < 0) usageError(a + " needs a whole number of seconds, 0 for none, got '" + v + "'");
+        }
+        else if (a == "--max-minutes") {
+            const std::string v = need(i, a);
+            const int minutes = toInt(a, v);
+            if (minutes < 0 || minutes > (std::numeric_limits<int>::max)() / 60)
+                usageError(a + " needs a whole number of minutes, 0 for none, got '" + v + "'");
+            cli.timeLimit = minutes * 60;
+        }
         else if (a == "--reasoning-budget") {
             const std::string v = need(i, a);
             cli.reasoningBudget = toInt(a, v);
@@ -799,6 +828,13 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
           j["reasoningBudget"] <= (std::numeric_limits<int>::max)())) {
         fail("reasoningBudget", "a whole number, 0 for no budget");
     }
+    if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
+    if (j.contains("resendReasoning") && !j["resendReasoning"].is_boolean()) fail("resendReasoning", "true or false");
+    if (j.contains("timeLimitSec") &&
+        !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
+          j["timeLimitSec"] <= (std::numeric_limits<int>::max)())) {
+        fail("timeLimitSec", "a whole number of seconds, 0 for none");
+    }
     if (j.contains("toolChoice") && !j["toolChoice"].is_string()) fail("toolChoice", "\"auto\" or \"required\"");
     for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
                             "maxHistoryMessages"}) {
@@ -918,12 +954,16 @@ struct Settings {
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
+    bool windowSet = false;  // --ctx-size, --provider, GAIA_CONTEXT_SIZE or the settings file chose the window
 };
+
+// The window a model starts from when nobody set one, before its own floor.
+constexpr int kUnsetWindow = 32768;
 
 Settings buildSettings(const Cli& cli) {
     // The model and server default to what GAIA set up, resolved below only when nothing names them.
     gaia::ServerOrigin server;
-    gaia::json merged = {{"contextSize", 32768},
+    gaia::json merged = {{"contextSize", kUnsetWindow},
                          // No message-count cap: history is fitted to the loaded window instead.
                          {"maxHistoryMessages", 0},
                          {"temperature", 0.2},
@@ -937,7 +977,11 @@ Settings buildSettings(const Cli& cli) {
     // A headless run has nobody to stop a think that never ends: DeepSeek V4.1 Flash reasoned
     // 32768 and 131072 tokens on one step without a tool call. A file, the
     // environment or the flag still sets it.
-    if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 16384;
+    if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 32768;
+    // Unattended, each step sees the reasoning that led to the last ones (a step that
+    // couldn't see why it had chosen something chose again). A file, the environment or the flag
+    // still sets it.
+    if (cli.mode == Cli::Mode::Print) merged["resendReasoning"] = true;
     std::string mcpConfig;
     std::string provider;  // "" when nothing names one
     std::string settingsFrom = "The settings";
@@ -991,6 +1035,19 @@ Settings buildSettings(const Cli& cli) {
         merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
     }
 
+    if (const std::string v = gaia::getEnvVar("GAIA_RESEND_REASONING"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
+        merged["resendReasoning"] = v == "1";
+    }
+    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
+        merged["finalCheck"] = v == "1";
+    }
+    if (const std::string v = gaia::getEnvVar("GAIA_TIME_LIMIT"); !v.empty()) {
+        const int n = toInt("GAIA_TIME_LIMIT", v);
+        if (n < 0) usageError("GAIA_TIME_LIMIT needs a whole number of seconds, 0 for none, got '" + v + "'");
+        merged["timeLimitSec"] = n;
+    }
     if (const std::string v = gaia::getEnvVar("GAIA_REASONING_BUDGET"); !v.empty()) {
         const int n = toInt("GAIA_REASONING_BUDGET", v);
         if (n < 0) usageError("GAIA_REASONING_BUDGET needs a whole number, 0 for no budget, got '" + v + "'");
@@ -1017,6 +1074,9 @@ Settings buildSettings(const Cli& cli) {
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
+    if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
+    if (cli.noFinalCheck) merged["finalCheck"] = false;
+    if (cli.noResendReasoning) merged["resendReasoning"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
     if (cli.maxTurnTokens) merged["maxTurnTokens"] = *cli.maxTurnTokens;
@@ -1074,7 +1134,7 @@ Settings buildSettings(const Cli& cli) {
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
     if (!reachesModel && !merged.contains("baseUrl")) merged["baseUrl"] = gaia::defaultBaseUrl();
     if (!merged.contains("baseUrl")) {
-        gaiaServer = resolvedServer ? *resolvedServer : gaia::resolveGaiaServer();
+        gaiaServer = gaia::startStoppedGaiaServer(resolvedServer ? *resolvedServer : gaia::resolveGaiaServer());
         merged["baseUrl"] = gaiaServer.baseUrl;
         server = gaiaServer.origin;
     }
@@ -1090,16 +1150,15 @@ Settings buildSettings(const Cli& cli) {
         const std::string saved = gaia::savedThinkingLevel(model);
         if (!saved.empty()) merged["reasoningEffort"] = saved;
     }
-    if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
-        merged["contextSize"] = 131072;
-    } else if (!windowGiven) {
-        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
-        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
-        // /model switch keeps this launch window and is not floored again.
-        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
+    if (!windowGiven) {
+        // A hosted model gets its provider's window; a model GAIA lists is never loaded below
+        // the window GAIA guarantees it. The sidecar and a --stdio /model switch size the same way.
+        merged["contextSize"] =
+            gaia::unsetWindowFor(model, merged.value("baseUrl", ""), merged["contextSize"].get<int>());
     }
 
     Settings s;
+    s.windowSet = windowGiven;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
@@ -1331,17 +1390,18 @@ gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
     return o;
 }
 
+std::atomic<int> g_signals{0};
+
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
     client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
+    client.setAbortCheck([] { return g_signals.load() > 0; });  // the first Ctrl+C ends a download
     gaia::checkServerAndModel(client, settings.cfg.modelId, settings.server, cli.yes, gaia::terminalPrompt());
 }
 
 std::atomic<gaia::Agent*> g_agent{nullptr};
 std::atomic<gaia::ApiServer*> g_server{nullptr};
-
-std::atomic<int> g_signals{0};
 
 // How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
 constexpr unsigned kServeStopGraceSeconds = 10;
@@ -1445,6 +1505,7 @@ int runStdio(const Cli& cli) {
         so.memory = options.memory;
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
+        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
@@ -1808,7 +1869,7 @@ int runPrint(const Cli& cli) {
     const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
     gaia::json out = {{"status", status},
-                      {"is_error", status != "success"},
+                      {"is_error", status != "success" && !result.value("caveats_only", false)},
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
                       {"model", cfg.modelId},
@@ -1824,7 +1885,9 @@ int runPrint(const Cli& cli) {
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
-                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
+                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)},
+                      {"cleared_tool_results", result.value("cleared_tool_results", 0)},
+                      {"cleared_tool_tokens", result.value("cleared_tool_tokens", 0L)}};
     // The limit the turn ran under (null: none), and whether it is what ended the turn.
     if (result.contains("steps_limit") && result["steps_limit"].is_number_integer()) {
         const int stepsLimit = result["steps_limit"].get<int>();
@@ -1843,7 +1906,11 @@ int runPrint(const Cli& cli) {
     }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
+    if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
+    // Each call with its masked arguments, so a run can be audited from stdout alone.
+    out["tool_calls"] = result.contains("telemetry") ? result["telemetry"].value("tool_calls", gaia::json::array())
+                                                     : gaia::json::array();
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
@@ -1871,7 +1938,9 @@ int runPrint(const Cli& cli) {
                                            gaia::ReplRunner::isInteractiveTerminal())
                   << std::endl;
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
-    return status == "success" ? 0 : 1;
+    // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
+    // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
+    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
 }
 
 int runServe(const Cli& cli) {
@@ -1973,10 +2042,11 @@ void printModelsUsage() {
     std::cout <<
         "Usage:\n"
         "  gaiacpp models list [options]\n"
-        "  gaiacpp models pull <name> [--checkpoint C --recipe R] [options]\n\n"
+        "  gaiacpp models pull <name> [--checkpoint C --recipe R] [--yes] [options]\n\n"
         "Options:\n"
         "  --checkpoint C      Model checkpoint when registering a user.* model\n"
         "  --recipe R          Model recipe when registering a user.* model\n"
+        "  -y, --yes           Download without asking first\n"
         "  --base-url URL      OpenAI-compatible / Lemonade endpoint\n"
         "  --provider NAME     lemonade (default) or fireworks\n"
         "  --api-key-env VAR   Variable holding the endpoint key\n"
@@ -2056,10 +2126,10 @@ int runSkills(int argc, char** argv) {
                "[--allow-experimental] | remove <name>");
 }
 
-// gaiacpp models list | pull <name> [--checkpoint C --recipe R]   (Lemonade)
+// gaiacpp models list | pull <name> [--checkpoint C --recipe R] [--yes]   (Lemonade)
 int runModels(int argc, char** argv) {
     static const char* kUsage =
-        "usage: gaiacpp models list | pull <name> [--checkpoint C --recipe R] "
+        "usage: gaiacpp models list | pull <name> [--checkpoint C --recipe R] [--yes] "
         "[--base-url URL] [--provider NAME] [--api-key-env VAR] [--config FILE]";
     Cli cli;
     std::string checkpoint, recipe;
@@ -2080,6 +2150,8 @@ int runModels(int argc, char** argv) {
         if (target) {
             if (i + 1 >= argc) usageError(a + " needs a value");
             *target = argv[++i];
+        } else if (a == "--yes" || a == "-y") {
+            cli.yes = true;
         } else if (!a.empty() && a[0] == '-') {
             usageError("unknown argument '" + a + "'");
         } else {
@@ -2090,8 +2162,8 @@ int runModels(int argc, char** argv) {
     const bool isList = sub == "list" && words.size() <= 1;
     const bool isPull = sub == "pull" && words.size() == 2;
     if (!isList && !isPull) usageError(kUsage);
-    if (isList && (!checkpoint.empty() || !recipe.empty())) {
-        usageError("--checkpoint and --recipe go with 'models pull'");
+    if (isList && (!checkpoint.empty() || !recipe.empty() || cli.yes)) {
+        usageError("--checkpoint, --recipe and --yes go with 'models pull'");
     }
 
     // Same endpoint and key the agent itself would use.
@@ -2106,8 +2178,7 @@ int runModels(int argc, char** argv) {
         return 0;
     }
     const std::string& name = words[1];
-    std::cerr << "Downloading " << name << " through " << client.displayUrl() << " ...\n";
-    client.pullModel(name, checkpoint, recipe);
+    gaia::pullModelAsked(client, name, checkpoint, recipe, cli.yes, gaia::terminalPrompt());
     std::cout << "Downloaded " << name << "\n";
     return 0;
 }

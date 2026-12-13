@@ -88,6 +88,10 @@ _SNAPSHOT_JS = """
     return true;
   };
 
+  // Keyed on the input's type, not its role: role="textbox" can sit on a password input.
+  const isSecret = (el) => el.tagName.toLowerCase() === 'input'
+    && (el.getAttribute('type') || '').toLowerCase() === 'password';
+
   // Accessible name, in roughly the order a screen reader resolves it.
   const nameOf = (el) => {
     const labelledby = el.getAttribute('aria-labelledby');
@@ -111,6 +115,7 @@ _SNAPSHOT_JS = """
     if (text) return text;
     // Not the name attribute: a form field name ("commit") is not what the control says.
     for (const a of ['placeholder', 'title', 'alt', 'value']) {
+      if (a === 'value' && isSecret(el)) continue;
       const v = clean(el.getAttribute(a));
       if (v) return v;
     }
@@ -172,7 +177,8 @@ _SNAPSHOT_JS = """
     el.setAttribute(attr, ref);
     const rec = { ref, role: roleOf(el), name: nameOf(el) };
     // What the control shows, when its accessible name says something else.
-    const shown = clean(el.innerText || el.textContent) || clean(el.getAttribute('value'));
+    const shown = clean(el.innerText || el.textContent)
+      || (isSecret(el) ? '' : clean(el.getAttribute('value')));
     if (shown && shown !== rec.name) rec.shown = shown;
     // Three buttons all labelled "Select" are indistinguishable to the model.
     // Carry the row's own text so it can tell which account it is choosing.
@@ -190,7 +196,7 @@ _SNAPSHOT_JS = """
       // Never echo a password back into the model's context. For a checkbox
       // or radio the `checked` flag already carries the state, and the value
       // ('on') is pure noise.
-      const noisy = role === 'password' || role === 'checkbox' || role === 'radio';
+      const noisy = isSecret(el) || role === 'password' || role === 'checkbox' || role === 'radio';
       if (v && !noisy) rec.value = v;
     }
     if (tag === 'select') {

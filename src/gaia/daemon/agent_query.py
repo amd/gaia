@@ -607,9 +607,9 @@ def _require_run_scoped_support(
         f"{_flag_names(missing)} needs a GAIA agent that speaks contract {need} "
         "or newer or lists the flag, and the one GAIA's background service runs "
         f"speaks {api or 'an unknown version'} and doesn't, so it would run the "
-        "turn without it. Update GAIA. Or, if `flagship_agent` is `gaiacpp` in "
-        "~/.gaia/config.json, run the turn on the Python agent: `gaia config set "
-        "flagship_agent gaiapy`, then `gaia daemon stop-agent gaia` once nothing "
+        "turn without it. Update GAIA. Or, if the agent is gaiacpp (the default, "
+        "or `flagship_agent` in ~/.gaia/config.json), run the turn on the Python "
+        "agent: `gaia config set flagship_agent gaiapy`, then `gaia daemon stop-agent gaia` once nothing "
         "else is answering, and run gaia -p again."
     )
 

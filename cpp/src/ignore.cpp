@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -258,6 +259,62 @@ bool globMatch(const std::string& pattern,
     return engine.run();
 }
 
+namespace {
+
+std::string trimAsciiLine(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t')) {
+        ++start;
+    }
+    return s.substr(start);
+}
+
+// Resolve `<common-git-dir>/info/exclude` for both regular repositories and
+// linked git worktrees (where `.git` is a file containing `gitdir: <path>`).
+fs::path resolveGitExcludeFile(const fs::path& repoRoot) {
+    std::error_code ec;
+    const fs::path dotGit = repoRoot / ".git";
+    if (fs::is_directory(dotGit, ec) && !ec) {
+        return dotGit / "info" / "exclude";
+    }
+    ec.clear();
+    if (!fs::is_regular_file(dotGit, ec) || ec) {
+        return {};
+    }
+
+    std::ifstream gitFile(dotGit);
+    std::string line;
+    if (!std::getline(gitFile, line)) return {};
+    line = trimAsciiLine(line);
+    constexpr const char* kPrefix = "gitdir:";
+    if (line.rfind(kPrefix, 0) != 0) return {};
+
+    std::string rawDir = trimAsciiLine(line.substr(std::strlen(kPrefix)));
+    if (rawDir.empty()) return {};
+
+    fs::path gitDir = fs::u8path(rawDir);
+    if (gitDir.is_relative()) {
+        gitDir = repoRoot / gitDir;
+    }
+
+    fs::path commonDir = gitDir;
+    std::ifstream commonFile(gitDir / "commondir");
+    std::string commonLine;
+    if (commonFile.is_open() && std::getline(commonFile, commonLine)) {
+        commonLine = trimAsciiLine(commonLine);
+        if (!commonLine.empty()) {
+            fs::path rel = fs::u8path(commonLine);
+            commonDir = rel.is_relative() ? (gitDir / rel) : rel;
+        }
+    }
+    return commonDir / "info" / "exclude";
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // GitignoreMatcher
 // ---------------------------------------------------------------------------
@@ -290,6 +347,19 @@ GitignoreMatcher GitignoreMatcher::forDirectory(const std::string& directory) {
         // to the filesystem root would silently apply a stranger's rules.
         matcher.addFile((start / ".gitignore").u8string());
         return matcher;
+    }
+
+    // Load `.git/info/exclude` first (scoped to the repository root) so
+    // repository-local excludes take effect and `.gitignore` rules can override them.
+    const fs::path& repoRoot = chain.back();
+    const fs::path excludePath = resolveGitExcludeFile(repoRoot);
+    if (!excludePath.empty()) {
+        std::ifstream excludeFile(excludePath);
+        if (excludeFile.is_open()) {
+            std::ostringstream buffer;
+            buffer << excludeFile.rdbuf();
+            matcher.addRules(buffer.str(), repoRoot.u8string());
+        }
     }
 
     // Outermost first, so a nested .gitignore overrides its parent.

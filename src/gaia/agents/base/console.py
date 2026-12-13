@@ -406,7 +406,17 @@ class OutputHandler(ABC):
     """
 
     edit_roots: Tuple[str, ...] = ()
-    """Folders "accept edits" may write into — the session's workspace."""
+    """The session's workspace: the folders "accept edits" and
+    :attr:`workspace_access` cover."""
+
+    workspace_access: bool = False
+    """The user chose workspace access: file edits inside :attr:`edit_roots` run
+    without asking, as under "accept edits", and so do shell commands that start
+    there, inside the OS sandbox (``gaia.agents.base.workspace_sandbox``), which
+    lets them write the roots and nothing else. Everything else asks as in Ask.
+    Set by ``gaia.ui.permissions`` for an Agent UI chat, with the chat's folders
+    as the roots; mutable mid-session like :attr:`full_access`.
+    """
 
     grants_paths: bool = False
     """The user turned on Full access: grant an out-of-scope path without asking.
@@ -517,8 +527,13 @@ class OutputHandler(ABC):
         ...
 
     @abstractmethod
-    def print_warning(self, warning_message: str):
-        """Print warning message."""
+    def print_warning(self, warning_message: str, key=None, params=None):
+        """Print warning message.
+
+        ``key``/``params`` name a frontend message for translation (see
+        ``#7116``); consoles without a translated surface show the English
+        ``warning_message`` as before.
+        """
         ...
 
     @abstractmethod
@@ -716,12 +731,15 @@ class OutputHandler(ABC):
         return bool(self.auto_approve_gated_tools) or auto_approve_env_enabled()
 
     def edit_is_auto_accepted(self, tool_name: str, tool_args: Any) -> bool:
-        """True when "accept edits" covers this call: a file edit in the workspace.
+        """True when "accept edits" or workspace access covers this call: a file
+        edit in the workspace.
 
         Never one carrying a risk note, such as a file a skill's command grant
         would then run (``Agent._note_grant_runs_edit``).
         """
-        if not self.accept_edits or tool_name not in PATH_TOOLS:
+        if not (self.accept_edits or self.workspace_access):
+            return False
+        if tool_name not in PATH_TOOLS:
             return False
         if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
             return False
@@ -2057,12 +2075,14 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         else:
             print(f"🔄 STATE: {state_message}")
 
-    def print_warning(self, warning_message: str):
+    def print_warning(self, warning_message: str, key=None, params=None):
         """
         Print a warning message
 
         Args:
             warning_message: Warning message to display
+            key: Frontend message key for translation, if any
+            params: Interpolation params for ``key``
         """
         warning_message = _terminal_safe(warning_message)
         if self.rich_available:
@@ -2507,7 +2527,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
     def print_error(self, error_message: str, recoverable: bool = False):
         """No-op implementation."""
 
-    def print_warning(self, warning_message: str):
+    def print_warning(self, warning_message: str, key=None, params=None):
         """No-op implementation."""
 
     def print_info(self, message: str):

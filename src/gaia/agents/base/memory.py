@@ -101,7 +101,7 @@ from gaia.agents.base.tool_outcome import (
 )
 from gaia.agents.base.verification import check_was_executed
 from gaia.chat.sdk import AgentSDK, LLMCallCancelled
-from gaia.credential_shapes import TOKEN_SHAPES
+from gaia.credential_shapes import TOKEN_SHAPES, redact_credentials
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
@@ -2546,6 +2546,16 @@ class MemoryMixin(ProceduralMemoryMixin):
         the wrong remedy. Every branch also says a running session cannot
         recover on its own — memory availability is decided once at startup.
         """
+        parts = self.memory_unavailable_parts()
+        return parts[0] if parts else None
+
+    def memory_unavailable_parts(self):
+        """``(message, key, params)`` for the unavailable reason, or ``None``.
+
+        ``message`` is the English sentence the TUI and logs keep; ``key`` and
+        ``params`` let the Agent UI render it in its own language (#7116).
+        ``key`` is ``None`` for reasons reported only as prose.
+        """
         if getattr(self, "_memory_store", None) is not None:
             return None
         reason = getattr(self, "_memory_unavailable_reason", None)
@@ -2558,13 +2568,17 @@ class MemoryMixin(ProceduralMemoryMixin):
             return (
                 "Memory is unavailable this session: disabled via "
                 "GAIA_MEMORY_DISABLED=1. Unset it and restart the agent to "
-                "enable memory."
+                "enable memory.",
+                None,
+                None,
             )
         if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
             return (
                 "Memory is turned off under Settings › Features in the Agent UI "
                 "(or /features in the terminal app). Turn it on there to use it; "
-                "new chats pick it up."
+                "new chats pick it up.",
+                None,
+                None,
             )
         if reason == MEMORY_UNAVAILABLE_MODEL_NOT_PULLED:
             # Startup downloads a registered embedder, so a restart is the retry.
@@ -2579,17 +2593,26 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "."
             )
             detail_suffix = f" ({detail})" if detail else ""
+            key = (
+                "chat.memoryNotPulledRetry"
+                if find_model_requirement(model) is not None
+                else "chat.memoryNotPulledDownload"
+            )
             return (
                 f"Memory is unavailable this session: the embedding model '{model}' "
                 "has not been pulled into Lemonade — Lemonade itself is "
                 f"running and reachable{detail_suffix}. {remedy} — a running "
-                f"session cannot recover memory on its own. See {MEMORY_DOCS_URL}."
+                f"session cannot recover memory on its own. See {MEMORY_DOCS_URL}.",
+                key,
+                {"model": model, "detailSuffix": detail_suffix, "url": MEMORY_DOCS_URL},
             )
         if reason == MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED:
             return (
                 f"Memory is unavailable this session: the embedding model "
                 f"'{model}' is downloaded but would not load. "
-                f"{backend_crash_remedy(model)} {restart_note}"
+                f"{backend_crash_remedy(model)} {restart_note}",
+                "chat.memoryLoadFailed",
+                {"model": model},
             )
         # MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE, or an unclassified failure —
         # treat as unreachable, the safer default (matches the earlier
@@ -2605,16 +2628,29 @@ class MemoryMixin(ProceduralMemoryMixin):
                 if label
                 else "the configured model server"
             )
+            if label:
+                return (
+                    f"Memory is unavailable this session: {where} did not answer "
+                    f"the embedding check at startup{detail_suffix}. Memory embeds "
+                    f"on a Lemonade server, so check that {where} is one and is "
+                    f"running, then restart the agent. {restart_note}",
+                    "chat.memoryUnreachableAt",
+                    {"label": label, "detailSuffix": detail_suffix},
+                )
             return (
                 f"Memory is unavailable this session: {where} did not answer "
                 f"the embedding check at startup{detail_suffix}. Memory embeds "
                 f"on a Lemonade server, so check that {where} is one and is "
-                f"running, then restart the agent. {restart_note}"
+                f"running, then restart the agent. {restart_note}",
+                "chat.memoryUnreachableConfigured",
+                {"detailSuffix": detail_suffix},
             )
         return (
             "Memory is unavailable this session: the Lemonade embedding service was "
             f"unreachable at startup{detail_suffix}. Start Lemonade Server, "
-            f"then restart the agent. {restart_note}"
+            f"then restart the agent. {restart_note}",
+            "chat.memoryUnreachable",
+            {"detailSuffix": detail_suffix},
         )
 
     def report_memory_unavailable(self) -> bool:
@@ -2636,10 +2672,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         target = getattr(self, "console", None)
         if target is None or isinstance(target, SilentConsole):
             return False
-        message = self.memory_unavailable_message()
-        if not message:
+        parts = self.memory_unavailable_parts()
+        if not parts or not parts[0]:
             return False
-        target.print_warning(message)
+        message, key, params = parts
+        target.print_warning(message, key=key, params=params)
         self._memory_unavailable_warning_reported = True
         return True
 
@@ -5096,11 +5133,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 if getattr(
                     self, "_memory_store", None
                 ) is not None and not memory_writes_refused(self):
+                    summary = redact_credentials(f"EXCEPTION: {error_msg}")
                     self._memory_store.log_tool_call(
                         session_id=self.memory_session_id,
                         tool_name=tool_name,
                         args=tool_args,
-                        result_summary=f"EXCEPTION: {error_msg}"[:500],
+                        result_summary=summary[:500],
                         success=False,
                         error=error_msg,
                         duration_ms=duration_ms,
@@ -5128,7 +5166,8 @@ class MemoryMixin(ProceduralMemoryMixin):
         logged = result
         if isinstance(result, dict) and "tool_docs" in result:
             logged = {k: v for k, v in result.items() if k != "tool_docs"}
-        result_str = str(logged)
+        # Masked before the cut, so the cut can't leave part of a token behind.
+        result_str = redact_credentials(str(logged))
         result_summary = result_str[:500] if len(result_str) > 500 else result_str
 
         # Log to tool_history

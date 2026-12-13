@@ -839,6 +839,17 @@ class TestPrintWarning:
             "message": "Low disk space",
         }
 
+    def test_emits_key_and_params_when_given(self, handler):
+        handler.print_warning(
+            "Memory is unavailable",
+            key="chat.memoryUnreachable",
+            params={"detailSuffix": " (timed out)"},
+        )
+        events = _drain(handler)
+        assert events[0]["key"] == "chat.memoryUnreachable"
+        assert events[0]["params"] == {"detailSuffix": " (timed out)"}
+        assert events[0]["message"] == "Memory is unavailable"
+
 
 # ===========================================================================
 # SSEOutputHandler.print_info

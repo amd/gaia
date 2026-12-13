@@ -5,7 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
 import { useChatStore } from '../../stores/chatStore';
-import { describeFailedTurn } from '../../utils/failedTurn';
+import { describeFailedTurn, retryWontHelp } from '../../utils/failedTurn';
 import type { AgentStep, Message } from '../../types';
 
 vi.mock('../../services/api');
@@ -114,5 +114,25 @@ describe('describeFailedTurn', () => {
     it('does not hide a long answer that only mentions a command', () => {
         const answer = `${'Here is how the tool works. '.repeat(80)}Then run: gaia chat`;
         expect(describeFailedTurn(answer).raw).toBe(false);
+    });
+});
+
+describe('retryWontHelp', () => {
+    it('recognises a model that cannot be reached by asking again', () => {
+        expect(retryWontHelp("`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't deployed there. Trying again won't help.")).toBe(true);
+        expect(retryWontHelp(WORDED)).toBe(true);
+        expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
+    });
+
+    it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
+        expect(retryWontHelp("Sending the message again won't help until it is repaired.")).toBe(false);
+        expect(retryWontHelp("Your cloud provider refused the request: the account may be out of credit. Retrying won't help, check billing in the provider's console, then send the message again.")).toBe(false);
+        expect(retryWontHelp('Cloud authentication or access was denied (HTTP 401): check the key configured as LEMONADE_API_KEY in Settings.')).toBe(false);
+    });
+
+    it('keeps Try again for a transient failure, including after partial output', () => {
+        expect(retryWontHelp('The model service is busy (HTTP 429). Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Here is a partial answer.\n\nThe model stopped responding at step 2, so this request is unfinished. Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB and only 6.0 GB is free. Close apps that use a lot of memory, then try again.')).toBe(false);
     });
 });

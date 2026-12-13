@@ -129,6 +129,7 @@ var toolPhrases = map[string]toolPhrase{
 	"take_screenshot":           {Without: "Taking a screenshot"},
 	"app_help":                  {With: "Checking the app guide for %s", Without: "Checking the app guide", Arg: "topic"},
 	"generate_image":            {With: "Creating an image of %s", Without: "Creating an image", Arg: "prompt"},
+	"list_sd_models":            {Without: "Listing image models"},
 	"analyze_image":             {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
 	"transcribe_audio":          {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "path"},
 	"read_tool_output":          {Without: "Re-reading an earlier result"},

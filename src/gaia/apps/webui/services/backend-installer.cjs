@@ -42,6 +42,7 @@ const os = require("os");
 const https = require("https");
 const http = require("http");
 const tls = require("tls");
+const { daemonInstanceFile, gaiaAgentsDir } = require("./gaia-home.cjs");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -69,7 +70,7 @@ const APPIMAGE_CORE_DONE = ".copied";
 const STATE_FILE = path.join(GAIA_HOME, "electron-install-state.json");
 const LOG_FILE = path.join(GAIA_HOME, "electron-install.log");
 // hub/installer.py writes this once the flagship is installed; first-run setup installs it.
-const FLAGSHIP_SENTINEL = path.join(GAIA_HOME, "agents", "gaia", ".installed");
+const FLAGSHIP_SENTINEL = path.join(gaiaAgentsDir(), "gaia", ".installed");
 /** `gaia init --agent-only` kept the installed agent: the hub couldn't be reached. */
 const AGENT_KEPT_EXIT = 5;
 
@@ -121,7 +122,7 @@ const FAILURE_REASONS = Object.freeze({
 const DAEMON_STOP_TIMEOUT_MS = 120 * 1000;
 /** `gaia daemon stop` exit code: the daemon stopped, GAIA's Lemonade Server did not. */
 const DAEMON_STOP_LEMONADE_EXIT = 3;
-const DAEMON_INSTANCE_FILE = path.join(GAIA_HOME, "host", "instance.json");
+const DAEMON_INSTANCE_FILE = daemonInstanceFile();
 
 // Stage an older installer recorded while it ran `gaia init`; the package was
 // already in place by then.
@@ -626,7 +627,7 @@ function killTree(proc) {
   }
 }
 
-/** The pid of the GAIA daemon ~/.gaia/host/instance.json records, when that process is alive. */
+/** The pid of the GAIA daemon its instance.json records, when that process is alive. */
 function liveDaemonPid() {
   let pid;
   try {

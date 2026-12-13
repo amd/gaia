@@ -20,6 +20,7 @@ const {
   readWindowsPath,
   resolveShell,
   isInternalSecret,
+  killProcessTree,
 } = require(path.join(WEBUI, "services", "terminal-manager.cjs"));
 
 const DONE = (code) => `\x1b]133;D;${code}\x07`;
@@ -142,6 +143,24 @@ describe("the Windows program list", () => {
       throw new Error("access denied");
     };
     expect(() => readWindowsPath({}, broken)).toThrow(/couldn't read this PC's program list.*Restart GAIA/);
+  });
+});
+
+describe("stopping a command on Windows", () => {
+  test("with no SystemRoot, taskkill is not guessed at: the failure is logged and the command still closed", () => {
+    const saved = { SystemRoot: process.env.SystemRoot, SYSTEMROOT: process.env.SYSTEMROOT };
+    delete process.env.SystemRoot;
+    delete process.env.SYSTEMROOT;
+    const error = jest.spyOn(console, "error").mockImplementation(() => {});
+    const then = jest.fn();
+    try {
+      killProcessTree(4242, "win32", then);
+      expect(then).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/Could not end process tree 4242: SystemRoot is not set/));
+    } finally {
+      error.mockRestore();
+      for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
+    }
   });
 });
 

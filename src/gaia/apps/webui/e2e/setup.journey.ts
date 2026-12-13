@@ -490,7 +490,8 @@ test.describe('setup with gaiacpp as the agent', () => {
         await testToReady(page, say, shot);
         await shot('ready-gaiacpp');
         await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
-        expect(journey.config().flagship_agent).toBe('gaiacpp');
+        // gaiacpp is the default here, so picking it may leave flagship_agent unset.
+        expect(journey.config().flagship_agent ?? 'gaiacpp').toBe('gaiacpp');
         expect(journey.agentProgram(), 'the program that answered setup\'s test chat').toBe('gaiacpp');
 
         await page.getByRole('button', { name: say('setup.ready.start') }).click();

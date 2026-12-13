@@ -719,6 +719,10 @@ class SSEOutputHandler(OutputHandler):
     #: permission mode; ``None`` when no relayed run is doing so.
     active_relay_mode_session: Optional[str] = None
 
+    #: The sidecar session a relayed run keeps in step with the chat's
+    #: Workspace mode and folders; ``None`` when no relayed run is doing so.
+    active_relay_workspace_session: Optional[str] = None
+
     #: Set by a transport that knows no person can answer a confirmation on
     #: this run (an unattended sidecar query), so nothing offers to ask one.
     nobody_answers: bool = False
@@ -817,6 +821,11 @@ class SSEOutputHandler(OutputHandler):
         # is registered before it contacts the daemon, so counting every
         # handler would make the request that asks for a restart block itself.
         self.in_process_turn_active = False
+        # True from registration until the stream is cleaned up, covering the
+        # pre-query phases (agent construction, model load) where a turn can
+        # park before the query starts. The turn performing a daemon check
+        # excludes itself; every other starting turn counts (#6002).
+        self.turn_starting = False
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
@@ -1333,14 +1342,17 @@ class SSEOutputHandler(OutputHandler):
             event["recoverable"] = True
         self._emit(event)
 
-    def print_warning(self, warning_message: str):
-        self._emit(
-            {
-                "type": "status",
-                "status": "warning",
-                "message": warning_message,
-            }
-        )
+    def print_warning(self, warning_message: str, key=None, params=None):
+        event: Dict[str, Any] = {
+            "type": "status",
+            "status": "warning",
+            "message": warning_message,
+        }
+        if key:
+            event["key"] = key
+            if params:
+                event["params"] = params
+        self._emit(event)
 
     def print_info(self, message: str):
         self._emit(
@@ -2409,13 +2421,14 @@ class SSEOutputHandler(OutputHandler):
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
-            logger.info("Accept-edits mode ran '%s' inside the workspace", tool_name)
+            mode = "Accept edits" if self.accept_edits else "Workspace access"
+            logger.info("%s ran '%s' inside the workspace", mode, tool_name)
             self._emit(
                 {
                     "type": "status",
                     "status": "info",
                     "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
+                        f"{mode} is on, so GAIA didn't ask first. "
                         f"{derive_narration(tool_name, tool_args)}"
                     ),
                 }
