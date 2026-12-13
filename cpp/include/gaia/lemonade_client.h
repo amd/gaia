@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -72,16 +73,32 @@ struct GAIA_API ModelCapacity {
 
 // ---- Composite status ----
 
-/// Composite status from health + models endpoints.
+/// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
     bool running = false;
     std::string url;
     int contextSize = 0;
+    /// The models in memory: /health's all_models_loaded entries, each with its
+    /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
     json healthData;
-    std::string error;
+    std::string error;  // why the server could not be reached (empty when it answered)
 };
+
+// ---- Model download ----
+
+/// One `progress` event of a streamed POST /pull. Lemonade counts bytes per file.
+struct GAIA_API PullProgress {
+    std::string file;
+    int fileIndex = 0;               // 1-based
+    int totalFiles = 0;
+    uint64_t bytesDownloaded = 0;    // of this file
+    uint64_t bytesTotal = 0;         // of this file; 0 until the server knows
+    uint64_t totalDownloadSize = 0;  // of the whole model when the server says, else 0
+};
+
+using PullProgressCallback = std::function<void(const PullProgress&)>;
 
 // ---- Client ----
 
@@ -90,17 +107,22 @@ struct GAIA_API LemonadeStatus {
 /// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
 GAIA_API int loadedContextSize(const json& entry);
 
+/// True when two Lemonade model ids name the same model: case, surrounding
+/// spaces and a leading "user." are ignored, and an empty id matches nothing.
+/// Mirrors Python _model_ids_match.
+GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
 ///   - isServerRunning()        → quick reachability check
 ///   - ready()                  → server running with status "ok"
 ///   - healthCheck()            → full status including loaded model + ctx size
-///   - getStatus()              → composite health + models status
+///   - getStatus()              → health plus the models in memory
 ///   - listModels()             → GET /models
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
-///   - checkModelLoaded()       → case-insensitive model search in listModels
+///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
 ///   - setParams()              → POST /params
@@ -141,7 +163,9 @@ public:
     /// Fetch full health status (model id, context size, …).
     LemonadeHealth healthCheck();
 
-    /// Composite status from health + models endpoints.
+    /// Whether the server answers and which models it holds in memory, from /health.
+    /// Never throws: a server that cannot be reached is `running == false`, with
+    /// `error` saying why.
     /// Mirrors Python get_status().
     LemonadeStatus getStatus();
 
@@ -158,8 +182,8 @@ public:
 
     // ---- Model management ----
 
-    /// List models available on the server.
-    /// @param showAll  Also include models not currently loaded
+    /// List the models on the server: the downloaded ones, in memory or not.
+    /// @param showAll  Also include the catalog models that are not downloaded
     /// Mirrors Python list_models().
     json listModels(bool showAll = false);
 
@@ -173,7 +197,10 @@ public:
     /// Mirrors Python unload_model().
     void unloadModel(const std::string& modelName = "", bool ignoreIfNotLoaded = false);
 
-    /// Return true if the given model is currently loaded (case-insensitive match).
+    /// True when /health lists the model as in memory, not merely downloaded. Names
+    /// are compared without case and without a leading "user.".
+    /// @throws HttpError when the server cannot be reached or answers with an error,
+    ///         std::runtime_error when its answer is not a JSON object.
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
@@ -189,12 +216,18 @@ public:
     /// Set server-side parameters.
     json setParams(const json& params);
 
-    /// Download a model with POST /pull. A built-in model is pulled by name
-    /// alone; `checkpoint` / `recipe` register a new one and are only valid for
-    /// a `user.` model (Lemonade rejects them for built-ins). Throws
-    /// std::invalid_argument on that misuse, HttpError on a server refusal.
+    /// Download a model with a streamed POST /pull, calling `onProgress` for each
+    /// progress event. A built-in model is pulled by name alone; `checkpoint` /
+    /// `recipe` register a new one and are only valid for a `user.` model
+    /// (Lemonade rejects them for built-ins). Returns the `complete` event's data.
+    /// Ending the stream (the abort check, or the process exiting) cancels the pull.
+    /// @param timeoutSec  Max seconds to wait for the next byte of the stream.
+    /// @throws std::invalid_argument on that misuse; HttpError on a server refusal;
+    ///         std::runtime_error on an `error` event, a stream that ends without
+    ///         `complete`, or a stop through the abort check.
     json pullModel(const std::string& modelName, const std::string& checkpoint = "",
-                   const std::string& recipe = "", int timeoutSec = 3600);
+                   const std::string& recipe = "", const PullProgressCallback& onProgress = {},
+                   int timeoutSec = 3600);
 
     /// Embed `inputs` with `model` via POST /embeddings (OpenAI shape), in
     /// batches. One vector per input, in order. Throws on any failure or a

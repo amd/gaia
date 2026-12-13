@@ -7,6 +7,7 @@
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "text_util.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,9 +18,6 @@
 #include <vector>
 
 namespace {
-
-/// Maximum output size returned to the LLM (32 KiB).
-constexpr std::size_t kMaxOutputBytes = 32u * 1024u;
 
 /// Most a repository's settings may take up before reading them counts as a failure.
 constexpr std::size_t kMaxConfigBytes = 1024u * 1024u;
@@ -89,8 +87,9 @@ void askWhenTheRepositoryNamesAProgram(gaia::ToolInfo& info) {
 }
 
 /// Run `git <command>` via ProcessRunner, capturing stdout+stderr. `failure`
-/// receives why git did not succeed, or "" when it exited 0.
-std::string runGit(const std::string& command, std::string& failure) {
+/// receives why git did not succeed, or "" when it exited 0. `cut` is set when
+/// the output was too long to keep whole; the text then says where and how much.
+std::string runGit(const std::string& command, std::string& failure, bool* cut = nullptr) {
     std::string git, close;
     if (!gitCommandLine(git, close, failure)) return "";
 #ifdef _WIN32
@@ -115,33 +114,29 @@ std::string runGit(const std::string& command, std::string& failure) {
         /*timeoutMs=*/30000,
         /*cwd=*/"",
         /*env=*/{},
-        /*maxOutputBytes=*/kMaxOutputBytes
+        /*maxOutputBytes=*/gaia::detail::kCommandOutputHeadBytes,
+        /*maxTailBytes=*/gaia::detail::kCommandOutputTailBytes
     );
+    if (cut) *cut = result.outputCut();
     // Merge stderr into stdout for backwards compatibility
-    if (!result.stderr_output.empty()) {
-        if (!result.stdout_output.empty()) {
-            result.stdout_output += "\n";
+    std::string output = result.stdoutText();
+    const std::string errors = result.stderrText();
+    if (!errors.empty()) {
+        if (!output.empty()) {
+            output += "\n";
         }
-        result.stdout_output += result.stderr_output;
+        output += errors;
     }
     failure.clear();
     if (result.timedOut) {
         failure = "git " + command + " did not finish within 30 seconds and was stopped.";
     } else if (result.exitCode != 0) {
-        failure = result.stdout_output.empty()
+        failure = output.empty()
                       ? "git " + command + " failed with exit code " + std::to_string(result.exitCode) +
                             ". Check that git is installed and that this folder is a repository."
-                      : result.stdout_output;
+                      : output;
     }
-    return result.stdout_output;
-}
-
-/// Truncate output to kMaxOutputBytes, appending a notice if truncated.
-std::string truncateOutput(const std::string& output) {
-    if (output.size() <= kMaxOutputBytes) {
-        return output;
-    }
-    return output.substr(0, kMaxOutputBytes) + "\n... [output truncated at 32KB]";
+    return output;
 }
 
 /// Count non-empty lines in a string.
@@ -228,7 +223,8 @@ ToolInfo GitTools::gitStatus() {
 
 json GitTools::doGitStatus(const json& /*args*/) {
     std::string failure;
-    std::string output = runGit("status --porcelain", failure);
+    bool cut = false;
+    std::string output = runGit("status --porcelain", failure, &cut);
 
     // Check for git errors (e.g. not a git repo)
     if (!failure.empty()) {
@@ -241,7 +237,9 @@ json GitTools::doGitStatus(const json& /*args*/) {
     }
 
     bool clean = output.empty();
-    return json{{"status", truncateOutput(output)}, {"clean", clean}};
+    json out = {{"status", output}, {"clean", clean}};
+    if (cut) out["output_truncated"] = true;
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +292,8 @@ json GitTools::doGitDiff(const json& args) {
     }
 
     std::string failure;
-    std::string diffOutput = runGit(cmd, failure);
+    bool cut = false;
+    std::string diffOutput = runGit(cmd, failure, &cut);
     if (!failure.empty()) {
         return json{{"error", failure}};
     }
@@ -323,7 +322,9 @@ json GitTools::doGitDiff(const json& args) {
         filesChanged = (totalLines > 1) ? totalLines - 1 : totalLines;
     }
 
-    return json{{"diff", truncateOutput(diffOutput)}, {"files_changed", filesChanged}};
+    json out = {{"diff", diffOutput}, {"files_changed", filesChanged}};
+    if (cut) out["output_truncated"] = true;
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,13 +371,15 @@ json GitTools::doGitLog(const json& args) {
     }
 
     std::string failure;
-    std::string output = runGit(cmd, failure);
+    bool cut = false;
+    std::string output = runGit(cmd, failure, &cut);
     if (!failure.empty()) {
         return json{{"error", failure}};
     }
 
-    int commits = countLines(output);
-    return json{{"log", truncateOutput(output)}, {"commits", commits}};
+    json out = {{"log", output}, {"commits", countLines(output)}};
+    if (cut) out["output_truncated"] = true;
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -413,12 +416,15 @@ json GitTools::doGitShow(const json& args) {
     }
 
     std::string failure;
-    std::string output = runGit("show " + ref, failure);
+    bool cut = false;
+    std::string output = runGit("show " + ref, failure, &cut);
     if (!failure.empty()) {
         return json{{"error", failure}};
     }
 
-    return json{{"content", truncateOutput(output)}, {"ref", ref}};
+    json out = {{"content", output}, {"ref", ref}};
+    if (cut) out["output_truncated"] = true;
+    return out;
 }
 
 } // namespace gaia

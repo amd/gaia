@@ -159,6 +159,20 @@ TEST(WebFetchUrlCase, AnUpperCaseHostIsFetchedAndTheCaseOfThePathIsKept) {
     EXPECT_EQ(r.value("text", ""), "kept");
 }
 
+TEST(WebFetchUrlCase, SpacesInAUrlAreEncodedAsABrowserWouldSendThem) {
+    LocalServer page;
+    std::string seen;
+    page.srv.Get("/issues", [&seen](const httplib::Request& req, httplib::Response& res) {
+        seen = req.get_param_value("q");
+        res.set_content("results", "text/plain");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch(" http" + page.at("/issues?q=is%3Aissue+C++ curl_multi_setopt namespace") + " ");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(seen, "is:issue C   curl_multi_setopt namespace");
+}
+
 TEST(WebFetchUrlCase, AnUpperCaseSchemeIsStillScreened) {
     LookupCounter counter;
     for (const char* url : {"HTTP://127.0.0.1/", "HTTPS://[::1]/", "Http://2130706433/"}) {
@@ -1069,4 +1083,110 @@ TEST(WebFetchFind, AMultiWordFindMissFallsBackToMatchingKeywords) {
     EXPECT_EQ(miss.value("status", ""), "success") << miss.dump();
     EXPECT_EQ(miss.value("matches", -1), 0) << miss.dump();
     EXPECT_EQ(miss.value("text", "nonempty"), "") << miss.dump();
+}
+
+// ---- the 8 MB download cap -------------------------------------------------
+// A page or search reply cut at the cap must say so, or the model reads the first 8 MB as the whole.
+
+namespace {
+
+constexpr size_t kCapBytes = 8u * 1024u * 1024u;
+
+json fetchWith(ToolRegistry& reg, const std::string& url, json extra = json::object()) {
+    extra["url"] = url;
+    return reg.executeTool("web_fetch", extra);
+}
+
+}  // namespace
+
+TEST(WebFetchSizeCap, APageOverTheCapIsReportedAsCutOnEveryRead) {
+    LocalServer page;
+    const std::string body(kCapBytes + 4096, 'a');
+    page.srv.Get("/huge", [&](const httplib::Request&, httplib::Response& res) { res.set_content(body, "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const std::string url = "http" + page.at("/huge");
+
+    const json first = fetchWith(reg, url);
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump().substr(0, 300);
+    EXPECT_EQ(first.value("total_chars", 0u), kCapBytes);
+    EXPECT_TRUE(first.value("truncated", false));
+    EXPECT_TRUE(has(first.value("note", ""), "cut at 8 MB")) << first.value("note", "");
+
+    // The last window of the kept text has nothing after it, yet the page is still incomplete.
+    const json last = fetchWith(reg, url, {{"offset", kCapBytes - 100}});
+    EXPECT_TRUE(last.value("truncated", false)) << last.value("note", "");
+    EXPECT_FALSE(last.contains("next_offset"));
+    EXPECT_TRUE(has(last.value("note", ""), "cut at 8 MB")) << last.value("note", "");
+
+    const json miss = fetchWith(reg, url, {{"find", "teapot"}});
+    EXPECT_EQ(miss.value("matches", -1), 0);
+    EXPECT_TRUE(has(miss.value("note", ""), "cut at 8 MB")) << miss.value("note", "");
+
+    const json past = fetchWith(reg, url, {{"offset", kCapBytes + 10}});
+    EXPECT_EQ(past.value("status", ""), "error");
+    EXPECT_TRUE(has(past.value("error", ""), "cut at 8 MB")) << past.value("error", "");
+}
+
+TEST(WebFetchSizeCap, APageExactlyAtTheCapIsNotReportedAsCut) {
+    LocalServer page;
+    const std::string body(kCapBytes, 'a');
+    page.srv.Get("/full", [&](const httplib::Request&, httplib::Response& res) { res.set_content(body, "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json last = fetchWith(reg, "http" + page.at("/full"), {{"offset", kCapBytes - 100}});
+    ASSERT_EQ(last.value("status", ""), "success") << last.dump().substr(0, 300);
+    EXPECT_EQ(last.value("total_chars", 0u), kCapBytes);
+    EXPECT_FALSE(last.value("truncated", true)) << last.value("note", "");
+    EXPECT_FALSE(has(last.value("note", ""), "8 MB"));
+}
+
+TEST(WebSearchSizeCap, ADuckDuckGoReplyOverTheCapKeepsItsResultsAndSaysItWasCut) {
+    WebTools::resetSearchCooldownsForTests();
+    LocalServer ddg;
+    const std::string reply = std::string(kOneResult) + std::string(kCapBytes, ' ');
+    ddg.srv.Post("/s", [&](const httplib::Request&, httplib::Response& res) { res.set_content(reply, "text/html"); });
+    ddg.start();
+    AllowPrivateFetch allow;
+    const json r = search("http" + ddg.at("/s"));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("count", 0), 1);
+    EXPECT_TRUE(r.value("truncated", false));
+    EXPECT_TRUE(has(r.value("note", ""), "cut at 8 MB")) << r.value("note", "");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchSizeCap, ADuckDuckGoReplyUnderTheCapIsNotMarkedCut) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch fine(0, "");
+    AllowPrivateFetch allow;
+    const json r = search("http" + fine.at("/s"));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_FALSE(r.contains("truncated")) << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchSizeCap, AnOversizedFallbackReplyIsNamedAsTooLargeNotAsNonResults) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    LocalServer huge;
+    const std::string reply = R"({"results":[)" + std::string(kCapBytes, ' ') + "]}";
+    huge.srv.Post("/search", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(reply, "application/json");
+    });
+    huge.start();
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    setEnv("GAIA_TAVILY_SEARCH_URL", ("http" + huge.at("/search")).c_str());
+    RateLimitedSearch ddg(100, "0");
+    AllowPrivateFetch allow;
+    const json r = search("http" + ddg.at("/s"));
+    EXPECT_EQ(r.value("search_unavailable", false), true) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "over 8 MB")) << r.value("error", "");
+    EXPECT_FALSE(has(r.value("error", ""), "isn't search results")) << r.value("error", "");
+    WebTools::resetSearchCooldownsForTests();
 }

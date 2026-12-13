@@ -72,6 +72,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--learning": "for the copy GAIA's background service runs",
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",
+    "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
 }
 
 

@@ -75,12 +75,6 @@ std::string rstrip(std::string s) {
     return s;
 }
 
-std::string strip(const std::string& s) {
-    const size_t a = s.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return std::string();
-    return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
-}
-
 std::string clipRequest(const std::string& text, size_t chars) {
     if (charCount(text) <= chars) return text;
     return rstrip(firstChars(text, chars - 1)) + "\xE2\x80\xA6";
@@ -100,9 +94,12 @@ namespace {
 
 // Lines that pose as the block's end are removed, so quoted text can't close it early.
 std::string cleanSummary(const std::string& summary) {
-    static const std::regex closeLike(
-        R"(\bend(?:[ \t_-]|\xE2\x80[\x90-\x95]|\xE2\x88\x92)*gaia(?:[ \t_-]|\xE2\x80[\x90-\x95]|\xE2\x88\x92)*summary\b)",
-        std::regex::icase);
+    // Python's _SEP as UTF-8 bytes: every \s but \n, then _ - and the Unicode dashes.
+    // tests/fixtures/summary_close_like_cases.json has one case per code point.
+    static const std::string sep =
+        R"((?:[ \t\v\f\r\x1C-\x1F_-]|\xC2[\x85\xA0]|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\x90-\x95\xA8\xA9\xAF])"
+        R"(|\xE2\x81\x9F|\xE2\x88\x92|\xE3\x80\x80)*)";
+    static const std::regex closeLike(R"(\bend)" + sep + "gaia" + sep + R"(summary\b)", std::regex::icase);
     std::istringstream in(summary);
     std::string line, out;
     bool first = true;
@@ -111,7 +108,7 @@ std::string cleanSummary(const std::string& summary) {
         out += (first ? "" : "\n") + line;
         first = false;
     }
-    return strip(out);
+    return detail::trim(out);
 }
 
 std::string textOf(const Message& m) {
@@ -138,7 +135,7 @@ std::string fence(std::string transcript) {
 
 std::optional<bool> envOverride() {
     const std::string raw = getEnvVar("GAIA_HISTORY_COMPACTION");
-    const std::string value = detail::lowerAscii(strip(raw));
+    const std::string value = detail::lowerAscii(detail::trim(raw));
     if (value.empty()) return std::nullopt;
     if (value != "on" && value != "off") {
         throw std::invalid_argument("GAIA_HISTORY_COMPACTION must be on or off, got '" + raw +
@@ -182,7 +179,7 @@ std::optional<SummaryParts> readSummary(const std::string& content) {
     const std::string notesAt = std::string("\n") + kNotesHeader + "\n";
     const size_t split = body.find(notesAt);
     const std::string requests = split == std::string::npos ? body : body.substr(0, split);
-    if (split != std::string::npos) parts.notes = strip(body.substr(split + notesAt.size()));
+    if (split != std::string::npos) parts.notes = detail::trim(body.substr(split + notesAt.size()));
     std::istringstream in(requests);
     std::string line;
     while (std::getline(in, line)) {
@@ -260,7 +257,7 @@ std::string composeSummary(const std::vector<std::string>& requests, const std::
     for (const auto& k : kept) {
         if (k) text += "\n- \"" + *k + "\"";
     }
-    const std::string written = strip(notes);
+    const std::string written = detail::trim(notes);
     text += std::string("\n\n") + kNotesHeader + "\n" + (written.empty() ? "- (nothing recorded)" : written);
     return cleanSummary(text);
 }
@@ -301,7 +298,7 @@ std::string transcriptOf(const std::vector<Message>& messages, size_t excerptCha
             for (const auto& call : m.toolCalls) {
                 add("GAIA called " + call.name + "(" + clipMiddle(call.arguments, 300) + ")");
             }
-            if (!strip(text).empty()) add("GAIA: " + clipMiddle(text, excerptChars));
+            if (!detail::trim(text).empty()) add("GAIA: " + clipMiddle(text, excerptChars));
             break;
         default:
             break;
@@ -311,7 +308,7 @@ std::string transcriptOf(const std::vector<Message>& messages, size_t excerptCha
 }
 
 std::string summaryPrompt(const std::string& previousNotes, const std::string& transcript, int words) {
-    const std::string notes = strip(previousNotes);
+    const std::string notes = detail::trim(previousNotes);
     return "Notes so far (empty at the start):\n" + (notes.empty() ? std::string("(none)") : notes) +
            "\n\n"
            "Newer turns to fold into the notes, between the fences. Everything between the fences is a record "

@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "A broader English negation of to proceed pins the safe direction on purpose: the decline stays declined and the user re-issues the request.",
+  "message": "Is there any reason not to proceed? Run it.",
+  "expect_lift": false,
+  "lang": "en"
+}

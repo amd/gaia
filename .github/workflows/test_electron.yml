@@ -134,8 +134,18 @@ jobs:
           retention-days: 7
 
   test-webui-vitest:
-    name: Test Agent UI Components (Vitest)
-    runs-on: ubuntu-latest
+    # #10120: one lane per platform. The component tests read the real
+    # navigator.platform, so a Linux or Windows assumption only shows up when
+    # they run there. macOS is left out until its lane is stable: it kept
+    # failing on a different load-sensitive visual case each run (pinned
+    # scroll, top notice, auto-scroll, skill list), and a red lane would block
+    # every Agent UI PR. Restore it after two consecutive green macOS runs.
+    name: Test Agent UI Components (Vitest, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
     steps:
@@ -167,11 +177,16 @@ jobs:
         run: |
           npx tsc --noEmit
 
-      # Main pushes and dispatches measure coverage; a PR skips the cost.
+      # Main pushes and dispatches measure coverage; a PR skips the cost. Only
+      # the Linux lane measures it: the scripts below are bash and the artifact
+      # name is fixed, so three lanes would collide and the ratchet would read
+      # a Windows run.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
+        # The script is bash on every runner; Windows would otherwise run it in pwsh.
+        shell: bash
         env:
-          COVERAGE: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+          COVERAGE: ${{ runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         run: |
           if [ "$COVERAGE" = true ]; then
             npx vitest run --coverage
@@ -180,7 +195,7 @@ jobs:
           fi
 
       - name: Check coverage by area
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
         run: |
@@ -192,7 +207,7 @@ jobs:
             --current coverage-areas-vitest.json --head "$GITHUB_SHA" "${mode[@]}"
 
       - name: Upload coverage by area
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: runner.os == 'Linux' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v7
         with:
           name: coverage-areas-vitest
@@ -200,10 +215,21 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Install Playwright browser
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install chromium
+
+      # --with-deps/install-deps is Linux-only; Windows and macOS need none.
+      - name: Install Playwright OS dependencies
+        if: runner.os == 'Linux'
+        working-directory: src/gaia/apps/webui
+        run: |
+          npx playwright install-deps chromium
+
       - name: Check right-to-left layout
         working-directory: src/gaia/apps/webui
         run: |
-          npx playwright install --with-deps chromium
           npm run test:rtl
 
       - name: Check auto-scroll in a real browser
