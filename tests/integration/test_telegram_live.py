@@ -22,6 +22,8 @@ import time
 
 import pytest
 
+from gaia.llm.reasoning import strip_reasoning
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("GAIA_RUN_TELEGRAM_LIVE") != "1",
     reason="set GAIA_RUN_TELEGRAM_LIVE=1 to answer a Telegram message with a real model",
@@ -132,7 +134,11 @@ async def _serve_until_answered(adapter, fake: FakeBotAPI, word: str) -> list:
         while time.monotonic() < deadline and not poll.done():
             shown = fake.shown()
             # The adapter edits a failed turn's reply to "Error: ..." and stops.
-            if any(word.upper() in t or t.startswith("Error") for t in shown):
+            # Reasoning that repeats the word is not the answer: wait past it.
+            if any(
+                word.upper() in strip_reasoning(t) or t.startswith("Error")
+                for t in shown
+            ):
                 # Let the stream's last edit land before reading the chat.
                 await asyncio.sleep(3)
                 break
@@ -164,6 +170,7 @@ def test_a_telegram_message_is_answered_by_a_real_model(bot_api, monkeypatch):
 
     assert shown, "the adapter never replied in the chat"
     final = shown[-1]
+    assert "think>" not in final, f"the model's reasoning reached the chat: {final!r}"
     assert word.upper() in final and not final.startswith("Error"), (
         f"the chat was left showing {final!r}, not the model's answer "
         f"{word.upper()}; every message: {shown}"

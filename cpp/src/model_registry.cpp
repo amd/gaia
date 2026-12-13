@@ -188,6 +188,19 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     return std::nullopt;
 }
 
+bool knownThinkFirstReply(const std::string& modelId) {
+    // Mirrors ``think_first_reply`` in Python's MODELS.
+    static const std::vector<std::string> kThinkFirstReply = {
+        "Qwen3.5-2B-GGUF",
+        "user.Qwen3.5-2B-Text-GGUF",
+    };
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& id : kThinkFirstReply) {
+        if (normalizedModelId(id) == wanted) return true;
+    }
+    return false;
+}
+
 std::optional<bool> knownThinking(const std::string& modelId, const std::string& reasoningEffort) {
     const auto base = knownThinking(modelId);
     if (!base.has_value()) return std::nullopt;
@@ -230,6 +243,7 @@ const std::vector<std::string>& compactWithheldTools() {
         "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
+        "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
     };
     return kWithheld;
 }

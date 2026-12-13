@@ -35,10 +35,7 @@ HELPERS_HOME = "cpp/src/text_util.h"
 SETTINGS_HOME = "cpp/src/settings.cpp"
 
 # Files that keep their own copies, each with the reason.
-ALLOWLIST = {
-    # PR #10059 rewrites this file's error handling; it moves over after that lands.
-    "cpp/src/lemonade_client.cpp",
-}
+ALLOWLIST: set[str] = set()
 # Public headers can't include the internal settings.h, so they may read by name.
 SETTINGS_EXEMPT_PREFIXES = ("cpp/include/",)
 
@@ -56,6 +53,7 @@ HELPER_NAMES = (
     "trimAscii",
     "trimSpace",
     "trimAllSpace",
+    "strip",
     "stripWhitespace",
     "join",
     "joinStrings",
@@ -64,6 +62,7 @@ HELPER_NAMES = (
     "splitNonEmpty",
     "startsWith",
     "endsWith",
+    "programName",
 )
 _NAMES = "|".join(HELPER_NAMES)
 
@@ -93,7 +92,7 @@ _ENV_READ = re.compile(
 
 HELPERS_FIX = (
     "Use gaia::detail:: from cpp/src/text_util.h (lowerAscii, trim, trimAllSpace, "
-    "splitLines, splitNonEmpty, join, startsWith, endsWith), or add the helper there."
+    "splitLines, splitNonEmpty, join, startsWith, endsWith, programName), or add the helper there."
 )
 SETTINGS_FIX = (
     "Read it with gaia::setting(gaia::Setting::...) or an EnvSettings snapshot "

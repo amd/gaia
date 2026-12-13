@@ -412,16 +412,6 @@ def _kr_raw_delete(username: str) -> None:
         ) from e
 
 
-def _kr_clear_chunks(username: str, *, for_delete: bool = False) -> None:
-    """Best-effort removal of any leftover chunk slots for ``username``."""
-    idx = 0
-    while (
-        _kr_raw_get(_chunk_username(username, idx), for_delete=for_delete) is not None
-    ):
-        _kr_raw_delete(_chunk_username(username, idx))
-        idx += 1
-
-
 def _parse_manifest(raw: str) -> Optional[tuple[int, Optional[str]]]:
     """Parse ``<SENTINEL><count>[:<crc>]`` → ``(count, crc)``. ``None`` if the
     manifest is malformed. ``crc`` is ``None`` for a legacy count-only manifest."""

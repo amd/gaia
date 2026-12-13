@@ -779,12 +779,38 @@ def test_the_broken_command_really_fails_on_this_platform():
     assert "cannot find the path" in combined or "unknown argument" in combined
 
 
-@pytest.mark.skipif(
-    subprocess.run("gh --version", shell=True, capture_output=True).returncode != 0,
-    reason="gh CLI not installed",
-)
-def test_the_resolved_command_runs_clean_on_this_platform():
-    """The payoff: the corrected command in the RESOLVED skill actually works."""
+def _stub_gh(directory):
+    """Put a `gh` in *directory* that writes the argv it received to argv.json."""
+    import json
+    import sys
+
+    recorder = directory / "record_argv.py"
+    recorder.write_text(
+        "import json, pathlib, sys\n"
+        "pathlib.Path(__file__).with_name('argv.json').write_text("
+        "json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        (directory / "gh.cmd").write_text(
+            f'@"{sys.executable}" "{recorder}" %*\r\n', encoding="utf-8"
+        )
+    else:
+        stub = directory / "gh"
+        stub.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{recorder}" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+    return lambda: json.loads((directory / "argv.json").read_text(encoding="utf-8"))
+
+
+def test_the_resolved_command_runs_clean_on_this_platform(tmp_path):
+    """The payoff: the corrected command in the RESOLVED skill parses whole.
+
+    Runs the line the way `shell_tools` does on this platform, against a stub
+    `gh` that records its argv, so no network or token is involved.
+    """
     delta = _delta(
         KIND_REPLACE_SNIPPET,
         "procedure",
@@ -801,30 +827,43 @@ def test_the_resolved_command_runs_clean_on_this_platform():
     )
     assert "--jq '" not in line
 
-    if shutil.which("gh") is None:
-        pytest.skip(
-            "gh is not installed here; nothing to run the resolved line against"
-        )
-
+    received = _stub_gh(tmp_path)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
     if os.name == "nt":
         result = subprocess.run(
-            line, shell=True, capture_output=True, text=True, errors="replace"
+            line,
+            shell=True,
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
     else:
         import shlex
 
         result = subprocess.run(
-            shlex.split(line), capture_output=True, text=True, errors="replace"
+            shlex.split(line),
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
 
-    # The claim is that the SHELL parses this line — the bug the delta fixes is
-    # an unbalanced `--jq '` that Windows cmd swallows, taking the rest of the
-    # arguments with it. Reaching gh's auth check proves the argv survived
-    # intact, which is the whole point; demanding a successful API call would
-    # make a unit test depend on a token it has no business needing.
-    output = (result.stderr or "") + (result.stdout or "")
-    unauthenticated = "GH_TOKEN" in output or "gh auth login" in output
-    assert result.returncode == 0 or unauthenticated, result.stderr[:400]
+    # The bug the delta fixes is an unbalanced `--jq '` that Windows cmd
+    # swallows, taking the rest of the arguments with it: gh must get them all.
+    assert result.returncode == 0, result.stderr[:400]
+    assert received() == [
+        "issue",
+        "list",
+        "--repo",
+        "amd/gaia",
+        "--limit",
+        "30",
+        "--json",
+        "number,title,updatedAt",
+    ]
 
 
 # --------------------------------------------------------------------------

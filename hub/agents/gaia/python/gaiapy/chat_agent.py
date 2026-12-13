@@ -10,6 +10,7 @@ import errno
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -34,6 +35,7 @@ from typing import (
 )
 
 from gaia.config import gaia_home
+from gaia.device import get_processor_name
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.logger import get_logger
 
@@ -69,7 +71,7 @@ from gaiapy.python_runner import (
     python_command,
 )
 from gaiapy.session import SessionManager
-from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
+from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
 from gaiapy.tool_requests import requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
@@ -81,11 +83,7 @@ from gaia.agents.base.code_path_screen import (
     python_file_refusal,
 )
 from gaia.agents.base.console import AgentConsole
-from gaia.agents.base.context_eviction import (
-    DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
-)
+from gaia.agents.base.context_eviction import DEFAULT_EVICT_KEEP_STEPS
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import (
     SnapshotError,
@@ -110,10 +108,12 @@ from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 from gaia.agents.base.script_preview import changed_script_refusal
 from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F401
 from gaia.agents.base.tool_loader import (
+    RETRIEVE_TOP_K,
     ToolLoader,
     format_tool_docs,
     is_mcp_tool,
     thin_tool_schema,
+    tool_list_mode,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import (
@@ -770,16 +770,17 @@ class ChatAgentConfig:
     # None = per-model default (larger for Lemonade cloud models).
     max_output_tokens: Optional[int] = None
 
-    # Evict tool results older than ``keep_steps`` from the context sent to
-    # the model (never from the log) once the measured prompt is over the
-    # threshold and the batch is worth a cache break; each stays readable via
-    # read_tool_output. "auto" is on only for a cloud model whose cached-input
-    # price ratio (gaia.llm.cache_pricing) makes it pay. GAIA_CONTEXT_EVICTION,
+    # Evict old tool results from the context sent to the model (never from
+    # the log) once the measured prompt passes half the loaded window and the
+    # batch is worth a cache break; each stays readable via read_tool_output.
+    # "auto" is on for local models, and for a cloud model only when its
+    # cached-input price ratio (gaia.llm.cache_pricing) makes it pay. None
+    # thresholds are shares of the window. GAIA_CONTEXT_EVICTION,
     # GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and GAIA_EVICT_MIN_BATCH win.
-    context_eviction: str = "off"
-    context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS
+    context_eviction: str = "auto"
+    context_eviction_threshold_tokens: Optional[int] = None
     context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS
-    context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS
+    context_eviction_min_batch_tokens: Optional[int] = None
 
     # Send earlier requests' reasoning back with their messages (see Agent).
     resend_reasoning_across_requests: bool = False
@@ -873,7 +874,8 @@ class ChatAgentConfig:
     prompt_profile: str = "full"
 
     # Dynamic tool loading: a session starts on the core tools in thin form and
-    # moves to every tool at most once; search_tools finds what is missing.
+    # adds what each turn needs (GAIA_TOOL_LIST=jump: moves to every tool at most
+    # once); search_tools finds what is missing.
     # Default off here; the flagship turns it on. GAIA_DYNAMIC_TOOLS overrides it.
     dynamic_tools: bool = False
 
@@ -903,13 +905,18 @@ _CROSS_LANGUAGE_NOTE = (
 )
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+def _mcp_failed_where_parts(names: List[str]):
+    """(connector display names, hand-added names) among failed *names*."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
     from gaia.connectors.registry import REGISTRY
 
     connectors = [REGISTRY.get(n).display_name for n in names if n in REGISTRY]
     hand_added = [n for n in names if n not in REGISTRY]
+    return connectors, hand_added
+
+
+def _where_text(connectors, hand_added, config_path: Path) -> str:
+    """The English where-to-fix sentence for already-split failed servers."""
     where = []
     if connectors:
         where.append(f"Check {', '.join(connectors)} in Settings > Connectors.")
@@ -920,6 +927,29 @@ def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
             "command and settings there."
         )
     return " ".join(where)
+
+
+def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
+    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+    connectors, hand_added = _mcp_failed_where_parts(names)
+    return _where_text(connectors, hand_added, config_path)
+
+
+def _mcp_failed_key(connectors, hand_added):
+    """The frontend key for a could-not-start notice, by where each server is fixed."""
+    if connectors and hand_added:
+        return (
+            "chat.mcpFailedBothOne"
+            if len(hand_added) == 1
+            else "chat.mcpFailedBothMany"
+        )
+    if connectors:
+        return "chat.mcpFailedConnectors"
+    return (
+        "chat.mcpFailedHandAddedOne"
+        if len(hand_added) == 1
+        else "chat.mcpFailedHandAddedMany"
+    )
 
 
 def _ensure_restore_failure_state(
@@ -1001,8 +1031,11 @@ class ChatAgent(
     # Why configured MCP servers are missing, and the last such notice shown,
     # so re-registering tools each turn doesn't repeat it.
     _mcp_unavailable_error: Optional[str] = None
+    _mcp_unavailable_kind: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
+    _mcp_dropped_key: Optional[str] = None
+    _mcp_dropped_params: Optional[dict] = None
     # Set once the agent has warned that search_tools is withheld.
     _search_withheld_warned: bool = False
     # Set when this agent registers search_tools; another agent's is dropped.
@@ -1231,6 +1264,12 @@ class ChatAgent(
             logger.debug("MCP not available: %s", _e)
             self._mcp_manager = None
             self._mcp_unavailable_error = str(_e) or type(_e).__name__
+            if isinstance(_e, (ImportError, ModuleNotFoundError)):
+                self._mcp_unavailable_kind = "missing"
+            elif isinstance(_e, json.JSONDecodeError) or "corrupt" in str(_e):
+                self._mcp_unavailable_kind = "corrupt"
+            else:
+                self._mcp_unavailable_kind = "generic"
 
         # Call parent constructor
         super().__init__(
@@ -1741,6 +1780,8 @@ class ChatAgent(
             optional_tools=profile_config.optional,
             embed_fn=self._embed_text,
             embed_batch_fn=self._embed_texts_batch,
+            mode=tool_list_mode(),
+            triggers=profile_config.triggers,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -1874,7 +1915,11 @@ class ChatAgent(
         self._validate_tool_config()
         # A rebuilt agent can't know what this chat's list was, and its slot is
         # most likely gone: one re-read now beats a second one at the next tool.
-        if self.tool_loader.turns == 0 and getattr(self, "conversation_history", None):
+        if (
+            self.tool_loader.mode == "jump"
+            and self.tool_loader.turns == 0
+            and getattr(self, "conversation_history", None)
+        ):
             self.tool_loader.jump("resumed")
         from gaia.ui.session_environment import without_folder_note
 
@@ -1890,8 +1935,28 @@ class ChatAgent(
             requested_tools=[
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
+                *self._session_document_tools(),
             ],
         )
+
+    def _session_document_tools(self) -> List[str]:
+        """The indexing tools, on retrieval's list while the chat has documents.
+
+        The prompt tells the model to index a library document before searching
+        it, and a question about one ("what does my lease say?") need not score
+        the indexing tool or name it. Jump mode leaves them to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        rag = getattr(self, "rag", None)
+        if not (
+            getattr(self, "library_documents", None)
+            or getattr(self, "rag_documents", None)
+            or getattr(self, "attached_documents", None)
+            or (rag is not None and rag.indexed_files)
+        ):
+            return []
+        return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -1915,7 +1980,8 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._local_loader():
+        # Only the jump loader primes a second prefix there is to release.
+        if not self._local_loader() or self.tool_loader.mode != "jump":
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:
@@ -1954,9 +2020,19 @@ class ChatAgent(
         ):
             return super()._history_tool_schemas()
         schemas = self._build_openai_tool_schemas()
-        if not self._thin_tool_schemas():
+        if self._thin_tool_schemas():
+            schemas = [thin_tool_schema(schema) for schema in schemas]
+        if self.tool_loader.mode == "jump":
             return schemas
-        return [thin_tool_schema(schema) for schema in schemas]
+        # Retrieval adds at most a few a turn: budget for the largest of them.
+        offered = set(self.tool_loader.offered(self._tools_registry))
+        listed = [s for s in schemas if s["function"]["name"] in offered]
+        rest = sorted(
+            (s for s in schemas if s["function"]["name"] not in offered),
+            key=lambda s: len(json.dumps(s)),
+            reverse=True,
+        )
+        return listed + rest[:RETRIEVE_TOP_K]
 
     def _admit_skill_tools(self, names: List[str]) -> bool:
         """Put a just-loaded skill's tools on the list."""
@@ -1992,7 +2068,11 @@ class ChatAgent(
         Needs the third slot: anywhere else it would overwrite the prefix just
         primed, or a side job would overwrite it.
         """
-        if not self._dynamic_tools_active() or self.tool_loader.jumped:
+        if (
+            not self._dynamic_tools_active()
+            or self.tool_loader.jumped
+            or self.tool_loader.mode != "jump"
+        ):
             return
         backend = getattr(self.chat.llm_client, "_backend", None)
         slots = backend.slot_count(self.model_id) if backend is not None else 1
@@ -2126,7 +2206,10 @@ class ChatAgent(
             }
         current = self._active_tool_filter
         if current is not None and any(name not in current for name in tools):
-            loader.jump("search")
+            if loader.mode == "retrieval":
+                loader.admit_tools([n for n in tools if n not in current], registry)
+            else:
+                loader.jump("search")
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
             return {
@@ -2870,105 +2953,6 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             return self._project_map_root()
         return resolve_project_root(getattr(self.config, "project_root", None))
 
-    def _validate_and_open_file(self, file_path: str, mode: str = "r"):
-        """
-        Safely open a file with path validation using O_NOFOLLOW to prevent TOCTOU attacks.
-
-        This method prevents Time-of-Check-Time-of-Use vulnerabilities by:
-        1. Using O_NOFOLLOW flag to reject symlinks
-        2. Opening file with low-level os.open() before validation
-        3. Validating the opened file descriptor, not the path
-
-        Args:
-            file_path: Path to the file
-            mode: File open mode ('r', 'w', 'rb', 'wb', etc.)
-
-        Returns:
-            File handle if successful
-
-        Raises:
-            PermissionError: If path is not allowed or is a symlink
-            IOError: If file cannot be opened
-        """
-        import stat
-
-        try:
-            # Determine open flags based on mode
-            if "r" in mode and "+" not in mode:
-                flags = os.O_RDONLY
-            elif "w" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-            elif "a" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            elif "+" in mode:
-                flags = os.O_RDWR
-            else:
-                flags = os.O_RDONLY
-
-            # CRITICAL: Add O_NOFOLLOW to reject symlinks
-            # This prevents TOCTOU attacks where symlinks are swapped
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-
-            # Open the file at low level (doesn't follow symlinks with O_NOFOLLOW)
-            try:
-                fd = os.open(file_path, flags)
-            except OSError as e:
-                if e.errno == 40:  # ELOOP - too many symbolic links
-                    raise PermissionError(f"Symlinks not allowed: {file_path}")
-                raise IOError(f"Cannot open file {file_path}: {e}")
-
-            # Get the real path of the opened file descriptor
-            # On Linux, we can use /proc/self/fd/
-            # On other systems, use fstat
-            try:
-                file_stat = os.fstat(fd)
-
-                # Verify it's a regular file, not a directory or special file
-                if not stat.S_ISREG(file_stat.st_mode):
-                    os.close(fd)
-                    raise PermissionError(f"Not a regular file: {file_path}")
-
-                # Get the real path (Linux-specific, but works on most Unix)
-                if os.path.exists(f"/proc/self/fd/{fd}"):
-                    real_path = Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
-                else:
-                    # Fallback for non-Linux systems
-                    real_path = Path(file_path).resolve()
-
-                # Validate the real path is within allowed directories
-                path_allowed = False
-                for allowed_path in self.allowed_paths:
-                    try:
-                        real_path.relative_to(allowed_path)
-                        path_allowed = True
-                        break
-                    except ValueError:
-                        continue
-
-                if not path_allowed:
-                    os.close(fd)
-                    raise PermissionError(
-                        f"Access denied to path: {real_path}\n"
-                        f"Requested: {file_path}\n"
-                        f"Resolved to path outside allowed directories"
-                    )
-
-                # Convert file descriptor to Python file object
-                if "b" in mode:
-                    return os.fdopen(fd, mode)
-                else:
-                    return os.fdopen(fd, mode, encoding="utf-8")
-
-            except Exception:
-                os.close(fd)
-                raise
-
-        except PermissionError:
-            raise
-        except Exception as e:
-            raise IOError(f"Failed to securely open file {file_path}: {e}")
-
     def _auto_save_session(self) -> None:
         """Auto-save current session (called after important operations)."""
         try:
@@ -3034,9 +3018,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if self._mcp_manager is None:
             if self._mcp_unavailable_error:
                 # The error is already a sentence; wrapping it doubled its brackets.
+                # The detail stays the exception text; the kind picks the
+                # translated framing around it (#7116 follow-up).
+                key = {
+                    "corrupt": "chat.mcpUnavailableCorrupt",
+                    "missing": "chat.mcpUnavailableMissing",
+                }.get(self._mcp_unavailable_kind or "", "chat.mcpUnavailable")
                 self._set_mcp_dropped_notice(
                     "Your MCP servers are unavailable this session. "
-                    f"{self._mcp_unavailable_error.rstrip()}"
+                    f"{self._mcp_unavailable_error.rstrip()}",
+                    key=key,
+                    params={"detail": self._mcp_unavailable_error.rstrip()},
                 )
             return
         try:
@@ -3064,7 +3056,15 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     f"MCP servers not loaded: {servers}. Together they add "
                     f"{total} tools, over the limit of {limit}. Turn some of "
                     "them off for this agent in Settings > Connectors so the "
-                    "rest fit."
+                    "rest fit.",
+                    key="chat.mcpOverLimit",
+                    params={
+                        "servers": ", ".join(
+                            f"{srv} ({n})" for srv, n in tool_counts.items()
+                        ),
+                        "total": str(total),
+                        "limit": str(limit),
+                    },
                 )
                 return
             before = len(_TOOL_REGISTRY)
@@ -3081,9 +3081,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             )
             if failed:
                 reasons = "; ".join(f"{srv} ({err})" for srv, err in failed.items())
+                connectors, hand_added = _mcp_failed_where_parts(list(failed))
+                where = _where_text(connectors, hand_added, _mcp_config_path)
                 self._set_mcp_dropped_notice(
-                    f"MCP servers that could not start: {reasons}. "
-                    f"{_where_mcp_servers_are_set_up(list(failed), _mcp_config_path)}"
+                    f"MCP servers that could not start: {reasons}. {where}",
+                    key=_mcp_failed_key(connectors, hand_added),
+                    params={
+                        "reasons": reasons,
+                        "connectors": ", ".join(connectors),
+                        "handAdded": ", ".join(hand_added),
+                        "configPath": str(_mcp_config_path),
+                    },
                 )
                 return
             self._set_mcp_dropped_notice(None)
@@ -3092,14 +3100,24 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             names = ", ".join(self._mcp_manager.config.get_servers())
             self._set_mcp_dropped_notice(
                 f"MCP servers not loaded{f': {names}' if names else ''}. "
-                f"Loading them failed: {e}"
+                f"Loading them failed: {e}",
+                key="chat.mcpLoadFailed",
+                params={"namesSuffix": f": {names}" if names else "", "error": str(e)},
             )
 
-    def _set_mcp_dropped_notice(self, notice: Optional[str]) -> None:
-        """Record why MCP servers are missing; ``None`` once they all load."""
+    def _set_mcp_dropped_notice(
+        self, notice: Optional[str], key=None, params=None
+    ) -> None:
+        """Record why MCP servers are missing; ``None`` once they all load.
+
+        ``key``/``params`` name the notice for the Agent UI's translation
+        (#7116); the English ``notice`` stays what the TUI and logs show.
+        """
         if notice and notice != self._mcp_dropped_notice:
             logger.warning(notice)
         self._mcp_dropped_notice = notice
+        self._mcp_dropped_key = key
+        self._mcp_dropped_params = params
         if notice is None:
             self._mcp_dropped_notice_shown = None
 
@@ -3117,7 +3135,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         target = getattr(self, "console", None)
         if target is None or isinstance(target, SilentConsole):
             return False
-        target.print_warning(notice)
+        target.print_warning(
+            notice, key=self._mcp_dropped_key, params=self._mcp_dropped_params
+        )
         self._mcp_dropped_notice_shown = notice
         return True
 
@@ -3867,57 +3887,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 "gpu_devices": [],
                 "npu_devices": [],
             }
-            # platform.processor() is often empty on Linux and is a family/stepping
-            # identifier rather than a model name on Windows.
-            processor = platform.processor()
-            system = platform.system()
-            if system == "Windows":
-                try:
-                    import winreg
-
-                    with winreg.OpenKey(
-                        winreg.HKEY_LOCAL_MACHINE,
-                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
-                    ) as cpu_key:
-                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
-                            0
-                        ]
-                except OSError as exc:
-                    logger.warning(
-                        "Could not read CPU model from Windows registry: %s", exc
-                    )
-                    processor = ""
-            elif system == "Darwin":
-                import subprocess
-
-                try:
-                    processor = subprocess.check_output(
-                        ["sysctl", "-n", "machdep.cpu.brand_string"],
-                        text=True,
-                        timeout=2,
-                    ).strip()
-                except (
-                    OSError,
-                    subprocess.CalledProcessError,
-                    subprocess.TimeoutExpired,
-                ) as exc:
-                    logger.warning("Could not read CPU model from sysctl: %s", exc)
-                    processor = ""
-            elif system == "Linux":
-                try:
-                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
-                        processor = next(
-                            (
-                                line.split(":", 1)[1].strip()
-                                for line in cpuinfo
-                                if line.startswith("model name") and ":" in line
-                            ),
-                            processor,
-                        )
-                except OSError as exc:
-                    logger.warning(
-                        "Could not read CPU model from /proc/cpuinfo: %s", exc
-                    )
+            processor = get_processor_name()
+            # Linux with no "model name" line (some ARM boards) still reports its family.
+            if not processor and platform.system() == "Linux":
+                processor = platform.processor()
             if processor:
                 info["cpu_model"] = processor
             else:
