@@ -82,7 +82,7 @@ protected:
         // Nothing from this machine's own GAIA or shell may leak in.
         env_.set("GAIA_HOME", home_.string());
         for (const char* v : {"GAIA_CONFIG_FILE", "GAIA_CONFIG_DIR", "LEMONADE_BASE_URL", "LEMONADE_API_KEY",
-                              "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY"}) {
+                              "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_DAEMON_HOME"}) {
             env_.set(v, std::nullopt);
         }
     }
@@ -137,6 +137,148 @@ TEST_F(GaiaSetup, StoppedGaiaServerResolvesToItsLastPort) {
     const GaiaServer s = resolveGaiaServer();
     EXPECT_EQ(s.origin.source, ServerSource::GaiaStopped);
     EXPECT_EQ(s.baseUrl, "http://localhost:41999/api/v1");
+}
+
+// A stand-in GAIA daemon: its instance.json in <GAIA_HOME>/host, and the ensure verb answering `status`.
+// On 200 it does what the daemon does: GAIA's server runs, on a new port with a new key.
+class DaemonStart : public GaiaSetup {
+protected:
+    void TearDown() override {
+        if (srv_.is_running()) srv_.stop();
+        if (thread_.joinable()) thread_.join();
+        GaiaSetup::TearDown();
+    }
+    void runDaemon(int status, const std::string& body, long long pid, const std::string& apiVersion = "1.4") {
+        srv_.Post("/daemon/v1/lemonade/ensure", [=](const httplib::Request& req, httplib::Response& res) {
+            ++calls_;
+            if (req.get_header_value("Authorization") != "Bearer daemon-token") {
+                res.status = 401;
+                return;
+            }
+            if (status == 200) writeState(42777, "restarted-key", ownPid());
+            res.status = status;
+            res.set_content(body, "application/json");
+        });
+        const int port = srv_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { srv_.listen_after_bind(); });
+        ASSERT_TRUE(testsupport::waitListening(srv_));
+        writeInstance(port, pid, apiVersion);
+    }
+    void writeInstance(int port, long long pid, const std::string& apiVersion = "1.4") {
+        fs::create_directories(home_ / "host");
+        std::ofstream(home_ / "host" / "instance.json")
+            << json{{"pid", pid}, {"port", port}, {"token", "daemon-token"}, {"host", "127.0.0.1"},
+                    {"api_version", apiVersion}, {"service", "gaia-daemon"}}
+                   .dump();
+    }
+    std::string failure() {
+        try {
+            start();
+        } catch (const GaiaServerStartFailed& e) {  // the sidecar maps this type to model_server_down
+            return e.what();
+        }
+        ADD_FAILURE() << "a daemon that can't start the server must stop the run";
+        return "";
+    }
+
+    static GaiaServer start() { return startStoppedGaiaServer(resolveGaiaServer()); }
+
+    httplib::Server srv_;
+    std::thread thread_;
+    std::atomic<int> calls_{0};
+};
+
+TEST_F(DaemonStart, AStoppedServerIsStartedThroughTheRunningDaemon) {
+    installStopped(41999);
+    runDaemon(200, R"({"started": true, "pid": 1})", ownPid());
+    EXPECT_EQ(resolveGaiaServer().origin.source, ServerSource::GaiaStopped) << "finding it never starts it";
+    EXPECT_EQ(calls_, 0);
+    const GaiaServer s = start();
+    EXPECT_EQ(calls_, 1);
+    EXPECT_EQ(s.origin.source, ServerSource::GaiaRunning);
+    EXPECT_EQ(s.baseUrl, "http://localhost:42777/api/v1") << "the port it runs on now, not its last one";
+    EXPECT_EQ(embeddedKeyFor(s, s.baseUrl), "restarted-key");
+}
+
+TEST_F(DaemonStart, ARunningServerNeverAsksTheDaemon) {
+    writeState(41234, "embedded-key", ownPid());
+    runDaemon(200, "{}", ownPid());
+    EXPECT_EQ(start().origin.source, ServerSource::GaiaRunning);
+    EXPECT_EQ(calls_, 0);
+}
+
+TEST_F(DaemonStart, ADaemonThatCrashedIsNotAsked) {
+    installStopped(41999);
+    runDaemon(200, "{}", 0x7ffffffe);
+    const GaiaServer s = start();
+    EXPECT_EQ(calls_, 0);
+    EXPECT_EQ(s.origin.source, ServerSource::GaiaStopped) << "with no daemon, starting GAIA is still the remedy";
+}
+
+TEST_F(DaemonStart, AServerThatFailsToStartSaysWhyAndWhereToLook) {
+    installStopped(41999);
+    runDaemon(503, R"({"detail": "lemond exited with code 3"})", ownPid());
+    const std::string e = failure();
+    EXPECT_NE(e.find("the GAIA daemon couldn't start it: lemond exited with code 3."), std::string::npos) << e;
+    EXPECT_NE(e.find("Try again in a moment"), std::string::npos) << e;
+    EXPECT_NE(e.find((home_ / "host" / "daemon.log").u8string()), std::string::npos) << e;
+    EXPECT_EQ(e.find("gaia daemon start"), std::string::npos) << "the daemon is already running: " << e;
+}
+
+TEST_F(DaemonStart, ARefusalThatWontPassIsNotToldToRetry) {
+    installStopped(41999);
+    runDaemon(409, R"({"detail": "GAIA does not run its own Lemonade Server"})", ownPid());
+    const std::string e = failure();
+    EXPECT_NE(e.find("GAIA does not run its own Lemonade Server."), std::string::npos) << e;
+    EXPECT_EQ(e.find("Try again"), std::string::npos) << e;
+    EXPECT_NE(e.find("gaia daemon status"), std::string::npos) << e;
+}
+
+TEST_F(DaemonStart, AnUnreadableReplyStillNamesTheStatus) {
+    installStopped(41999);
+    runDaemon(500, "<html>oops</html>", ownPid());
+    EXPECT_NE(failure().find("couldn't start it: HTTP 500."), std::string::npos);
+}
+
+TEST_F(DaemonStart, ADaemonTooOldToStartLemonadeIsNamedNotCalled) {
+    installStopped(41999);
+    runDaemon(200, "{}", ownPid(), "1.1");
+    const std::string e = failure();
+    EXPECT_EQ(calls_, 0);
+    EXPECT_NE(e.find("gaia daemon restart"), std::string::npos) << e;
+}
+
+TEST_F(DaemonStart, ADaemonThatDoesNotAnswerIsReported) {
+    installStopped(41999);
+    writeInstance(1, ownPid());  // nothing listens on port 1
+    const std::string e = failure();
+    EXPECT_NE(e.find("didn't answer when asked to start it"), std::string::npos) << e;
+    EXPECT_NE(e.find("gaia daemon status"), std::string::npos) << e;
+}
+
+TEST_F(DaemonStart, AStartThatLeavesNoRunningServerIsAnError) {
+    installStopped(41999);
+    srv_.Post("/daemon/v1/lemonade/ensure", [this](const httplib::Request&, httplib::Response& res) {
+        ++calls_;
+        res.set_content(R"({"started": true})", "application/json");  // but writes no state.json
+    });
+    const int port = srv_.bind_to_any_port("127.0.0.1");
+    thread_ = std::thread([this] { srv_.listen_after_bind(); });
+    ASSERT_TRUE(testsupport::waitListening(srv_));
+    writeInstance(port, ownPid());
+    EXPECT_NE(failure().find("names no running server"), std::string::npos);
+}
+
+TEST_F(DaemonStart, GaiaDaemonHomeNamesTheDaemon) {
+    installStopped(41999);
+    runDaemon(200, "{}", ownPid());
+    const fs::path elsewhere = home_ / "elsewhere";
+    fs::create_directories(elsewhere);
+    fs::rename(home_ / "host" / "instance.json", elsewhere / "instance.json");
+    EXPECT_EQ(start().origin.source, ServerSource::GaiaStopped) << "no daemon in <GAIA_HOME>/host";
+    env_.set("GAIA_DAEMON_HOME", elsewhere.u8string());
+    EXPECT_EQ(start().origin.source, ServerSource::GaiaRunning);
+    EXPECT_EQ(calls_, 1);
 }
 
 TEST_F(GaiaSetup, UsersLemonadeBaseUrlWins) {
@@ -445,7 +587,27 @@ TEST_F(SavedKey, AKeySavedInPiecesIsNamedNotMisread) {
 const char* kCatalog = R"({"data":[
     {"id":"Have-GGUF","downloaded":true,"size":2.5},
     {"id":"Missing-GGUF","downloaded":false,"size":6.2},
+    {"id":"Two-Part-GGUF","downloaded":false,"size":2.0},
     {"id":"amd.Cloud","recipe":"cloud","downloaded":false}]})";
+
+const char* kPullDone = "event: complete\ndata: {\"percent\":100}\n\n";
+
+// Two 1 GB files, each reported in ten steps, then `complete`.
+std::string twoFilePull() {
+    std::string sse;
+    for (int file = 1; file <= 2; ++file) {
+        for (int step = 1; step <= 10; ++step) {
+            const json e = {{"file", "part" + std::to_string(file) + ".gguf"},
+                            {"file_index", file},
+                            {"total_files", 2},
+                            {"bytes_downloaded", step * 100000000ull},
+                            {"bytes_total", 1000000000ull},
+                            {"percent", step * 10}};
+            sse += "event: progress\ndata: " + e.dump() + "\n\n";
+        }
+    }
+    return sse + kPullDone;
+}
 
 class ModelCheck : public ::testing::Test {
 protected:
@@ -490,6 +652,88 @@ TEST_F(ModelCheck, EofIsANo) {
     EXPECT_NE(check("Missing-GGUF", false, true, "").find("Nothing was downloaded"), std::string::npos);
 }
 
+// Lemonade counts bytes per file; the lines count the whole model, so they never fall back.
+TEST_F(ModelCheck, WithNoTerminalProgressIsALineEveryTenPercentAcrossFiles) {
+    mock_.setPullStream(twoFilePull());
+    EXPECT_EQ(check("Two-Part-GGUF", true, false), "");
+    std::vector<int> percents;
+    std::istringstream lines(err_.str());
+    for (std::string line; std::getline(lines, line);) {
+        const std::string lead = "gaiacpp: downloading Two-Part-GGUF: ";
+        if (line.rfind(lead, 0) == 0) percents.push_back(std::stoi(line.substr(lead.size())));
+    }
+    EXPECT_EQ(percents, (std::vector<int>{10, 20, 30, 40, 50, 60, 70, 80, 90, 100})) << err_.str();
+    EXPECT_NE(err_.str().find("Two-Part-GGUF: 50% (1.0 / 2.0 GB)"), std::string::npos) << err_.str();
+    EXPECT_EQ(err_.str().find('\r'), std::string::npos) << "no bar redrawn where nobody watches";
+    EXPECT_NE(err_.str().find("gaiacpp: downloaded Two-Part-GGUF"), std::string::npos) << err_.str();
+}
+
+TEST_F(ModelCheck, AtATerminalProgressIsOneBarThatEndsFull) {
+    mock_.setPullStream(twoFilePull());
+    EXPECT_EQ(check("Two-Part-GGUF", false, true, "y\n"), "");
+    const std::string out = err_.str();
+    EXPECT_NE(out.find("\r  ["), std::string::npos) << out;
+    EXPECT_NE(out.find("] 100%  2.0 / 2.0 GB"), std::string::npos) << out;
+    EXPECT_EQ(out.find("gaiacpp: downloading Two-Part-GGUF: "), std::string::npos) << "no 10% lines on a terminal";
+    EXPECT_NE(out.find("\ngaiacpp: downloaded Two-Part-GGUF"), std::string::npos) << "the bar's line is ended";
+}
+
+TEST_F(ModelCheck, AFailedDownloadIsNeverReportedAsDownloaded) {
+    for (const std::string& stream :
+         {std::string("event: progress\ndata: {\"file\":\"a\",\"bytes_downloaded\":5,\"bytes_total\":10}\n\n"
+                      "event: error\ndata: {\"error\":\"connection reset\"}\n\n"),
+          std::string("event: progress\ndata: {\"file\":\"a\",\"bytes_downloaded\":5,\"bytes_total\":10}\n\n")}) {
+        mock_.setPullStream(stream);
+        err_.str("");
+        const std::string e = check("Missing-GGUF", true, false);
+        EXPECT_NE(e, "") << stream;
+        EXPECT_EQ(err_.str().find("downloaded Missing-GGUF"), std::string::npos) << err_.str();
+    }
+}
+
+// `gaiacpp models pull` asks the same question a run does.
+class PullAsked : public ModelCheck {
+protected:
+    std::string pull(const std::string& model, bool yes, bool tty, const std::string& answer = "") {
+        LemonadeClient client(mock_.baseUrl());
+        std::istringstream in(answer);
+        try {
+            pullModelAsked(client, model, "", "", yes, DownloadPrompt{tty, &in, &err_});
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+        return "";
+    }
+};
+
+TEST_F(PullAsked, NoTerminalAndNoYesDownloadsNothingAndNamesYesAndTheSize) {
+    const std::string e = pull("Missing-GGUF", false, false);
+    EXPECT_NE(e.find("Missing-GGUF is not downloaded (6.2 GB)"), std::string::npos) << e;
+    EXPECT_NE(e.find("Pass --yes to download it."), std::string::npos) << e;
+    EXPECT_EQ(e.find("--model"), std::string::npos) << "a run's way out isn't a pull's: " << e;
+    EXPECT_TRUE(mock_.receivedPullBodies().empty());
+}
+
+TEST_F(PullAsked, ATerminalIsAskedWithTheSizeAndANoDownloadsNothing) {
+    const std::string e = pull("Missing-GGUF", false, true, "n\n");
+    EXPECT_NE(err_.str().find("Missing-GGUF is not downloaded (6.2 GB). Download it now? [y/N]"), std::string::npos)
+        << err_.str();
+    EXPECT_NE(e.find("Nothing was downloaded"), std::string::npos) << e;
+    EXPECT_TRUE(mock_.receivedPullBodies().empty());
+}
+
+TEST_F(PullAsked, YesDownloadsWithoutAsking) {
+    EXPECT_EQ(pull("Missing-GGUF", true, true), "");
+    EXPECT_EQ(err_.str().find("[y/N]"), std::string::npos) << err_.str();
+    ASSERT_EQ(mock_.receivedPullBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock_.receivedPullBodies()[0]), json({{"model_name", "Missing-GGUF"}, {"stream", true}}));
+}
+
+TEST_F(PullAsked, AModelOnDiskIsNotAskedAbout) {
+    EXPECT_EQ(pull("Have-GGUF", false, false), "");
+    EXPECT_EQ(mock_.receivedPullBodies().size(), 1u);
+}
+
 // A yes downloads through /pull, never through a load.
 TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
     for (const bool viaFlag : {true, false}) {
@@ -502,7 +746,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         srv.Post("/api/v1/pull", [&](const httplib::Request& req, httplib::Response& res) {
             ++pulls;
             pulled = req.body;
-            res.set_content(R"({"status":"success"})", "application/json");
+            res.set_content(kPullDone, "text/event-stream");
         });
         srv.Post("/api/v1/load", [&](const httplib::Request&, httplib::Response& res) {
             ++loads;
@@ -518,7 +762,7 @@ TEST(ModelCheckDownload, AYesPullsByNameAndNeverLoads) {
         DownloadPrompt p{!viaFlag, &in, &err};
         EXPECT_NO_THROW(checkServerAndModel(client, "Missing-GGUF", {ServerSource::GaiaRunning, "x"}, viaFlag, p));
         EXPECT_EQ(pulls.load(), 1);
-        EXPECT_EQ(json::parse(pulled), json({{"model_name", "Missing-GGUF"}}));
+        EXPECT_EQ(json::parse(pulled), json({{"model_name", "Missing-GGUF"}, {"stream", true}}));
         EXPECT_EQ(loads.load(), 0);
         EXPECT_NE(err.str().find("downloading Missing-GGUF (6.2 GB)"), std::string::npos) << err.str();
         EXPECT_EQ(err.str().find("[y/N]") == std::string::npos, viaFlag) << "--yes asks nothing";
@@ -797,15 +1041,6 @@ TEST(GaiaSetupInit, LemonadeVersionParsingMatchesCalVerAndSemVer) {
     EXPECT_EQ(lemonadeVersionMeetsMin("2026.40.0", "2026.44.1"), std::optional<bool>(false));
     EXPECT_EQ(lemonadeVersionMeetsMin("", floor), std::nullopt);
     EXPECT_EQ(lemonadeVersionMeetsMin("not-a-version", floor), std::nullopt);
-}
-
-TEST(GaiaSetupInit, ModelIdsMatchToleratesUserPrefixAndCase) {
-    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
-    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
-    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
-    EXPECT_FALSE(modelIdsMatch("", ""));
-    EXPECT_FALSE(modelIdsMatch("user.", "user."));
-    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
 }
 
 TEST(GaiaSetupInit, ProbeInitReadinessChecksModelPresenceCloudModelsAndVersion) {

@@ -182,9 +182,11 @@ GAIA's own folders, the same in every chat, wait behind one line.
     in it, but a command or code that spells out a path inside it is not
     checked. A document attached to the chat is removed from the
     document bar instead, which also takes it out of the chat's search.
-  - **Permissions:** Ask, Auto or Full access, the same setting as the shield in
-    the message box. It covers this chat only; new chats follow **Settings →
-    Permissions**.
+  - **Permissions:** Ask, Auto, Workspace or Full access, the same setting as
+    the shield in the message box. It covers this chat only; new chats follow
+    **Settings → Permissions**. [Workspace](/guides/agent-ui/control#workspace)
+    covers the folders listed above, and says here when commands still ask
+    because this PC has no sandbox for them.
   - **Internet:** this is a filter, not a firewall. Turn it off and GAIA
     refuses recognised web, browser, connector, mailbox, Agent Hub and
     network-command tools (such as `git push`, `pip install` or `npx`).
@@ -300,7 +302,7 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-Undo needs Full-featured. Fast and light (`gaiacpp`, beta) doesn't record file
+Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
 changes yet, so under an answer whose turn wrote a file or ran a command it
 shows one line, "Undo isn't available on Fast and light", in place of the two
 buttons. For the same kind of reason, **Context & performance** says that Fast

@@ -68,7 +68,8 @@ description: "Modes chosen for the PC, updates that ask before installing, live 
 
 - **The Linux agent binary no longer ships the LGPL ALSA and libkeyutils libraries** — speaker labelling uses the system's ALSA. (PRs [#9564](https://github.com/amd/gaia/pull/9564), [#9565](https://github.com/amd/gaia/pull/9565))
 - **The installed packages start the GAIA agent**, and the desktop app's `gaia slack start` works. (PRs [#9392](https://github.com/amd/gaia/pull/9392), [#9372](https://github.com/amd/gaia/pull/9372))
-- **Release builds retry flaky downloads and restore no Actions cache**, and the auto-fix agent runs read-only. (PRs [#9569](https://github.com/amd/gaia/pull/9569), [#9577](https://github.com/amd/gaia/pull/9577), [#9562](https://github.com/amd/gaia/pull/9562), [#9561](https://github.com/amd/gaia/pull/9561))
+- **Release builds retry flaky downloads and restore no Actions cache.** (PRs [#9569](https://github.com/amd/gaia/pull/9569), [#9577](https://github.com/amd/gaia/pull/9577), [#9562](https://github.com/amd/gaia/pull/9562))
+- **The auto-fix agent runs read-only**, so a crafted bug report can no longer steer it into creating tags or changing releases. Thanks to [node9.ai](https://node9.ai) for reporting this. (PR [#9561](https://github.com/amd/gaia/pull/9561))
 - **Dead code removed, and constants shared across languages are checked.** (PRs [#9034](https://github.com/amd/gaia/pull/9034), [#9039](https://github.com/amd/gaia/pull/9039), [#9442](https://github.com/amd/gaia/pull/9442), [#9449](https://github.com/amd/gaia/pull/9449))
 
 **Docs**

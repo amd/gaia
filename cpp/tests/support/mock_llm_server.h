@@ -137,6 +137,13 @@ public:
         sseQueue_.push_back(rawSse);
     }
 
+    /// Serve `rawSse` as the next streamed reply one event at a time, `intervalMs` apart: a reply
+    /// that keeps streaming, so it never trips a read timeout.
+    void pushPacedSseStream(const std::string& rawSse, int intervalMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSsePacedTag + std::to_string(intervalMs) + "\n" + rawSse);
+    }
+
     /// Answer the next streamed request with an HTTP error instead of a stream.
     void pushSseError(const std::string& body, int status) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -174,6 +181,19 @@ public:
     void setModelsList(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
         modelsList_ = body;
+    }
+
+    /// Body every later POST /api/v1/pull answers with, as an event stream (one
+    /// `complete` event by default).
+    void setPullStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        pullStream_ = rawSse;
+    }
+
+    /// All captured request bodies posted to /api/v1/pull, in order.
+    std::vector<std::string> receivedPullBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedPullBodies_;
     }
 
     /// Status every later POST /api/v1/load answers with (200 by default).
@@ -276,6 +296,12 @@ private:
             res.set_content(R"({"status":"ok"})", "application/json");
         });
 
+        server_->Post("/api/v1/pull", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            receivedPullBodies_.push_back(req.body);
+            res.set_content(pullStream_, "text/event-stream");
+        });
+
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
@@ -309,6 +335,29 @@ private:
                                   const size_t eol = raw.find('\n');
                                   res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
                                   res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
+                              if (raw.rfind(kSsePacedTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  const int interval = std::stoi(raw.substr(kSsePacedTag.size(), eol - kSsePacedTag.size()));
+                                  auto events = std::make_shared<std::vector<std::string>>();
+                                  for (size_t at = eol + 1; at < raw.size();) {
+                                      const size_t end = raw.find("\n\n", at);
+                                      const size_t stop = end == std::string::npos ? raw.size() : end + 2;
+                                      events->push_back(raw.substr(at, stop - at));
+                                      at = stop;
+                                  }
+                                  auto next = std::make_shared<size_t>(0);
+                                  res.set_chunked_content_provider(
+                                      "text/event-stream", [events, next, interval](size_t, httplib::DataSink& sink) {
+                                          if (*next >= events->size()) {
+                                              sink.done();
+                                              return true;
+                                          }
+                                          if (*next > 0) std::this_thread::sleep_for(std::chrono::milliseconds(interval));
+                                          const std::string& e = (*events)[(*next)++];
+                                          return sink.write(e.data(), e.size());
+                                      });
                                   return;
                               }
                               if (!raw.empty()) {
@@ -349,6 +398,7 @@ private:
 
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
     inline static const std::string kSseErrorTag = std::string("\x01status:");
+    inline static const std::string kSsePacedTag = std::string("\x02paced:");
 
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
@@ -472,6 +522,8 @@ private:
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
+    std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
+    std::vector<std::string> receivedPullBodies_;
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;

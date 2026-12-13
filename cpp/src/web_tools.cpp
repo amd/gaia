@@ -26,6 +26,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+
+#include "win_utf8.h"
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -34,9 +36,11 @@
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/mcp_registry.h"
 #include "gaia/process.h"
 #include "shell_quote.h"
 #include "settings.h"
+#include "utf8_encode.h"
 
 namespace gaia {
 
@@ -387,25 +391,6 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
     s = std::move(out);
 }
 
-void appendUtf8(std::string& out, uint32_t cp) {
-    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return;
-    if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-}
-
 std::string decodeHtmlEntities(std::string s) {
     for (const auto& [ent, rep] : std::initializer_list<std::pair<const char*, const char*>>{
              {"&nbsp;", " "},
@@ -447,7 +432,8 @@ std::string decodeHtmlEntities(std::string s) {
                     if (cp > 0x10FFFF) ok = false;
                 }
                 if (ok && cp > 0) {
-                    appendUtf8(out, cp);
+                    // An entity naming half of a UTF-16 pair is dropped.
+                    if (detail::isUnicodeScalar(cp)) detail::appendUtf8(out, cp);
                     i = semi + 1;
                     continue;
                 }
@@ -490,6 +476,22 @@ std::string stripHtmlTags(const std::string& html) {
         clean.push_back(static_cast<char>(c));
     }
     return clean;
+}
+
+// A URL as a browser sends it: spaces, control and non-ASCII bytes percent-encoded, the rest as written.
+std::string encodeUnsafeUrlBytes(const std::string& url) {
+    std::string out;
+    out.reserve(url.size());
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F) {
+            char buf[4];
+            std::snprintf(buf, sizeof buf, "%%%02X", c);
+            out.append(buf, 3);
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
 }
 
 std::string urlEncode(const std::string& s) {
@@ -733,6 +735,266 @@ long long retryAfterSeconds(const HttpResponse& resp) {
     return std::stoll(v);
 }
 
+// A search that succeeded is reused for a few minutes, so a repeated query doesn't spend
+// one of DuckDuckGo's few searches a minute.
+constexpr std::chrono::minutes kSearchCacheTtl{5};
+constexpr size_t kSearchCacheMaxEntries = 64;
+
+struct CachedSearch {
+    std::chrono::steady_clock::time_point expires;
+    json result;
+};
+
+std::mutex& searchCacheMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+std::map<std::string, CachedSearch>& searchCache() {
+    static std::map<std::string, CachedSearch> byKey;
+    return byKey;
+}
+
+std::string searchCacheKey(const std::string& query, int numResults, const std::vector<std::string>& endpoints) {
+    std::string key = detail::lowerAscii(query) + '\x1F' + std::to_string(numResults);
+    for (const auto& e : endpoints) key += '\x1F' + e;
+    return key;
+}
+
+std::optional<json> cachedSearch(const std::string& key) {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    auto& cache = searchCache();
+    const auto it = cache.find(key);
+    if (it == cache.end()) return std::nullopt;
+    if (std::chrono::steady_clock::now() >= it->second.expires) {
+        cache.erase(it);
+        return std::nullopt;
+    }
+    return it->second.result;
+}
+
+void rememberSearch(const std::string& key, const json& result) {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    auto& cache = searchCache();
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = cache.begin(); it != cache.end();) {
+        it = now >= it->second.expires ? cache.erase(it) : std::next(it);
+    }
+    if (cache.size() >= kSearchCacheMaxEntries && cache.find(key) == cache.end()) {
+        auto oldest = cache.begin();
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            if (it->second.expires < oldest->second.expires) oldest = it;
+        }
+        cache.erase(oldest);
+    }
+    cache[key] = {now + kSearchCacheTtl, result};
+}
+
+void forgetSearchCache() {
+    std::lock_guard<std::mutex> lock(searchCacheMutex());
+    searchCache().clear();
+}
+
+json searchSuccess(const std::string& query, const std::string& provider, json items) {
+    const size_t count = items.size();
+    json out = {
+        {"status", "success"},
+        {"query", query},
+        {"provider", provider},
+        {"count", count},
+        {"results", std::move(items)},
+    };
+    if (count == 0) {
+        out["note"] = "No results found for \"" + query +
+                      "\". Try different search terms or use web_fetch with a direct URL.";
+    } else {
+        out["note"] = "Use web_fetch(url) to read the full content of any result.";
+    }
+    return out;
+}
+
+// A search provider's key from its environment variable, else from its connector in
+// Settings > Connectors when that is switched on; "" when the user set neither.
+std::string searchProviderKey(const char* connectorId, const char* envKey, std::vector<std::string>& notes) {
+    if (std::string fromEnv = detail::trim(getEnvVar(envKey)); !fromEnv.empty()) return fromEnv;
+    try {
+        MCPRegistry registry;
+        if (!registry.configExists()) return "";
+        const auto ids = registry.listServers();
+        if (std::find(ids.begin(), ids.end(), connectorId) == ids.end() || registry.isDisabled(connectorId)) return "";
+        const auto resolved = registry.resolve(connectorId);
+        if (!resolved || !resolved->contains("env") || !(*resolved)["env"].is_object()) return "";
+        const json& env = (*resolved)["env"];
+        if (!env.contains(envKey) || !env[envKey].is_string()) return "";
+        return detail::trim(env[envKey].get<std::string>());
+    } catch (const std::exception& e) {
+        notes.push_back(std::string("the ") + connectorId + " connector could not be read: " + e.what());
+        return "";
+    }
+}
+
+// {title, url, snippet} items from a JSON search answer's `results` array (under `root` when given).
+std::optional<json> jsonSearchItems(const json& body, int numResults, const char* root,
+                                    const std::vector<const char*>& snippetKeys) {
+    const json* holder = &body;
+    if (root != nullptr) {
+        if (!body.is_object() || !body.contains(root) || !body[root].is_object()) return std::nullopt;
+        holder = &body[root];
+    }
+    if (!holder->is_object() || !holder->contains("results") || !(*holder)["results"].is_array()) {
+        return std::nullopt;
+    }
+    json items = json::array();
+    std::set<std::string> seen;
+    for (const auto& entry : (*holder)["results"]) {
+        if (static_cast<int>(items.size()) >= numResults) break;
+        if (!entry.is_object() || !entry.contains("url") || !entry["url"].is_string()) continue;
+        const std::string url = detail::trim(entry["url"].get<std::string>());
+        const std::string low = detail::lowerAscii(url);
+        if (low.rfind("http://", 0) != 0 && low.rfind("https://", 0) != 0) continue;
+        if (!seen.insert(url).second) continue;
+        std::string title =
+            entry.contains("title") && entry["title"].is_string() ? detail::trim(entry["title"].get<std::string>()) : "";
+        if (title.empty()) title = url;
+        std::string snippet;
+        for (const char* k : snippetKeys) {
+            if (entry.contains(k) && entry[k].is_string()) {
+                snippet = detail::trim(entry[k].get<std::string>());
+                if (!snippet.empty()) break;
+            }
+        }
+        items.push_back({{"title", title}, {"url", url}, {"snippet", snippet}});
+    }
+    return items;
+}
+
+struct KeyedSearchProvider {
+    std::string name;      // "tavily", "brave" or "searxng"
+    std::string label;     // for messages
+    std::string url;       // the whole request URL
+    std::string postBody;  // JSON body for a POST; empty for a GET
+    HttpHeaders headers;
+    const char* root;
+    std::vector<const char*> snippetKeys;
+};
+
+// The search providers the user has set a key or URL for, in the order they are tried.
+// Empty when none is set: no other search service is ever contacted on GAIA's own initiative.
+std::vector<KeyedSearchProvider> keyedSearchProviders(const std::string& query, int numResults,
+                                                      std::vector<std::string>& notes) {
+    std::vector<KeyedSearchProvider> out;
+    if (const std::string key = searchProviderKey("mcp-tavily", "TAVILY_API_KEY", notes); !key.empty()) {
+        std::string url = detail::trim(getEnvVar("GAIA_TAVILY_SEARCH_URL"));
+        if (url.empty()) url = "https://api.tavily.com/search";
+        const json body = {{"query", query}, {"max_results", numResults}, {"search_depth", "basic"}};
+        out.push_back({"tavily",
+                       "Tavily",
+                       url,
+                       body.dump(),
+                       {{"Authorization", "Bearer " + key}, {"Content-Type", "application/json"}},
+                       nullptr,
+                       {"content", "snippet"}});
+    }
+    if (const std::string key = searchProviderKey("mcp-brave-search", "BRAVE_API_KEY", notes); !key.empty()) {
+        std::string url = detail::trim(getEnvVar("GAIA_BRAVE_SEARCH_URL"));
+        if (url.empty()) url = "https://api.search.brave.com/res/v1/web/search";
+        url += url.find('?') == std::string::npos ? "?" : "&";
+        url += "q=" + urlEncode(query) + "&count=" + std::to_string(numResults);
+        out.push_back({"brave", "Brave Search", url, "", {{"X-Subscription-Token", key}}, "web",
+                       {"description", "snippet"}});
+    }
+    if (std::string url = detail::trim(getEnvVar("SEARXNG_URL")); !url.empty()) {
+        if (const size_t scheme = url.find("://"); scheme != std::string::npos) {
+            const size_t slash = url.find('/', scheme + 3);
+            if (slash == std::string::npos) {
+                url += "/search";
+            } else if (slash + 1 == url.size()) {
+                url += "search";
+            }
+        }
+        url += url.find('?') == std::string::npos ? "?" : "&";
+        url += "q=" + urlEncode(query) + "&format=json";
+        out.push_back({"searxng", "SearXNG", url, "", {}, nullptr, {"content", "snippet", "description"}});
+    }
+    return out;
+}
+
+// Asks the providers the user set up, in turn, once DuckDuckGo has turned a search away.
+// Returns the first success; otherwise why each failed goes into `notes`, and `ended` is set
+// when Stop or the time limit cut the search short.
+std::optional<json> searchKeyedProviders(const std::string& query, int numResults, bool allowPrivate,
+                                         const CallClock& clock, std::vector<std::string>& notes,
+                                         std::string& ended) {
+    for (const KeyedSearchProvider& p : keyedSearchProviders(query, numResults, notes)) {
+        if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+        std::string origin, path;
+        if (!splitUrl(p.url, origin, path)) {
+            notes.push_back(p.label + " has an invalid URL");
+            continue;
+        }
+        const std::string host = hostOf(origin);
+        std::string checkedAddress;
+        if (!allowPrivate) {
+            bool resolved = false;
+            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+            if (!resolved) {
+                if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+                notes.push_back(p.label + ": could not look up " + host);
+                continue;
+            }
+            if (!blocked.empty()) {
+                notes.push_back(p.label + ": refused, " + host + " resolves to the local or private address " +
+                                blocked);
+                continue;
+            }
+        }
+        HttpClientConfig cfg;
+        cfg.baseUrl = origin;
+        cfg.timeoutSec = 20;
+        cfg.connectTimeoutSec = 10;
+        cfg.cancelCheck = clock.check();
+        cfg.maxResponseBytes = kMaxBodyBytes;
+        if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
+        cfg.defaultHeaders = {{"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
+                              {"Accept", "application/json"}};
+        try {
+            HttpClient client(cfg);
+            const HttpResponse resp =
+                p.postBody.empty() ? client.get(path, p.headers) : client.post(path, p.postBody, p.headers);
+            if (resp.status != 200) {
+                notes.push_back(p.label + " answered HTTP " + std::to_string(resp.status));
+                continue;
+            }
+            if (resp.truncated || resp.body.size() > kMaxBodyBytes) {
+                notes.push_back(p.label + " sent a reply over 8 MB, cut off before it could be read");
+                continue;
+            }
+            const json body = json::parse(resp.body, nullptr, false);
+            const std::optional<json> items = body.is_discarded()
+                                                  ? std::optional<json>{}
+                                                  : jsonSearchItems(body, numResults, p.root, p.snippetKeys);
+            if (!items) {
+                notes.push_back(p.label + " sent an answer that isn't search results");
+                continue;
+            }
+            json out = searchSuccess(query, p.name, *items);
+            out["fallback_from"] = "duckduckgo";
+            return out;
+        } catch (const HttpError& e) {
+            if (ended = clock.whyEnded(p.label); !ended.empty()) return std::nullopt;
+            notes.push_back(p.label + (e.status() > 0 ? " answered HTTP " + std::to_string(e.status())
+                                                      : std::string(" could not be reached")));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string joinNotes(const std::vector<std::string>& notes) {
+    std::string out;
+    for (const auto& n : notes) out += (out.empty() ? "" : "; ") + n;
+    return out;
+}
+
 constexpr long long kDefaultMaxChars = 12000;
 constexpr size_t kFindContextChars = 300;
 
@@ -750,8 +1012,8 @@ std::string withCommas(size_t n) {
 }
 
 // The part of a page the call asked for: from offset, or the passages around `find`.
-json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
-                bool kept) {
+json pageWindowOfText(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
+                      bool kept) {
     const std::string& text = page.text;
     const size_t total = text.size();
     const std::string again =
@@ -899,6 +1161,20 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
     return out;
 }
 
+json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
+                bool kept) {
+    json out = pageWindowOfText(page, offset, maxChars, find, kept);
+    if (!page.cut) return out;
+    const std::string cut = "The download was cut at 8 MB, so the rest of the page was not read.";
+    if (out.value("status", "") == "error") {
+        out["error"] = out.value("error", "") + " " + cut;
+        return out;
+    }
+    out["truncated"] = true;
+    out["note"] = out.contains("note") ? out.value("note", "") + " " + cut : cut;
+    return out;
+}
+
 } // namespace
 
 std::string WebPageCache::keyOf(const std::string& url) {
@@ -1010,10 +1286,8 @@ namespace {
 bool openInBrowser(const std::string& url) {
 #ifdef _WIN32
     // ShellExecute hands the URL to the browser whole: cmd.exe would read & and % in it.
-    const int wide = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    if (wide <= 0) return false;
-    std::wstring w(static_cast<size_t>(wide), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, w.data(), wide);
+    const std::wstring w = detail::widen(url);
+    if (w.empty()) return false;
     const auto started = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     return started > 32;
 #elif defined(__APPLE__)
@@ -1211,7 +1485,12 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
     return results;
 }
 
-void WebTools::resetSearchCooldownsForTests() { forgetSearchCooldowns(); }
+void WebTools::resetSearchCooldownsForTests() {
+    forgetSearchCooldowns();
+    forgetSearchCache();
+}
+
+void WebTools::clearSearchCacheForTests() { forgetSearchCache(); }
 
 json WebTools::doWebSearch(const json& args) {
     const std::string query = detail::trim(args.value("query", ""));
@@ -1235,11 +1514,34 @@ json WebTools::doWebSearch(const json& args) {
     const CallClock clock;
 
     std::vector<std::string> attempts = searchEndpoints();
+    const std::string cacheKey = searchCacheKey(query, numResults, attempts);
+    if (auto cached = cachedSearch(cacheKey)) {
+        (*cached)["query"] = query;
+        (*cached)["from_cache"] = true;
+        return *cached;
+    }
+    // After DuckDuckGo turns a search away, only a provider the user set a key or URL for is asked.
+    std::vector<std::string> fallbackNotes;
+    auto tryFallback = [&]() -> std::optional<json> {
+        std::string ended;
+        auto found = searchKeyedProviders(query, numResults, allowPrivate, clock, fallbackNotes, ended);
+        if (!ended.empty()) return json{{"status", "error"}, {"query", query}, {"error", ended}};
+        if (found) rememberSearch(cacheKey, *found);
+        return found;
+    };
+    auto withFallbackNotes = [&](json err) {
+        if (!fallbackNotes.empty()) {
+            err["error"] = err["error"].get<std::string>() + " The other search providers you set up gave no results either: " +
+                           joinNotes(fallbackNotes) + ".";
+        }
+        return err;
+    };
     // Left alone per origin: a block is the provider's, not one endpoint's.
     std::string provider, unusedPath;
     if (!splitUrl(attempts.front(), provider, unusedPath)) provider = attempts.front();
     if (const long long left = searchCooldownLeft(provider); left > 0) {
-        return {{"status", "error"},
+        if (auto found = tryFallback()) return *found;
+        return withFallbackNotes({{"status", "error"},
                 {"query", query},
                 {"search_unavailable", true},
                 {"retry_after_seconds", left},
@@ -1247,7 +1549,7 @@ json WebTools::doWebSearch(const json& args) {
                               " turned an earlier search away, so GAIA is not searching again for about " +
                               std::to_string(left) + " seconds; searching now would keep it blocked longer. "
                               "Do not call web_search again now, even with other words: use web_fetch on a URL "
-                              "you already know, or answer with what you have and say search was unavailable."}};
+                              "you already know, or answer with what you have and say search was unavailable."}});
     }
     const size_t firstPass = attempts.size();
     attempts.push_back(attempts.front());
@@ -1350,7 +1652,8 @@ json WebTools::doWebSearch(const json& args) {
                     {"error", "DuckDuckGo answered HTTP " + std::to_string(resp.status) +
                                   ", so no results were read. Try again later."}};
         }
-        if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
+        const bool cut = resp.body.size() > kMaxBodyBytes;
+        if (cut) resp.body.resize(kMaxBodyBytes);
         if (isDuckDuckGoChallenge(resp.body)) {
             lastBlockReason = "a bot-check page (HTTP 200)";
             lastBlockStatus = 200;
@@ -1364,23 +1667,17 @@ json WebTools::doWebSearch(const json& args) {
         for (const auto& h : hits) {
             items.push_back({{"title", h.title}, {"url", h.url}, {"snippet", h.snippet}});
         }
-        json out = {
-            {"status", "success"},
-            {"query", query},
-            {"provider", "duckduckgo"},
-            {"count", items.size()},
-            {"results", items},
-        };
-        if (items.empty()) {
-            out["note"] = "No results found for \"" + query +
-                          "\". Try different search terms or use web_fetch with a direct URL.";
-        } else {
-            out["note"] = "Use web_fetch(url) to read the full content of any result.";
+        json out = searchSuccess(query, "duckduckgo", std::move(items));
+        if (cut) {
+            out["truncated"] = true;
+            out["note"] = out.value("note", "") + " DuckDuckGo's reply was cut at 8 MB, so later results may be missing.";
         }
+        rememberSearch(cacheKey, out);
         return out;
     }
 
     const long long cooldown = searchTurnedAway(provider, retryAfter);
+    if (auto found = tryFallback()) return *found;
     const std::string when = retried ? " and again after a short wait" : "";
     const std::string asked = retryAfter > kSearchRetryMaxSeconds
                                   ? " It asked to wait " + std::to_string(retryAfter) + " seconds."
@@ -1399,7 +1696,7 @@ json WebTools::doWebSearch(const json& args) {
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
     err["retry_after_seconds"] = cooldown;
-    return err;
+    return withFallbackNotes(std::move(err));
 }
 
 ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
@@ -1674,7 +1971,7 @@ std::string WebTools::forwardedUrl(const std::string& url) {
 }
 
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {
-    std::string url = args.value("url", "");
+    std::string url = encodeUnsafeUrlBytes(detail::trim(args.value("url", "")));
     const size_t maxChars =
         static_cast<size_t>(std::max<long long>(1000, args.value("max_chars", kDefaultMaxChars)));
     const long long offsetArg = args.value("offset", 0LL);
@@ -1758,12 +2055,14 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
             return {{"status", "error"}, {"url", url},
                     {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
         }
-        url = resolveLocation(origin, path, location);
+        url = encodeUnsafeUrlBytes(resolveLocation(origin, path, location));
     }
+    const bool cut = resp.truncated || resp.body.size() > kMaxBodyBytes;
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
-    WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body};
+    WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body,
+                            cut};
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
     if (cache) {
         if (url != requested) cache->put(url, page);
