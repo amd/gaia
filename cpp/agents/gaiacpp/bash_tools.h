@@ -51,10 +51,6 @@ public:
     /// The process-wide session bashExecute() runs in.
     static ShellSession& defaultSession();
 
-    /// Move the shared shell session to `dir` before its next command.
-    /// False when `dir` isn't a directory.
-    static bool setWorkingDirectory(const std::string& dir);
-
     /// The shell commands run in: on Windows Git Bash / MSYS2 by quoted full
     /// path (never the WSL launcher), "" for cmd.exe; elsewhere bash, else sh.
     static std::string detectShell();
