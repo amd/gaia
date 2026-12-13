@@ -15,7 +15,7 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261202.1",
+    "@cloudflare/workers-types": "^5.20261203.1",
     "@types/node": "^25.9.12",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
