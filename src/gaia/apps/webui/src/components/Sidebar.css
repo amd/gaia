@@ -267,8 +267,7 @@
 }
 
 .sb-row:hover .sb-row-actions,
-.sb-row:focus-within .sb-row-actions,
-.sb-row-actions:has(.is-confirm) {
+.sb-row:focus-within .sb-row-actions {
     position: static;
     opacity: 1;
     pointer-events: auto;
@@ -489,8 +488,7 @@
 .sb-row:hover .sb-row-pin,
 .sb-row:focus-within .sb-row-pin,
 .sb-row:hover .sb-row-delete,
-.sb-row:focus-within .sb-row-delete,
-.sb-row-delete.is-confirm {
+.sb-row:focus-within .sb-row-delete {
     opacity: 1;
 }
 
@@ -501,15 +499,6 @@
 
 .sb-row-delete:hover {
     color: var(--danger);
-}
-
-.sb-row-delete.is-confirm {
-    color: var(--danger);
-}
-
-.sb-row-delete-label {
-    font-size: 11.5px;
-    font-weight: 500;
 }
 
 /* Phone: one ⋯ per row, sized to a 44px touch target. */
@@ -616,12 +605,29 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--accent-green);
 }
 
-.sb-row-menu-note {
-    max-width: 260px;
-    margin: 0;
-    padding: 2px 12px 8px;
-    font-size: 12px;
-    color: var(--text-muted);
+.sb-delete-toast {
+    align-items: center;
+}
+
+.sb-delete-toast > span {
+    flex: 1;
+    min-width: 0;
+}
+
+.sb-delete-undo {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.sb-delete-undo:hover {
+    background: var(--bg-secondary);
 }
 
 /* Phone rename: Save and Cancel, since a phone has no visible way to finish an edit. */

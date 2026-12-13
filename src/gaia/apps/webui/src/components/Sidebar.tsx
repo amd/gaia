@@ -4,7 +4,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, X,
+    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -20,6 +20,7 @@ import {
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
+import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
@@ -83,13 +84,15 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
     moved: boolean;
     /** Pinned by keyboard and remounted in its new group: focus its pin button once. */
     focusPin: boolean;
+    /** Restored by Undo after a pending delete: focus the row itself once. */
+    focusRow: boolean;
     /** Desktop right-click menu is currently open for this row. */
     contextOpen: boolean;
     /** One-shot trigger from the desktop context menu to start renaming this row. */
@@ -117,10 +120,9 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     onContextMenu: (id: string, x: number, y: number, returnFocusTo: HTMLElement | null) => void;
 }) {
     const t = useT();
-    const [confirm, setConfirm] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const moreRef = useRef<HTMLButtonElement>(null);
-    const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(false); }, []);
+    const closeMenu = useCallback(() => { setMenuOpen(false); }, []);
     const [draft, setDraft] = useState<string | null>(null);
     const editing = draft !== null;
     const settled = useRef(false);
@@ -141,13 +143,6 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     useEffect(() => {
         if (startRename) startEdit();
     }, [startRename, startEdit]);
-    // Held while the pointer rests on it: the wider label reverting under a reader puts Pin under the click.
-    const [overDelete, setOverDelete] = useState(false);
-    useEffect(() => {
-        if (!confirm || overDelete) return;
-        const timer = setTimeout(() => setConfirm(false), 3000);
-        return () => clearTimeout(timer);
-    }, [confirm, overDelete]);
     useEffect(() => {
         if (!editing && refocus.current) {
             refocus.current = false;
@@ -157,6 +152,9 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     useEffect(() => {
         if (focusPin) pinRef.current?.focus();
     }, [focusPin]);
+    useEffect(() => {
+        if (focusRow) mainRef.current?.focus();
+    }, [focusRow]);
     const rowRef = useRef<HTMLLIElement>(null);
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
@@ -279,15 +277,12 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     <Popover open={menuOpen} onClose={closeMenu} anchor={moreRef} label={t('row.actions')} placement="below" align="end">
                         <SessionRowMenuItems
                             session={session}
-                            unsent={unsent}
-                            confirm={confirm}
                             variant="popover"
                             onRename={() => { closeMenu(); startEdit(); }}
                             onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
                             onCopyId={() => { closeMenu(); onCopyId(session.id); }}
                             onCopyTitle={() => { closeMenu(); onCopyTitle(shownTitle); }}
                             onDelete={() => { closeMenu(); onDelete(session.id); }}
-                            onConfirmDelete={() => setConfirm(true)}
                         />
                     </Popover>
                 </>
@@ -317,22 +312,12 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     </button>
                     <button
                         type="button"
-                        className={`sb-row-delete${confirm ? ' is-confirm' : ''}`}
-                        onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}
-                        onPointerEnter={() => setOverDelete(true)}
-                        onPointerLeave={() => setOverDelete(false)}
-                        aria-label={confirm
-                            ? (unsent > 0
-                                ? t.plural('row.confirmDeleteUnsentAria', unsent, { title: shownTitle })
-                                : t('row.confirmDeleteAria', { title: shownTitle }))
-                            : t('row.deleteAria', { title: shownTitle })}
-                        title={confirm
-                            ? `${unsent > 0 ? t.plural('row.clickAgainUnsent', unsent) : t('row.clickAgain')}\n${t('row.deleteMemoryNote')}`
-                            : t('row.delete')}
+                        className="sb-row-delete"
+                        onClick={() => onDelete(session.id)}
+                        aria-label={t('row.deleteAria', { title: shownTitle })}
+                        title={`${t('row.delete')}\n${t('row.deleteMemoryNote')}`}
                     >
-                        {confirm
-                            ? <span className="sb-row-delete-label">{unsent > 0 ? t.plural('row.deleteUnsent', unsent) : t('row.deleteConfirm')}</span>
-                            : <Trash2 size={13} />}
+                        <Trash2 size={13} />
                     </button>
                 </span>
             )}
@@ -379,6 +364,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [searchError, setSearchError] = useState<string | null>(null);
     const [activeIdx, setActiveIdx] = useState(-1);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // A deleted chat stays on the server until its Undo runs out, as in the document library.
+    const [pendingRemoval, setPendingRemoval] = useState<{ id: string } | null>(null);
+    const pendingRemovalRef = useRef<{ id: string } | null>(null);
+    const removalTimer = useRef<number | null>(null);
     const [rowError, setRowError] = useState<string | null>(null);
     const [copyNotice, setCopyNotice] = useState<string | null>(null);
     const copyNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -455,15 +444,20 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         [hits, q],
     );
 
-    const hiddenCount = hiddenAutomatedCount(sessions);
+    // The chat waiting on Undo is already gone from the list, so from the count too.
+    const shownSessions = useMemo(
+        () => (pendingRemoval ? sessions.filter((s) => s.id !== pendingRemoval.id) : sessions),
+        [sessions, pendingRemoval],
+    );
+    const hiddenCount = hiddenAutomatedCount(shownSessions);
     const today = useToday();
     const groups = useMemo(() => {
         const needle = foldText(q);
         const list = q
-            ? sessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
-            : sessions;
+            ? shownSessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
+            : shownSessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
-    }, [sessions, q, contentHits, live, showAutomated, today]);
+    }, [shownSessions, q, contentHits, live, showAutomated, today]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -511,6 +505,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     useEffect(() => {
         if (pinFocusId) setPinFocusId(null);
     }, [pinFocusId]);
+    // Undo brings the row back; a keyboard user's focus goes back onto it.
+    const [restoreFocusId, setRestoreFocusId] = useState<string | null>(null);
+    useEffect(() => {
+        if (restoreFocusId) setRestoreFocusId(null);
+    }, [restoreFocusId]);
     useEffect(() => {
         if (!movedId) return;
         const timer = setTimeout(() => setMovedId(null), 1200);
@@ -621,19 +620,74 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
 
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
-    const remove = useCallback(async (id: string) => {
-        setDeleteError(null);
-        addPendingDelete(id);
+    const commitPendingDelete = useCallback(async ({ id }: { id: string }, keepalive = false) => {
         try {
-            await api.deleteSession(id);
+            if (keepalive) await api.deleteSession(id, { keepalive: true });
+            else await api.deleteSession(id);
             removeSession(id);
         } catch (err) {
             log.chat.error(`Delete failed for session ${id}`, err);
             setDeleteError(err instanceof Error ? err.message : getT()('sidebar.deleteFailed'));
         } finally {
             removePendingDelete(id);
+            setPendingRemoval((p) => (p?.id === id ? null : p));
         }
-    }, [addPendingDelete, removePendingDelete, removeSession]);
+    }, [removePendingDelete, removeSession]);
+
+    /** Deletes the chat waiting on Undo now, if there is one. */
+    const flushPendingDelete = useCallback((keepalive = false) => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        if (pending) void commitPendingDelete(pending, keepalive);
+    }, [commitPendingDelete]);
+
+    const startDelete = useCallback((id: string) => {
+        setDeleteError(null);
+        flushPendingDelete();
+        const state = useChatStore.getState();
+        const active = state.runningSessionIds.includes(id)
+            || state.queuedSessionIds.includes(id)
+            || (state.currentSessionId === id && state.isStreaming);
+        if (active) {
+            void Promise.resolve(api.cancelStream(id)).catch((err) => {
+                log.chat.error(`Could not stop the running turn for session ${id} before deleting it`, err);
+            });
+        }
+        addPendingDelete(id);
+        const pending = { id };
+        pendingRemovalRef.current = pending;
+        setPendingRemoval(pending);
+        removalTimer.current = window.setTimeout(() => flushPendingDelete(), CHAT_DELETE_UNDO_MS);
+    }, [addPendingDelete, flushPendingDelete]);
+
+    const undoPendingDelete = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        setPendingRemoval(null);
+        if (pending) {
+            removePendingDelete(pending.id);
+            setRestoreFocusId(pending.id);
+        }
+    }, [removePendingDelete]);
+
+    // Closing or reloading doesn't cancel a deletion; only Undo does. The delete goes out with
+    // keepalive on unload so it lands after the page is gone.
+    const flushOnClose = useRef(flushPendingDelete);
+    flushOnClose.current = flushPendingDelete;
+    useEffect(() => {
+        const flush = () => flushOnClose.current(true);
+        window.addEventListener('pagehide', flush);
+        window.addEventListener('beforeunload', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            window.removeEventListener('beforeunload', flush);
+            flush();
+        };
+    }, []);
 
     const isCollapsed = collapsed && !phone;
     const contextSession = contextMenu && !phone && !isCollapsed
@@ -748,6 +802,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}
+                                        focusRow={s.id === restoreFocusId}
                                         contextOpen={contextSession?.id === s.id}
                                         startRename={renameTargetId === s.id}
                                         status={sessionRowStatus(s, live)}
@@ -755,7 +810,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         unsent={messageQueues[s.id]?.length ?? 0}
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
                                         onSelect={select}
-                                        onDelete={remove}
+                                        onDelete={startDelete}
                                         onPin={pinRow}
                                         onRename={renameRow}
                                         onCopyId={copyId}
@@ -795,6 +850,16 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 <div className="sb-copy-toast" role="status" aria-live="polite">
                     <Check size={13} aria-hidden="true" />
                     <span>{copyNotice}</span>
+                </div>
+            )}
+            {!isCollapsed && pendingRemoval && (
+                <div key={pendingRemoval.id} className="sb-copy-toast sb-delete-toast" role="status">
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{t('sidebar.chatDeleted')}</span>
+                    {/* The Delete button just left with its row; keep keyboard focus in the sidebar. */}
+                    <button type="button" className="sb-delete-undo" onClick={undoPendingDelete} autoFocus>
+                        <Undo2 size={12} aria-hidden="true" /> {t('docs.undo')}
+                    </button>
                 </div>
             )}
             {!isCollapsed && <DownloadChip />}
@@ -842,7 +907,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             {contextMenu && contextSession && (
                 <SessionContextMenu
                     session={contextSession}
-                    unsent={messageQueues[contextSession.id]?.length ?? 0}
                     x={contextMenu.x}
                     y={contextMenu.y}
                     returnFocusTo={contextMenu.returnFocusTo}
@@ -871,7 +935,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     onDelete={() => {
                         const id = contextSession.id;
                         closeContextMenu();
-                        void remove(id);
+                        startDelete(id);
                     }}
                 />
             )}
