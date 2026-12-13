@@ -1612,9 +1612,6 @@ class LemonadeProvider(LLMClient):
         # pylint: disable=protected-access
         self._backend._ensure_model_loaded(model_name)
 
-    def _extract_text(self, response: dict) -> str:
-        return response["choices"][0]["text"]
-
     def _handle_stream(self, response, request_started: float) -> Iterator[str]:
         """Yield prose as it arrives; end with the tool_calls sentinel if any.
 

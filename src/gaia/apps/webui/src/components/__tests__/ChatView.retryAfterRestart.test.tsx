@@ -174,3 +174,30 @@ describe('Try again after the backend restarted', () => {
         await waitFor(() => expect(sends).toEqual([QUESTION]));
     });
 });
+
+describe('Continue after the backend restarted', () => {
+    const RAN = 'Starting the hunt.\n\n'
+        + 'Before it stopped, it had started these tools: run_shell_command.\n\n'
+        + 'This answer was interrupted when GAIA closed. Send again to retry.';
+
+    it('picks up from what the turn did, keeping it, instead of asking again', async () => {
+        mockedApi.getSystemStatus.mockResolvedValue(READY);
+        server = [row(322, 'user', QUESTION), row(323, 'assistant', RAN)];
+        useChatStore.setState({ messages: [...server], systemStatus: READY });
+        render(<ChatView sessionId={SESSION.id} />);
+        const button = await screen.findByRole('button', { name: 'Continue' });
+        await act(async () => {
+            fireEvent.click(button);
+        });
+
+        await waitFor(() => expect(sends).toEqual(['Continue your answer from where it stopped.']));
+        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+    });
+
+    it('is not offered when the turn had started no tool', async () => {
+        mockedApi.getSystemStatus.mockResolvedValue(READY);
+        render(<ChatView sessionId={SESSION.id} />);
+        await screen.findByRole('button', { name: 'Try again' });
+        expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    });
+});

@@ -2179,6 +2179,40 @@ TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {
     }
 }
 
+// No terminal here, so without --yes nobody can be asked and nothing is downloaded.
+TEST_F(GaiacppCli, ModelsPullAsksFirstUnlessYesAndShowsProgress) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"Missing-GGUF","downloaded":false,"size":1.0}]})");
+    mock.setPullStream(
+        "event: progress\ndata: {\"file\":\"m.gguf\",\"file_index\":1,\"total_files\":1,"
+        "\"bytes_downloaded\":500000000,\"bytes_total\":1000000000,\"percent\":50}\n\n"
+        "event: progress\ndata: {\"file\":\"m.gguf\",\"file_index\":1,\"total_files\":1,"
+        "\"bytes_downloaded\":1000000000,\"bytes_total\":1000000000,\"percent\":100}\n\n"
+        "event: complete\ndata: {\"percent\":100}\n\n");
+    auto pull = [&](const std::string& extra) {
+        return gaia::ProcessRunner::run(bin + " models pull Missing-GGUF --base-url " + mock.baseUrl() + extra,
+                                        30000, (dir_ / "work").string(), isolated());
+    };
+
+    const gaia::ProcessResult asked = pull("");
+    EXPECT_EQ(asked.exitCode, 1) << asked.stderr_output;
+    EXPECT_NE(asked.stderr_output.find("Missing-GGUF is not downloaded (1.0 GB)"), std::string::npos)
+        << asked.stderr_output;
+    EXPECT_NE(asked.stderr_output.find("--yes"), std::string::npos) << asked.stderr_output;
+    EXPECT_TRUE(mock.receivedPullBodies().empty());
+
+    const gaia::ProcessResult yes = pull(" --yes");
+    ASSERT_EQ(yes.exitCode, 0) << yes.stderr_output;
+    EXPECT_NE(yes.stdout_output.find("Downloaded Missing-GGUF"), std::string::npos) << yes.stdout_output;
+    EXPECT_NE(yes.stderr_output.find("Missing-GGUF: 50% (0.5 / 1.0 GB)"), std::string::npos) << yes.stderr_output;
+    EXPECT_NE(yes.stderr_output.find("Missing-GGUF: 100% (1.0 / 1.0 GB)"), std::string::npos) << yes.stderr_output;
+    EXPECT_EQ(yes.stderr_output.find("[y/N]"), std::string::npos) << yes.stderr_output;
+    ASSERT_EQ(mock.receivedPullBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedPullBodies()[0]), json({{"model_name", "Missing-GGUF"}, {"stream", true}}));
+}
+
 TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
     // Each run reads one file then answers, so two requests carry the setting.
     const auto effortsSent = [this](const std::string& args, const std::map<std::string, std::string>& env) {

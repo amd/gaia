@@ -120,4 +120,11 @@ dependencies:
       pypi.yml. This lane triggers on the files that change packaging:
       electron-builder.yml, package.json, main.cjs, bin/ and services/.
 
+  test_mobile.yml:
+    src/gaia/apps/webui/**: >-
+      The phone app installs the Agent UI's packages only so its type-check can
+      follow @webui imports. It triggers on what that reads: the Agent UI's
+      src/, package.json, lockfile and tsconfig. The rest of the folder (build,
+      Electron, visual tests) is covered by test_electron.yml.
+
 orphans: {}

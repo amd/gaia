@@ -5950,6 +5950,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
         refusal_failure = None
         captured_steps = []  # Collect agent steps for DB persistence
+        run.steps = captured_steps
         persisted_policy_block_msg_id = None
         persisted_policy_block_content = None
         step_id = 0
@@ -6181,6 +6182,13 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["detail"] = event.get("detail", "")
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        # Whole, unlike the detail: a cut-off turn names what it ran.
+                        args = event.get("args")
+                        command = (
+                            args.get("command") if isinstance(args, dict) else None
+                        )
+                        if isinstance(command, str) and command.strip():
+                            tool_step["command"] = command
                 elif event_type == "tool_end" and captured_steps:
                     tool_step = _find_last_tool_step(captured_steps)
                     if tool_step is not None:
@@ -6973,7 +6981,7 @@ async def _run_chat_lifecycle(
 
     session_id = request.session_id
     outcome = _RunOutcome()
-    journal = TurnJournal(db, session_id)
+    journal = TurnJournal(db, session_id, steps=lambda: getattr(run, "steps", None))
     shutting_down = False
 
     def _emit(data: str) -> None:
