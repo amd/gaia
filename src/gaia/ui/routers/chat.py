@@ -1393,6 +1393,11 @@ class ContextUnavailable(WireModel):
 
     available: Literal[False]
     reason: str
+    # Stable code for ``reason``, when GAIA wrote it or coded an agent's own
+    # error, so the UI can translate the framing. An older UI shows ``reason``.
+    reason_code: Optional[str] = None
+    # An agent error's own words, beside ``measurement_failed``, when it has any.
+    reason_detail: Optional[str] = None
 
 
 @router.get(

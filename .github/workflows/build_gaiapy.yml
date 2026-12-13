@@ -308,7 +308,7 @@ jobs:
   distro-smoke:
     name: Smoke-test linux-x64 on ${{ matrix.name }}
     needs: freeze
-    if: ${{ !inputs.platforms || contains(format(' {0} ', inputs.platforms), ' linux-x64 ') }}
+    if: ${{ !cancelled() && needs.freeze.result == 'success' && (!inputs.platforms || contains(format(' {0} ', inputs.platforms), ' linux-x64 ')) }}
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     timeout-minutes: 30

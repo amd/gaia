@@ -258,6 +258,52 @@ TEST(DeclinedCalls, AWordThatOnlyContainsAgainIsNotARetry) {
     EXPECT_TRUE(agent.ran.empty());
 }
 
+// A negated re-ask does not lift the decline, including the "not to" forms:
+// only a negator, an optional "to", then a negatable verb is a negation.
+TEST(DeclinedCalls, NotToNegationsDoNotLiftADecline) {
+    for (const char* message :
+         {"I said not to do it", "I told you not to run it", "do not proceed", "please don't proceed"}) {
+        bench::MockLlmServer mock;
+        DeclineAgent agent(cfgFor(mock));
+        agent.initForTest();
+        mock.pushResponse(shell("c1", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("clean up");
+        ASSERT_EQ(agent.asked.size(), 1u) << message;
+
+        agent.reply = ToolConfirmResult::ALLOW_ONCE;
+        mock.pushResponse(shell("c2", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery(message);
+
+        EXPECT_EQ(agent.asked.size(), 1u) << message;
+        EXPECT_TRUE(agent.ran.empty()) << message;
+    }
+}
+
+// Ordinary re-asks still lift; "why not" is a question, not a negation, and a
+// verb the negation list does not name ("worry") does not negate a re-ask.
+TEST(DeclinedCalls, OrdinaryReasksStillLiftADecline) {
+    for (const char* message :
+         {"run it again", "go ahead", "why not run it again?", "not to worry, run it again"}) {
+        bench::MockLlmServer mock;
+        DeclineAgent agent(cfgFor(mock));
+        agent.initForTest();
+        mock.pushResponse(shell("c1", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("clean up");
+        ASSERT_EQ(agent.asked.size(), 1u) << message;
+
+        agent.reply = ToolConfirmResult::ALLOW_ONCE;
+        mock.pushResponse(shell("c2", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery(message);
+
+        EXPECT_EQ(agent.asked.size(), 2u) << message;
+        EXPECT_EQ(agent.ran, (std::vector<std::string>{"rm old.log"})) << message;
+    }
+}
+
 TEST(DeclinedCalls, AClearedChatForgetsThem) {
     bench::MockLlmServer mock;
     DeclineAgent agent(cfgFor(mock));

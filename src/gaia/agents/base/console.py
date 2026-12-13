@@ -538,8 +538,13 @@ class OutputHandler(ABC):
         ...
 
     @abstractmethod
-    def print_warning(self, warning_message: str):
-        """Print warning message."""
+    def print_warning(self, warning_message: str, key=None, params=None):
+        """Print warning message.
+
+        ``key``/``params`` name a frontend message for translation (see
+        ``#7116``); consoles without a translated surface show the English
+        ``warning_message`` as before.
+        """
         ...
 
     @abstractmethod
@@ -2216,12 +2221,14 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         else:
             print(f"🔄 STATE: {state_message}")
 
-    def print_warning(self, warning_message: str):
+    def print_warning(self, warning_message: str, key=None, params=None):
         """
         Print a warning message
 
         Args:
             warning_message: Warning message to display
+            key: Frontend message key for translation, if any
+            params: Interpolation params for ``key``
         """
         warning_message = _terminal_safe(warning_message)
         if self.rich_available:
@@ -3100,7 +3107,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
     def print_error(self, error_message: str, recoverable: bool = False):
         """No-op implementation."""
 
-    def print_warning(self, warning_message: str):
+    def print_warning(self, warning_message: str, key=None, params=None):
         """No-op implementation."""
 
     def print_info(self, message: str):
