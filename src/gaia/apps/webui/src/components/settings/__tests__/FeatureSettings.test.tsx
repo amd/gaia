@@ -325,10 +325,12 @@ describe('FeatureSettings', () => {
             .map((row) => row.getAttribute('data-part'));
         // Document search works on both agents.
         expect(noted).toEqual(['media']);
-        // Only Full-featured's memory shares the search model.
+        // Only Full-featured uses the embedding search model; Fast and light searches by words.
         expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
-        // So here turning Document search off frees it, Memory or not.
-        expect(container.querySelector('[data-part="document_search"]')).toHaveTextContent('Turning it off frees the search model: 0.8 GB');
+        const docs = container.querySelector('[data-part="document_search"]');
+        expect(docs).toHaveTextContent('search them by words');
+        expect(docs).not.toHaveTextContent('by meaning');
+        expect(docs).not.toHaveTextContent('frees the search model');
     });
 
     it('on Full-featured, Helper agents is the part that does nothing', async () => {

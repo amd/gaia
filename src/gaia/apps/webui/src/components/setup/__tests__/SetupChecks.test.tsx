@@ -163,4 +163,9 @@ describe('Checking this PC', () => {
         expect(row('Model server')).toHaveClass('is-failed');
         expect(row('Models for this PC')).toHaveClass('is-waiting');
     });
+
+    it('names every GPU the model server found', () => {
+        show({ hardware: { ...HARDWARE, gpu_name: 'AMD Radeon RX 7900 XTX', gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 780M'] } });
+        expect(row('Processor, GPU and NPU')).toHaveTextContent('AMD Radeon RX 7900 XTX · AMD Radeon 780M · Ryzen AI NPU');
+    });
 });

@@ -26,6 +26,7 @@ var (
 	removeModel      = (*lemonade.Client).RemoveCustomModel
 	readCustomModels = lemonade.ReadCustomModels
 	readChosenModels = lemonade.ReadChosenModels
+	readExperimental = lemonade.ExperimentalBackends
 	openInstallPage  = browser.Open
 )
 

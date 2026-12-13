@@ -15,35 +15,22 @@
 #include <string>
 
 #include "gaia/types.h"
+#include "text_util.h"
 
 namespace gaia {
 namespace paths {
 
 /// Python's str.strip() for the ASCII whitespace environment values carry.
-inline std::string trim(const std::string& value) {
-    constexpr const char* kWhitespace = " \t\r\n\f\v";
-    const std::string::size_type first = value.find_first_not_of(kWhitespace);
-    if (first == std::string::npos) return "";
-    const std::string::size_type last = value.find_last_not_of(kWhitespace);
-    return value.substr(first, last - first + 1);
-}
+inline std::string trim(const std::string& value) { return detail::trimAllSpace(value); }
 
-/// The environment variable, with no way to tell an unset variable from an
-/// empty one other than the return value.
-inline bool readEnv(const std::string& name, std::string& value) {
-#ifdef _MSC_VER
-    char* raw = nullptr;
-    std::size_t length = 0;
-    if (_dupenv_s(&raw, &length, name.c_str()) != 0 || !raw) return false;
-    value = raw;
-    std::free(raw);
-    return true;
-#else
-    const char* raw = std::getenv(name.c_str());
-    if (!raw) return false;
-    value = raw;
-    return true;
-#endif
+/// The environment variable as UTF-8, with no way to tell an unset variable
+/// from an empty one other than the return value.
+inline bool readEnv(const std::string& name, std::string& value) { return readEnvVar(name.c_str(), value); }
+
+/// The variable as UTF-8, or empty when it is unset.
+inline std::string envValue(const std::string& name) {
+    std::string value;
+    return readEnv(name, value) ? value : std::string();
 }
 
 /// True when the variable exists, even if its value is empty. Callers that must
@@ -71,7 +58,7 @@ inline std::string expandUser(const std::string& value) {
     const std::string home = homeDir();
     if (home.empty()) return value;
     if (value.size() == 1) return home;
-    return (std::filesystem::path(home) / value.substr(2)).string();
+    return (std::filesystem::u8path(home) / std::filesystem::u8path(value.substr(2))).u8string();
 }
 
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that
@@ -140,20 +127,27 @@ inline std::string expandEnv(const std::string& value) {
 /// then expand variables.
 inline std::string normalize(const std::string& raw) { return expandEnv(expandUser(trim(raw))); }
 
-/// $GAIA_HOME when set and non-blank, else .gaia under the home folder. Empty
-/// when neither is set.
-inline std::string gaiaHome() {
-    const std::string chosen = normalize(getEnvVar("GAIA_HOME"));
-    if (!chosen.empty()) return chosen;
+/// ~/.gaia, the home of a process with neither override: Python's
+/// default_gaia_home(). Empty when the home folder is not set.
+inline std::string defaultGaiaHome() {
     const std::string home = homeDir();
-    return home.empty() ? "" : (std::filesystem::path(home) / ".gaia").string();
+    return home.empty() ? "" : (std::filesystem::u8path(home) / ".gaia").u8string();
 }
 
-/// The user skill root: $GAIA_HOME/skills, else ~/.gaia/skills. Empty when no
-/// home can be found.
+/// $GAIA_HOME when set and non-blank, else $GAIA_CONFIG_DIR, else ~/.gaia.
+/// Python's gaia_home() precedence; empty when no home can be found.
+inline std::string gaiaHome() {
+    for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
+        const std::string chosen = normalize(envValue(var));
+        if (!chosen.empty()) return chosen;
+    }
+    return defaultGaiaHome();
+}
+
+/// The user skill root: <gaiaHome()>/skills. Empty when no home can be found.
 inline std::string userSkills() {
     const std::string home = gaiaHome();
-    return home.empty() ? "" : (std::filesystem::path(home) / "skills").string();
+    return home.empty() ? "" : (std::filesystem::u8path(home) / "skills").u8string();
 }
 
 }  // namespace paths

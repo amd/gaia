@@ -43,6 +43,10 @@ GAIA_API std::string sectionDigest(const std::string& text);
 GAIA_API std::vector<SkillSection> parseSkillSections(const std::string& body);
 GAIA_API std::string renderSkillSections(const std::vector<SkillSection>& sections);
 
+/// The section named by a slug, or by its heading as written; nullptr when none.
+GAIA_API const SkillSection* findSkillSection(const std::vector<SkillSection>& sections,
+                                              const std::string& slugOrHeading);
+
 /// Byte spans of `snippet` in `text`: exact matches, else matches with every
 /// run of whitespace interchangeable (a quote wrapped differently).
 GAIA_API std::vector<std::pair<size_t, size_t>> findSnippetSpans(const std::string& text,
@@ -55,7 +59,9 @@ struct GAIA_API SkillDelta {
     static constexpr const char* kReplaceSection = "replace_section";
     static constexpr const char* kReplaceSnippet = "replace_snippet";
     static constexpr const char* kDropSection = "drop_section";
+    static constexpr const char* kStaged = "staged";
     static constexpr const char* kActive = "active";
+    static constexpr const char* kArchived = "archived";
 
     std::string id;
     std::string baseName;
@@ -87,8 +93,25 @@ struct GAIA_API ResolvedSkill {
     std::vector<std::string> applied;  // ids, in the order they applied
 };
 
+/// How much larger a learned overlay may make a skill, in estimated tokens.
+constexpr int kMaxOverlayTokens = 120;
+/// The most text one delta may carry, in characters.
+constexpr size_t kMaxDeltaPayloadChars = 2000;
+
+/// Prompt tokens for `text`, as the Python agent estimates them (characters / 4).
+GAIA_API int estimateSkillTokens(const std::string& text);
+
 /// `base` with the resolvable `deltas` composed in. Never throws: a delta that
 /// cannot apply cleanly is skipped with a note and the authored text stands.
 GAIA_API ResolvedSkill resolveSkillBody(const std::string& base, std::vector<SkillDelta> deltas);
+
+/// Why `delta` must not be stored over `base` beside the active rows in
+/// `existing`, or "" when it may. Provenance is the caller's to judge.
+GAIA_API std::string skillDeltaRefusal(const std::string& base, const SkillDelta& delta,
+                                       const std::vector<SkillDelta>& existing);
+
+/// Two deltas with the same key are the same lesson learned twice: the later
+/// one retires the earlier instead of stacking on it.
+GAIA_API std::string supersessionKey(const SkillDelta& delta);
 
 }  // namespace gaia

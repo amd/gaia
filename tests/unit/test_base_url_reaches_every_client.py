@@ -128,7 +128,9 @@ def test_print_mode_points_every_client_at_the_base_url(monkeypatch):
         return 0
 
     monkeypatch.setattr(print_mode, "run", fake_run)
-    monkeypatch.setattr(sys, "argv", ["gaia", "-p", "hi", "--base-url", DEAD])
+    monkeypatch.setattr(
+        sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", "--base-url", DEAD]
+    )
     with pytest.raises(SystemExit) as exc:
         cli.main()
 

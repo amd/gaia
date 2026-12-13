@@ -14,12 +14,7 @@ export const STATE_LABELS: Record<LocalModelState, string> = {
     not_downloaded: 'Not downloaded',
 };
 
-/** The backend's recommendation notes (gaia/llm/recommended_models.py), mapped to locale keys. */
-export const RECOMMENDED_NOTES: Record<string, MessageKey> = {
-    'best overall, fastest': 'settings.model.note.bestFastest',
-    cheapest: 'settings.model.note.cheapest',
-    'most truthful': 'settings.model.note.mostTruthful',
-};
+export { RANK_NOTES as RECOMMENDED_NOTES } from '../utils/modelList.core';
 
 /** "GPU · Vulkan" for a loaded model, "GPU · Vulkan (expected)" before it loads. */
 export function placementText(p: ModelPlacement | null | undefined, t: Translate = tEn): string | null {

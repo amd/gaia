@@ -20,7 +20,7 @@ from gaia.ui.sidecar import relay
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, context_supported
 from gaia.ui.sse_handler import SSEOutputHandler
 
-_USAGE = {"window": 65536, "used": 1234, "model": "Qwen3.6-35B-A3B-GGUF"}
+_USAGE = {"window": 65536, "used": 1234, "model": "Qwen4-35B-A3B-GGUF"}
 
 
 def _events(handler):
@@ -358,7 +358,7 @@ def test_the_sidecar_payload_has_every_field_the_panel_reads(monkeypatch):
         system_prompt = "You are GAIA."
         _openai_tools = [{"type": "function", "function": {"name": "read_file"}}]
         _tools_registry = {"read_file": object(), "write_file": object()}
-        model_id = "Qwen3.6-35B-A3B-GGUF"
+        model_id = "Qwen4-35B-A3B-GGUF"
 
     def no_server(base_url, headers):
         raise ConnectionError("no Lemonade in unit tests")
@@ -382,7 +382,7 @@ def test_the_sidecar_payload_has_every_field_the_panel_reads(monkeypatch):
         "model",
     ):
         assert key in usage, key
-    assert usage["model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert usage["model"] == "Qwen4-35B-A3B-GGUF"
     assert usage["window"] > 0
     assert usage["turns_in_view"] == 1
     assert sum(c["tokens"] for c in usage["categories"]) == usage["used"]

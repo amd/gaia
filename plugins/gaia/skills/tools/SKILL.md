@@ -13,8 +13,7 @@ starts in under 50 ms. Over MCP it runs no model of its own; it serves tools.
 ## When its tools help
 
 - **Documents:** `index_document` then `query_documents` find the passages of PDFs,
-  Word files and text that answer a question, with file and page. PDFs need
-  `pdftotext` (poppler) on Windows and Linux.
+  Word files and text that answer a question, with file and page.
 - **Code:** `index_codebase` then `search_code` find code across a project.
 
 Both rank by keywords, and also by meaning when `gaiacpp` was started with

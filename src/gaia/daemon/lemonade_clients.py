@@ -19,7 +19,8 @@ The policy, in three rules:
    ``gaia llm`` calls does not reload the model every time.
 2. **Nobody here, the server goes.** Once no lease has been held *and* the
    server has served no request for ``lemonade_idle_timeout_minutes``
-   (``gaia config``; 0 turns it off), GAIA's server is stopped outright. The
+   (``gaia config``; 0 turns it off), the idle sidecar agents and GAIA's
+   server are stopped outright. The
    next client starts it again, and a client that finds it stopped mid-request
    restarts it and sends the request once more.
 
@@ -244,6 +245,9 @@ class LemonadeClients:
         self._looked = False
         self._last_sweep = clock()
         self._empty_since: Optional[float] = clock()
+        # An app has registered with this daemon at some point, so it exits
+        # once the last one has gone (gaia.daemon.lifetime).
+        self._app_seen = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._timeout_error: Optional[str] = None
@@ -320,6 +324,8 @@ class LemonadeClients:
             if not client.agent:
                 self._generation += 1
                 self._empty_since = None
+                if kind == "app":
+                    self._app_seen = True
             count = len(self._users())
         logger.info(
             "lemonade clients: %s registered (%s%s, pids %s); %d connected",
@@ -389,11 +395,13 @@ class LemonadeClients:
             clients = [c.to_dict() for c in self._clients.values()]
             empty_since = self._empty_since
             active_at = self._active_at
+            app_seen = self._app_seen
         now = self._clock()
         idle = None if empty_since is None else now - empty_since
         return {
             "clients": clients,
             "idle_seconds": idle,
+            "app_seen": app_seen,
             "seconds_since_request": None if active_at is None else now - active_at,
             "idle_timeout_error": self._timeout_error,
         }
@@ -575,6 +583,9 @@ class LemonadeClients:
             # Restart the clock either way, so a failed stop is not retried
             # every sweep.
             self._empty_since = now
+        # An agent a command started would otherwise outlive the server; first,
+        # so it can't load a model back.
+        self._stop_idle_agents(generation)
         try:
             stopped = self._owner.stop(
                 reason=(

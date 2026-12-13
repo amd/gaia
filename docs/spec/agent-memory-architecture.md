@@ -1278,8 +1278,11 @@ Different areas of your life produce different knowledge. Without scoping, the s
 
 - `init_memory(context="work")` sets the active context at startup
 - `set_memory_context("personal")` switches mid-session
-- A default (`global`) session reads every context: `global` means "unscoped",
-  not "a context named global". An agent that set its own context reads that
+- A default (`global`) session reads every context except another
+  workspace's (`workspace:<root>`): `global` means "unscoped", not "a context
+  named global". Inside a project, facts, notes, skills and errors the
+  extractor picks up are filed under that project's `workspace:<root>`
+  unless it tags them `"scope": "user"`. An agent that set its own context reads that
   context plus `global`.
 - `remember()` always files under the active context; the model cannot pass a label
 - `recall()` searches across all contexts by default, filterable with `context=`
@@ -1294,13 +1297,11 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | Where | sensitive=0 (default) | sensitive=1 |
 |---|---|---|
 | Session context (start of the first user message) | Included | Never included |
-| `recall()` results | Returned | Returned for any filtered call; a bare `recall()` skips them |
+| `recall()` results | Returned | Returned only when the user's own message this turn asks for them |
 | Tool history `args` | Full args logged | Args redacted to keys only |
 | Dashboard | Normal display | Badge, content blurred until clicked |
 
-The LLM can still access sensitive data via `recall()` -- it just won't be broadcast in the session context at the start of the first user message, where it could leak into logs or debugging output.
-
-The one exception is a **filterless** `recall()`. That is the browse an unprompted greeting makes, and on a cloud-backed session everything it returns is sent to the provider, so it holds sensitive rows back. Any filter -- a `query`, a `category`, an `entity`, a time bound -- returns them as before (#3673).
+The LLM reaches sensitive data through `recall()` only when the user's own message this turn asks for it: it names sensitive, private, secret, password or PIN, or asks to forget or delete something. A filter alone no longer brings sensitive rows back, so text read from a file or page can't have the model read them out. Every call that holds rows back says how many (`sensitive_withheld`). `search_past_conversations` holds back, the same way, past turns that repeat a current sensitive memory.
 
 ---
 

@@ -132,6 +132,33 @@ describe('Composer "/" skill commands', () => {
         expect(box().value).toBe('/garden-kit:plant-care ');
     });
 
+    it('matches a plugin skill or hyphenated skill by partial name and inserts the full /name', async () => {
+        const onSubmit = vi.fn();
+        mockedApi.listSkills.mockResolvedValue({
+            skills: [
+                ...SKILLS,
+                skill('pstack:bro', 'Restate the last message in plain human language.'),
+                skill('pstack:in-your-own-words', 'Restate goals in your own words.'),
+            ],
+            invalid: {},
+        });
+        render(<Harness onSubmit={onSubmit} />);
+        type('/bro');
+
+        const options = await screen.findAllByRole('option');
+        expect(options.map((o) => o.textContent)).toEqual(['/pstack:broRestate the last message in plain human language.']);
+        fireEvent.keyDown(box(), { key: 'Enter' });
+
+        expect(box().value).toBe('/pstack:bro ');
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        type('rewrite this with /research');
+        const researchOptions = await screen.findAllByRole('option');
+        expect(researchOptions.map((o) => o.textContent)).toEqual(['/web-researchResearch a topic on the web.']);
+        fireEvent.keyDown(box(), { key: 'Tab' });
+        expect(box().value).toBe('rewrite this with /web-research ');
+    });
+
     it('stays shut for paths, links, words glued to text and unknown names', async () => {
         render(<Harness />);
         for (const text of ['/tmp/notes.txt', 'open /tmp/', 'see https://x.test/p', 'and/p', '/zzz', 'say /pdf ']) {

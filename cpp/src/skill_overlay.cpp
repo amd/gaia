@@ -7,6 +7,7 @@
 #include <map>
 
 #include "sha256.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -52,6 +53,12 @@ size_t spaceRun(const std::string& s, size_t i) {
 
 bool blank(const std::string& s) { return spaceRun(s, 0) == s.size(); }
 
+size_t countChars(const std::string& s) {
+    size_t n = 0;
+    for (unsigned char c : s) n += (c & 0xC0) != 0x80;
+    return n;
+}
+
 struct Heading {
     int level = 0;
     std::string text;
@@ -96,29 +103,6 @@ std::string nextFence(const std::string& line, const std::string& fence) {
     }
     if (mark == fence[0] && marker.size() >= fence.size() && blank(info)) return "";
     return fence;
-}
-
-std::vector<std::string> splitLines(const std::string& body) {
-    std::vector<std::string> lines;
-    size_t start = 0;
-    for (;;) {
-        const size_t nl = body.find('\n', start);
-        if (nl == std::string::npos) {
-            lines.push_back(body.substr(start));
-            return lines;
-        }
-        lines.push_back(body.substr(start, nl - start));
-        start = nl + 1;
-    }
-}
-
-std::string joinLines(const std::vector<std::string>& lines) {
-    std::string out;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (i) out += '\n';
-        out += lines[i];
-    }
-    return out;
 }
 
 // A payload value as text. false when it is anything but text; a missing key is empty text.
@@ -200,6 +184,12 @@ bool applyBucket(const SkillSection& section, const std::vector<const SkillDelta
     return true;
 }
 
+SkillDelta asActive(SkillDelta d) {
+    d.status = SkillDelta::kActive;
+    d.supersededBy.clear();
+    return d;
+}
+
 }  // namespace
 
 std::string SkillSection::digest() const { return sectionDigest(text); }
@@ -272,7 +262,7 @@ std::vector<SkillSection> parseSkillSections(const std::string& body) {
     std::vector<std::string> buf;
 
     auto flush = [&] {
-        const std::string text = joinLines(buf);
+        const std::string text = detail::join(buf, "\n");
         if (slug == kPreambleSlug && blank(text)) return;
         std::string unique = slug;
         auto it = seen.find(slug);
@@ -285,7 +275,7 @@ std::vector<SkillSection> parseSkillSections(const std::string& body) {
     };
 
     std::string fence;
-    for (const std::string& line : splitLines(body)) {
+    for (const std::string& line : detail::splitLines(body)) {
         Heading h;
         if (fence.empty() && matchHeading(line, h)) {
             flush();
@@ -310,6 +300,17 @@ std::string renderSkillSections(const std::vector<SkillSection>& sections) {
         out += sections[i].text;
     }
     return out;
+}
+
+const SkillSection* findSkillSection(const std::vector<SkillSection>& sections, const std::string& slugOrHeading) {
+    for (const auto& s : sections) {
+        if (s.slug == slugOrHeading) return &s;
+    }
+    const std::string wanted = slugifyHeading(slugOrHeading);
+    for (const auto& s : sections) {
+        if (s.slug == wanted) return &s;
+    }
+    return nullptr;
 }
 
 std::vector<std::pair<size_t, size_t>> findSnippetSpans(const std::string& text, const std::string& snippet) {
@@ -364,6 +365,8 @@ std::string replaceSnippet(const std::string& text, const std::string& snippet, 
     return out;
 }
 
+int estimateSkillTokens(const std::string& text) { return static_cast<int>(countChars(text) / 4); }
+
 ResolvedSkill resolveSkillBody(const std::string& base, std::vector<SkillDelta> deltas) {
     ResolvedSkill out;
     out.body = base;
@@ -409,6 +412,84 @@ ResolvedSkill resolveSkillBody(const std::string& base, std::vector<SkillDelta> 
     }
     out.body = renderSkillSections(kept);
     return out;
+}
+
+std::string skillDeltaRefusal(const std::string& base, const SkillDelta& delta,
+                              const std::vector<SkillDelta>& existing) {
+    if (!knownKind(delta.kind)) {
+        return "Unknown kind of change '" + delta.kind + "'. Use replace_section or replace_snippet.";
+    }
+    if (!delta.payload.is_object()) return "The change has no readable content.";
+    size_t payloadChars = 0;
+    for (const auto& [key, value] : delta.payload.items()) {
+        (void)key;
+        payloadChars += countChars(value.is_string() ? value.get<std::string>() : value.dump());
+    }
+    if (payloadChars > kMaxDeltaPayloadChars) {
+        return "The change is " + std::to_string(payloadChars) + " characters, over the " +
+               std::to_string(kMaxDeltaPayloadChars) +
+               "-character limit. Change a smaller section, or replace only the part that is wrong.";
+    }
+
+    const std::vector<SkillSection> sections = parseSkillSections(base);
+    const SkillSection* section = nullptr;
+    std::string slugs;
+    for (const auto& s : sections) {
+        if (s.slug == delta.anchorSection) section = &s;
+        slugs += (slugs.empty() ? "" : ", ") + s.slug;
+    }
+    if (!section) {
+        return "This skill has no section '" + delta.anchorSection + "'. Its sections: " +
+               (slugs.empty() ? "(none)" : slugs) + ".";
+    }
+
+    std::string oldText, newText, bodyText;
+    if (!payloadText(delta.payload, "old", oldText) || !payloadText(delta.payload, "new", newText) ||
+        !payloadText(delta.payload, "body", bodyText)) {
+        return "The change has no readable content.";
+    }
+    if (delta.kind == SkillDelta::kReplaceSnippet) {
+        if (oldText.empty()) return "A snippet change needs the exact text to replace.";
+        if (findSnippetSpans(section->text, oldText).empty()) {
+            return "The text to replace is not in section '" + delta.anchorSection +
+                   "'. Line breaks do not have to match, but the words do.";
+        }
+    }
+    if (delta.kind != SkillDelta::kDropSection) {
+        const std::string produced = delta.kind == SkillDelta::kReplaceSection
+                                         ? bodyText
+                                         : replaceSnippet(section->text, oldText, newText);
+        // An emptied section reads as corrected while the rule it held is gone.
+        if (blank(produced)) return "The change would leave section '" + delta.anchorSection + "' empty.";
+        if (!section->heading.empty()) {
+            const std::vector<SkillSection> parsed = parseSkillSections(produced);
+            if (parsed.empty() || parsed[0].isPreamble()) {
+                return "The change would delete the '" + std::string(static_cast<size_t>(section->level), '#') +
+                       " " + section->heading + "' line, merging this section into the one above it. Keep the heading.";
+            }
+        }
+    }
+
+    std::vector<SkillDelta> candidate;
+    for (const SkillDelta& d : existing) candidate.push_back(asActive(d));
+    candidate.push_back(asActive(delta));
+    const int grown = estimateSkillTokens(resolveSkillBody(base, candidate).body) - estimateSkillTokens(base);
+    if (grown > kMaxOverlayTokens) {
+        return "The change would make the skill " + std::to_string(grown) +
+               " tokens larger than the authored version, over the " + std::to_string(kMaxOverlayTokens) +
+               "-token ceiling for learned changes. Replace a section instead of adding to one.";
+    }
+    return "";
+}
+
+std::string supersessionKey(const SkillDelta& delta) {
+    json key = json::array({delta.baseName, delta.scope, delta.anchorSection, delta.kind});
+    if (delta.kind == SkillDelta::kReplaceSnippet) {
+        std::string oldText;
+        if (delta.payload.is_object()) payloadText(delta.payload, "old", oldText);
+        key.push_back(oldText);
+    }
+    return key.dump();
 }
 
 }  // namespace gaia

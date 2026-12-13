@@ -77,7 +77,7 @@ def _loads(calls):
 def test_only_the_embedder_backend_is_managed_under_either_name(not_macos):
     assert manages_embedder_backend(DEFAULT_EMBEDDING_MODEL)
     assert manages_embedder_backend("embeddinggemma-300m-GGUF")
-    assert not manages_embedder_backend("Qwen3.6-35B-A3B-GGUF")
+    assert not manages_embedder_backend("Qwen4-35B-A3B-GGUF")
     assert not manages_embedder_backend("Gemma-4-E4B-it-GGUF")
 
 
@@ -248,7 +248,7 @@ def test_the_first_embedding_loads_the_embedder_once(not_macos):
     """Lemonade's own auto-load would reuse a CPU pin saved by an older GAIA."""
     calls = []
     client = _recording_client(calls)
-    client.model = "Qwen3.6-35B-A3B-GGUF"
+    client.model = "Qwen4-35B-A3B-GGUF"
 
     client.embeddings("one", model=DEFAULT_EMBEDDING_MODEL)
     client.embeddings("two", model=DEFAULT_EMBEDDING_MODEL)
@@ -261,7 +261,7 @@ def test_the_first_embedding_loads_the_embedder_once(not_macos):
         "embeddings",
     ]
     assert _loads(calls)[0]["llamacpp_backend"] == "vulkan"
-    assert client.model == "Qwen3.6-35B-A3B-GGUF"
+    assert client.model == "Qwen4-35B-A3B-GGUF"
 
 
 def test_other_embedders_are_not_loaded_first(not_macos):
@@ -290,9 +290,9 @@ def test_chat_models_get_no_embedder_ubatch_or_backend(not_macos):
     calls = []
     client = _recording_client(calls)
 
-    client.load_model("Qwen3.6-35B-A3B-GGUF", prompt=False)
+    client.load_model("Qwen4-35B-A3B-GGUF", prompt=False)
 
-    assert _loads(calls) == [{"model_name": "Qwen3.6-35B-A3B-GGUF"}]
+    assert _loads(calls) == [{"model_name": "Qwen4-35B-A3B-GGUF"}]
 
 
 # ── ROCm: the embedder runs on the CPU (#5267) ────────────────────────────
@@ -419,11 +419,11 @@ def test_embedded_lemonade_saves_the_embedder_ubatch_but_no_backend(
     tmp_path, not_macos
 ):
     options = _options_after_write_config(
-        tmp_path, {"builtin.Qwen3.6-35B-A3B-GGUF": {"ctx_size": 65536}}
+        tmp_path, {"builtin.Qwen4-35B-A3B-GGUF": {"ctx_size": 65536}}
     )
 
     assert options[DEFAULT_EMBEDDING_MODEL] == {"llamacpp_args": EMBEDDER_LLAMACPP_ARGS}
-    assert options["builtin.Qwen3.6-35B-A3B-GGUF"] == {"ctx_size": 65536}
+    assert options["builtin.Qwen4-35B-A3B-GGUF"] == {"ctx_size": 65536}
 
 
 @pytest.mark.parametrize("system", ["Darwin", "Windows", "Linux"])

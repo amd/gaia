@@ -8,6 +8,7 @@ import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
+import { ChatSummarySetting } from './ChatSummarySetting';
 import { EmbedderSetting } from './EmbedderSetting';
 
 /** Memory on/off and the way into the Memory dashboard. */
@@ -94,6 +95,7 @@ export function MemorySettings() {
                     </button>
                 </div>
             </section>
+            {!isFastAgent && <ChatSummarySetting />}
             {!isFastAgent && (
                 <section className="settings-card" aria-label={t('settings.memory.embedder.label')}>
                     <EmbedderSetting />

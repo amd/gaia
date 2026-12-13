@@ -10,6 +10,7 @@ import type { Session } from '../../../types';
 
 vi.mock('../../../services/api');
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const mockedApi = vi.mocked(api);
 

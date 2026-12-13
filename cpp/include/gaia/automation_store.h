@@ -53,6 +53,8 @@ public:
     static constexpr int kMaxAutomations = 25;
     static constexpr std::int64_t kMinIntervalSeconds = 5 * 60;
     static constexpr std::int64_t kMaxDelaySeconds = 366LL * 86400LL;
+    /// The most of a `prompt` or `check` an approval card shows; the rest is counted.
+    static constexpr size_t kConfirmShownBytes = 300;
     static constexpr int kCheckTimeoutSeconds = 60;
     static constexpr size_t kMaxCheckOutputChars = 4000;
 
@@ -124,6 +126,8 @@ public:
     static std::string formatShortWhen(double epoch, double nowEpoch);
 
     /// Plain-language approval summary for sidecar confirmation cards; empty for non-automation tools.
+    /// It shows what the automation will run (`prompt`, `check`, clipped to kConfirmShownBytes), and
+    /// every model-supplied part goes through visible(), so hidden characters read as [U+XXXX].
     static std::string confirmSummary(const std::string& tool, const json& args);
 
     /// confirmSummary, with an automation id in `ref` shown as that automation's name.

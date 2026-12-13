@@ -422,4 +422,15 @@ describe('AdvancedSettings capabilities', () => {
         const row = await screen.findByText((_, el) => el?.classList.contains('status-value') === true && seen(el.textContent).startsWith('محادثة'));
         expect(seen(row.textContent)).toBe('محادثة، استدعاء الأدوات، mtp (chat, tool calling, mtp)');
     });
+
+    it('lists every GPU, with memory beside the one it was read for', async () => {
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24,
+            gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 780M'],
+        }));
+        render(<AdvancedSettings />);
+
+        expect(await screen.findByText('AMD Radeon RX 7900 XTX (24.0 GB)')).toBeInTheDocument();
+        expect(screen.getByText('AMD Radeon 780M')).toBeInTheDocument();
+    });
 });

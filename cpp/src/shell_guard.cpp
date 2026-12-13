@@ -12,6 +12,7 @@
 
 #include "gaia/types.h"
 #include "gaia/workspace.h"
+#include "text_util.h"
 
 namespace fs = std::filesystem;
 
@@ -573,6 +574,16 @@ const Names& changingPrograms() {
     return names;
 }
 
+// Programs that only ever read the files they name, whatever their flags: the only ones a
+// read-only folder (a loaded skill's) is opened to. find qualifies without its actions.
+const Names& pureReaders() {
+    static const Names names = {"cat", "head", "tail", "wc", "ls", "dir", "grep", "egrep", "fgrep", "stat",
+                                "du", "df", "realpath", "readlink", "basename", "dirname", "md5sum", "sha1sum",
+                                "sha256sum", "sha512sum", "cksum", "nl", "diff", "cmp", "find", "cd", "pushd",
+                                "chdir", "pwd", "echo", "printf", "test", "[", "[[", "true", "false", ":"};
+    return names;
+}
+
 // Run by the shell itself, never looked up as a file.
 const Names& shellBuiltins() {
     static const Names names = {":", "true", "false", "echo", "printf", "pwd", "exit", "return", "break", "continue",
@@ -659,7 +670,7 @@ bool isLocalHost(std::string host) {
     } else if (std::count(host.begin(), host.end(), ':') == 1) {
         host.erase(host.find(':'));
     }
-    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    host = gaia::detail::lowerAscii(std::move(host));
     return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.rfind("127.", 0) == 0;
 }
 
@@ -787,11 +798,6 @@ bool awkProgramIsPlain(const std::string& program) {
     return true;
 }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 // A program's name for a message a person reads: a plain name as written, anything else (a path
 // with spaces, a name with a hidden character in it) as "this program".
 std::string named(const std::string& program) {
@@ -911,8 +917,8 @@ private:
         const auto mine = env_.find(name);
         if (mine != env_.end()) return {{mine->second}, false};
         // Not set anywhere this check can see: the shell or the command may give it a value.
-        const char* inherited = std::getenv(name.c_str());
-        return inherited ? Value{{inherited}, false} : Value{{}, true};
+        std::string inherited;
+        return readEnvVar(name.c_str(), inherited) ? Value{{inherited}, false} : Value{{}, true};
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.
@@ -930,7 +936,7 @@ private:
                 values = it->second.values;
             } else if (exported != env_.end()) {
                 values.push_back(exported->second);
-            } else if (const char* inherited = std::getenv(text.substr(i, end - i).c_str())) {
+            } else if (std::string inherited; readEnvVar(text.substr(i, end - i).c_str(), inherited)) {
                 values.push_back(inherited);
             }
             for (const auto& v : values) {
@@ -1185,7 +1191,8 @@ private:
 
     void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write) {
         const Workspace::Place where = ws_->locate(path, base);
-        if (!where.allowed) {
+        // A folder that may only be read (a loaded skill's) is outside to any program but a pure reader.
+        if (!where.allowed || ((write || changing_ || !reader_) && !where.system && ws_->readOnlyAt(where.real))) {
             outside(word, onePlace ? where.real : "");
             return;
         }
@@ -1277,7 +1284,9 @@ private:
         }
         const std::string target = operands[0].text();
         // Unset is the usual case, and then `cd name` means the folder here.
-        const bool cdPathSet = st.vars.count("CDPATH") || env_.count("CDPATH") || std::getenv("CDPATH") != nullptr;
+        std::string inheritedCdPath;
+        const bool cdPathSet =
+            st.vars.count("CDPATH") || env_.count("CDPATH") || readEnvVar("CDPATH", inheritedCdPath);
         const Value cdPath = cdPathSet ? lookup("CDPATH", st) : Value{{""}, false};
         const bool searched = cdPath.unknown || (!cdPath.values.empty() && !cdPath.values[0].empty());
         if (operands.size() > 1 || operands[0].unknown || target == "-" ||
@@ -1486,8 +1495,30 @@ private:
                 return;
             }
         }
-        name = lowered(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
+        name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+
+        // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
+        struct KeepReader {
+            bool& reader;
+            const bool was;
+            ~KeepReader() { reader = was; }
+        } keepReader{reader_, reader_};
+        reader_ = pureReaders().count(name) > 0;
+        if (name == "find") {
+            for (size_t i = from + 1; i < fields.size() && reader_; ++i) {
+                static const Names actions = {"-delete", "-exec", "-execdir", "-ok", "-okdir",
+                                              "-fprint", "-fprint0", "-fprintf", "-fls"};
+                if (fields[i].unknown || actions.count(fields[i].text())) reader_ = false;
+            }
+        }
+        // Standing in a read-only folder, a program that may write there writes with no name to judge.
+        if (ws_ && !reader_) {
+            for (const auto& folder : st.folders) {
+                if (ws_->readOnlyAt(folder)) outside(folder, folder, "It may only be read, and this command runs " +
+                                                                         named(name) + " there.");
+            }
+        }
 
         for (const auto& variable : call.prefixEnv) {
             // Set for one command only, cd reads these too, and their values are not followed here.
@@ -1904,7 +1935,7 @@ private:
     // do shell script "..." hands a line to /bin/sh, and a web address is opened by whatever handles it.
     void shellInAppleScript(const std::string& code, const State& st) {
         static const std::string marker = "do shell script";
-        const std::string lower = lowered(code);
+        const std::string lower = gaia::detail::lowerAscii(code);
         for (size_t at = code.find("://"); at != std::string::npos; at = code.find("://", at + 1)) {
             size_t begin = at, end = at;
             while (begin > 0 && isNameChar(code[begin - 1])) --begin;
@@ -2606,6 +2637,7 @@ private:
     bool multi_ = false;
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
+    bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;

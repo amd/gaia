@@ -200,8 +200,8 @@ jobs:
         run: |
           set -euo pipefail
           python util/verify_wheel_dist.py src/gaia/apps/webui/dist
-          python -m pip install build twine
-          python -m build
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
           python util/verify_wheel_dist.py --wheel "$(ls dist/*.whl)"
           twine check dist/*
 

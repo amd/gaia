@@ -86,7 +86,7 @@ try {
 // ── Safe mode (issue #938) ────────────────────────────────────────────────────
 // After SAFE_MODE_THRESHOLD crashes in a row, skip the log tee (the #934 crash
 // path) and ask the user what to do before any other start-up work runs.
-const _crashCount = readCount(() => os.homedir());
+const _crashCount = readCount(() => os.homedir(), app.getVersion());
 const _inSafeMode = _crashCount >= SAFE_MODE_THRESHOLD;
 
 // Services (loaded after app.whenReady)
@@ -134,6 +134,7 @@ const {
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
+const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
 const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
@@ -1262,6 +1263,12 @@ app.whenReady().then(async () => {
   // anything that can take time, so an install runs in plain sight.
   titleDownloadSaveDialogs();
   installBackendAuth(session.defaultSession, { getPort: () => spawnedBackendPort });
+  for (const ses of [session.defaultSession, session.fromPartition(PANE_PARTITION)]) {
+    keepSpellCheckLocal(ses, {
+      platform: process.platform,
+      dictionariesDir: path.join(app.getPath("userData"), "dictionaries"),
+    });
+  }
   // Before the window: the desktop ties a window to its launcher when it appears.
   if (app.isPackaged) {
     try {

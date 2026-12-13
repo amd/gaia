@@ -3,6 +3,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/types.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -25,12 +26,6 @@ namespace gaia {
 namespace {
 
 constexpr std::size_t kMaxErrorBodyChars = 512;
-
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 /// Cut at a UTF-8 codepoint boundary — error text ends up in JSON payloads,
 /// and nlohmann::json::dump() throws on invalid UTF-8.
@@ -102,32 +97,59 @@ int parsePort(const std::string& token, const std::string& url) {
     return static_cast<int>(port);
 }
 
-/// Human-readable failure mode for a transport-level error.
-std::string describeError(httplib::Error err, int connectTimeoutSec, int readTimeoutSec) {
+/// Human-readable failure mode for a transport-level error. `elapsedSec`, when known, is how long
+/// the request had been waiting: a connection dropped long before the read timeout says so,
+/// rather than blaming a timeout that never ran out.
+std::string describeError(httplib::Error err, int connectTimeoutSec, int readTimeoutSec, double elapsedSec = -1,
+                          bool streaming = false) {
     switch (err) {
         case httplib::Error::Connection:
         case httplib::Error::ConnectionTimeout:
             return "could not connect (connection refused, host unreachable, or no "
                    "response within the " +
                    std::to_string(connectTimeoutSec) + "s connect timeout)";
-        case httplib::Error::Read:
-            return "no complete response within the " + std::to_string(readTimeoutSec) +
-                   "s read timeout (server too slow or connection dropped)";
+        case httplib::Error::Read: {
+            const std::string waited =
+                elapsedSec >= 0 ? " after " + std::to_string(static_cast<long>(elapsedSec + 0.5)) + "s" : std::string();
+            if (elapsedSec >= 0 && elapsedSec + 2 < readTimeoutSec) {
+                return "the connection was closed" + waited + ", before a complete response and well inside the " +
+                       std::to_string(readTimeoutSec) + "s read timeout: a proxy or the server dropped it";
+            }
+            return std::string(streaming ? "no data for " : "no complete response within the ") +
+                   std::to_string(readTimeoutSec) + "s read timeout" + waited +
+                   " (server too slow or connection dropped)";
+        }
         case httplib::Error::Write:
             return "the request could not be sent (connection closed while writing)";
         case httplib::Error::SSLConnection:
             return "TLS handshake failed";
         case httplib::Error::SSLLoadingCerts:
-            return "TLS certificates could not be loaded (set HttpClientConfig::caCertPath)";
+            return "TLS root certificates could not be loaded from the trust store";
         case httplib::Error::SSLServerVerification:
-            return "TLS server certificate verification failed (set "
-                   "HttpClientConfig::caCertPath, or verifyTls=false for a "
-                   "self-signed test server)";
+            return "TLS server certificate verification failed — the site's "
+                   "certificate is untrusted, expired, or self-signed";
+        case httplib::Error::SSLServerHostnameVerification:
+            return "TLS certificate verification failed — the certificate does "
+                   "not match the hostname";
         case httplib::Error::Canceled:
             return "the transfer was canceled";
+        case httplib::Error::UnsupportedContentEncoding:
+            return "the server sent a Content-Encoding this client cannot decode";
         default:
             return std::string("transport error: ") + httplib::to_string(err);
     }
+}
+
+bool isTlsError(httplib::Error err) {
+    return err == httplib::Error::SSLConnection ||
+           err == httplib::Error::SSLLoadingCerts ||
+           err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
+}
+
+bool isCertificateRejection(httplib::Error err) {
+    return err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
 }
 
 template <typename ClientT>
@@ -138,9 +160,9 @@ void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
 
 /// Case-insensitive key lookup in an HttpHeaders map.
 HttpHeaders::iterator findHeader(HttpHeaders& headers, const std::string& name) {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (auto it = headers.begin(); it != headers.end(); ++it) {
-        if (toLower(it->first) == wanted) return it;
+        if (detail::lowerAscii(it->first) == wanted) return it;
     }
     return headers.end();
 }
@@ -166,9 +188,9 @@ HttpHeaders convertHeaders(const httplib::Headers& in) {
 // ---------------------------------------------------------------------------
 
 std::string HttpResponse::header(const std::string& name, const std::string& fallback) const {
-    const std::string wanted = toLower(name);
+    const std::string wanted = detail::lowerAscii(name);
     for (const auto& kv : headers) {
-        if (toLower(kv.first) == wanted) return kv.second;
+        if (detail::lowerAscii(kv.first) == wanted) return kv.second;
     }
     return fallback;
 }
@@ -182,11 +204,14 @@ std::string redactUrlCredentials(const std::string& url) {
     return url.substr(0, start) + "***" + url.substr(start + at);
 }
 
-HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
+HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
+                     bool certificateRejected, std::string retryAfter)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
-      body_(std::move(body)) {}
+      body_(std::move(body)),
+      certificateRejected_(certificateRejected),
+      retryAfter_(std::move(retryAfter)) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -248,6 +273,8 @@ struct HttpClient::Impl {
                 tlsCancel->client = nullptr;
             }
             if (pooled_ == nullptr) return;
+            // A request that ended in an error may leave the server's side closed or half-read.
+            if (std::uncaught_exceptions() > exceptionsAtStart_) pooled_->cli->stop();
             std::lock_guard<std::mutex> lock(impl_.poolMutex);
             pooled_->busy     = false;
             pooled_->lastUsed = std::chrono::steady_clock::now();
@@ -278,6 +305,7 @@ struct HttpClient::Impl {
         }
 
         Impl&                                impl_;
+        const int                            exceptionsAtStart_ = std::uncaught_exceptions();
         Pooled*                              pooled_ = nullptr;
         std::unique_ptr<httplib::ClientImpl> own_;
     };
@@ -302,7 +330,9 @@ struct HttpClient::Impl {
             cli = std::make_unique<httplib::ClientImpl>(t.host, t.port);
         }
         cli->set_keep_alive(true);
-        if (!config.hostAddresses.empty()) cli->set_hostname_addr_map(config.hostAddresses);
+        // Responses are capped by HttpClientConfig::maxResponseBytes, not by httplib's default.
+        cli->set_payload_max_length(0);
+        if (!config.hostAddresses.empty()) cli->set_direct_hostname_addr_map(config.hostAddresses);
         return cli;
     }
 
@@ -410,8 +440,16 @@ struct HttpClient::Impl {
             merged.emplace(kv.first, kv.second);
         }
         // An explicit Authorization header (an API key) wins over the URL's sign-in part.
-        if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
+        if (config.urlSignIn && !t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
             merged.emplace("Authorization", t.basicAuth);
+        }
+        // Advertise only the encodings this build can decode so servers don't reply with br/zstd.
+        if (findHeader(merged, "accept-encoding") == merged.end()) {
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+            merged.emplace("Accept-Encoding", "gzip, identity");
+#else
+            merged.emplace("Accept-Encoding", "identity");
+#endif
         }
 
         if (contentTypeOut != nullptr) {
@@ -446,14 +484,16 @@ struct HttpClient::Impl {
 
     /// Turn an httplib Result into an HttpResponse, or throw HttpError.
     HttpResponse finish(const char* method, const Target& t, httplib::Result& result,
-                        int connectTimeoutSec, int readTimeoutSec) const {
+                        int connectTimeoutSec, int readTimeoutSec, double elapsedSec = -1) const {
         if (!result) {
+            const char* tail = isTlsError(result.error())
+                                   ? "."
+                                   : ". Check that the service is running and that the URL is correct.";
             throw HttpError(std::string(method) + " " + t.url + " failed: " +
                                 describeError(result.error(), connectTimeoutSec,
-                                              readTimeoutSec) +
-                                ". Check that the service is running and that the URL "
-                                "is correct.",
-                            t.url);
+                                              readTimeoutSec, elapsedSec) +
+                                tail,
+                            t.url, 0, "", isCertificateRejection(result.error()));
         }
 
         HttpResponse response;
@@ -468,7 +508,8 @@ struct HttpClient::Impl {
                                 (response.body.empty()
                                      ? std::string(" with an empty body")
                                      : ": " + truncateForError(response.body)),
-                            t.url, response.status, response.body);
+                            t.url, response.status, response.body, false,
+                            response.header("Retry-After"));
         }
         return response;
     }
@@ -483,7 +524,7 @@ struct HttpClient::Impl {
 
     HttpResponse doGet(const std::string& path, const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPost(const std::string& path, const std::string& body, const HttpHeaders& headers,
-                        int timeoutSec, int connectTimeoutSec);
+                        int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
     HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
                                  const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPostStreaming(const std::string& path, const std::string& body, HttpChunkCallback onChunk,
@@ -553,6 +594,8 @@ void HttpClient::removeDefaultHeader(const std::string& name) {
     if (existing != headers.end()) headers.erase(existing);
 }
 
+void HttpClient::setUrlSignIn(bool enabled) { impl_->config.urlSignIn = enabled; }
+
 bool HttpClient::debug() const { return impl_->config.debug; }
 
 void HttpClient::setDebug(bool enabled) { impl_->config.debug = enabled; }
@@ -598,7 +641,8 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
                 throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
                                     truncateForError(capped.body),
-                                t.url, capped.status, capped.body);
+                                t.url, capped.status, capped.body, false,
+                                capped.header("Retry-After"));
             }
             return capped;
         }
@@ -611,7 +655,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
 
 HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string& body,
                               const HttpHeaders& headers, int timeoutSec,
-                              int connectTimeoutSec) {
+                              int connectTimeoutSec, const HttpReplyLimits& limits) {
     const Target t = resolve(path);
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
@@ -623,8 +667,52 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     httplib::ClientImpl& cli = lease.client();
     applyTimeouts(cli, connectSec, readSec);
     cli.set_follow_location(false); // only GET follows redirects
-    httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
-    return finish("POST", t, result, connectSec, readSec);
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsedSec = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    };
+    if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
+        httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+        return finish("POST", t, result, connectSec, readSec, elapsedSec());
+    }
+
+    const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
+    std::string received;
+    bool late = false;
+    bool over = false;
+    httplib::Request req;
+    req.method  = "POST";
+    req.path    = t.path;
+    req.headers = hdrs;
+    req.set_header("Content-Type", contentType);
+    req.body             = body;
+    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+        late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
+        over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
+        if (late || over) return false;
+        received.append(data, n);
+        return true;
+    };
+    httplib::Result result = cli.send(req);
+    if (late) {
+        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+                            std::to_string(limits.totalTimeoutSec) +
+                            "s after the request was sent, so it was given up on (the server "
+                            "kept sending without finishing). Check that the service at this "
+                            "URL is working, then try again.",
+                        t.url);
+    }
+    if (over) {
+        throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +
+                            std::to_string(limits.maxBytes) +
+                            "-byte limit set for one reply, so the rest was not read. Check "
+                            "that the URL is the service you meant; if replies this large are "
+                            "expected, raise the limit (HttpReplyLimits::maxBytes, or "
+                            "LemonadeClient::setMaxReplyBytes for a model reply).",
+                        t.url);
+    }
+    if (result) result->body = std::move(received);
+    return finish("POST", t, result, connectSec, readSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
@@ -637,7 +725,7 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     std::string ignoredType;
     const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
     logRequest("POST", t);
-    httplib::MultipartFormDataItems items;
+    httplib::UploadFormDataItems items;
     for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
 
     Lease lease(*this, t);
@@ -713,7 +801,9 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     req.response_handler = responseHandler;
     req.content_receiver = contentReceiver;
 
+    const auto started = std::chrono::steady_clock::now();
     httplib::Result result = cli.send(req);
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
     // A callback-requested stop surfaces as Error::Canceled — that is normal
     // completion (e.g. an SSE [DONE] sentinel), not a transport failure.
@@ -721,18 +811,24 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         !result && result.error() == httplib::Error::Canceled && stoppedByCb;
 
     if (!result && !canceledByUs) {
+        const char* tail = isTlsError(result.error())
+                               ? "."
+                               : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
-                            describeError(result.error(), connectSec, readSec) +
-                            ". Check that the service is running and that the URL is "
-                            "correct.",
-                        t.url);
+                            describeError(result.error(), connectSec, readSec, elapsed, true) +
+                            tail,
+                        t.url, 0, "", isCertificateRejection(result.error()));
     }
 
     if (status < 200 || status >= 300) {
+        std::string retryAfter;
+        if (const auto it = findHeader(responseHeaders, "Retry-After"); it != responseHeaders.end()) {
+            retryAfter = it->second;
+        }
         throw HttpError("POST " + t.url + " returned HTTP " + std::to_string(status) +
                             (errorBody.empty() ? std::string(" with an empty body")
                                                : ": " + truncateForError(errorBody)),
-                        t.url, status, errorBody);
+                        t.url, status, errorBody, false, retryAfter);
     }
 
     HttpResponse response;
@@ -810,6 +906,14 @@ HttpResponse HttpClient::post(const std::string& path, const std::string& body,
                               int connectTimeoutSec) {
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::postWithLimits(const std::string& path, const std::string& body,
+                                        const HttpReplyLimits& limits, const HttpHeaders& headers,
+                                        int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
     });
 }
 

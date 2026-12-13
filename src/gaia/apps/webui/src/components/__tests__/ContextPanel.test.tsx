@@ -88,6 +88,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage() });
     mockedApi.getChatPerformance.mockResolvedValue(perf());
+    mockedApi.getContextFit.mockResolvedValue(fitFor(false));
     useChatStore.setState({ sessions: [SESSION], currentSessionId: SESSION.id, messages: [] });
 });
 
@@ -364,6 +365,14 @@ describe('ContextMeter entry point', () => {
         expect(screen.getByRole('button', { name: /^Context 18% full/ })).toHaveClass('is-warning');
     });
 
+    it('counts summarized turns apart from hidden ones', () => {
+        render(<ContextMeter usage={full({ turns_in_view: 2, turns_hidden: 0, turns_summarized: 3 })} sessionId="s1" />);
+        fireEvent.click(screen.getByRole('button', { name: /^Context \d+% full/ }));
+        const note = stripIsolates(document.querySelector('.context-meter-note')?.textContent ?? '');
+        expect(note).toContain('2 earlier turns are in view; 3 older are summarized.');
+        expect(note).not.toContain('out of view');
+    });
+
     it('shows nothing, not a dash, when the agent cannot report usage', () => {
         const { container } = render(<ContextMeter usage={null} sessionId="s1" />);
         expect(container).toBeEmptyDOMElement();
@@ -463,7 +472,7 @@ describe('ContextMeter entry point', () => {
         });
 
         it('translates the warning above the composer', () => {
-            const { container } = render(<ContextWarning usage={usage({ at_risk: ['first question', 'second'] })} />);
+            const { container } = render(<ContextWarning usage={usage({ at_risk: ['first question', 'second'] })} sessionId="s1" />);
             expect(text(container)).toContain('أصبحت هذه المحادثة طويلة');
             fireEvent.click(container.querySelector('.context-warning-body button')!);
             expect(text(container)).toContain('أقدم الأدوار التي قد تخرج من نطاق رؤية النموذج تاليًا (2):');
@@ -478,5 +487,53 @@ describe('ContextMeter entry point', () => {
             fireEvent.click(meter);
             expect(text(document.querySelector('.context-meter-cap') as HTMLElement)).toBe(' · يستخدم GAIA 64K من أصل نافذة النموذج البالغة 1M');
         });
+
+        it('says in Arabic that a summarizing chat summarizes its oldest turns', async () => {
+            mockedApi.getContextFit.mockResolvedValue(fitFor(true));
+            const { container } = render(<ContextWarning usage={usage({ at_risk: ['first question', 'second'] })} sessionId="s1" />);
+            await waitFor(() => expect(text(container)).toContain('سيلخّص GAIA أقدم أدوارها قريبًا'));
+            fireEvent.click(container.querySelector('.context-warning-body button')!);
+            expect(text(container)).toContain('أقدم الأدوار التي سيلخّصها GAIA تاليًا (2):');
+        });
+    });
+});
+
+function fitFor(available: boolean) {
+    return {
+        model: 'Gemma-4-E4B-it-GGUF', local: true as const, window: 65536, turns: 30, history_tokens: 30_000,
+        history_budget: 32_000, overhead_measured: true,
+        summaries: { available, blocker: available ? null : ('off' as const) },
+    };
+}
+
+describe('ContextWarning', () => {
+    it('says the oldest turns will be summarized when this chat summarizes', async () => {
+        mockedApi.getContextFit.mockResolvedValue(fitFor(true));
+        const { container } = render(<ContextWarning usage={usage({ at_risk: ['first question', 'second'] })} sessionId="s1" />);
+        expect(await screen.findByText(/GAIA will soon summarize its oldest turns/)).toBeInTheDocument();
+        expect(mockedApi.getContextFit).toHaveBeenCalledWith('s1');
+        fireEvent.click(container.querySelector('.context-warning-body button')!);
+        expect(container.textContent).toContain('GAIA will summarize the oldest 2 turns next:');
+        expect(container.textContent).not.toContain('drop out');
+    });
+
+    it('keeps saying they drop out of view when summaries are off', async () => {
+        mockedApi.getContextFit.mockResolvedValue(fitFor(false));
+        const { container } = render(<ContextWarning usage={usage({ at_risk: ['first question'] })} sessionId="s1" />);
+        await waitFor(() => expect(mockedApi.getContextFit).toHaveBeenCalledWith('s1'));
+        expect(screen.getByText(/oldest turns will soon drop out of GAIA's view/)).toBeInTheDocument();
+        fireEvent.click(container.querySelector('.context-warning-body button')!);
+        expect(container.textContent).toContain("The oldest turn may drop out of the model's view next:");
+    });
+
+    it('uses the same check on a cloud model', async () => {
+        mockedApi.getContextFit.mockResolvedValue({ model: 'accounts/fireworks/models/x', local: false, summaries: { available: true, blocker: null } });
+        render(<ContextWarning usage={usage({ at_risk: ['first question'] })} sessionId="s1" />);
+        expect(await screen.findByText(/GAIA will soon summarize its oldest turns/)).toBeInTheDocument();
+    });
+
+    it('asks nothing while no turn is at risk', () => {
+        render(<ContextWarning usage={usage({ at_risk: [] })} sessionId="s1" />);
+        expect(mockedApi.getContextFit).not.toHaveBeenCalled();
     });
 });

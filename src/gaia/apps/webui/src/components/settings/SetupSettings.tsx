@@ -11,6 +11,7 @@ import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { formatSize, ltrIn, totalMemory } from '../setup/format';
 import { isServerDown } from './ErrorNotice';
 import { restoreFailedText } from '../../utils/restoreNotice';
+import { gpuNames } from '../../utils/modelLabels';
 import type { GpuMemoryStatus, PreflightReport, ProviderId, SetupPlan } from '../../types';
 
 interface Row {
@@ -61,7 +62,7 @@ export function SetupSettings() {
     const chatName = activeName ?? planned?.name ?? null;
     const installed = (plan?.catalog ?? []).filter((e) => e.downloaded);
     const installedGb = installed.reduce((sum, e) => sum + (e.full_size_gb ?? 0), 0);
-    const device = [hardware?.gpu_name, hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
+    const device = [...gpuNames(hardware), hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
     // The figures setup showed: memory models can use, of the PC's total.
     const shownTotal = totalMemory(plan?.system?.physical_memory, hardware?.ram_gb);
     const total = shownTotal && ltrIn(t.locale, shownTotal);

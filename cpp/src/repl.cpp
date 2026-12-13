@@ -5,6 +5,7 @@
 #include "gaia/agent.h"
 #include "gaia/clean_console.h"
 #include "gaia/session.h"
+#include "text_util.h"
 
 #ifdef GAIA_HAS_TUI
 #include "gaia/tui_app.h"
@@ -56,14 +57,6 @@ std::string unreadableSessionMessage(const SessionStore& store, const std::strin
 std::atomic<int> g_interruptsThisTurn{0};
 
 void sigintHandler(int /*sig*/) { replHandleInterrupt(); }
-
-/// Trim leading and trailing whitespace from a string.
-std::string trim(const std::string& s) {
-    auto start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    auto end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end - start + 1);
-}
 
 } // anonymous namespace
 
@@ -122,7 +115,7 @@ void ReplRunner::cmdHelp(const std::string& /*args*/, Agent& /*agent*/) {
 }
 
 void ReplRunner::cmdModel(const std::string& args, Agent& agent) {
-    std::string modelName = trim(args);
+    std::string modelName = detail::trim(args);
     if (modelName.empty()) {
         emit("Current model: " + agent.config().modelId);
     } else {
@@ -180,7 +173,7 @@ bool ReplRunner::tryDispatchCommand(const std::string& input) {
         cmdName = input;
     } else {
         cmdName = input.substr(0, spacePos);
-        cmdArgs = trim(input.substr(spacePos + 1));
+        cmdArgs = detail::trim(input.substr(spacePos + 1));
     }
 
     auto it = commands_.find(cmdName);
@@ -426,7 +419,7 @@ void ReplRunner::runPlain() {
             break;
         }
 
-        input = trim(input);
+        input = detail::trim(input);
         if (input.empty()) {
             continue;
         }

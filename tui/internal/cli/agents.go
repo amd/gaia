@@ -168,7 +168,7 @@ func printStatus(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "\nInstalled in %s:\n", catalog.InstallRoot())
 	if len(installed.Agents) == 0 {
-		fmt.Fprintf(w, "  (none) — install the GAIA agent with `%s`\n", catalog.InstallCommand(catalog.FlagshipID))
+		fmt.Fprintf(w, "  (none) — install the GAIA agent with `%s`\n", catalog.InstallCommand)
 		printInstallWarnings(w, installWarnings)
 		return nil
 	}

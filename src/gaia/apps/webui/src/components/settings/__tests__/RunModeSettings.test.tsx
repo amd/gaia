@@ -6,6 +6,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunModeSettings } from '../RunModeSettings';
+import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
@@ -41,6 +42,7 @@ function serve(fireworks: ProviderInfo = FIREWORKS, local: ProviderModel[] = [mo
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useActiveAgentStore.setState({ current: null });
     useModelStore.setState({ active: ACTIVE, error: null, restoreNotice: null, queued: null, names: {} });
     useChatStore.setState({ settingsSection: 'mode', settingsProvider: null, settingsJump: null, isStreaming: false });
     serve();
@@ -220,5 +222,28 @@ describe('RunModeSettings', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the run modes: backend restarting");
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await card('Local')).toBeInTheDocument();
+    });
+
+    it('reflects Fast and light (gaiacpp) capabilities without advertising Whisper, SDXL or EmbeddingGemma', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
+        // Local card has images marked chat_model by backend; gaiacpp should explain it's Fast and light instead.
+        view.modes[0].capabilities = view.modes[0].capabilities.map((c) => (
+            c.id === 'images' ? { ...c, model: null, display_name: null, unavailable: 'chat_model' } : c));
+        mockedApi.getRunModes.mockResolvedValue(view);
+
+        render(<RunModeSettings />);
+        const local = await card('Local');
+        const cloud = await card('Cloud');
+        for (const section of [local, cloud]) {
+            expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
+            expect(within(section).queryByText(/SDXL/i)).not.toBeInTheDocument();
+            expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
+            expect(within(section).queryByText('Not available with this chat model')).not.toBeInTheDocument();
+            expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(2);
+            expect(within(section).getByText('This PC · Word search (no search model)')).toBeInTheDocument();
+            // Only Read aloud keeps Change; Creating images hides its broken Change button.
+            expect(within(section).getAllByRole('button', { name: 'Change' })).toHaveLength(1);
+        }
     });
 });

@@ -154,6 +154,8 @@
     resize: none;
     line-height: inherit;
     font-size: inherit;
+    /* It sizes itself by reading scrollHeight; a height transition would read the old height. */
+    transition: none;
 }
 .msg-edit-input:focus-visible { outline: none; }
 .msg-user:has(.msg-edit-input:focus-visible) .msg-inner { box-shadow: 0 0 0 2px var(--accent); }
@@ -445,6 +447,13 @@
 }
 .md-link:hover {
     border-bottom-color: var(--accent);
+}
+.md-remote-image svg {
+    vertical-align: -2px;
+    margin-inline-end: 4px;
+}
+.md-image {
+    max-width: 100%;
 }
 
 /* ── File Path Links ─────────────────────────────────────────── */

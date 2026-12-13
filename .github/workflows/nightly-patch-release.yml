@@ -357,12 +357,17 @@ jobs:
         with:
           node-version: '22'
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+
       - name: Install lint and docs-validation tooling
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           # black/isort: post-edit formatting (skill step 5). pyyaml: util/check_component_core_api.py
           # (skill Phase 1 step 6, hub-manifest version check) imports it directly.
-          uv pip install --system black isort pyyaml
+          uv pip install --system --require-hashes -r util/requirements-release-tools.txt
 
       - name: Configure git identity
         # The Claude step commits via Bash; ubuntu-latest has no default git identity, so

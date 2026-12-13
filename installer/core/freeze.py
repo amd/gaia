@@ -168,10 +168,14 @@ def _verify_freeze_env() -> None:
         )
 
 
+LOCK = "installer/core/requirements-freeze.txt"
+
+
 def install_command() -> str:
     """How to set up the freeze environment, as build_core.yml runs it."""
     return (
-        f'uv pip install -e ".[{",".join(FREEZE_EXTRAS)}]" "numpy>=2.5.5" "opentelemetry-api<1.46" pyinstaller'
+        f"uv pip install --require-hashes -r {LOCK} && "
+        "uv pip install --no-deps --no-build-isolation -e ."
     )
 
 

@@ -449,6 +449,7 @@ class TrayManager {
         this._view.recent,
         this._view.canFreeMemory,
         this._view.freeMemoryHint,
+        this._view.setupRunning,
       ]);
       if (menuKey !== this._menuKey) {
         this._menuKey = menuKey;

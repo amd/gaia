@@ -53,6 +53,8 @@ LOCAL_RECIPES = frozenset(
         "llamacpp",
         "llamacpp-hrx",
         "flm",
+        "gufo",
+        "loom",
         "ryzenai-llm",
         "vllm",
         "onnxruntime",
