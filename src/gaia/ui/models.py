@@ -4,14 +4,32 @@
 """Pydantic models for GAIA Agent UI API."""
 
 import sys
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from gaia.browser.picked import MAX_ELEMENTS as _MAX_PAGE_ELEMENTS
 from gaia.browser.picked import PageElement
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.version import __version__ as _gaia_version
+
+from .devices import (
+    DevicePlatform,
+    DeviceStatus,
+    ListenerErrorCode,
+    PairFailureReason,
+)
+
+
+class WireModel(BaseModel):
+    """Base for a model that types a route's existing dict response.
+
+    An undeclared key is passed through, not dropped or refused, so a newer
+    sidecar or producer never turns a reply into a 500.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
 
 # ── System ──────────────────────────────────────────────────────────────────
 
@@ -94,6 +112,11 @@ class SystemStatus(BaseModel):
     # None for GAIA's own server, which GAIA starts by itself.
     start_instruction: Optional[str] = None
     start_command: Optional[str] = None
+    # Structured form of a start hint: a stable code plus its parts
+    # (address, commands, context size), so the UI words it in its own
+    # language. ``start_instruction`` remains the English fallback as sent.
+    start_hint_key: Optional[str] = None
+    start_hint_params: Dict[str, Union[str, int]] = Field(default_factory=dict)
     # Extended Lemonade info (settings modal)
     lemonade_version: Optional[str] = None
     model_size_gb: Optional[float] = None
@@ -617,6 +640,8 @@ class SessionResponse(BaseModel):
     title_is_custom: bool = False
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered. The
+    # model that answered each turn is in usage_turns.model.
     model: str
     # The model a turn actually runs: custom override, agent preference, device.
     effective_model: Optional[str] = None
@@ -778,6 +803,10 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # A structured warning's locale key and params (#7116), so a reopened chat
+    # renders the saved warning in the reader's language, not its English label.
+    key: Optional[str] = None
+    params: Optional[Dict[str, str]] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
@@ -944,6 +973,8 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
+    # Whether asking again could succeed, when the failure was classified; None is unknown.
+    retryable: Optional[bool] = None
 
 
 class MessageListResponse(BaseModel):
@@ -1183,3 +1214,85 @@ class FileUploadResponse(BaseModel):
     size: int
     content_type: str
     is_image: bool
+
+
+# ── Paired devices ──────────────────────────────────────────────────────────
+
+
+class DevicePairingOffer(BaseModel):
+    """What the PC's pairing QR code carries, as compact JSON.
+
+    Everything a device needs to pair: where the PC listens, the certificate
+    to pin, and a single-use invitation that dies at ``exp``.
+    """
+
+    v: int = Field(description="Format version")
+    name: str = Field(description="The PC's name, to show on the device")
+    pc_id: str = Field(description="Stays the same for this PC, across resets")
+    origins: List[str] = Field(
+        description="``https://<home-network IPv4>:<port>`` for each address"
+    )
+    pin: str = Field(description="SHA-256 of the listener's certificate, in hex")
+    invite: str = Field(description="The single-use invitation")
+    exp: int = Field(description="When the invitation dies, in Unix seconds")
+
+
+class DevicePairRequest(BaseModel):
+    """A device redeeming the invitation it scanned."""
+
+    invitation: str = Field(min_length=1, max_length=64)
+    device_name: str = Field(min_length=1, max_length=256)
+    platform: DevicePlatform
+
+
+class DevicePairResponse(BaseModel):
+    """The device's token, returned once. The device waits for Allow on the PC."""
+
+    device_id: str
+    token: str
+    pc_name: str
+    pc_id: str
+    status: DeviceStatus
+    # When a device still pending stops working.
+    expires_at: str
+
+
+class PairedDevice(BaseModel):
+    """A paired device, as the PC lists it. Never carries a token or its hash."""
+
+    id: str
+    name: str
+    platform: DevicePlatform
+    status: DeviceStatus
+    created_at: str
+    last_seen_at: Optional[str] = None
+    # Set while pending: when it stops working unless allowed.
+    expires_at: Optional[str] = None
+
+
+class PairedDeviceList(BaseModel):
+    """Every paired device."""
+
+    devices: List[PairedDevice]
+
+
+class FailedRedemption(BaseModel):
+    """A pairing attempt that failed, and why; the device saw one refusal."""
+
+    at: str
+    address: str
+    reason: PairFailureReason
+
+
+class DeviceAccessStatus(BaseModel):
+    """What the PC shows about access from the home network. Carries no secret."""
+
+    listening: bool
+    port: int
+    error_code: Optional[ListenerErrorCode] = None
+    error_detail: Optional[str] = None
+    pairing_open: bool
+    pairing_expires_at: Optional[str] = None
+    idle_expiry_days: int
+    pending_expiry_minutes: int
+    failed_redemptions: List[FailedRedemption] = Field(default_factory=list)

@@ -412,6 +412,10 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
     }
     if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
+    if (result.value("cleared_tool_results", 0) > 0) {
+        usage["cleared_tool_results"] = result["cleared_tool_results"];
+        usage["cleared_tool_tokens"] = result.value("cleared_tool_tokens", 0L);
+    }
     if (!usage.empty()) terminal["usage"] = usage;
     emit(terminal);
 }

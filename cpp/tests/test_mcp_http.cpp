@@ -262,7 +262,7 @@ void expectGoldenPath(MockMcpHttpServer& server) {
 
     json result = client.callTool("get_weather", {{"city", "Austin"}});
     ASSERT_TRUE(result.contains("content")) << result.dump();
-    EXPECT_EQ(result["content"][0]["text"], "Sunny in Austin");
+    EXPECT_EQ(result["content"], "Sunny in Austin") << "content[] text reaches the model as plain text";
 }
 
 } // namespace
@@ -450,8 +450,7 @@ TEST(MCPHttpTransportTest, ExpiredSession404AsksToReconnect) {
 
     // A fresh handshake gets a new session and works again.
     ASSERT_TRUE(client.connect()) << client.lastError();
-    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"][0]["text"],
-              "Sunny in Oslo");
+    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"], "Sunny in Oslo");
 }
 
 TEST(MCPHttpTransportTest, MalformedJsonBodyFailsConnect) {

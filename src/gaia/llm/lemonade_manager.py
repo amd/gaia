@@ -1727,6 +1727,21 @@ class LemonadeManager:
             # The window is the incoming model's; its load replaces this one.
             return True
 
+        from gaia.llm.lemonade_choice import is_users_server
+
+        if is_users_server(client.base_url):
+            # "Use mine": the owner picked this window; a reload would evict their load.
+            message = (
+                f"'{model_id}' is loaded on your Lemonade Server at "
+                f"{cls._context_size} tokens; GAIA asks for {min_context_size} "
+                "but does not reload models on your server. Long chats may not "
+                "fit: reload it there with a larger ctx_size if they don't."
+            )
+            cls._log.warning(message)
+            if not quiet:
+                print(f"\n⚠️  {message}", file=sys.stderr, flush=True)
+            return True
+
         # Proactive clamp (#2992): the model is already loaded, so its
         # catalog entry (and often ``status`` itself) already carries its
         # real ceiling — request that instead of relying on Lemonade's
