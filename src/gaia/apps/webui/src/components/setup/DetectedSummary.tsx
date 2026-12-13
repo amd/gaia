@@ -7,7 +7,7 @@ import { useT } from '../../i18n/useT';
 import * as api from '../../services/api';
 import type { PreflightReport, SetupPlan } from '../../types';
 import { deviceText, facts, installed, JOB_KEYS, specText } from './detected';
-import { formatSize } from './format';
+import { formatMemorySize, formatSize } from './format';
 import { onDiskKey } from './ModelChecklist';
 
 export { specText };
@@ -83,8 +83,8 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                 </Row>
                 <Row label={t('setup.found.memory')}>
                     {plan.capacity_gb != null && f.totalMemory
-                        ? t('setup.found.memoryOf', { size: formatSize(plan.capacity_gb), total: f.totalMemory })
-                        : plan.capacity_gb != null ? <Tech>{formatSize(plan.capacity_gb)}</Tech>
+                        ? t('setup.found.memoryOf', { size: formatMemorySize(plan.capacity_gb), total: f.totalMemory })
+                        : plan.capacity_gb != null ? <Tech>{formatMemorySize(plan.capacity_gb)}</Tech>
                             : f.totalMemory ? <Tech>{f.totalMemory}</Tech> : unknown}
                     {onChangeMemory && <button type="button" className="link-btn found-link" onClick={onChangeMemory}>{t('setup.found.changeMemory')}</button>}
                 </Row>
