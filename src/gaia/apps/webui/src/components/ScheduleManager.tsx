@@ -296,6 +296,7 @@ export function ScheduleManager() {
     const scheduleHintId = `${fieldId}-when-hint`;
     const nameFieldId = `${fieldId}-name`;
     const nameErrorId = `${fieldId}-name-error`;
+    const nameHintId = `${fieldId}-name-hint`;
     const promptFieldId = `${fieldId}-prompt`;
     const scheduleRejected = !parsing && parsed !== null && !parsed.valid;
     // The parser's reason is English; with no English in the input, the hint says what to fix.
@@ -561,9 +562,10 @@ export function ScheduleManager() {
                                             readOnly={editing !== null}
                                             className={!scheduleName.trim() && nlInput.trim() ? 'schedule-field-missing' : ''}
                                             aria-invalid={nameTaken}
-                                            aria-describedby={nameTaken ? nameErrorId : undefined}
+                                            aria-describedby={nameTaken ? nameErrorId : editing ? nameHintId : undefined}
                                         />
                                     </div>
+                                    {editing && <div id={nameHintId} className="schedule-field-hint">{t('schedules.nameLocked')}</div>}
                                     {nameTaken && <p id={nameErrorId} className="schedule-form-error" role="alert">{t('schedules.nameTaken')}</p>}
                                 </div>
                                 <div className="schedule-field">
@@ -598,7 +600,7 @@ export function ScheduleManager() {
                         <h4>{t('schedules.list')}</h4>
                         {actionError && (
                             <div className="schedule-action-error" role="alert">
-                                <span><bdi>{actionError}</bdi></span>
+                                <span><bdi>{typeof actionError === 'string' ? actionError : t(actionError.ref, actionError.params)}</bdi></span>
                                 <button className="btn-icon" onClick={dismissActionError} aria-label={t('schedules.dismissError')}>
                                     <X size={14} />
                                 </button>
@@ -612,7 +614,7 @@ export function ScheduleManager() {
                                 </button>
                             </div>
                         )}
-                        {automationsError && <p className="schedule-form-error" role="alert">{t('settings.automations.loadFailed', { error: automationsError })}</p>}
+                        {automationsError && <p className="schedule-form-error" role="alert">{t('settings.automations.loadFailed', { error: typeof automationsError === 'string' ? automationsError : t(automationsError.ref, automationsError.params) })}</p>}
                         {loading ? (
                             <p className="schedule-empty">{t('schedules.loading')}</p>
                         ) : error && automations.length === 0 ? (

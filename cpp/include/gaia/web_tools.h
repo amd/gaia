@@ -38,6 +38,7 @@ public:
         std::string url;          // after redirects
         std::string contentType;
         std::string text;
+        bool cut = false;         // the download stopped at the size cap
     };
 
     std::optional<Page> get(const std::string& url) const;

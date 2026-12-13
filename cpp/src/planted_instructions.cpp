@@ -3,6 +3,7 @@
 
 #include "gaia/planted_instructions.h"
 #include "text_util.h"
+#include "utf8_encode.h"
 
 #include <algorithm>
 #include <map>
@@ -114,24 +115,6 @@ const std::regex& describedLeadRe() {
 #undef GAIA_AI_ADDRESSEE
 #undef GAIA_AI_QUALIFIER
 
-void appendUtf8(std::string& out, unsigned cp) {
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-}
-
 // Full-width letters, Cyrillic and Greek look-alikes folded to ASCII; invisible separators dropped.
 // The look-alike table must equal gaia.utils.confusables.CONFUSABLES; a unit test checks.
 std::string canonical(const std::string& text) {
@@ -186,7 +169,7 @@ std::string canonical(const std::string& text) {
             out += look->second;
             continue;
         }
-        appendUtf8(out, cp);
+        detail::appendUtf8(out, cp);
     }
     return out;
 }

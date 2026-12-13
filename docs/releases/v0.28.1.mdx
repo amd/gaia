@@ -1,0 +1,125 @@
+---
+title: "v0.28.1"
+description: "Fast and light as the default agent, an Auto permission mode, lasting Always allow, a German interface, and fixes to approvals, web search and replies."
+---
+
+# GAIA v0.28.1 Release Notes
+
+## Summary
+
+- New installs run the native Fast and light agent.
+- A new Auto mode asks only before risky actions, and "Always allow" can last across chats and restarts.
+- The Agent UI speaks German.
+- Web search keeps working when DuckDuckGo rate-limits.
+- 6 contributors merged 64 PRs and closed 37 issues since v0.28.0.
+
+## What's New
+
+- **Fast and light is the default GAIA agent** — new installs run gaiacpp in the Agent UI and the Terminal UI on Windows x64, Linux x64 and Apple-silicon macOS. A saved choice is kept, and Full-featured stays in setup, Settings and `/agent`. (PR [#10032](https://github.com/amd/gaia/pull/10032))
+- **Auto permission mode asks only before risky actions** — routine work runs unasked; anything that could do lasting harm or reach outside the chat's folders still asks, and says why. (PR [#10353](https://github.com/amd/gaia/pull/10353))
+- **Keep "Always allow" for every chat** — tick the box on the approval card and the answer holds across chats and restarts until you remove it under Settings › Permissions. (PR [#10343](https://github.com/amd/gaia/pull/10343))
+- **The Agent UI in German** — choose Deutsch as the interface language. (PRs [#10356](https://github.com/amd/gaia/pull/10356), [#10360](https://github.com/amd/gaia/pull/10360), [#10372](https://github.com/amd/gaia/pull/10372))
+- **Change a chat's context size from its side panel** — shrinking below what the chat holds offers to summarize older turns first. (PR [#10236](https://github.com/amd/gaia/pull/10236))
+- **Long chats on Fast and light keep their early turns** — older turns are summarized instead of dropped, and summaries keep the facts you stated. (PRs [#10265](https://github.com/amd/gaia/pull/10265), [#10238](https://github.com/amd/gaia/pull/10238))
+- **Long tool-heavy turns fit on local models** — old tool outputs are archived against the loaded window, and each turn loads only the tools it needs. (PRs [#10264](https://github.com/amd/gaia/pull/10264), [#9042](https://github.com/amd/gaia/pull/9042))
+- **The Terminal UI says what's new after an update.** (PR [#9933](https://github.com/amd/gaia/pull/9933))
+- **Opt-in Experimental backends** — untested llama.cpp backends and engines, tagged "Untested backend". (PR [#10331](https://github.com/amd/gaia/pull/10331))
+- **`gaiacpp -p` for long unattended tasks** — streams, caps runaway reasoning, checks its answer once, and honours `Retry-After`. (PRs [#9662](https://github.com/amd/gaia/pull/9662), [#9666](https://github.com/amd/gaia/pull/9666), [#9667](https://github.com/amd/gaia/pull/9667), [#10153](https://github.com/amd/gaia/pull/10153))
+
+## Bug Fixes
+
+- **Fast and light shows what you are approving** — approval cards keep a command's folder and program, Mac cards drop the Windows-only line, failure notices stop suggesting a switch that fails the same way, and setup's download total counts only what it downloads. (PR [#10405](https://github.com/amd/gaia/pull/10405))
+- **Web search keeps working when DuckDuckGo rate-limits** — Fast and light paces searches, waits out a block instead of retrying into it, reuses recent results, and can use a Tavily, Brave or SearXNG you set up. (PRs [#10029](https://github.com/amd/gaia/pull/10029), [#10319](https://github.com/amd/gaia/pull/10319))
+- **Replies no longer show the model's reasoning** — Telegram, `gaia chat` and Talk show only the answer, and reasoning stays out of chat history. (PR [#10383](https://github.com/amd/gaia/pull/10383))
+- **Gateway models keep working after GAIA's model server idles** — cloud keys are restored when it starts again. (PR [#10352](https://github.com/amd/gaia/pull/10352))
+- **Skills work fully on Fast and light** — a loaded skill reads its own files without asking, and Claude plugin skills and `/skill` commands work. (PRs [#10320](https://github.com/amd/gaia/pull/10320), [#10286](https://github.com/amd/gaia/pull/10286))
+- **Fewer needless prompts on Fast and light** — a declined call no longer blocks unrelated commands, library checks no longer ask, and work starts in the folder you allowed. (PRs [#10339](https://github.com/amd/gaia/pull/10339), [#10323](https://github.com/amd/gaia/pull/10323), [#10322](https://github.com/amd/gaia/pull/10322))
+- **Short answers to casual questions on Fast and light**, and system-file edits are declined. (PRs [#9972](https://github.com/amd/gaia/pull/9972), [#10006](https://github.com/amd/gaia/pull/10006))
+- **Local models load the way GAIA sets them** — gaiacpp keeps GAIA's load flags and backend, and Qwen3.5-2B thinks on first replies. (PRs [#10059](https://github.com/amd/gaia/pull/10059), [#10087](https://github.com/amd/gaia/pull/10087))
+- **A cloud-model setup can skip local memory and search**, and Back from the Download step returns to the screen you left. (PRs [#10365](https://github.com/amd/gaia/pull/10365), [#10359](https://github.com/amd/gaia/pull/10359))
+- **A declined write says it was declined**, and deleting a scheduled task can be undone. (PRs [#10337](https://github.com/amd/gaia/pull/10337), [#10418](https://github.com/amd/gaia/pull/10418))
+- **Generated images save where you ask.** (PR [#10027](https://github.com/amd/gaia/pull/10027))
+- **The agent names your CPU and accelerators.** (PR [#9760](https://github.com/amd/gaia/pull/9760))
+- **`insert_data` accepts rows as arrays.** (PR [#10310](https://github.com/amd/gaia/pull/10310))
+- **Privacy and security** — unlabelled password fields stay out of browser snapshots, both agents screen the same credential readers, and `gaiacpp -p` cleans terminal control characters from answers. (PRs [#10412](https://github.com/amd/gaia/pull/10412), [#10378](https://github.com/amd/gaia/pull/10378), [#10203](https://github.com/amd/gaia/pull/10203))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@tylerbea](https://github.com/tylerbea) — web search past DuckDuckGo rate limits, gaiacpp model load flags, Qwen3.5-2B thinking, Claude plugin skills in gaiacpp, and the Experimental backends switch (PRs [#10029](https://github.com/amd/gaia/pull/10029), [#10059](https://github.com/amd/gaia/pull/10059), [#10087](https://github.com/amd/gaia/pull/10087), [#10286](https://github.com/amd/gaia/pull/10286), [#10331](https://github.com/amd/gaia/pull/10331))
+- [@bniladridas](https://github.com/bniladridas) — `Retry-After` in gaiacpp, array rows in `insert_data`, Undo for scheduled-task deletes, and a stricter NPU hardware check (PRs [#10153](https://github.com/amd/gaia/pull/10153), [#10310](https://github.com/amd/gaia/pull/10310), [#10418](https://github.com/amd/gaia/pull/10418), [#10146](https://github.com/amd/gaia/pull/10146))
+- [@fl0rianr](https://github.com/fl0rianr) — the German interface (PR [#10356](https://github.com/amd/gaia/pull/10356))
+- [@joshuaraja1](https://github.com/joshuaraja1) — CPU and accelerator names in system info, and a steadier restart test (PRs [#9760](https://github.com/amd/gaia/pull/9760), [#10306](https://github.com/amd/gaia/pull/10306))
+- [@akshat-lakhera](https://github.com/akshat-lakhera) — generated images saved to the path you ask for (PR [#10027](https://github.com/amd/gaia/pull/10027))
+
+## Full Changelog
+
+**64 commits** since v0.28.0:
+
+- `b430c4a6e2` — fix(npu-check): fail on Lemonade errors and tracebacks in the run logs (#10146)
+- `41230d21ec` — fix(webui): Undo for scheduled-task deletes, shared Memory confirm, pinned dialog (#10418)
+- `643cce6088` — test(restart): ignore stale logger dumps in CLI hint assertion (#10306)
+- `fcbb127376` — fix(gaiacpp): handle DuckDuckGo rate limits in web_search (#10029)
+- `24fa4ebb79` — feat(gaiacpp): make Fast and light the default GAIA agent (#10032)
+- `f0853b5344` — docs(chat): install the flagship package before the gaiapy examples (#10411)
+- `9b6903bc96` — fix(browser): keep an unlabelled password's value out of snapshots (#10412)
+- `364dbae5e4` — test: fix the layout check and macOS lane list #10405 broke (#10408)
+- `b36d126a18` — test(gaiacpp): turn off the final check in three tests that count model calls (#10402)
+- `be5184d150` — fix(cpp): rename a test variable Windows defines as a macro (#10397)
+- `89a56a1c05` — fix(gaiacpp): approval cards, failure notices, step output, setup totals (#10405)
+- `e05835fdf0` — fix(auto): read the model's verdict, not its reasoning; share the side-call helper (#10386)
+- `fb4afdae5e` — fix(tui): read aloud the same text as the Agent UI; pin both to one fixture (#10390)
+- `e154ea5ffa` — fix(eval): one parser for the Claude quota reset time; sturdier init test (#10391)
+- `897333b10b` — feat(gaiacpp): send a reply's reasoning back within the turn; 32K budget for -p; install Python when missing (#9667)
+- `c144f47aaa` — feat(gaiacpp): -p checks its answer once, knows its time limit, and stops calling containers WSL (#9666)
+- `22c2ba3129` — feat(ui): change a chat's context size from the side panel, summarizing first (#10236)
+- `c36d65e03b` — feat(gaiacpp): stream -p, cap runaway reasoning, keep going after cut-offs (#9662)
+- `d31adf7359` — feat(agent): evict old tool outputs against the loaded window, on by default locally (#10264)
+- `ef90c18355` — fix(cpp): give the reload test's mock server an /unload route (#10389)
+- `8ca753a63a` — fix(chat): keep the model's reasoning out of streamed replies and chat history (#10383)
+- `06c3bfe50c` — feat(agent): load the tools each turn needs instead of jumping to all of them (#9042)
+- `f3252b1ca5` — fix(gaiacpp): let Qwen3.5-2B think on first replies and follow-ups (#10087)
+- `00b9f42e3f` — fix(gaiacpp): align Lemonade model load flags, unload-before-resize, and error checks (#10059)
+- `63d97f2f24` — fix(security): the Python agent screens the same credential readers as gaiacpp; pin more C++ mirrors (#10378)
+- `67099e0e27` — feat(ui): add an Auto permission mode that asks only before risky actions (#10353)
+- `1d5b5f315c` — fix(cpp): unbreak the C++ test build after #10265 (#10381)
+- `cbb9510b5c` — fix(gaiacpp): load GAIA's voice rules like the Python agent (#9972)
+- `044148cfc7` — fix: a C++ test that raced parallel runs, TUI paths that ignored ~ in GAIA_HOME, small drift pins (#10374)
+- `d325d028b8` — fix(security): one look-alike letter map for both injection scanners (#10362)
+- `90ff7b14b8` — fix(tests): unbreak main's unit tests (init build test missed two new attributes) (#10376)
+- `d50f08a502` — feat(gaiacpp): summarize a long chat's older turns instead of dropping them (#10265)
+- `51901853c1` — feat(webui): keep "Always allow" for every chat across restarts (#10343)
+- `cae7050a28` — fix(sd): allow saving generated images to a user output_path (#10027)
+- `58526e5bc8` — fix(webui): add the 12 German strings main is missing (#10372)
+- `ed0338c776` — feat(gaiacpp): honour Retry-After and report retries in -p output (#10153)
+- `2ac71dacc4` — feat(tui): show "Updated to vX.Y.Z" with what's new after an update (#9933)
+- `e2bee086b3` — fix(cpp): read environment variables as UTF-8 on Windows (#10351)
+- `6d55dbb72a` — fix(gaiacpp): stop searching while DuckDuckGo blocks, and pace searches like gaiapy (#10319)
+- `3963edf147` — fix(webui): German locale follow-ups on top of #10356 (#10360)
+- `342f0e68b2` — fix(cpp): use the shared text helpers in skill_library.cpp (#10363)
+- `8c8c09210c` — feat(webui): add german locale (#10356)
+- `d52bc67e6e` — fix(gaiacpp): clean -p answers on a terminal and build with MinGW (#10203)
+- `12c16c2a4d` — fix(gaiacpp): list Python's document libraries in env_inspect instead of probing (#10323)
+- `d5d1d32277` — fix(setup): make local memory and search optional for a cloud-model setup (#10365)
+- `60afe64251` — fix(agent): keep facts the user stated when a long chat is summarized (#10238)
+- `996861fcc2` — feat(setup): add opt-in Experimental backends switch (#10331)
+- `d7449997b2` — fix(system-info): report CPU and accelerator names (#9760)
+- `a368b1d43c` — fix(agents): accept array rows in insert_data (#10310)
+- `e856a42227` — fix(gaiacpp): decline system-file edits instead of trying them under pressure (#10006)
+- `b1b8934658` — fix(gaiacpp): a declined call no longer blocks unrelated commands (#10339)
+- `63de00a18a` — fix(daemon): restore cloud keys when GAIA's Lemonade starts again (#10352)
+- `509846c32b` — fix(tests): point the signed-hub check at the rss-digest 1.0.1 zip (#10358)
+- `ca3108dc41` — fix(eval): re-pin the answer-key quote a pypdf update broke (#10349)
+- `8935fc411a` — fix(setup): Back from the Download step returns to the screen the user left (#10359)
+- `d65d5eacb1` — fix(gaiacpp): read a loaded skill's own files without asking (#10320)
+- `a27869ed9e` — fix(gaiacpp): discover Claude plugin skills and run /skill commands (#10286)
+- `0541807eaa` — fix(gaiacpp): work in the folder the user allows when the chat has none (#10322)
+- `adc7271747` — fix(tests): match the rss-digest fixture copy to the shipped 1.0.1 skill (#10348)
+- `ab715fb938` — fix(ci): make every website deploy rebuild so it shows new releases (#10347)
+- `28a4f9f15e` — docs(release): list the last v0.28.0 commit in its changelog (#10345)
+- `01f49710b5` — fix(webui): say a declined write was declined, not stopped (#10337)
+- `340e84ea6b` — fix(skills): bump daily-brief, inbox-triage and rss-digest so they publish (#10338)
+- `56d01adabe` — test(coverage): raise the python coverage baseline (#10333)
+
+Full Changelog: [v0.28.0...v0.28.1](https://github.com/amd/gaia/compare/v0.28.0...v0.28.1)
