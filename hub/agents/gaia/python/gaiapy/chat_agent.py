@@ -72,7 +72,7 @@ from gaiapy.python_runner import (
 )
 from gaiapy.session import SessionManager
 from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
-from gaiapy.tool_requests import requested_tools
+from gaiapy.tool_requests import MAIL_REQUEST_TOOLS, requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
 from gaia.agents.base.checks import attach_check, check_from_python_run, snippet_target
@@ -1936,6 +1936,7 @@ class ChatAgent(
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
                 *self._session_document_tools(),
+                *self._session_mail_tools(),
             ],
         )
 
@@ -1957,6 +1958,33 @@ class ChatAgent(
         ):
             return []
         return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
+
+    def _session_mail_tools(self) -> List[str]:
+        """The read-side mail tools, on retrieval's list while a mailbox is usable.
+
+        A digest or an unpaid invoice is usually in the inbox, and a request for
+        one need not say "email" or score the mail tools. Jump mode leaves them
+        to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        registry = self._tools_registry
+        tools = [name for name in MAIL_REQUEST_TOOLS if name in registry]
+        if not tools:
+            return []
+        from gaia.connectors.errors import ConnectorsError
+
+        try:
+            states = self._mailbox_states()
+        except ConnectorsError as exc:
+            # The mail tools report this when called; an unrelated turn must not fail.
+            logger.warning(
+                "Mailbox state unreadable, mail tools not pre-offered: %s", exc
+            )
+            return []
+        if not any(state["usable"] for state in states):
+            return []
+        return tools
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
