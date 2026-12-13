@@ -287,8 +287,9 @@ class TestKnowledgeCRUD:
         assert set(resp.json()["knowledge_ids"]) == {hidden, visible}
         assert test_store._conn.execute("SELECT 1 FROM knowledge").fetchall() == []
 
-    def test_delete_of_a_long_wording_takes_the_short_ones(self, client, test_store):
-        """rc18 round 3: Forget on the long mango row left two shorter ones."""
+    def test_delete_of_a_long_wording_keeps_the_shorter_ones(self, client, test_store):
+        """The shorter wordings say other things ("causes throat swelling"):
+        a sensitive Forget has no Undo, so they stay, hidden."""
         long_one = test_store.store(
             category="preference",
             content=(
@@ -314,10 +315,12 @@ class TestKnowledgeCRUD:
 
         assert resp.status_code == 200
         body = resp.json()
-        assert set(body["knowledge_ids"]) == {long_one, short}
+        assert "knowledge_ids" not in body
         assert body["sensitive"] is True
-        rows = test_store._conn.execute("SELECT id FROM knowledge").fetchall()
-        assert rows == [(kept,)]
+        rows = test_store._conn.execute(
+            "SELECT id, sensitive FROM knowledge"
+        ).fetchall()
+        assert len(rows) == 3 and (kept, 0) in rows and (short, 1) in rows
 
     def test_delete_says_when_nothing_sensitive_was_erased(self, client, test_store):
         kid = test_store.store(category="fact", content="User likes green tea")

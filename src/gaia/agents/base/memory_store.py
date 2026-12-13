@@ -664,7 +664,12 @@ class _Terms(NamedTuple):
 
 @lru_cache(maxsize=4096)
 def _fact_terms(text: str) -> _Terms:
-    plain = _ISO_DATE_RE.sub(" ", _without_sensitivity_notes(text))
+    # A bracketed label ("(health info)") files the fact; it adds no detail.
+    plain = _BRACKETED_RE.sub(
+        lambda m: " " if content_stems(m.group()) <= _NOTE_STEMS else m.group(),
+        _without_sensitivity_notes(text),
+    )
+    plain = _ISO_DATE_RE.sub(" ", plain)
     figures = set()
     for found in _FIGURE_RE.finditer(plain):
         digits = re.sub(r"\D", "", found.group())
@@ -695,10 +700,6 @@ def _fact_terms(text: str) -> _Terms:
     )
 
 
-#: Words a row may add to a one-word fact and still be plainly about it.
-_SHORT_RESTATEMENT = 2
-
-
 def _split_by_another_word(row: _Terms, fact: _Terms) -> bool:
     """Whether a distinctive word of the row's own sits inside the fact's
     words wherever they appear: "allergic to green mango" is not "allergic
@@ -717,36 +718,44 @@ def _split_by_another_word(row: _Terms, fact: _Terms) -> bool:
     return True
 
 
-def _states(row: _Terms, fact: _Terms, row_entity: Optional[str] = None) -> str:
+def _same_terms(a: _Terms, b: _Terms) -> bool:
+    """The same distinctive words, exact figures and people, and no number
+    one says that the other contradicts ("20mg" and "40mg")."""
+    a_numbers = {term for term in a.order if term[0].isdigit()}
+    b_numbers = {term for term in b.order if term[0].isdigit()}
+    return (
+        a.key == b.key
+        and a.figures == b.figures
+        and a.people == b.people
+        and (not a_numbers or not b_numbers or a_numbers == b_numbers)
+    )
+
+
+def _states(row: _Terms, fact: _Terms) -> str:
     """Whether a row with *row*'s words states the sensitive *fact*.
 
-    ``_COPY`` when it holds every distinctive word of the fact and its exact
-    figures; with the figures, half the words are enough ("earns 92,000
-    euros" is "salary is 92,000 euros"). A shared sentence shape is never
-    enough. Holding the words is still only ``_NEAR`` when the row may be
-    about something else: another distinctive word splits them ("allergic
-    to green mango"), the row talks about the word ("fluoxetine is spelled
-    with an x"), or the fact has one word ("diabetes") and the row neither
-    stays short, shares a frame word with it, nor is tagged with it
-    ("writing a report on diabetes research").
+    ``_COPY`` only when it is the same fact: the same distinctive words and
+    exact figures, worded any way ("User takes fluoxetine" for "Takes
+    fluoxetine every morning"). A row that holds the fact and says more
+    ("takes sertraline and lithium" for "takes sertraline"), says part of
+    it, shares only a figure ("rent is 92,000 euros" for "salary is 92,000
+    euros"), or may be about something else ("allergic to green mango",
+    "fluoxetine is spelled with an x") is ``_NEAR``: hidden, never forgotten
+    with it. A shared sentence shape is no relation at all.
     """
     if not (fact.key or fact.figures) or not fact.figures <= row.figures:
         return ""
     held = fact.key & row.said
     if held != fact.key:
         figures = bool(fact.figures) and 2 * len(held) >= len(fact.key)
-        return _COPY if figures else ""
-    if fact.figures:
-        return _COPY
-    if _split_by_another_word(row, fact) or row.talk - fact.talk:
+        return _NEAR if figures else ""
+    if (
+        not _same_terms(row, fact)
+        or _split_by_another_word(row, fact)
+        or row.talk - fact.talk
+    ):
         return _NEAR
-    if len(fact.key) > 1:
-        return _COPY
-    numbers = {term for term in row.said if term[0].isdigit()}
-    added = row.said - fact.said - numbers
-    frame = (row.said & fact.said) - fact.key - numbers
-    tagged = _fact_terms((row_entity or "").replace(":", " ")).said & fact.key
-    return _COPY if len(added) <= _SHORT_RESTATEMENT or frame or tagged else _NEAR
+    return _COPY
 
 
 def is_about_user(item: Dict) -> bool:
@@ -891,6 +900,11 @@ def _apart(a: str, b: str) -> bool:
     )
 
 
+def _one_fact(a: str, b: str) -> bool:
+    """Whether two wordings name the same fact (``_same_terms``)."""
+    return _same_terms(_fact_terms(a), _fact_terms(b))
+
+
 def _relate(
     a: str,
     b: str,
@@ -901,14 +915,15 @@ def _relate(
 ) -> _Relation:
     """How *a* relates to *b*; only a sensitive text is a fact to be a copy of.
 
-    ``_SAME``: one fact, and one wording holds all the other says, so one row
-    is enough. ``_COPY``: one states the other's fact (``_states``), or one
-    wording starts the other. ``_NEAR``: too close to leave readable, not
-    close enough to forget together: it denies the fact, is about another
-    person, may be about something else (``_states``), or says only part of
-    what the sensitive text says. A shared sentence shape is no relation,
-    and neither is anything between rows about different people
-    (``_same_subject``).
+    ``_SAME``: one fact, and one wording starts the other, so one row is
+    enough. ``_COPY``: the same fact worded another way (``_states``).
+    ``_NEAR``: too close to leave readable, never close enough to forget
+    together: it denies the fact, is about another person, says more or
+    less than the sensitive text, or may be about something else
+    (``_states``). Only rows with the same distinctive words and figures
+    are one fact: "Takes sertraline and lithium" holds "Takes sertraline"
+    but is not it. A shared sentence shape is no relation, and neither is
+    anything between rows about different people (``_same_subject``).
     """
     if not _same_subject(a, a_entity, b, b_entity):
         return _UNRELATED
@@ -921,19 +936,17 @@ def _relate(
         and a_words[:shorter] == b_words[:shorter]
         and bool(start.key or start.figures)
     )
-    a_states = _states(a_terms, b_terms, a_entity) if b_sensitive else ""
-    b_states = _states(b_terms, a_terms, b_entity) if a_sensitive else ""
+    a_states = _states(a_terms, b_terms) if b_sensitive else ""
+    b_states = _states(b_terms, a_terms) if a_sensitive else ""
     if starts or _COPY in (a_states, b_states):
         if _apart(a, b):
             return _Relation(_NEAR, None, False, False)
-        a_key, b_key = fact_key(a), fact_key(b)
-        if starts and a_key <= b_key:
-            return _Relation(_SAME, b, True, True)
-        if starts and b_key <= a_key:
-            return _Relation(_SAME, a, True, True)
-        return _Relation(
-            _COPY, None, starts or a_states == _COPY, starts or b_states == _COPY
-        )
+        if starts and _one_fact(a, b):
+            return _Relation(_SAME, a if len(a_words) > len(b_words) else b, True, True)
+        if _COPY in (a_states, b_states):
+            return _Relation(_COPY, None, a_states == _COPY, b_states == _COPY)
+        # One wording starts the other and says more: never one fact.
+        return _Relation(_NEAR, None, False, False)
     part = (b_sensitive and a_terms.key and a_terms.said <= b_terms.said) or (
         a_sensitive and b_terms.key and b_terms.said <= a_terms.said
     )
@@ -2099,6 +2112,16 @@ class MemoryStore:
                 # 'user', or a later delete_by_source('discovery') would wipe the
                 # user's edit (spec: user-edited memories are preserved).
                 try:
+                    before = self._conn.execute(
+                        "SELECT content FROM knowledge WHERE id = ?", (existing_id,)
+                    ).fetchone()
+                    if before is not None and not _one_fact(before[0], content):
+                        # Merged into a fuller wording, it is a copy only of
+                        # what it still states (_settle_sensitive_locked).
+                        self._conn.execute(
+                            "UPDATE knowledge SET fact_id = NULL WHERE id = ?",
+                            (existing_id,),
+                        )
                     self._conn.execute(
                         """
                         UPDATE knowledge SET
@@ -2275,9 +2298,22 @@ class MemoryStore:
         A write that says nothing more or less than a sensitive row in its
         context (``_SAME``), or a sensitive write and such a plain row, is one
         row whatever the category. Returns the row to merge into, the flag
-        to store, and the fact-group mates of any row folded away. Same
-        locking as ``_find_similar_locked``; writes without committing.
+        to store, and the fact-group mates of any row folded away. A dedup
+        *match* that is not the same fact ("takes sertraline" and "takes
+        sertraline and lithium") is dropped when either side is sensitive,
+        so forgetting one never takes the other. Same locking as
+        ``_find_similar_locked``; writes without committing.
         """
+        if match is not None:
+            existing = self._conn.execute(
+                "SELECT content, sensitive FROM knowledge WHERE id = ?", (match[0],)
+            ).fetchone()
+            if (
+                existing is not None
+                and (sensitive or existing[1])
+                and not _one_fact(content, existing[0])
+            ):
+                match = None
         kinds = sorted(EXTRACTABLE_CATEGORIES)
         rows = self._conn.execute(
             "SELECT id, content, sensitive, entity FROM knowledge "
@@ -3212,10 +3248,11 @@ class MemoryStore:
         Rows of its fact group (``fact_id``, set when they were written) are
         copies whatever their wording or context. So is a row about the same
         subject (``_same_subject``) in a chat-writable category with the same
-        words bar filler, bracketed asides and sensitivity notes; and, when
-        either row is sensitive, one that states the other's fact
-        (``_relate``). Each row is compared with *knowledge_id* itself, never
-        with another copy, so a row that states two facts does not join them.
+        words bar filler, bracketed asides and sensitivity notes, which for
+        a sensitive row must also be the same fact; and, when either row is
+        sensitive, one that states the same fact (``_relate``). A row that
+        says more or less than the fact is never a copy: a sensitive fact has
+        no Undo, so forgetting must not take a fact the user did not pick.
         *contexts* limits the wording match to those contexts; None searches
         all. Forgetting one memory must take these with it.
         """
@@ -3247,11 +3284,14 @@ class MemoryStore:
                 continue
             if contexts is not None and context not in contexts:
                 continue
-            # Word for word, a typed tag (app:slack) is still its own subject.
+            # Word for word, a typed tag (app:slack) is still its own subject;
+            # and a sensitive row has no Undo, so an aside that adds a detail
+            # ("(causes throat swelling)") makes it another fact.
             if (
                 words
                 and _plain_fact_words(other) == words
                 and _same_tag(entity, other_entity)
+                and (not (flagged or other_flagged) or _one_fact(content, other))
             ):
                 found.append(kid)
             elif (flagged or other_flagged) and _relate(

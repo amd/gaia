@@ -1186,7 +1186,7 @@ TEST(MemoryStoreTest, AFactIsWrittenAsThePythonStoreWritesOne) {
     Database raw(db.string());
     auto v = raw.prepare("SELECT MAX(version) FROM schema_version");
     ASSERT_TRUE(v.step());
-    EXPECT_EQ(v.columnInt(0), 8) << "a new store is stamped with the Python schema version";
+    EXPECT_EQ(v.columnInt(0), 9) << "a new store is stamped with the Python schema version";
     auto s = raw.prepare(
         "SELECT k.id, k.source, k.confidence, k.context, k.due_at, k.created_at FROM knowledge k "
         "JOIN knowledge_fts f ON k.rowid = f.rowid WHERE knowledge_fts MATCH 'vet'");
