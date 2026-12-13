@@ -338,7 +338,7 @@ gaiacpp --prompt-file prompt.txt
  "num_steps": 3, "num_llm_calls": 3, "num_tool_calls": 2, "error_count": 0,
  "llm_retries": 0, "rate_limited": 0,
  "input_tokens": 14547, "cached_tokens": 8492, "output_tokens": 199,
- "peak_context_tokens": 5042,
+ "peak_context_tokens": 5042, "cleared_tool_results": 0, "cleared_tool_tokens": 0,
  "usage": {"prompt_tokens": 14547, "completion_tokens": 199, "total_tokens": 14746,
            "cached_tokens": 8492, "peak_context_tokens": 5042}}
 ```
@@ -372,6 +372,8 @@ The counters use the same names as `gaia -p --output-format json`, so one script
 | `cached_tokens` | The part of `input_tokens` the provider served from its cache. A local model reports none, so this is 0 |
 | `output_tokens` | Tokens the model wrote, the helpers' included |
 | `peak_context_tokens` | The largest single request, prompt plus reply: how full the context window got |
+| `cleared_tool_results` | Older tool results cleared from the request during the turn so it stayed inside the window (each leaves a stub the model can read back) |
+| `cleared_tool_tokens` | Tokens those clearings freed, estimated from the text |
 
 The token fields are 0 when the server reports no usage. The token totals, here and in `usage`, include the helpers' requests. `num_steps`, `num_llm_calls` and `peak_context_tokens` are the agent's own, and `num_tool_calls` counts a `delegate_task` call once and not the tools its helpers ran.
 
@@ -561,7 +563,7 @@ A control with a field of the wrong type is rejected with a line on stderr and c
 - The first line, and the line before the `final` of a successful `/model <id>`, is a `status` naming the model: `model_id`, `model_display`, `model_backend` (`lemonade`, or `fireworks` / `amd` for a cloud model), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` when the server reports one, `agent_version` and `gaia_version`. It is sent even when no model server answers, after waiting a few seconds at most.
 - `token` events carry the answer as it streams, when the model calls tools natively. Otherwise the answer arrives whole in `final`. Reasoning inside `<think>` tags is left out. A `delta` may hold several tokens: they are sent in batches about 30 ms apart.
 - `needs_confirmation` carries `run_id`, `action` (the tool, with any hidden or reordering character written as `[U+XXXX]`), `summary`, `confirm_id`, `risk` (`read`, `write` or `execute`) and, for a shell command only, `always_scope` (what an `always` answer would cover). Without `always_scope`, "always" isn't on offer, and an `always` answer allows that one call.
-- `final` carries `usage`: `steps`, `input_tokens` with `cached_tokens`, `tokens` (output) and `tools_used`. A count of zero is left out.
+- `final` carries `usage`: `steps`, `input_tokens` with `cached_tokens`, `tokens` (output), `tools_used`, and `cleared_tool_results` with `cleared_tool_tokens` when old tool results were cleared to keep the turn inside the window. A count of zero is left out.
 - A turn the model server could not answer ends in `error`. A cancelled turn ends in a `final` with an empty answer.
 - A `status` with `event_inbox` answers a `post_event` or `process_events`, or says that events wait; it is sent only to a host that posts events.
 - A turn with a time limit (`maxTurnSeconds` in the settings file) ends at that limit even while an approval waits: the card is refused, never approved.
