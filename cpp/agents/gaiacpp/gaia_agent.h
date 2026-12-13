@@ -214,6 +214,9 @@ public:
     GaiaAgent(const AgentConfig& config, Options options);
     ~GaiaAgent() override;
 
+    /// Every answer is reviewed before it is accepted.
+    bool reviewsAnswers() const override { return true; }
+
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
