@@ -417,7 +417,17 @@ class OutputHandler(ABC):
     """
 
     edit_roots: Tuple[str, ...] = ()
-    """Folders "accept edits" may write into — the session's workspace."""
+    """The session's workspace: the folders "accept edits" and
+    :attr:`workspace_access` cover."""
+
+    workspace_access: bool = False
+    """The user chose workspace access: file edits inside :attr:`edit_roots` run
+    without asking, as under "accept edits", and so do shell commands that start
+    there, inside the OS sandbox (``gaia.agents.base.workspace_sandbox``), which
+    lets them write the roots and nothing else. Everything else asks as in Ask.
+    Set by ``gaia.ui.permissions`` for an Agent UI chat, with the chat's folders
+    as the roots; mutable mid-session like :attr:`full_access`.
+    """
 
     grants_paths: bool = False
     """The user turned on Full access: grant an out-of-scope path without asking.
@@ -737,12 +747,15 @@ class OutputHandler(ABC):
         return bool(self.auto_approve_gated_tools) or auto_approve_env_enabled()
 
     def edit_is_auto_accepted(self, tool_name: str, tool_args: Any) -> bool:
-        """True when "accept edits" covers this call: a file edit in the workspace.
+        """True when "accept edits" or workspace access covers this call: a file
+        edit in the workspace.
 
         Never one carrying a risk note, such as a file a skill's command grant
         would then run (``Agent._note_grant_runs_edit``).
         """
-        if not self.accept_edits or tool_name not in PATH_TOOLS:
+        if not (self.accept_edits or self.workspace_access):
+            return False
+        if tool_name not in PATH_TOOLS:
             return False
         if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
             return False

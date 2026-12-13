@@ -29,7 +29,8 @@ _PACKAGE = "@modelcontextprotocol/server-memory@2026.8.31"
 
 # Logs "start", "installs" for *install_s*, logs "installed", then answers
 # JSON-RPC until its input closes. With a "broken" file beside it, the first
-# run exits at once, as npx does on a package missing its command.
+# run exits after FAKE_BROKEN_EXIT_S (at once by default), as npx does on a
+# package missing its command.
 _FAKE_NPX = textwrap.dedent("""
     import json, os, sys, time
     here = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +42,7 @@ _FAKE_NPX = textwrap.dedent("""
     broken = os.path.join(here, "broken")
     if os.path.exists(broken):
         os.remove(broken)
+        time.sleep(float(os.environ.get("FAKE_BROKEN_EXIT_S", "0")))
         sys.exit(1)
     time.sleep(float(os.environ.get("FAKE_INSTALL_S", "0")))
     note("installed")
@@ -155,6 +157,8 @@ def _client_for(npx):
 def test_a_first_npx_start_dead_before_initialize_is_started_once_more(
     npx, monkeypatch
 ):
+    # Outlives connect()'s startup check, so the death is first seen here.
+    monkeypatch.setenv("FAKE_BROKEN_EXIT_S", "1.0")
     (npx.parent / "broken").write_text("")
     original = StdioTransport.send_request
     calls = []
@@ -177,6 +181,7 @@ def test_a_first_npx_start_dead_before_initialize_is_started_once_more(
 def test_a_first_npx_start_that_dies_before_the_write_is_started_once_more(
     npx, monkeypatch
 ):
+    monkeypatch.setenv("FAKE_BROKEN_EXIT_S", "1.0")
     (npx.parent / "broken").write_text("")
     original = StdioTransport._write
     calls = []

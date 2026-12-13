@@ -175,6 +175,9 @@ class RelayProfile:
     #: Contract version from which ``/sessions/{id}/bypass`` exists, so the
     #: chat's Full access mode can reach the agent. ``None`` means it never does.
     min_full_access_api_version: Optional[Tuple[int, int]] = None
+    #: Contract version from which ``/sessions/{id}/workspace`` exists, so the
+    #: chat's Workspace mode can reach the agent. ``None`` means it never does.
+    min_workspace_api_version: Optional[Tuple[int, int]] = None
     #: Contract version from which ``/query`` takes ``session_id``, so every
     #: turn of a chat reaches the same sidecar agent and what one turn surfaced
     #: (a thread id, an indexed document) is there on the next. ``None`` means
@@ -527,6 +530,8 @@ GAIA_PROFILE = RelayProfile(
     ),
     # 2.14 added /sessions/{id}/bypass.
     min_full_access_api_version=(2, 14),
+    # 2.35 added /sessions/{id}/workspace.
+    min_workspace_api_version=(2, 35),
     readiness_is_blocking=False,
     min_session_id_api_version=(2, 12),
     # 2.14 added /tool_decision. Older binaries refuse a gated tool outright.
@@ -645,6 +650,15 @@ def full_access_supported(profile: RelayProfile, api_version: Optional[str]) -> 
     return floor is not None and api_version_supported(
         replace(profile, min_api_version=floor), api_version
     )
+
+
+def workspace_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
+    """True when the sidecar can be told the chat's Workspace mode.
+
+    Same evidence rule as :func:`api_version_supported`: no version, no claim.
+    """
+    floor = profile.min_workspace_api_version
+    return floor is not None and _meets(api_version, floor)
 
 
 def api_version_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
@@ -837,6 +851,7 @@ __all__ = [
     "SIDECAR_AGENT_IDS",
     "profile_for",
     "full_access_supported",
+    "workspace_supported",
     "api_version_supported",
     "confirmations_supported",
     "documents_supported",

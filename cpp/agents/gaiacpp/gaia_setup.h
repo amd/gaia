@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -86,6 +87,19 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
+/// `s` itself unless it is GaiaStopped. Then GAIA's running daemon (found in
+/// GAIA_DAEMON_HOME, else <GAIA_HOME>/host) is asked to start the server, as
+/// the TUI and gaiapy ask it, and the server it started is returned
+/// (GaiaRunning). With no daemon running, `s` is returned unchanged; a running
+/// daemon that can't start it throws, saying why and where its log is.
+/// Only for a run or a message that needs the model now: a probe never starts it.
+GaiaServer startStoppedGaiaServer(GaiaServer s);
+
+/// A running GAIA daemon couldn't start GAIA's stopped server.
+struct GaiaServerStartFailed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
 /// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
 /// host, port and path, as
@@ -157,9 +171,9 @@ std::string serverDownReason(LemonadeClient& client, const ServerOrigin& origin,
 /// Which key `cfg` sends, recorded in `origin` for an error that has to name it.
 void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey);
 
-/// The terminal a download question is asked at.
+/// The terminal a download question is asked at, and its progress drawn on.
 struct DownloadPrompt {
-    bool interactive = false;  // stdin and stderr are both a terminal
+    bool interactive = false;  // stdin and stderr are both a terminal: a redrawn bar, else a line per 10%
     std::istream* in = nullptr;
     std::ostream* err = nullptr;
 };
@@ -176,6 +190,12 @@ DownloadPrompt terminalPrompt();
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
 
+/// `gaiacpp models pull`: the same question a run asks, with the size the catalog
+/// gives, then the download with its progress. A model already on disk is not asked
+/// about. Throws when nobody agreed, and nothing is downloaded.
+void pullModelAsked(LemonadeClient& client, const std::string& model, const std::string& checkpoint,
+                    const std::string& recipe, bool yes, const DownloadPrompt& prompt);
+
 /// Minimum Lemonade Server version required by GAIA (pinned from src/gaia/version.py).
 const char* minLemonadeVersion();
 
@@ -186,10 +206,6 @@ std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version)
 /// True when `found` >= `minimum`, false when older, std::nullopt when either
 /// version is missing or unparseable (indeterminate, never a fake pass).
 std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum);
-
-/// Compare two Lemonade model IDs tolerating case and a leading "user." prefix
-/// (mirrors Python's _model_ids_match).
-bool modelIdsMatch(const std::string& a, const std::string& b);
 
 /// Read-only readiness probe result backing GET /v1/gaia/init.
 struct InitProbeResult {

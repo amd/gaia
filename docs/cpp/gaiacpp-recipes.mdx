@@ -269,7 +269,8 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `The model server at <url>, set by <where>, did not answer (…). Check that it is running and that the address is right.` | Nothing answered at that address | Start the server, or fix `--base-url`. For GAIA's own server, open GAIA or run `gaia daemon start` |
+| `The model server at <url>, set by <where>, did not answer (…). Check that it is running and that the address is right.` | Nothing answered at that address | Start the server, or fix `--base-url`. For GAIA's own server, `gaiacpp` asks GAIA's service to start it first; if no service runs, open GAIA or run `gaia daemon start` |
+| `GAIA's model server isn't running, and the GAIA daemon couldn't start it: <why> …` | GAIA's service is running but its server failed to start | Run `gaia daemon status` and read the service log the message names |
 | `<model> is not downloaded (<size>), and there is no terminal to ask whether to download it, so nothing was downloaded.` | The model isn't on the Lemonade Server yet, and nobody could be asked | Pass `--yes`, or `-m` with a model you have. `gaiacpp models list` shows them |
 | `API key variable <VAR> is not set. Export it with the key for <url>, or remove apiKeyEnv for a server without a key.` | `--api-key-env` or `apiKeyEnv` names an empty variable | Export it |
 | `[gaiacpp] denied <tool> (headless run; pass --dangerously-skip-permissions to allow)` on stderr | A `-p` run has nobody to approve a gated tool | Add `--dangerously-skip-permissions`, or `alwaysAllow` for an MCP tool you trust |

@@ -15,7 +15,8 @@ into a private dialect of the contract.
 Scope note: the surfaces here are ``/init`` (readiness preflight), ``/query``,
 ``/query/{run_id}/cancel``, ``/query/{run_id}/respond``,
 ``/query/{run_id}/followup``, ``/query/{run_id}/tool_decision`` (contract >=
-2.14), ``/sessions/{session_id}/bypass``, ``/sessions/{session_id}/internet``
+2.14), ``/sessions/{session_id}/bypass``, ``/sessions/{session_id}/workspace``
+(contract >= 2.35), ``/sessions/{session_id}/internet``
 (contract >= 2.23), ``/sessions/{session_id}/grants`` (contract >= 2.26),
 ``/sessions/{session_id}/tools`` (contract >= 2.27) and
 ``DELETE /sessions/{session_id}`` (contract >= 2.30).
@@ -127,7 +128,10 @@ AGENT_ID = "gaia"
 #: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
 #: 2.34 added ``/query``'s ``turns_complete``: ``turns`` is the whole chat, so
 #: the agent may summarize its older turns (``history_compaction``).
-API_VERSION = "2.34"
+#: 2.35 added ``/sessions/{id}/workspace`` and ``/query``'s
+#: ``workspace_folders``: a chat's folders without asking, shell commands in
+#: the OS sandbox.
+API_VERSION = "2.35"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -328,6 +332,33 @@ class QueryRequest(_Strict):
         ),
     )
 
+    workspace_folders: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "The chat's workspace (contract >= 2.35). Folders turn workspace "
+            "access on for them before this turn runs: file edits there, and "
+            "shell commands that start there, run without asking, the commands "
+            "inside the OS sandbox that lets them write only those folders. An "
+            "empty list turns it off. Needs session_id; a retained session "
+            "keeps the last value, and /sessions/{id}/workspace reaches a turn "
+            "already running. Omit it to leave the session as it is."
+        ),
+    )
+
+    @field_validator("workspace_folders")
+    @classmethod
+    def _workspace_folders_absolute(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+        if v is None:
+            return v
+        relative = [p for p in v if not p or not Path(p).is_absolute()]
+        if relative:
+            raise ValueError(
+                f"workspace_folders must be absolute paths; got {relative!r}. "
+                "The agent's working directory is not the caller's, so a "
+                "relative path would name a different folder."
+            )
+        return list(dict.fromkeys(v))
+
     changes_turn_id: Optional[str] = Field(
         default=None,
         pattern=file_snapshots.TURN_ID_PATTERN,
@@ -507,6 +538,15 @@ class QueryRequest(_Strict):
         return list(dict.fromkeys(names))
 
     @model_validator(mode="after")
+    def _workspace_needs_a_session(self) -> "QueryRequest":
+        if self.workspace_folders is not None and not self.session_id:
+            raise ValueError(
+                "workspace_folders applies to a chat, so it needs session_id. A "
+                "one-shot run's permissions are skip_permissions and full_access."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _run_scoped_fields_are_one_shot(self) -> "QueryRequest":
         sent = sorted(f for f in RUN_SCOPED_FIELDS if getattr(self, f))
         if sent and self.session_id:
@@ -657,6 +697,29 @@ class BypassRequest(_Strict):
 class BypassResponse(_Strict):
     session_id: str
     enabled: bool
+
+
+class WorkspaceRequest(_Strict):
+    """Body of ``POST /v1/gaia/sessions/{session_id}/workspace``."""
+
+    enabled: bool
+    folders: List[str] = Field(
+        default_factory=list,
+        description="The chat's folders, absolute; required to turn it on.",
+    )
+
+
+class WorkspaceResponse(_Strict):
+    session_id: str
+    enabled: bool
+    folders: List[str]
+    commands_ask: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why shell commands still ask on this PC (unsupported_os, "
+            "not_installed, blocked); null when they run in the sandbox."
+        ),
+    )
 
 
 class InternetRequest(_Strict):
@@ -2249,6 +2312,11 @@ async def query(request: QueryRequest):
                 if validator is not None:
                     for path in request.allowed_paths:
                         validator.add_allowed_path(path)
+            if request.workspace_folders is not None:
+                # Before attach, so this turn's first gated tool already runs
+                # under it — there is no window where the chat says workspace
+                # and the agent still asks.
+                _apply_workspace_folders(session, request.workspace_folders)
             # Hand this turn's handler the session's accumulated permission
             # state — bypass, and every "always" the user has granted. Built
             # fresh per turn, so without this both reset at every turn boundary
@@ -2852,7 +2920,7 @@ async def tool_decision(run_id: str, body: ToolDecisionRequest):
     return ToolDecisionResponse(run_id=run_id, decision=body.decision, delivered=True)
 
 
-def _require_authenticated_caller() -> None:
+def _require_authenticated_caller(what: str = "Full access") -> None:
     """Refuse a permission override from a caller this server can't identify."""
     auth = caller_auth.get_config()
     if auth is not None and not auth.token:
@@ -2861,7 +2929,7 @@ def _require_authenticated_caller() -> None:
         raise HTTPException(
             status_code=403,
             detail=(
-                "Full access needs caller authentication, and this sidecar was "
+                f"{what} needs caller authentication, and this sidecar was "
                 "started without a token. Start it through the GAIA daemon or "
                 f"the Agent UI, or set {caller_auth.TOKEN_FILE_ENV_VAR} (or "
                 f"{caller_auth.TOKEN_ENV_VAR}) before starting it."
@@ -2899,6 +2967,89 @@ async def set_bypass(session_id: str, body: BypassRequest):
         )
     session.permissions.set_full_access(body.enabled)
     return BypassResponse(session_id=session_id, enabled=body.enabled)
+
+
+def _workspace_folders(folders: List[str]) -> List[str]:
+    """*folders* resolved, when each is a folder workspace access may cover."""
+    from gaia.agents.base.write_safety import is_too_broad_folder
+
+    if not folders:
+        raise HTTPException(
+            status_code=422,
+            detail="Workspace access needs the chat's folders: folders is empty.",
+        )
+    resolved = []
+    for folder in folders:
+        if not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise HTTPException(
+                status_code=422,
+                detail=f"{folder!r} is not an absolute path to a folder on this PC.",
+            )
+        if is_too_broad_folder(folder):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{folder} is a home folder or a drive root, which holds "
+                    "everything you own; workspace access can't cover it."
+                ),
+            )
+        resolved.append(os.path.realpath(folder))
+    return resolved
+
+
+def _apply_workspace_folders(session: Any, folders: List[str]) -> List[str]:
+    """Put *session* in workspace access over *folders*, or out of it when empty.
+
+    Turning it on needs the caller who may grant access, as for bypass; turning
+    it off never does.
+    """
+    resolved: List[str] = []
+    if folders:
+        _require_authenticated_caller("Workspace access")
+        resolved = _workspace_folders(folders)
+    session.permissions.set_workspace_access(
+        bool(resolved), tuple(resolved) if resolved else None
+    )
+    return resolved
+
+
+@router.post("/sessions/{session_id}/workspace", response_model=WorkspaceResponse)
+async def set_workspace(session_id: str, body: WorkspaceRequest):
+    """Turn workspace access on or off for a session.
+
+    On, file edits in *folders* run unasked, and so do shell commands that start
+    there, inside the OS sandbox that lets them write only those folders.
+    Everything else asks. Like bypass, it outlives the turn and takes effect on
+    the very next gated tool; only an existing session is accepted.
+    """
+    from gaia.agents.base import workspace_sandbox
+
+    _require_valid_session_id(session_id)
+    if body.enabled:
+        # Checked before the session lookup, so a bad request says what is
+        # wrong with it rather than that the session is unknown.
+        _require_authenticated_caller("Workspace access")
+        _workspace_folders(body.folders)
+    session = session_registry.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No session {session_id!r} exists. Send a query on that "
+                "session first, or carry the folders on /query's "
+                "workspace_folders; workspace access applies to a conversation, "
+                "not to the server."
+            ),
+        )
+    folders = _apply_workspace_folders(
+        session, list(body.folders) if body.enabled else []
+    )
+    return WorkspaceResponse(
+        session_id=session_id,
+        enabled=body.enabled,
+        folders=folders,
+        commands_ask=workspace_sandbox.unavailable_code() if body.enabled else None,
+    )
 
 
 @router.post("/sessions/{session_id}/internet", response_model=InternetResponse)
