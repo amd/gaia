@@ -4540,6 +4540,10 @@ export interface SystemStatus {
   processor_name?: string | null;
   setup_error?: string | null;
   start_command?: string | null;
+  start_hint_key?: string | null;
+  start_hint_params?: {
+    [k: string]: string | number | undefined;
+  };
   start_instruction?: string | null;
   time_to_first_token?: number | null;
   tokens_per_second?: number | null;
