@@ -1,3 +1,5 @@
+import Foundation
+
 public protocol Record {}
 
 @propertyWrapper
@@ -26,6 +28,7 @@ public struct Exception: Error {
 }
 
 public struct UploadBody {
+  // Mirrors ios/UploadBody.swift without pulling its Expo Record dependency into this focused test target.
   public let file: URL
   public let temporary: URL?
 }
