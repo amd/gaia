@@ -1909,6 +1909,23 @@ void stripOpening(Message& m) {
     m.content = hs::withoutSummary(m.content);
 }
 
+// `m` opened with `block` (a summary that still stands, or nothing) and then the note that earlier
+// turns are gone. A note or summary already there is replaced, so there is never a second.
+void openWithHiddenTurnsNote(Message& m, const std::string& block) {
+    stripOpening(m);
+    openWith(m, block + hs::kHiddenTurnsNote + "\n\n");
+}
+
+// Puts the hidden-turns note on the oldest question still in view; false when none is.
+bool noteHiddenTurns(std::vector<Message>& messages) {
+    for (Message& m : messages) {
+        if (!startsTurn(m)) continue;
+        openWithHiddenTurnsNote(m, hs::blockOf(openingText(m)));
+        return true;
+    }
+    return false;
+}
+
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
 // the newest turn is always kept, and nothing at or after `limit` is ever cut.
 size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>& starts, double goalBytes,
@@ -2104,8 +2121,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
         turnStart -= drop;
         removed += drop;
-        stripOpening(messages.front());
-        openWith(messages.front(), oldBlock + hs::kHiddenTurnsNote + "\n\n");
+        openWithHiddenTurnsNote(messages.front(), oldBlock);
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
         failedPrefix_ = std::move(failed);
@@ -2293,6 +2309,11 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         m.content = std::move(stubbed);
     }
     return freed;
+}
+
+bool Agent::reviewsAnswers() const {
+    const AgentConfig cfg = config();
+    return cfg.headless && cfg.finalCheck;
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
@@ -3562,6 +3583,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
+    size_t clearedResults = 0;
+    long clearedTokens = 0;
     if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
         evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
         evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
@@ -4198,6 +4221,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const std::vector<size_t> stale = evictor->select(messages, stepsTaken, live, evictWindow);
             if (!stale.empty()) {
                 const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+                clearedResults += stale.size();
+                clearedTokens += freed;
                 if (stepLogger_) {
                     stepLogger_({{"kind", "context_evict"},
                                  {"step", stepsTaken},
@@ -5139,9 +5164,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
         }
     }
+    const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();
     removedLastTurn_ = removedFront;
     repairToolCallPairing(messages);
+    // Without it the model denies what the missing turns said.
+    if (cutFront && !noteHiddenTurns(messages) && !toldNoteNotPlaced_) {
+        toldNoteNotPlaced_ = true;
+        std::cerr << "gaia: older turns were left out, but no user message is in view to tell the model so; it "
+                     "may deny what they said."
+                  << std::endl;
+    }
     const bool budgetStopped = budgetStop != RunBudget::Stop::None;
     const bool stopped = !budgetStopped && userCancelRequested();
     if (stopped || budgetStopped) {
@@ -5169,7 +5202,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()},
         {"llm_retries", turnLlmRetries_},
-        {"rate_limited", turnRateLimited_}
+        {"rate_limited", turnRateLimited_},
+        // Old tool results cleared from the request this turn so it stayed inside the window.
+        {"cleared_tool_results", clearedResults},
+        {"cleared_tool_tokens", clearedTokens}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
