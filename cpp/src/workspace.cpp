@@ -1357,6 +1357,22 @@ bool hasUnresolvedExpansion(const std::string& w) {
     return false;
 }
 
+// A glob the shell fills in, not one inside ${...} (${PWD%/*} cuts a suffix and matches no files).
+bool globOutsideExpansion(const std::string& w) {
+    std::string bare;
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (w.compare(i, 2, "${") == 0) {
+            const size_t close = w.find('}', i + 2);
+            if (close != std::string::npos) {
+                i = close;
+                continue;
+            }
+        }
+        bare += w[i];
+    }
+    return bare.find_first_of("*?[") != std::string::npos;
+}
+
 std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
     static const std::string option = "--include=";
     std::vector<std::string> includes;
@@ -1430,7 +1446,8 @@ FolderWideRead folderWideCredentialRead(const std::vector<std::string>& words, c
                                                            "--include", "--exclude", "-t", "--type", "-m",
                                                            "--max-count"};
         const bool optionValue = valueOptions.count(words[i - 1]) != 0;
-        if ((searchesDown || wildcard) && i != searchText && !optionValue && hasUnresolvedExpansion(w)) {
+        if ((searchesDown || (wildcard && globOutsideExpansion(w))) && i != searchText && !optionValue &&
+            hasUnresolvedExpansion(w)) {
             out.folder = w;
             out.search = searchesDown;
             out.unresolved = true;

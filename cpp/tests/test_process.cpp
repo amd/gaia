@@ -534,12 +534,12 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
 #ifdef _WIN32
     const std::string show = "echo [%GAIA_TEST_CHILD_MARK%]";
     const std::string clear = "set GAIA_TEST_CHILD_MARK=";
-    const std::string unset = "[%GAIA_TEST_CHILD_MARK%]";
 #else
     const std::string show = "echo \"[$GAIA_TEST_CHILD_MARK]\"";
     const std::string clear = "unset GAIA_TEST_CHILD_MARK";
-    const std::string unset = "[]";
 #endif
+    // A session runs each command from a batch file, where an unset %NAME% is empty, as in sh.
+    const std::string unset = "[]";
     ShellSession session;
     {
         const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
@@ -549,8 +549,9 @@ TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
             << "a command cleared it for the next one";
         EXPECT_EQ(session.environment().count("GAIA_TEST_CHILD_MARK"), 0u);
     }
-    EXPECT_NE(session.run(show, 10000).stdout_output.find(unset), std::string::npos)
-        << "the session kept a scope's variable";
+    const std::string after = session.run(show, 10000).stdout_output;
+    EXPECT_NE(after.find(unset), std::string::npos) << "the session kept a scope's variable: " << after;
+    EXPECT_EQ(after.find("[1]"), std::string::npos) << after;
     {
         const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
         EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)

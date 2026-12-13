@@ -452,7 +452,7 @@ TEST(CredentialReadGuards, ASearchOfAFolderOnlyTheShellCanNameIsRefused) {
     }
     // An expansion in the search text, or in a file named outright, is not a folder to search.
     for (const char* cmd : {"grep -r '$HOME' src", "grep -rn \"${NAME}\" src", "rg '$scope' src", "rg 'x$' src",
-                            "cat $HOME/notes.txt", "grep -r 100% src", "grep -r -e $X src"}) {
+                            "cat $HOME/notes.txt", "cat ${PWD%/*}/notes.txt", "grep -r 100% src", "grep -r -e $X src"}) {
         EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
     }
     fs::remove_all(dir);
