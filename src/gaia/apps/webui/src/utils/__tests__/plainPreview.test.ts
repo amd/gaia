@@ -20,4 +20,20 @@ describe('plainPreview', () => {
         expect(plainPreview('__bold__ text')).toBe('bold text');
         expect(plainPreview('files: *.py and *.ts')).toBe('files: *.py and *.ts');
     });
+
+    it('keeps link labels, including empty ones, and drops image marks', () => {
+        expect(plainPreview('See [docs](https://x.test/a) and [empty]().')).toBe('See docs and empty.');
+        expect(plainPreview('![chart](p.png) ready')).toBe('chart ready');
+        expect(plainPreview('[report[1].pdf](u)')).toBe('report[1].pdf');
+        expect(plainPreview('[!](u)[x](v)')).toBe('!x');
+        expect(plainPreview('[!](u)![x](v)')).toBe('!x');
+    });
+
+    it('previews a bracket-heavy answer in linear time', () => {
+        const brackets = '['.repeat(90_000);
+        const started = performance.now();
+        expect(plainPreview(brackets)).toBe(brackets);
+        expect(plainPreview('[]('.repeat(30_000))).toBe('[]('.repeat(30_000));
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
 });

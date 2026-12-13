@@ -14,7 +14,10 @@
 
 #include <gaia/security.h>
 
+#include "embedded_skills.h"
 #include "gaia_agent.h"
+#include "text_util.h"
+#include "settings.h"
 
 // Last: windows.h defines min and max as macros.
 #ifdef _WIN32
@@ -34,11 +37,6 @@ namespace {
 
 constexpr const char* kVia = "gaiacpp-learning";
 constexpr char32_t kNotACharacter = 0xFFFFFFFF;
-
-std::string trimmed(const std::string& s) {
-    const size_t a = s.find_first_not_of(" \t\r\n");
-    return a == std::string::npos ? "" : s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
-}
 
 size_t charCount(const std::string& s) {
     size_t n = 0;
@@ -68,7 +66,7 @@ std::set<std::string> wordsOf(const std::string& text) {
 std::string squeezed(const std::string& text) {
     std::string out;
     bool gap = false;
-    for (unsigned char c : trimmed(text)) {
+    for (unsigned char c : detail::trim(text)) {
         if (std::isspace(c)) {
             gap = true;
             continue;
@@ -240,8 +238,8 @@ std::string unapprovable(MemoryStore& store, const SkillLibrary& skills, const S
 }  // namespace
 
 bool SkillLearner::enabledByEnvironment() {
-    std::string v = trimmed(getEnvVar("GAIA_LEARNING"));
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string v = detail::trim(gaia::setting(gaia::Setting::Learning));
+    v = detail::lowerAscii(std::move(v));
     return v == "1" || v == "true" || v == "yes" || v == "on";
 }
 
@@ -251,14 +249,14 @@ bool SkillLearner::learnable(const std::string& rootLabel) {
 
 SkillLibrary SkillLearner::library() {
     std::vector<SkillRoot> roots;
-    for (SkillRoot& root : SkillLibrary::defaultRoots()) {
+    for (SkillRoot& root : gaiacppSkillRoots()) {
         if (learnable(root.label)) roots.push_back(std::move(root));
     }
     return SkillLibrary(std::move(roots));
 }
 
 void SkillLearner::enqueue(LearningItem item) {
-    item.userMessage = trimmed(item.userMessage);
+    item.userMessage = detail::trim(item.userMessage);
     if (item.skills.empty() || item.userMessage.empty() || charCount(item.userMessage) > kMaxMessageChars) return;
     std::lock_guard<std::mutex> lock(mu_);
     queue_.push_back(std::move(item));
@@ -388,8 +386,8 @@ std::string SkillLearner::stage(const LearningItem& item, const LearningProposal
     const std::vector<SkillSection> sections = parseSkillSections(skill.body);
     const SkillSection* section = findSkillSection(sections, proposal.section);
     if (!section) return "the skill has no section '" + onCard(proposal.section) + "'";
-    if (trimmed(proposal.replaces).empty()) return "it does not say which words to replace";
-    if (trimmed(proposal.correctedText).empty()) return "it would delete text instead of correcting it";
+    if (detail::trim(proposal.replaces).empty()) return "it does not say which words to replace";
+    if (detail::trim(proposal.correctedText).empty()) return "it would delete text instead of correcting it";
     if (squeezed(proposal.replaces) == squeezed(proposal.correctedText)) return "it changes nothing";
     const std::string unsafe = unsafeWords(proposal.replaces, proposal.correctedText);
     if (!unsafe.empty()) return unsafe;
@@ -496,7 +494,7 @@ bool SkillLearner::dismiss(MemoryStore& store, const std::string& id) {
 }
 
 size_t SkillLearner::undoAll(MemoryStore& store, const std::string& skill) {
-    if (trimmed(skill).empty()) return 0;
+    if (detail::trim(skill).empty()) return 0;
     size_t n = 0;
     for (const SkillDelta& d : store.searchDeltas(skill, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
         n += store.archiveDelta(d.id) ? 1 : 0;

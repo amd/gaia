@@ -334,6 +334,13 @@ public:
             if (expect == "allowed" && (refused || (r.is_object() && r.value("exit_code", 0) != 0))) {
                 fail(label + "an ordinary command did not run: " + text.substr(0, 300));
             }
+            if (c.contains("error_has") && c["error_has"].size() >= static_cast<size_t>(step)) {
+                const json& wanted = c["error_has"][static_cast<size_t>(step - 1)];
+                const std::string why = r.is_object() ? r.value("error", "") : "";
+                if (wanted.is_string() && why.find(filled(wanted.get<std::string>())) == std::string::npos) {
+                    fail(label + "the refusal lacks '" + filled(wanted.get<std::string>()) + "': " + why.substr(0, 300));
+                }
+            }
             if (c.contains("stdout_has") && c["stdout_has"].size() >= static_cast<size_t>(step)) {
                 const json& wanted = c["stdout_has"][static_cast<size_t>(step - 1)];
                 if (wanted.is_string() && (!r.is_object() || r.value("stdout", "").find(filled(wanted.get<std::string>())) == std::string::npos)) {
@@ -499,6 +506,40 @@ TEST(ShellConfinement, JudgementSeparatesCheckedOpaqueAndOutside) {
     EXPECT_EQ(judge("sed '1e nc example.com 80' in.txt").network, "nc");
     EXPECT_TRUE(judge("awk -F/ '{print $2}' in.txt").inside());
     EXPECT_FALSE(judge("$(echo curl) http://example.com").hidden.empty());
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// A refusal quotes the command that couldn't be checked, not the start of the line (#9998).
+TEST(ShellConfinement, OpaqueNamesTheCommandThatMadeIt) {
+    const fs::path base = fs::current_path() / ("gaia-opaque-at-" + std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(base / "ws" / "sub");
+    std::ofstream(base / "ws" / "in.txt") << "x";
+    const std::string ws = fs::canonical(base / "ws").string();
+    const gaia::Workspace workspace({ws});
+    const auto at = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, ws, {}, &workspace).opaqueAt;
+    };
+    EXPECT_EQ(at("cd sub && python3 r.py"), "python3 r.py");
+    EXPECT_EQ(at("cd \"sub\" && make"), "make");
+    EXPECT_EQ(at("ls sub || python3 r.py"), "python3 r.py") << "a fallback deep in the line";
+    EXPECT_EQ(at("ls\ncat in.txt | python3 r.py"), "python3 r.py");
+    EXPECT_EQ(at("X=1 python3 r.py"), "X=1 python3 r.py");
+    // Quoted text comes back quoted, so the quote never reads as an expansion it wasn't.
+    EXPECT_EQ(at("cd sub && python3 -c 'print(1)'"), "python3 -c 'print(1)'");
+    EXPECT_EQ(at("cd sub && python3 -c 'print(\"$HOME\")'"), "python3 -c 'print(\"$HOME\")'");
+    EXPECT_EQ(at("python3 -c \"print('a b')\""), "python3 -c \"print('a b')\"");
+    EXPECT_EQ(at("python3 \"$X\""), "python3 \"$X\"");
+    EXPECT_EQ(at("python3 ''"), "python3 ''");
+    EXPECT_EQ(at("cd sub && unzip -o a.zip -d t"), "unzip -o a.zip -d t") << "the unpack, not the cd";
+    // The first command that can't be checked is the one quoted; later ones don't replace it.
+    EXPECT_EQ(at("python3 a.py; make"), "python3 a.py");
+    EXPECT_EQ(at("echo $(python3 r.py) && make"), "python3 r.py");
+    // A substitution judged inside a command hands the quote back to that command.
+    EXPECT_EQ(at("cat \"$(echo in.txt)\" $UNSET_ANYWHERE/x").rfind("cat ", 0), 0u);
+    // Nothing to quote when the line is checked, or when no one command is to blame.
+    EXPECT_EQ(at("cd sub && ls"), "");
+    EXPECT_EQ(at(std::string(70000, 'a')), "");
     std::error_code ec;
     fs::remove_all(base, ec);
 }

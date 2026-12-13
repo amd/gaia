@@ -42,7 +42,7 @@ function withSlot(text: string, node: ReactNode): ReactNode {
     return <>{before}{node}{after}</>;
 }
 
-const Size = ({ text }: { text: string }) => <bdi dir="ltr">{text}</bdi>;
+const Size = ({ text }: { text: string }) => <bdi dir="ltr" className="features-size">{text}</bdi>;
 
 /** A change on its way to the server: shown at once, since applying it reloads models. */
 type Pending = { mode: HarnessUpdate['mode'] } | { part: HarnessPartId; on: boolean };
@@ -169,12 +169,15 @@ export function FeatureSettings() {
     // What Automatic resolves to before the server says: the mode it would pick.
     const shownMode = pendingMode && pendingMode !== 'auto' ? pendingMode : pendingMode === 'auto' && !view.auto ? view.recommended : view.mode;
     const spinner = <Loader2 size={13} className="spin" aria-hidden="true" />;
-    // On Full-featured, Memory keeps the search model loaded while it is on.
-    const docsOffFrees = view.harness === 'gaiacpp' || !view.parts.memory;
+    // On Full-featured, Memory keeps the search model loaded while it is on;
+    // Fast and light searches documents by words and needs no search model.
+    const docsOffFrees = view.harness !== 'gaiacpp' && !view.parts.memory;
 
-    const partWhat = (part: HarnessPartId): string => part === 'image_reading' && noTextBuild
-        ? t('features.part.image_reading.whatNoTextBuild')
-        : t(`features.part.${part}.what`);
+    const partWhat = (part: HarnessPartId): string => {
+        if (part === 'image_reading' && noTextBuild) return t('features.part.image_reading.whatNoTextBuild');
+        if (part === 'document_search' && view.harness === 'gaiacpp') return t('features.part.document_search.whatWords');
+        return t(`features.part.${part}.what`);
+    };
 
     return (
         <div className="settings-pane features-pane">

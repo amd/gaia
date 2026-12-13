@@ -12,6 +12,7 @@ import { create } from 'zustand';
 import { log } from '../utils/logger';
 import * as documents from '../services/artifactApi';
 import type { StreamEvent } from '../types';
+import { denial } from '../utils/toolEvents';
 import { isPaneOpen, useBrowserPaneStore, CHAT_MIN_WIDTH } from './browserPaneStore';
 import { onSessionRemoved, useChatStore } from './chatStore';
 import { useSessionPanelStore } from './sessionPanelStore';
@@ -60,14 +61,14 @@ export interface ChatDocuments {
 export interface LiveDocument {
     path: string;
     text: string;
-    /** `stopped`: the turn ended or the call failed before the file was written. */
-    status: 'writing' | 'stopped';
+    /** `stopped`: the turn ended or the call failed before the file was written. `declined`: the user said no to the write. */
+    status: 'writing' | 'stopped' | 'declined';
 }
 
 /** A document the running turn has touched, for the cards under its answer. */
 export interface TurnDocument {
     path: string;
-    status: 'writing' | 'ready' | 'stopped';
+    status: 'writing' | 'ready' | 'stopped' | 'declined';
 }
 
 const EMPTY: ChatDocuments = { tabs: [], active: null, open: false, closedByUser: false };
@@ -275,7 +276,7 @@ function setTurnDocument(chat: string, path: string, status: TurnDocument['statu
     const others = cur.filter((d) => !samePath(d.path, path));
     const known = cur.find((d) => samePath(d.path, path));
     // A document already on disk stays ready however a later call on it ends.
-    const next = known?.status === 'ready' && status === 'stopped' ? known : { path: known?.path ?? path, status };
+    const next = known?.status === 'ready' && status !== 'writing' ? known : { path: known?.path ?? path, status };
     useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: [...others, next] } }));
 }
 
@@ -331,9 +332,10 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
     const failed = event.success === false;
     if (live?.status === 'writing') {
         // The draft was this call's: it is on disk now, or it never will be.
-        setTurnDocument(chat, live.path, failed ? 'stopped' : 'ready');
+        const ended = denial(event) === 'declined' ? 'declined' : 'stopped';
+        setTurnDocument(chat, live.path, failed ? ended : 'ready');
         useArtifactStore.setState((s) => ({
-            live: { ...s.live, [chat]: failed ? { ...live, status: 'stopped' } : undefined },
+            live: { ...s.live, [chat]: failed ? { ...live, status: ended } : undefined },
             refresh: s.refresh + 1,
         }));
     }

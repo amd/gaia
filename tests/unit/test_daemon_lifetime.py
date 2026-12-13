@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -696,3 +697,97 @@ def test_the_broker_reports_how_long_the_slot_sat_unused():
     broker.release(lease.lease_id)
     now[0] = 110.0
     assert broker.snapshot()["last_activity_s_ago"] == 7.0
+
+
+@pytest.mark.parametrize(
+    "pending,discord_running,paused,keeps_alive",
+    [
+        (1, False, (), True),
+        (0, True, (), True),
+        (0, False, (False,), True),
+        (0, False, (True, False), True),
+        (0, False, (True,), False),
+        (0, False, (), False),
+    ],
+    ids=["pending-job", "discord", "automation", "mixed-automations", "paused", "none"],
+)
+def test_startup_keeps_the_daemon_for_work_after_apps_close(
+    registered, monkeypatch, pending, discord_running, paused, keeps_alive
+):
+    """Exercise run()'s real apps-closed callback, without starting services."""
+    from gaia.automations import store as automations
+    from gaia.daemon.constants import BROKER_URL_ENV_VAR
+    from gaia.messaging.discord import state as discord
+
+    # Startup side effects are outside this test; retain DaemonIdle and the
+    # actual closure passed from run() to LifetimeWatch. No sockets or threads.
+    for target in (
+        "gaia.logger.configure",
+        "gaia.tls.use_os_trust_store",
+        "gaia.login_path.apply_login_path",
+        "gaia.daemon.migrate.run_migrations",
+        "gaia.daemon.retired_agents.clean_up_retired_agents",
+        "gaia.daemon.custody.store.CustodyStore",
+        "gaia.daemon.lemonade.EmbeddedLemonadeOwner",
+        "gaia.daemon.server.LemonadeSupervisor",
+        "gaia.daemon.server.install_supervisor",
+        "uvicorn.Server.run",
+    ):
+        monkeypatch.setattr(target, mock.Mock())
+    monkeypatch.setenv(BROKER_URL_ENV_VAR, "test-before-startup")
+    monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: None)
+    monkeypatch.setattr(daemon_server, "_find_free_port", lambda _host: 12345)
+    monkeypatch.setattr(daemon_server, "_keychain_auth", mock.Mock())
+    monkeypatch.setattr(daemon_server, "_build_registry", mock.Mock())
+    monkeypatch.setattr(daemon_server, "_load_extra_specs", lambda: {})
+    monkeypatch.setattr("gaia.daemon.sidecars.spec.builtin_specs", lambda: {})
+    monkeypatch.setattr(
+        daemon_server,
+        "create_app",
+        lambda **_kwargs: SimpleNamespace(state=SimpleNamespace()),
+    )
+    counts = {"pending": pending}
+    clock = mock.Mock()
+    clock.job_counts.side_effect = lambda: counts
+    monkeypatch.setattr(daemon_server, "_build_clock", lambda _path: clock)
+    clients = {"idle_seconds": lifetime.APPS_CLOSED_GRACE_SECONDS, "app_seen": True}
+    client_tracker = mock.Mock()
+    client_tracker.snapshot.side_effect = lambda: clients
+    monkeypatch.setattr(
+        "gaia.daemon.lemonade_clients.LemonadeClients",
+        mock.Mock(return_value=client_tracker),
+    )
+    entries = [
+        automations.Automation(id=str(i), name="test", kind="summary", paused=value)
+        for i, value in enumerate(paused)
+    ]
+    monkeypatch.setattr(automations, "snapshot", lambda: entries)
+    bridge = [discord_running]
+    monkeypatch.setattr(discord, "is_running", lambda: bridge[0])
+    watches = []
+    watch_type = lifetime.LifetimeWatch
+
+    def capture_watch(*args, **kwargs):
+        watch = watch_type(*args, **kwargs)
+        watches.append(watch)
+        return watch
+
+    monkeypatch.setattr(lifetime, "LifetimeWatch", capture_watch)
+    daemon_server.run()
+    assert len(watches) == 1
+    probe = watches[0]._apps_closed
+    assert probe is not None
+    reason = lifetime.exit_reason(apps_closed_seconds=probe())
+    if keeps_alive:
+        assert reason is None
+    else:
+        assert reason is not None and "last GAIA app closed" in reason
+
+    # Work finishing must release the daemon, not latch it alive forever.
+    counts["pending"] = 0
+    bridge[0] = False
+    for entry in entries:
+        entry.paused = True
+    assert "last GAIA app closed" in lifetime.exit_reason(apps_closed_seconds=probe())
+    clients["app_seen"] = False
+    assert probe() is None

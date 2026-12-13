@@ -139,7 +139,7 @@ You MUST record these for every turn.
 
 **Fields to capture per turn:**
 - `tokens_per_second` (float): LLM decode throughput
-- `time_to_first_token` (float, seconds): Latency before first token
+- `time_to_first_token` (float, seconds): Wait for the first token of the turn's first model call
 - `input_tokens` (int): Prompt token count
 - `output_tokens` (int): Completion token count
 
@@ -151,7 +151,6 @@ You MUST record these for every turn.
 - `no_stats`: stats missing or all zeros (Lemonade may be offline or using a non-Lemonade provider)
 - `low_throughput`: tokens_per_second < 5.0 (severely degraded inference)
 - `high_latency`: time_to_first_token > 5.0 seconds
-- `token_explosion`: input_tokens > 4000 (bloated context — possible prompt or history issue)
 
 ## FAILURE CATEGORIES
 

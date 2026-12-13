@@ -358,7 +358,7 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 		// already offers, not commands of their own. Listing them at the top
 		// level would put rows nobody asked for above the command that
 		// explains them.
-		for _, prefix := range []string{"/full-access", "/cost", "/slack"} {
+		for _, prefix := range []string{"/full-access", "/workspace", "/cost", "/slack"} {
 			if strings.HasPrefix(cmd, prefix) {
 				base = prefix
 			}
@@ -396,9 +396,9 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 	if !known["/automations"] {
 		t.Error("paletteCommands does not offer /automations")
 	}
-	// /read-aloud and /voice take arguments too (readaloud.go), and so does
-	// /agent (agentcmd.go).
-	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand} {
+	// /read-aloud and /voice take arguments too (readaloud.go), and so do
+	// /agent (agentcmd.go) and /retention (retention.go).
+	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand, retentionCommand} {
 		seen[cmd] = true
 		if !known[cmd] {
 			t.Errorf("paletteCommands does not offer %s", cmd)

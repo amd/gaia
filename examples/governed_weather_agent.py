@@ -93,7 +93,6 @@ class WeatherAgent(Agent, MCPClientMixin):
 
     def __init__(self, **kwargs):
         self._mcp_manager = MCPClientManager(config=MCPConfig(config_file=None))
-        kwargs.setdefault("model_id", "Qwen3-4B-Instruct-2507-GGUF")
         kwargs.setdefault("max_steps", 10)
         super().__init__(**kwargs)
 

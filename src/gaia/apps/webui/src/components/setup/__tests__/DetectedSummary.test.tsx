@@ -180,4 +180,16 @@ describe('what setup found', () => {
         });
         expect(screen.getByRole('status')).toHaveTextContent("Couldn't copy");
     });
+
+    it('says models run on the GPU setup sized them for, not the first one listed', () => {
+        const plan = PLAN();
+        plan.system!.devices = [
+            { kind: 'amd_gpu', name: 'AMD Radeon RX 7900 XTX', family: 'gfx1100', available: true },
+            ...plan.system!.devices,
+        ];
+        render(<DetectedSummary plan={{ ...plan, gpu_name: 'AMD Radeon(TM) 8060S Graphics' }} hardware={null} />);
+        const runsOn = screen.getByText('Runs models on').closest('div') as HTMLElement;
+        expect(runsOn).toHaveTextContent('AMD Radeon(TM) 8060S Graphics');
+        expect(runsOn).not.toHaveTextContent('7900 XTX');
+    });
 });

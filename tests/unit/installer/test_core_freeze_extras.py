@@ -52,9 +52,13 @@ def _setup_extras() -> dict:
     raise AssertionError("no extras_require in setup.py")
 
 
+LOCK_INPUT = CORE / "requirements-freeze.in"
+LOCK = "installer/core/requirements-freeze.txt"
+
+
 def _installed_extras(text: str) -> tuple[str, ...]:
-    match = re.search(r'-e "\.\[([^\]]+)\]"(?: "[^"]+")* pyinstaller', text)
-    assert match, "no freeze-environment install line found"
+    match = re.search(r"^\.\[([^\]]+)\]$", text, re.MULTILINE)
+    assert match, "no checkout-with-extras line found"
     return tuple(match.group(1).split(","))
 
 
@@ -68,15 +72,20 @@ def test_freeze_carries_the_extras_listed_commands_need():
 
 
 def test_the_freeze_job_installs_exactly_those_extras():
+    assert _installed_extras(LOCK_INPUT.read_text(encoding="utf-8")) == (
+        freeze.FREEZE_EXTRAS
+    )
     steps = yaml.safe_load(BUILD_CORE.read_text(encoding="utf-8"))["jobs"]["freeze"][
         "steps"
     ]
-    install = next(s for s in steps if "pyinstaller" in s.get("run", ""))
-    assert _installed_extras(install["run"]) == freeze.FREEZE_EXTRAS
-    assert _installed_extras(README.read_text(encoding="utf-8")) == (
-        freeze.FREEZE_EXTRAS
-    )
-    assert _installed_extras(freeze.install_command()) == freeze.FREEZE_EXTRAS
+    install = next(s for s in steps if s.get("name", "").startswith("Install the core"))
+    for text in (
+        install["run"],
+        README.read_text(encoding="utf-8"),
+        freeze.install_command(),
+    ):
+        assert f"--require-hashes -r {LOCK}" in text
+        assert "--no-deps --no-build-isolation -e ." in text
 
 
 def test_freeze_refuses_an_environment_without_them(tmp_path, monkeypatch):
@@ -97,7 +106,7 @@ def test_freeze_refuses_an_environment_without_them(tmp_path, monkeypatch):
     message = str(exc.value)
     for module in absent:
         assert module in message
-    assert '".[ui,mcp,talk,notify,slack]"' in message
+    assert f"--require-hashes -r {LOCK}" in message
 
 
 def test_freeze_collects_what_is_imported_by_name():

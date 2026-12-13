@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/process.h>
+#include <gaia/utf8.h>
 
 #include <chrono>
 #include <filesystem>
@@ -28,12 +30,44 @@ static const char* ECHO_HELLO     = "cmd /c echo hello";
 static const char* FAIL_CMD       = "cmd /c exit 1";
 static const char* STDERR_CMD     = "cmd /c echo error_msg 1>&2";
 static const char* LARGE_OUTPUT   = "cmd /c \"for /L %i in (1,1,5000) do @echo line_%i\"";
+// About 70 KB, then one last line.
+static const char* LONG_THEN_LAST = "cmd /c \"(for /L %i in (1,1,6000) do @echo line_%i) & echo FINAL-LINE-TESTS-FAILED\"";
+static const char* LONG_STDERR_THEN_LAST =
+    "cmd /c \"(for /L %i in (1,1,6000) do @echo line_%i 1>&2) & echo FINAL-LINE-TESTS-FAILED 1>&2\"";
 #else
 static const char* ECHO_HELLO     = "echo hello";
 static const char* FAIL_CMD       = "false";
 static const char* STDERR_CMD     = "echo error_msg >&2";
 static const char* LARGE_OUTPUT   = "seq 1 5000 | while read i; do echo \"line_$i\"; done";
+// 108894 bytes, then one last line.
+static const char* LONG_THEN_LAST = "seq 1 20000; echo FINAL-LINE-TESTS-FAILED";
+static const char* LONG_STDERR_THEN_LAST = "{ seq 1 20000; echo FINAL-LINE-TESTS-FAILED; } >&2";
 #endif
+
+namespace {
+constexpr size_t kHead = 32768;
+constexpr size_t kTail = 4096;
+const char* const kLastLine = "FINAL-LINE-TESTS-FAILED";
+
+std::string trimmedEnd(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    return text;
+}
+
+bool endsWith(const std::string& text, const std::string& ending) {
+    return text.size() >= ending.size() && text.compare(text.size() - ending.size(), ending.size(), ending) == 0;
+}
+
+// Windows folds CRLF after the cap is applied, so a full capture there is a little under its cap.
+void expectFull(const std::string& captured, size_t cap) {
+#ifdef _WIN32
+    EXPECT_LE(captured.size(), cap);
+    EXPECT_GT(captured.size(), cap * 3 / 4);
+#else
+    EXPECT_EQ(captured.size(), cap);
+#endif
+}
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // ProcessRunner::run
@@ -73,6 +107,106 @@ TEST(ProcessRunnerTest, OutputCapping) {
     EXPECT_LE(result.stdout_output.size(), capBytes);
     // Should have captured at least something
     EXPECT_FALSE(result.stdout_output.empty());
+}
+
+// A long output's end is where a build or test run says what failed.
+TEST(ProcessRunnerTest, OutputPastTheCapKeepsItsEndAndSaysWhatWasDropped) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 30000, "", {}, kHead, kTail);
+
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, kTail) << "the bytes past the cap are counted";
+    expectFull(result.stdoutTail, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutTail), kLastLine)) << result.stdoutTail;
+    EXPECT_TRUE(result.outputCut());
+
+    const std::string text = result.stdoutText();
+    const size_t head = result.stdout_output.size(), tail = result.stdoutTail.size();
+    const std::string marker = std::to_string(result.stdoutDropped - tail) +
+                               " bytes of output left out here: this is the first " + std::to_string(head) +
+                               " and the last " + std::to_string(tail) + " of " +
+                               std::to_string(head + result.stdoutDropped) + " bytes]";
+    EXPECT_NE(text.find(marker), std::string::npos) << text.substr(head - 200, 600);
+    EXPECT_EQ(text.compare(0, head, result.stdout_output), 0) << "the start is unchanged";
+    EXPECT_TRUE(endsWith(trimmedEnd(text), kLastLine)) << text.substr(text.size() - 200);
+}
+
+TEST(ProcessRunnerTest, StderrPastTheCapKeepsItsEndToo) {
+    const auto result = ProcessRunner::run(LONG_STDERR_THEN_LAST, 30000, "", {}, kHead, kTail);
+
+    expectFull(result.stderr_output, kHead);
+    EXPECT_GT(result.stderrDropped, kTail);
+    EXPECT_NE(result.stderrText().find("bytes of output left out here"), std::string::npos);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stderrText()), kLastLine));
+    EXPECT_EQ(result.stdoutDropped, 0u);
+}
+
+// A caller that asks for no tail still learns that the output went on, and by how much.
+TEST(ProcessRunnerTest, OutputPastTheCapIsCountedWithoutATail) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 30000, "", {}, kHead);
+
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, 0u);
+    EXPECT_TRUE(result.stdoutTail.empty());
+    const std::string text = result.stdoutText();
+    EXPECT_NE(text.find("[output cut here: " + std::to_string(result.stdoutDropped) + " more bytes were not kept"),
+              std::string::npos)
+        << text.substr(text.size() - 200);
+}
+
+TEST(ProcessRunnerTest, OutputTheTailHoldsInFullIsJoinedWithNoMarker) {
+    const auto whole = ProcessRunner::run(LARGE_OUTPUT, 30000, "", {}, 1u << 20);
+    const auto split = ProcessRunner::run(LARGE_OUTPUT, 30000, "", {}, 1000, 1u << 20);
+
+    ASSERT_EQ(whole.stdoutDropped, 0u);
+    EXPECT_EQ(whole.stdoutText(), whole.stdout_output);
+    expectFull(split.stdout_output, 1000);
+    EXPECT_EQ(split.stdoutDropped, split.stdoutTail.size());
+    EXPECT_EQ(split.stdoutText(), whole.stdout_output) << "nothing was left out, so nothing is marked";
+    EXPECT_FALSE(split.outputCut());
+}
+
+#ifndef _WIN32
+// With no timeout and no variables the command runs through popen, a second capture path.
+TEST(ProcessRunnerTest, OutputPastTheCapKeepsItsEndWithNoTimeout) {
+    const auto result = ProcessRunner::run(LONG_THEN_LAST, 0, "", {}, kHead, kTail);
+
+    EXPECT_EQ(result.stdout_output.size(), kHead);
+    EXPECT_GT(result.stdoutDropped, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutText()), kLastLine));
+}
+
+// A character cut in two by either end of the gap is left out, not passed on as broken bytes.
+// POSIX only: cmd.exe writes in the console's code page, not UTF-8.
+TEST(ProcessRunnerTest, TheCutNeverSplitsACharacter) {
+    const char* command = "for i in $(seq 1 400); do printf '\xC3\xA9\xC3\xA9\xC3\xA9\n'; done";
+    for (const size_t head : {100u, 101u}) {
+        for (const size_t tail : {100u, 101u}) {
+            const auto result = ProcessRunner::run(command, 30000, "", {}, head, tail);
+            ASSERT_GT(result.stdoutDropped, tail);
+            const std::string text = result.stdoutText();
+            for (size_t i = 0; i < text.size();) {
+                const size_t len = utf8SequenceLength(text, i);
+                ASSERT_NE(len, 0u) << "broken character at byte " << i << " with head " << head << ", tail " << tail;
+                i += len;
+            }
+        }
+    }
+}
+#endif
+
+TEST(ShellSessionOutputTest, ALongOutputKeepsItsEnd) {
+    ShellSession session;
+#ifdef _WIN32
+    const char* command = "(for /L %%i in (1,1,6000) do @echo line_%%i) & echo FINAL-LINE-TESTS-FAILED";
+#else
+    const char* command = "seq 1 20000; echo FINAL-LINE-TESTS-FAILED";
+#endif
+    const auto result = session.run(command, 30000, kHead, kTail);
+
+    expectFull(result.stdout_output, kHead);
+    EXPECT_GT(result.stdoutDropped, kTail);
+    EXPECT_TRUE(endsWith(trimmedEnd(result.stdoutText()), kLastLine));
 }
 
 TEST(ProcessRunnerTest, EmptyCommand) {
@@ -134,25 +268,20 @@ TEST(ProcessRunnerTest, TimeoutKillsWhatTheCommandStarted) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20))
         << "the call waited for what the command had started";
 
-    bool gone = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 #ifdef _WIN32
-    while (!gone && std::chrono::steady_clock::now() < deadline) {
+    const auto gone = [&] {
         std::error_code ec;
         tfs::remove(dir / "held.txt", ec);
-        gone = !ec;  // a sharing violation while a process still has it open
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+        return !ec;  // a sharing violation while a process still has it open
+    };
 #else
     long pid = 0;
     std::ifstream(dir / "pid.txt") >> pid;
     ASSERT_GT(pid, 0);
-    while (!gone && std::chrono::steady_clock::now() < deadline) {
-        gone = kill(static_cast<pid_t>(pid), 0) != 0;
-        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    const auto gone = [&] { return kill(static_cast<pid_t>(pid), 0) != 0; };
 #endif
-    EXPECT_TRUE(gone) << "the process the command started outlived the timeout";
+    EXPECT_TRUE(testsupport::waitUntil(gone, "the process the command started to exit"))
+        << "the process the command started outlived the timeout";
     std::error_code ec;
     tfs::remove_all(dir, ec);
 }
@@ -314,11 +443,13 @@ const char* SESSION_LARGE_OUTPUT = "for /L %%i in (1,1,5000) do @echo line_%%i";
 const char* PRINT_CWD   = "cd";
 const char* SET_VAR     = "set GAIA_SESSION_VAR=persisted_9876";
 const char* PRINT_VAR   = "echo %GAIA_SESSION_VAR%";
+const char* EXIT_SEVEN  = "exit /b 7";
 #else
 const char* SESSION_LARGE_OUTPUT = LARGE_OUTPUT;
 const char* PRINT_CWD   = "pwd";
 const char* SET_VAR     = "export GAIA_SESSION_VAR=persisted_9876";
 const char* PRINT_VAR   = "echo $GAIA_SESSION_VAR";
+const char* EXIT_SEVEN  = "(exit 7)";
 #endif
 
 std::string changeDirTo(const fs::path& dir) {
@@ -476,6 +607,37 @@ TEST_F(ShellSessionTest, ResetRestoresTheStartingState) {
 
     auto echoed = session.run(PRINT_VAR, 10000);
     EXPECT_EQ(echoed.stdout_output.find("persisted_9876"), std::string::npos);
+}
+
+// The shell's own environment is read in the first command's launch, before the session's values go on.
+TEST_F(ShellSessionTest, AValueSetBeforeTheFirstCommandOutlivesIt) {
+    ShellSession session;
+    session.setEnv("GAIA_SESSION_VAR", "persisted_9876");
+
+    auto first = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(first.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << first.stdout_output;
+
+    auto second = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(second.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << second.stdout_output;
+
+    const auto env = session.environment();
+    ASSERT_EQ(env.count("GAIA_SESSION_VAR"), 1u);
+    EXPECT_EQ(env.at("GAIA_SESSION_VAR"), "persisted_9876");
+    // Only what the session changed is carried, not the shell's whole environment.
+    EXPECT_EQ(env.count("PATH"), 0u);
+    EXPECT_EQ(env.count("Path"), 0u);
+}
+
+TEST_F(ShellSessionTest, AFirstCommandThatFailsLeavesAWorkingSession) {
+    ShellSession session;
+
+    EXPECT_EQ(session.run(EXIT_SEVEN, 10000).exitCode, 7);
+
+    EXPECT_EQ(session.run(SET_VAR, 10000).exitCode, 0);
+    auto echoed = session.run(PRINT_VAR, 10000);
+    EXPECT_NE(echoed.stdout_output.find("persisted_9876"), std::string::npos) << "stdout: " << echoed.stdout_output;
+    EXPECT_EQ(session.environment().count("PATH"), 0u);
+    EXPECT_EQ(session.environment().count("Path"), 0u);
 }
 
 TEST_F(ShellSessionTest, ExitCodeStderrAndOutputCapAreUnchanged) {
@@ -636,18 +798,10 @@ TEST_F(ShellSessionTest, TimeoutKillsTheWholeProcessTree) {
         static_cast<pid_t>(std::atoi(result.stdout_output.c_str() + marker + 4));
     ASSERT_GT(child, 0);
 
-    // Poll briefly: the pid lingers as a zombie until its new parent reaps it.
-    // A survivor would still be sleeping 971 seconds, so a short bound
-    // separates the two cases cleanly.
-    bool alive = true;
-    for (int attempt = 0; attempt < 40 && alive; ++attempt) {
-        if (kill(child, 0) != 0) {
-            alive = false;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    EXPECT_FALSE(alive) << "orphaned child " << child << " survived the timeout";
+    // Poll: the pid lingers as a zombie until its new parent reaps it. A survivor
+    // would still be sleeping 971 seconds, so the wait separates the two cases cleanly.
+    EXPECT_TRUE(testsupport::waitUntil([&] { return kill(child, 0) != 0; }, "the orphaned grandchild to exit"))
+        << "orphaned child " << child << " survived the timeout";
 #else
     GTEST_SKIP() << "POSIX form of the check; ProcessRunnerTest.TimeoutKillsWhatTheCommandStarted covers Windows";
 #endif
@@ -709,22 +863,21 @@ size_t ownSessionTempFiles() {
     return count;
 }
 
-// True once nothing holds `held` open any more (Windows), or `pidFile`'s process is gone (POSIX).
-bool treeIsGone(const fs::path& dir) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < deadline) {
+// Succeeds once nothing holds `held` open any more (Windows), or `pidFile`'s process is gone (POSIX).
+::testing::AssertionResult treeIsGone(const fs::path& dir) {
+    return testsupport::waitUntil(
+        [&] {
 #ifdef _WIN32
-        std::error_code ec;
-        fs::remove(dir / "held.txt", ec);
-        if (!ec) return true;
+            std::error_code ec;
+            fs::remove(dir / "held.txt", ec);
+            return !ec;
 #else
-        long pid = 0;
-        std::ifstream(dir / "pid.txt") >> pid;
-        if (pid > 0 && kill(static_cast<pid_t>(pid), 0) != 0) return true;
+            long pid = 0;
+            std::ifstream(dir / "pid.txt") >> pid;
+            return pid > 0 && kill(static_cast<pid_t>(pid), 0) != 0;
 #endif
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
+        },
+        "what the command started to exit");
 }
 
 #ifdef _WIN32
@@ -967,6 +1120,7 @@ TEST(BashToolsTest, AnswerExitNamesADocumentedExitOne) {
     EXPECT_EQ(BashTools::answerExit("cat log.txt | grep -i error", 1), "grep exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("/usr/bin/diff a.txt b.txt", 1), "diff exits 1 when the inputs differ");
     EXPECT_EQ(BashTools::answerExit("FINDSTR.EXE /s needle *.txt", 1), "findstr exits 1 when nothing matches");
+    EXPECT_EQ(BashTools::answerExit("rg.cmd needle src", 1), "rg exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("git diff --quiet", 1), "git diff --exit-code exits 1 when there are differences");
     EXPECT_EQ(BashTools::answerExit("git grep TODO", 1), "git grep exits 1 when nothing matches");
     EXPECT_EQ(BashTools::answerExit("which shellcheck", 1), "not found: shellcheck (which exits 1 for that)");
@@ -987,6 +1141,30 @@ TEST(BashToolsTest, AnswerExitLeavesRealFailuresFailed) {
     EXPECT_EQ(BashTools::answerExit("echo \"x | grep y", 1), "");
 }
 
+// The command runs in the shell that then reports its environment: what it left set must not break the report.
+TEST(BashToolsTest, ACommandThatChangesTheShellStillLeavesItsVariables) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    const fs::path dir = freshDir("gaia-shell-state");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const char* command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const nlohmann::json set =
+        run("IFS=:; set -f; set -u; export GAIA_ODD='a=b c  *' GAIA_EMPTY= GAIA_PATHS=one:two; mkdir sub && cd sub");
+    const nlohmann::json odd = run("printf '[%s][%s][%s]' \"$GAIA_ODD\" \"${GAIA_EMPTY-unset}\" \"$GAIA_PATHS\"");
+    const nlohmann::json where = run("pwd");
+    const nlohmann::json gone = run("unset GAIA_ODD; true");
+    const nlohmann::json after = run("printf '[%s]' \"${GAIA_ODD-unset}\"");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(set.value("exit_code", -1), 0) << set.dump();
+    EXPECT_EQ(odd.value("stdout", ""), "[a=b c  *][][one:two]") << odd.dump();
+    EXPECT_NE(where.value("stdout", "").find("/sub"), std::string::npos) << where.dump();
+    EXPECT_EQ(gone.value("exit_code", -1), 0) << gone.dump();
+    EXPECT_EQ(after.value("stdout", ""), "[unset]") << after.dump();
+}
+
 TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
     const fs::path dir = freshDir("gaia-answer-exit");
     std::ofstream(dir / "notes.txt") << "nothing to see\n";
@@ -1005,6 +1183,51 @@ TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
         EXPECT_EQ(fail.value("exit_code", -1), 1) << fail.dump();
         EXPECT_FALSE(fail.contains("expected_exit")) << fail.dump();
     }
+}
+
+namespace {
+// A command, in the shell bash_execute uses here, that prints `lines` numbered lines and then kLastLine.
+std::string numberedLinesThenLast(int lines) {
+    const std::string n = std::to_string(lines);
+    return BashTools::detectShell().empty()
+               ? "(for /L %%i in (1,1," + n + ") do @echo line_%%i) & echo " + kLastLine
+               : "seq 1 " + n + "; echo " + kLastLine;
+}
+}  // namespace
+
+// `seq 1 20000; echo FINAL-LINE-TESTS-FAILED` once came back cut at 32768 bytes with nothing to say so.
+TEST(BashToolsTest, ALongOutputComesBackWholeWithItsLastLine) {
+    const fs::path dir = freshDir("gaia-long-output");
+    const auto session = BashTools::newSession(dir.string());
+    const nlohmann::json r = BashTools::bashExecute(session).callback({{"command", numberedLinesThenLast(20000)}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    const std::string out = r.value("stdout", "");
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.value("stderr", "");
+    EXPECT_GT(out.size(), 100000u) << "20000 numbered lines are over 100 KB";
+    EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
+    EXPECT_EQ(out.find("left out"), std::string::npos) << "it fits what the tool keeps, so nothing is marked";
+    EXPECT_FALSE(r.contains("output_truncated")) << r.dump().substr(0, 300);
+}
+
+TEST(BashToolsTest, OutputPastWhatTheToolKeepsIsMarkedAndStillEndsWithItsLastLine) {
+    const fs::path dir = freshDir("gaia-huge-output");
+    const auto session = BashTools::newSession(dir.string());
+    // 60000 numbered lines are about 350 KB (700 KB under cmd.exe), past the 256 KB kept.
+    const nlohmann::json r =
+        BashTools::bashExecute(session).callback({{"command", numberedLinesThenLast(60000)}, {"timeout_ms", 120000}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    const std::string out = r.value("stdout", "");
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.value("stderr", "");
+    EXPECT_TRUE(r.value("output_truncated", false)) << r.dump().substr(0, 300);
+    EXPECT_NE(out.find(" bytes of output left out here: this is the first "), std::string::npos)
+        << out.substr(out.size() > 131400 ? out.size() - 131400 : 0, 400);
+    EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
+    EXPECT_LT(out.size(), 300000u);
+    EXPECT_TRUE(r.value("stderr", "x").empty());
 }
 
 #ifndef _WIN32
@@ -1205,7 +1428,8 @@ TEST(FindProgramOnPathTest, FindsSystemProgramsAndNeverTheWorkingFolder) {
 TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     namespace tfs = std::filesystem;
     const auto dir = plantedFolder("gaia-planted-env-inspect");
-    for (const char* program : {"bash.bat", "sh.bat", "systeminfo.bat", "findstr.bat", "where.bat", "git.bat"}) {
+    for (const char* program :
+         {"bash.bat", "sh.bat", "systeminfo.bat", "findstr.bat", "where.bat", "git.bat", "python.bat", "py.bat"}) {
         std::ofstream(dir / program) << "@echo PLANTED_PROGRAM_RAN\r\n";
     }
     const tfs::path before = tfs::current_path();
@@ -1220,3 +1444,12 @@ TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     EXPECT_NE(result.value("os", "").find("OS Name"), std::string::npos) << result.dump();
 }
 #endif
+
+// The Python libraries for documents are listed, so the model needn't try imports in the shell.
+TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
+    const nlohmann::json python = BashTools::envInspect().callback(nlohmann::json::object())["python"];
+    ASSERT_TRUE(python.is_object()) << python.dump();
+    if (!python.value("found", false)) GTEST_SKIP() << "no Python on PATH";
+    ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
+    EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
+}

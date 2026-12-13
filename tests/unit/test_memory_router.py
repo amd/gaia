@@ -783,6 +783,7 @@ class TestConsolidateEndpoint:
         """POST /api/memory/consolidate returns 200 when _consolidate_fn is set."""
         memory_router_mod._consolidate_fn = lambda max_sessions=5: {
             "consolidated": 2,
+            "windows": 2,
             "extracted_items": 8,
         }
         resp = client.post("/api/memory/consolidate")
@@ -797,7 +798,7 @@ class TestConsolidateEndpoint:
 
         def mock_consolidate(max_sessions=5):
             captured["max_sessions"] = max_sessions
-            return {"consolidated": 0, "extracted_items": 0}
+            return {"consolidated": 0, "windows": 0, "extracted_items": 0}
 
         memory_router_mod._consolidate_fn = mock_consolidate
         resp = client.post("/api/memory/consolidate?max_sessions=10")
@@ -1030,7 +1031,13 @@ class TestReconcileEndpoint:
 
         def agent_reconcile(max_pairs):
             seen["max_pairs"] = max_pairs
-            return {"pairs_checked": 0}
+            return {
+                "pairs_checked": 0,
+                "reinforced": 0,
+                "contradicted": 0,
+                "weakened": 0,
+                "neutral": 0,
+            }
 
         memory_router_mod._reconcile_fn = agent_reconcile
 
@@ -2399,14 +2406,14 @@ class TestStreamInferenceModel:
         resp, create = self._stream(
             client,
             tmp_path,
-            default_model="Qwen3.6-35B-A3B-GGUF",
+            default_model="Qwen4-35B-A3B-GGUF",
             custom_model="fireworks.accounts/fireworks/models/kimi-k2",
         )
 
         assert resp.status_code == 200
-        create.assert_called_once_with(model="Qwen3.6-35B-A3B-GGUF")
+        create.assert_called_once_with(model="Qwen4-35B-A3B-GGUF")
         assert "fireworks" not in str(create.call_args)
-        assert "Qwen3.6-35B-A3B-GGUF" in resp.text
+        assert "Qwen4-35B-A3B-GGUF" in resp.text
 
     def test_a_cloud_default_model_is_refused_not_called(self, client, tmp_path):
         resp, create = self._stream(
@@ -2655,7 +2662,7 @@ class TestStreamInferenceModel:
             '"domain": "personal"}, {"content": "Renders anim'
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200
@@ -2677,7 +2684,7 @@ class TestStreamInferenceModel:
             ]
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200

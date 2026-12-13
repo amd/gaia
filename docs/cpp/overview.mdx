@@ -232,6 +232,23 @@ agent.connectMcpServer("my_server", {
 // Tools are available as mcp_my_server_<tool_name>
 ```
 
+### Coordinating Several Agents
+
+Separate `Agent` instances are independent, so your program can run several with
+different roles and pass results between them. `examples/plan_review_agents.cpp`
+does this with a planner and a reviewer: your code owns the loop, sends the plan
+to the reviewer and the reviewer's feedback back to the planner, and stops on
+approval or after a set number of rounds.
+
+**Get each decision as a typed tool call, not as text.** `processQuery()` returns
+free text; there is no schema-constrained result. Give each agent a tool such as
+`submit_verdict(approved: boolean, feedback: string)` and read the decision from
+its callback. The tool registry checks required parameters and types before the
+callback runs (unless the tool sets its own `validateArgs`, which replaces that
+check), so a malformed decision goes back to the model as an error and never
+reaches your code. Treat a turn that ends without the call as a failure.
+The example's `plan_review.h` shows the pattern.
+
 ---
 
 ## AgentConfig Reference
@@ -251,17 +268,41 @@ config.debug = true;
 | `modelId` | `std::string` | `"Qwen3-4B-GGUF"` | Model identifier sent to the server |
 | `maxSteps` | `int` | `50` | Maximum agent loop iterations per query. The model is told at 20, 10 and 5 steps left (sooner on a small limit, never under 8), and at the limit one tool-free call asks for a summary |
 | `maxTokens` | `int` | `4096` | Maximum tokens in one model reply |
-| `llmRetries` | `int` | `3` | Retries, with backoff, after a connection error or HTTP 408, 409, 425, 429 or 5xx |
+| `llmRetries` | `int` | `3` | Retries, with backoff, after a connection error or HTTP 408, 409, 425, 429 or 5xx (never after a TLS certificate that fails verification) |
 | `maxToolResultChars` | `int` | `16000` | Tool output kept in the conversation; the rest is read with `read_tool_output` |
+| `maxTurnTokens` | `long long` | `0` | Stop a turn once its model calls have used this many tokens, input plus output (0 = no limit). Reported as `stop_reason: "token_limit_reached"` |
+| `maxTurnSeconds` | `double` | `0` | Stop a turn this many seconds after it starts, ending a model call or command in flight (0 = no limit). Reported as `stop_reason: "time_limit_reached"` |
 | `maxPlanIterations` | `int` | `3` | Maximum plan/replan cycles before forcing completion |
 | `maxConsecutiveRepeats` | `int` | `4` | Back-to-back repeats of one tool call, or of a cycle of two or three calls, before loop-detection triggers |
-| `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window, and the output handler gets one `printWarning` per conversation when turns are dropped |
+| `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window (unless `historyCompaction` summarizes them), and the output handler gets one `printWarning` per conversation when turns are dropped |
+| `historyCompaction` | `bool` | `false` | Fold the oldest turns into one summary instead of dropping them; see [Long Conversations](#long-conversations). Set in code only: there is no settings-file key |
 | `contextSize` | `int` | `16384` | LLM context window size in tokens (`n_ctx`) |
 | `debug` | `bool` | `false` | Enable verbose debug logging to stdout |
 | `showPrompts` | `bool` | `false` | Print full system prompts and LLM responses |
 | `silentMode` | `bool` | `false` | Suppress all console output (use `SilentConsole`) |
 | `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. A streamed tool call's arguments are read as JSON text or as an already-decoded object; any other type is an unparseable event, never a call with no arguments. A stream that sends no new output for the request's time limit (keep-alive lines don't count), or a reply over `LemonadeClient::maxReplyBytes()` (64 MB), is ended with an error. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
+
+Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [settings reference](/cpp/gaiacpp-reference#settings-file).
+
+### Long Conversations
+
+By default the agent drops whole old turns when a conversation outgrows the
+context window. Set `historyCompaction` and it folds them into one summary
+instead, once the history passes 90% of its room, down to about half: the user's
+requests quoted word for word, then notes the model writes in one call without
+tools. The summary opens the oldest kept turn's user message, so `history()` and a
+saved session carry it, and it changes only at the next fold. Turn it on only
+when the agent keeps its history or the caller hands it the whole chat each turn;
+a caller that already cut the chat would summarize a fragment. A failed or
+timed-out summary call drops turns as before, only once they no longer fit, with a
+`printWarning` and a note to the model that earlier turns are missing. Under 4096
+tokens of history room it drops instead. `gaia/history_summary.h` holds the
+summary format, shared with the Python agent, and `envOverride()` reads
+`GAIA_HISTORY_COMPACTION`. `gaiacpp` turns it on unless that variable or
+`history_compaction` in GAIA's `config.json` says off, and sets
+`maxHistoryMessages` to `0`. A tool result over `maxToolResultChars` stays
+readable in full through `read_tool_output`.
 
 ---
 
@@ -293,7 +334,10 @@ cpp/
     process_agent.cpp       # Process Analyst Agent (Win32 + PowerShell tools)
     security_demo.cpp       # Tool-policy / confirmation security demo
     vlm_agent.cpp           # Vision-language (image) demo
+    plan_review_agents.cpp  # Planner + reviewer agents coordinated by the caller
   tests/
+    support/include/gaia/testing/
+      mock_llm_server.h     # Mock LLM server, installed for your own tests
     test_agent.cpp
     test_tool_registry.cpp
     test_tool_draft.cpp
@@ -312,6 +356,7 @@ cpp/
       test_integration_health.cpp
   cmake/
     gaia_coreConfig.cmake.in  # Package config for find_package consumers
+    gaia_version.cmake        # Library version, read from src/gaia/version.py
 ```
 
 ---

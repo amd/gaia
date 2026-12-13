@@ -1656,6 +1656,7 @@ class TestGetSearchRootsDirect:
             patch("pathlib.Path.home", return_value=Path(home)),
             patch("os.scandir", scandir),
         ):
+            kwargs.setdefault("scope", "smart")
             result = tools["find_files"](query=query, **kwargs)
         outside = [w for w in walked if Path(here) not in (w, *w.parents)]
         return result, outside

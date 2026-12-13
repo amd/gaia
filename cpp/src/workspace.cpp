@@ -5,7 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -37,8 +37,7 @@ namespace {
 std::string spelled(const fs::path& abs) {
     std::string s = abs.generic_u8string();
 #ifdef _WIN32
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
 #endif
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return s;
@@ -91,8 +90,7 @@ bool outsideNetworkPath(const std::string& path, const std::vector<std::string>&
     const auto slash = [](char c) { return c == '\\' || c == '/'; };
     if (path.size() < 2 || !slash(path[0]) || !slash(path[1])) return false;
     std::string s = fs::u8path(path).lexically_normal().generic_u8string();
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    s = gaia::detail::lowerAscii(std::move(s));
     while (s.size() > 1 && s.back() == '/') s.pop_back();
     return std::none_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(s, r); });
 #else
@@ -126,9 +124,7 @@ const std::vector<std::string>& systemDirs() {
 std::string expandHome(const std::string& p) {
     if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
 #ifdef _WIN32
-        // Read wide: the narrow environment is in the code page, not UTF-8.
-        const wchar_t* profile = _wgetenv(L"USERPROFILE");
-        const std::string home = profile ? fs::path(profile).u8string() : std::string();
+        const std::string home = getEnvVar("USERPROFILE");
 #else
         const std::string home = getEnvVar("HOME");
 #endif
@@ -162,10 +158,10 @@ std::string expandCmdVariables(const std::string& command) {
         const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
             return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
         });
-        const wchar_t* value = plain ? _wgetenv(std::wstring(name.begin(), name.end()).c_str()) : nullptr;
+        std::string value;
         out.append(command, at, open - at);
-        if (value) {
-            out += fs::path(value).u8string();
+        if (plain && readEnvVar(name.c_str(), value)) {
+            out += value;
             at = close + 1;
         } else {
             out += '%';
@@ -396,8 +392,7 @@ bool isVenvScriptsFolder(const std::string& name) {
     if (name == "bin") return true;
 #ifdef _WIN32
     std::string lower = name;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    lower = gaia::detail::lowerAscii(std::move(lower));
     return lower == "scripts";
 #else
     return false;
@@ -516,6 +511,53 @@ void Workspace::setRemedy(std::string remedy) {
     remedy_ = std::move(remedy);
 }
 
+void Workspace::setReadOnlyRoots(std::function<std::vector<std::string>()> provider) {
+    std::lock_guard<std::mutex> lock(mu_);
+    readOnly_ = std::move(provider);
+}
+
+std::shared_ptr<const Workspace> Workspace::forReading() const {
+    std::vector<std::string> roots;
+    std::function<std::vector<std::string>()> provider;
+    std::string remedy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        roots = roots_;
+        provider = readOnly_;
+        remedy = remedy_;
+    }
+    // The constructor holds every root to GAIA_ALLOWED_PATHS again.
+    auto view = std::make_shared<Workspace>(std::move(roots));
+    view->setRemedy(std::move(remedy));
+    if (!provider) return view;
+    for (const auto& extra : provider()) {
+        if (extra.empty()) continue;
+        for (auto& kept : view->withinCeiling(normalized(fs::u8path(expandHome(extra))))) {
+            std::lock_guard<std::mutex> lock(view->mu_);
+            if (std::find(view->roots_.begin(), view->roots_.end(), kept) != view->roots_.end()) continue;
+            view->roots_.push_back(kept);
+            view->readOnlyRoots_.push_back(std::move(kept));
+        }
+    }
+    return view;
+}
+
+bool Workspace::readOnlyAt(const std::string& real) const {
+    if (real.empty()) return false;
+    const std::string abs = spelled(fs::u8path(real));
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto readOnly = [&](const std::string& r) {
+        return std::find(readOnlyRoots_.begin(), readOnlyRoots_.end(), r) != readOnlyRoots_.end();
+    };
+    bool inReadOnly = false;
+    for (const auto& r : roots_) {
+        if (!under(abs, r)) continue;
+        if (!readOnly(r)) return false;
+        inReadOnly = true;
+    }
+    return inReadOnly;
+}
+
 bool Workspace::contains(const std::string& path) const {
     const std::string expanded = expandHome(path);
     const std::vector<std::string> roots = this->roots();
@@ -601,6 +643,9 @@ bool looksLikeCmdSwitch(const std::string& token) {
     static const std::regex switchRe(R"(/-?[A-Za-z?](?::[^/\\]*)?)");
     return token.size() <= 64 && std::regex_match(token, switchRe);
 }
+
+// No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
+const char* const kRegexSyntax = "+*{}()[]|^$";
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -800,6 +845,13 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (share) return refused(refusal(token));
             token.erase(0, name - 1);
         }
+        // `(/\S+)` in inline code is a regex: Windows would read /\ as a network root, and no host is named S+.
+        if (token.size() > 2 && token[0] == '/' && token[1] == '\\') {
+            const size_t from = token.find_first_not_of("\\/");
+            const std::string host =
+                from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
+            if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+        }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
             // delimiter such as awk's gsub(/ /, …).
@@ -877,7 +929,15 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         static const std::string kBefore = " \t\n\v\f\r'\"=(,`", kEnds = " \t\n\v\f\r\\'\"";
         if (at > 0 && kBefore.find(command[at - 1]) == std::string::npos) continue;
         const size_t end = (std::min)(command.find_first_of(kEnds, at + 2), command.size());
-        if (end > at + 2) return refused(refusal(command.substr(at, end - at)));
+        if (end <= at + 2) continue;
+        // A regex or string escape (`'\\S+'`, `'\\n'`) names no host: no host name holds + { ( and the like,
+        // and a one-letter name with no share after it is an escape.
+        const size_t hostEnd = (std::min)(command.find_first_of("\\/", at + 2), end);
+        const std::string host = command.substr(at + 2, hostEnd - at - 2);
+        const bool regexLike = host.find_first_of(kRegexSyntax) != std::string::npos;
+        const bool shareAfter = hostEnd < command.size() && (command[hostEnd] == '\\' || command[hostEnd] == '/');
+        if (regexLike || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
+        return refused(refusal(command.substr(at, end - at)));
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
     {
@@ -1346,8 +1406,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
-        const char* cdPath = std::getenv("CDPATH");
-        if (cd && cdPath != nullptr && *cdPath != '\0') return false;
+        if (cd && !getEnvVar("CDPATH").empty()) return false;
         if (follows) {
             bool named = false;
             for (size_t i = 1; i < words.size(); ++i) {
@@ -1482,16 +1541,32 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
     return tool;
 }
 
+ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs) {
+    ToolCallback inner = std::move(tool.callback);
+    tool.callback = [inner, ws, pathArgs](const json& args) -> json {
+        const std::shared_ptr<const Workspace> view = ws->forReading();
+        for (const auto& name : pathArgs) {
+            if (!args.contains(name) || !args[name].is_string()) continue;
+            const std::string why = view->checkPath(args[name].get<std::string>());
+            if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+        }
+        return inner(args);
+    };
+    return tool;
+}
+
 ToolInfo Workspace::confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                                  std::string commandArg, bool posixShell,
                                  std::function<bool(const json&)> provenInside,
-                                 std::function<std::string()> shellCwd) {
+                                 std::function<std::string()> shellCwd,
+                                 std::function<std::shared_ptr<const Workspace>(const std::string&)> scopeFor) {
     ToolCallback inner = std::move(tool.callback);
-    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd](const json& args) -> json {
+    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd, scopeFor](const json& args) -> json {
         if (args.contains(commandArg) && args[commandArg].is_string() && !(provenInside && provenInside(args))) {
-            const std::string why = ws->judgeCommand(args[commandArg].get<std::string>(), posixShell,
-                                                     shellCwd ? shellCwd() : "")
-                                        .refusal;
+            const std::string command = args[commandArg].get<std::string>();
+            const std::shared_ptr<const Workspace> scope = scopeFor ? scopeFor(command) : ws;
+            const std::string why = scope->judgeCommand(command, posixShell, shellCwd ? shellCwd() : "").refusal;
             if (!why.empty()) return json{{"status", "error"}, {"error", why}};
         }
         return inner(args);

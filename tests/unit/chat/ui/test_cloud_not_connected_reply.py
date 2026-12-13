@@ -12,6 +12,7 @@ def test_a_cloud_model_without_a_key_ends_the_turn_with_its_fix(monkeypatch):
     from gaia.ui._chat_helpers import _replay_cloud_key_for_relay
 
     monkeypatch.setattr(cloud_keys, "reconnect_provider", lambda provider: False)
+    monkeypatch.setattr(cloud_keys, "provider_found_no_models", lambda provider: False)
     emitted = []
     sse = type("SSE", (), {"_emit": lambda self, event: emitted.append(event)})()
 
