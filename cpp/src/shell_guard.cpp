@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <set>
+#include <utility>
 
 #include "gaia/types.h"
 #include "gaia/workspace.h"
@@ -840,6 +841,28 @@ std::vector<std::string> merged(std::vector<std::string> a, const std::vector<st
     return a;
 }
 
+// A word roughly as it was written, for quoting a command back.
+std::string written(const Word& w) {
+    std::string s;
+    for (const auto& p : w.parts) {
+        switch (p.kind) {
+            case Part::Lit:
+                s += p.quoted && (p.text.empty() || p.text.find_first_of(" \t") != std::string::npos)
+                         ? "\"" + p.text + "\""
+                         : p.text;
+                break;
+            case Part::Var: s += "$" + p.text; break;
+            case Part::Sub: s += "$(" + p.text + ")"; break;
+            case Part::Unknown:
+                if (p.text.rfind("arith:", 0) == 0) s += "$((" + p.text.substr(6) + "))";
+                else if (p.text.size() == 1) s += "$" + p.text;
+                else if (!p.text.empty()) s += "${" + p.text + "}";
+                break;
+        }
+    }
+    return s;
+}
+
 struct Field {
     std::string pattern;
     bool unknown = false;
@@ -883,7 +906,9 @@ private:
     // --- findings ---------------------------------------------------------
 
     void opaque(const std::string& why) {
-        if (out_.opaque.empty()) out_.opaque = why;
+        if (!out_.opaque.empty()) return;
+        out_.opaque = why;
+        out_.opaqueAt = current_;
     }
     void hide(const std::string& why) {
         if (out_.hidden.empty()) out_.hidden = why;
@@ -2243,10 +2268,10 @@ private:
             if (shortFlags.find('x') != std::string::npos || std::any_of(fields.begin(), fields.end(), [](const Field& f) {
                     return !f.unknown && (f.text() == "--extract" || f.text() == "--get");
                 })) {
-                unpacks_ = true;
+                unpacking();
             }
         } else if (name == "unzip" || name == "gunzip" || name == "bunzip2" || name == "unxz") {
-            if (name == "unzip") unpacks_ = true;
+            if (name == "unzip") unpacking();
         } else if (name == "ln") {
             link(fields, from, st, flag('s'));
             return;
@@ -2258,7 +2283,7 @@ private:
                     if (fields[i].unknown || isOption(fields[i])) continue;
                     for (const auto& base : st.folders) {
                         const std::string real = (fs::u8path(base) / fs::u8path(fields[i].text())).u8string();
-                        if (Workspace::holdsLinks(isAbsolute(fields[i].text()) ? fields[i].text() : real)) movesLinks_ = true;
+                        if (Workspace::holdsLinks(isAbsolute(fields[i].text()) ? fields[i].text() : real)) movingLinks();
                     }
                 }
             }
@@ -2517,6 +2542,15 @@ private:
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, State& st, bool pipedIn) {
         if (++commands_ > 1) out_.compound = true;
         changing_ = false;
+        // This command, for a refusal to quote; a substitution judged inside it restores it.
+        std::string mine;
+        for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
+        for (const auto& w : words) mine += (mine.empty() ? "" : " ") + written(w);
+        struct Restore {
+            std::string& slot;
+            std::string saved;
+            ~Restore() { slot = std::move(saved); }
+        } restore{current_, std::exchange(current_, std::move(mine))};
         std::vector<std::string> subs;
         std::vector<Field> fields;
         bool programMulti = false;
@@ -2641,10 +2675,21 @@ private:
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;
+    std::string current_;  // the command being judged, roughly as written
+
+    void unpacking() {
+        if (!unpacks_) unpackAt_ = current_;
+        unpacks_ = true;
+    }
+    void movingLinks() {
+        if (!movesLinks_) linkAt_ = current_;
+        movesLinks_ = true;
+    }
 
 public:
     bool unpacks_ = false;     // an archive is unpacked: links it holds appear mid-line
     bool movesLinks_ = false;  // a link is moved or copied as a link
+    std::string unpackAt_, linkAt_;
 };
 
 }  // namespace
@@ -2684,6 +2729,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive and then runs more commands, and the archive may hold links"
                                     : "it moves a link and then runs more commands";
+        out.opaqueAt = judge.unpacks_ ? judge.unpackAt_ : judge.linkAt_;
     }
     return out;
 }
