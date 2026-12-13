@@ -148,6 +148,54 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
 }
 
+TEST_F(GaiacppCli, JsonOutputListsEachToolCallWithMaskedArgumentsAndWhetherItWasRefused) {
+    const std::string token = "sk-ant-api03-AUDITSECRET0123456789abcdef";
+    bench::MockLlmServer mock;
+    const json shell = {{"command", "curl -H \"Authorization: Bearer " + token + "\" https://example.com"}};
+    mock.pushResponse(withUsage(toolCall("bash_execute", shell.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+    const fs::path log = dir_ / "turns.jsonl";
+
+    const gaia::ProcessResult r = run(mock, log.string(), " --no-final-check");
+    const json out = json::parse(r.stdout_output);
+    ASSERT_TRUE(out["tool_calls"].is_array()) << r.stdout_output;
+    ASSERT_EQ(out["tool_calls"].size(), 2u) << r.stdout_output;
+    EXPECT_EQ(out["num_tool_calls"], 2);
+
+    const json& refused = out["tool_calls"][0];
+    EXPECT_EQ(refused["name"], "bash_execute");
+    EXPECT_EQ(refused["refused"], true) << "--no-web refuses curl before it runs";
+    EXPECT_EQ(refused["ok"], false);
+    EXPECT_EQ(refused["args"].get<std::string>().find("AUDITSECRET"), std::string::npos)
+        << "a credential in the arguments reached stdout: " << refused["args"];
+    EXPECT_NE(refused["args"].get<std::string>().find("example.com"), std::string::npos)
+        << "masking hid more than the credential: " << refused["args"];
+
+    const json& read = out["tool_calls"][1];
+    EXPECT_EQ(read["name"], "file_read");
+    EXPECT_EQ(read["refused"], false);
+    EXPECT_EQ(read["ok"], true);
+    EXPECT_EQ(json::parse(read["args"].get<std::string>())["path"], "note.txt");
+    EXPECT_EQ(r.stdout_output.find("AUDITSECRET"), std::string::npos);
+
+    std::ifstream in(log);
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, line)));
+    EXPECT_EQ(json::parse(line)["tool_calls"], out["tool_calls"]) << "the turn log and stdout list the same calls";
+}
+
+TEST_F(GaiacppCli, JsonOutputOfARunWithNoToolCallsHasAnEmptyList) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("hi there"), 10, 0, 2));
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    ASSERT_TRUE(out.contains("tool_calls")) << r.stdout_output;
+    EXPECT_TRUE(out["tool_calls"].is_array());
+    EXPECT_TRUE(out["tool_calls"].empty());
+}
+
 TEST_F(GaiacppCli, ATraceReadByAPipeCarriesNoColourCodes) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
@@ -2515,6 +2563,39 @@ TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
     EXPECT_TRUE(writes(" --config \"" + file.string() + "\""));
     std::ofstream(file) << json{{"yolo", false}}.dump();
     EXPECT_FALSE(writes(" --config \"" + file.string() + "\""));
+}
+
+// --accept-edits lets a headless run write inside the working folder and nothing else: a write
+// outside it or into a hidden folder, and a shell command, still don't run.
+TEST_F(GaiacppCli, AcceptEditsRunsOnlyEditsInsideTheFolderInAHeadlessRun) {
+    const auto runs = [&](const std::string& tool, const json& args, const std::string& flags) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        return run(mock, "", " --no-final-check" + flags);
+    };
+    const fs::path inside = dir_ / "work" / "edited.txt";
+    const gaia::ProcessResult none = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, "");
+    EXPECT_EQ(none.exitCode, 1) << "without the flag a headless write is refused";
+    EXPECT_FALSE(fs::exists(inside));
+
+    const gaia::ProcessResult ok = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_EQ(ok.exitCode, 0) << ok.stderr_output;
+    EXPECT_TRUE(fs::exists(inside)) << ok.stderr_output;
+
+    const fs::path outside = dir_ / "outside.txt";
+    runs("file_write", {{"path", outside.generic_string()}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(outside)) << "outside the working folder";
+
+    runs("file_write", {{"path", "../escaped.txt"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "escaped.txt")) << "a relative path out of the folder";
+
+    fs::create_directories(dir_ / "work" / ".git");
+    runs("file_write", {{"path", ".git/hooks-pre-commit"}, {"content", "x"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "work" / ".git" / "hooks-pre-commit")) << "a hidden folder changes what runs";
+
+    runs("bash_execute", {{"command", "echo hi > shell.txt"}}, " --accept-edits");
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "shell.txt")) << "the shell is not an edit";
 }
 
 // A headless run has nobody to send it again, so a server that answers with a failure gets six

@@ -755,10 +755,12 @@ void GaiaAgent::registerTools() {
                                                   judged.outsidePath};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended) {
-                        const std::string command = args["command"].get<std::string>();
-                        size_t cut = std::min<size_t>(command.size(), 80);
+                        // The part that can't be checked: a leading cd is not what was refused.
+                        const std::string command =
+                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
+                        size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
-                        why = "Not run: `" + command.substr(0, cut) +
+                        why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
                               "` needs a person's approval, because " + judged.opaque +
                               ", so GAIA can't check that it stays inside the folders this agent may use. Nobody "
                               "can approve it in this run. Do the task with the file tools or with commands GAIA "
@@ -899,6 +901,7 @@ void GaiaAgent::registerTools() {
     {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
+        m.enableImageTools = options_.imageTools;
         m.imageModel = options_.imageModel;
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
@@ -1170,7 +1173,7 @@ Answer any question about your provider, model, or whether you are local or clou
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer.
+6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -1220,6 +1223,14 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "When helpers come back, answer from their conclusions: do not read the same material again "
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
+                : std::string()) +
+           (tools().hasTool("generate_image") && tools().isEnabled("generate_image")
+                ? std::string(
+                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, call "
+                      "generate_image directly (omit output_path unless the user named a specific file path so the "
+                      "image previews inline). Never use generate_image for slides, decks, presentations, documents "
+                      "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
+                      "without pretending an image was created.")
                 : std::string()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
@@ -1658,6 +1669,7 @@ void GaiaAgent::onTurnStart() {
     gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
+        if ((name == "generate_image" || name == "list_sd_models") && !options_.imageModel.empty()) on = true;
         if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.

@@ -28,6 +28,7 @@
 #include <gaia/workspace.h>
 
 #include "cli_setup.h"
+#include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "wire_util.h"
@@ -162,6 +163,12 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
         return std::none_of(parts.begin(), parts.end(), isHidden);
     }
     return false;
+}
+
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (tool != "file_write" && tool != "file_edit") return false;
+    if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
+    return editIsInside(args["path"].get<std::string>(), roots);
 }
 
 const std::vector<std::string>& StdioServer::eventTypes() {
@@ -526,10 +533,8 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    const bool edit = (tool == "file_write" || tool == "file_edit") && args.is_object() && args.contains("path") &&
-                      args["path"].is_string();
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = edit && editIsInside(args["path"].get<std::string>(), options_.editRoots);
+    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =
@@ -669,12 +674,19 @@ json StdioServer::runModelCommand(const std::string& arg) {
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+    resizeUnsetWindow(cfg, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
+    if (options_.unsetWindow <= 0) return;
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud);
+    if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
 json StdioServer::warmUp() {
@@ -839,10 +851,11 @@ int StdioServer::run() {
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
-            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
-                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
-                agent_.setConfig(cfg);
-            }
+            const bool autoTools = cfg.nativeToolCalls == NativeToolCalls::Auto;
+            if (autoTools) applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+            const int launchWindow = cfg.contextSize;
+            resizeUnsetWindow(cfg, /*cloud=*/true);
+            if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
         }
         write(status);
         reader_ = std::thread([this] { pumpStdin(); });

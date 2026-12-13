@@ -935,6 +935,58 @@ bool hasPhrase(const std::string& text, const std::string& phrase) {
     return false;
 }
 
+// Whether *text* negates a re-ask: a negator, an optional "to", then a verb a
+// re-ask would use. "Why not run it again?" is a question, not a negation, and
+// a word outside the verb list does not negate. Only spaces may sit between
+// the parts, so a full stop ends the negation.
+bool negatedAsk(const std::string& text) {
+    struct Word {
+        std::string text;
+        size_t start;
+        size_t end;
+    };
+    std::vector<Word> words;
+    const auto wordChar = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '\'' || c == '-';
+    };
+    for (size_t at = 0; at < text.size();) {
+        if (!wordChar(text[at])) {
+            ++at;
+            continue;
+        }
+        size_t end = at;
+        while (end < text.size() && wordChar(text[end])) ++end;
+        words.push_back({text.substr(at, end - at), at, end});
+        at = end;
+    }
+    const auto spaced = [&](size_t a, size_t b) {
+        for (size_t p = words[a].end; p < words[b].start; ++p) {
+            if (text[p] != ' ') return false;
+        }
+        return true;
+    };
+    static const char* const kVerbs[] = {"try",   "retry", "re-run", "rerun", "run",    "do",
+                                         "allow", "approve", "go",    "again", "proceed"};
+    for (size_t i = 0; i < words.size(); ++i) {
+        size_t verb = words.size();
+        if (words[i].text == "don't" || words[i].text == "dont" || words[i].text == "never" ||
+            words[i].text == "not") {
+            verb = i + 1;
+        } else if (words[i].text == "do" && i + 1 < words.size() && words[i + 1].text == "not" &&
+                   spaced(i, i + 1)) {
+            verb = i + 2;
+        }
+        if (verb >= words.size()) continue;
+        if (i > 0 && words[i - 1].text == "why" && spaced(i - 1, i)) continue;
+        if (words[verb].text == "to" && spaced(verb - 1, verb)) ++verb;
+        if (verb >= words.size() || !spaced(verb - 1, verb)) continue;
+        if (std::find(std::begin(kVerbs), std::end(kVerbs), words[verb].text) != std::end(kVerbs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 json notRun(const std::string& shown, const std::string& error) {
     return json{{"status", "denied"},
                 {"not_executed", true},
@@ -965,9 +1017,7 @@ void ToolRegistry::beginTurn(const std::string& userMessage) {
     if (declinedCalls_.empty()) return;
     const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
     // "Don't run it again" is not a request to run it.
-    for (const char* no : {"don't", "do not", "dont", "never"}) {
-        if (hasPhrase(text, no)) return;
-    }
+    if (negatedAsk(text)) return;
     bool retry = false;
     for (const char* again : {"try again", "retry", "run it", "do it", "go ahead", "again"}) {
         if (hasPhrase(text, again)) retry = true;

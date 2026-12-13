@@ -28,6 +28,7 @@ PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
 #: The gaiacpp switches ``gaia -p`` hands over as typed, and whether each takes
 #: a value. A switch gaia's own parser defines is gaia's and is not listed.
 GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
+    "--accept-edits": False,
     "--allow-dir": True,
     "--api-key-header": True,
     "--bare": False,
@@ -62,7 +63,6 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
 GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
-    "--accept-edits": "goes with --stdio",
     "--dev": "goes with --stdio",
     "--host": "goes with serve",
     "--port": "goes with serve",

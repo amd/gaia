@@ -2814,6 +2814,72 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     EXPECT_EQ(readFile(report), "revenue 4471\n") << "the denied write ran";
 }
 
+TEST_F(GaiacppSidecar, EachTurnLogsItsModelAndToolCallsAndHowItEnded) {
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("It says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-steplog", "read the note",
+                            {{"session_id", "chat-steplog"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    // The end line is written after the stream's last event; give it a moment.
+    std::string log;
+    for (int i = 0; i < 100 && log.find("turn run-steplog end") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        log = readFile(root_ / "sidecar.stderr");
+    }
+    EXPECT_NE(log.find("turn run-steplog session chat-steplog"), std::string::npos) << log;
+    EXPECT_NE(log.find("model="), std::string::npos) << log;
+    std::vector<json> steps;
+    json end;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("step run-steplog ", 0) == 0) steps.push_back(json::parse(line.substr(17)));
+        if (line.rfind("turn run-steplog end ", 0) == 0) end = json::parse(line.substr(21));
+    }
+    ASSERT_EQ(steps.size(), 3u) << log;  // model, tool, model
+    EXPECT_EQ(steps[0]["kind"], "llm");
+    EXPECT_EQ(steps[0]["native_tool_calls"], 0) << "this mock model writes its tool calls as text";
+    EXPECT_EQ(steps[1]["kind"], "tool");
+    EXPECT_EQ(steps[1]["name"], "file_read");
+    EXPECT_TRUE(steps[1]["ok"].get<bool>()) << steps[1].dump();
+    EXPECT_EQ(steps[2]["native_tool_calls"], 0);
+    ASSERT_TRUE(end.is_object()) << log;
+    EXPECT_EQ(end["outcome"], "answered");
+    EXPECT_EQ(end["model_calls"], 2);
+    EXPECT_EQ(end["tool_calls"], 1);
+    EXPECT_EQ(end["tool_failures"], 0);
+}
+
+TEST_F(GaiacppSidecar, TheTurnLogMasksATokenInAToolsArguments) {
+    const std::string token = std::string("ghp_") + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / token).string()}}));
+    mock().pushResponse(answerReply("No such file."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-steplog-mask", "read it",
+                            {{"session_id", "chat-steplog-mask"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    std::string log;
+    for (int i = 0; i < 100 && log.find("turn run-steplog-mask end") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        log = readFile(root_ / "sidecar.stderr");
+    }
+    json tool;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        const bool turnLine = line.rfind("step run-steplog-mask ", 0) == 0 || line.rfind("turn run-steplog-mask ", 0) == 0;
+        if (!turnLine) continue;
+        EXPECT_EQ(line.find(token), std::string::npos) << "the token reached the log unmasked: " << line;
+        if (line.rfind("step ", 0) != 0) continue;
+        const json step = json::parse(line.substr(22));
+        if (step.value("kind", "") == "tool") tool = step;
+    }
+    ASSERT_TRUE(tool.is_object()) << log;
+    EXPECT_EQ(tool["name"], "file_read");
+    EXPECT_NE(tool.value("args", "").find("path"), std::string::npos) << tool.dump();
+}
+
 TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {
@@ -3722,6 +3788,29 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestO
     EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
     EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowRunsAHostedModelAtItsProvidersWindow) {
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-hosted";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-1", {{"model", "amd.DeepSeek-V4.1-Flash"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-2", {{"model", "a-model-gaia-does-not-list"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-3", {{"model", "fireworks.deepseek-v4p1-flash"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-hosted-4", {{"model", "my-amd.lookalike"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    // The reply limit follows the window: a quarter of it, at most 32768.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 32768) << "a hosted model gets 131072: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "the next local turn drops back to 32768";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "a window the turn names wins, hosted or not";
+    EXPECT_EQ(sent[3].value("max_tokens", 0), 8192) << "a provider name mid-id is not hosted";
 }
 
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {

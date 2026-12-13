@@ -427,6 +427,10 @@ def test_every_tag_builds_the_windows_setup_for_its_own_release(publish):
     assert "agent_ui_release" not in setup["with"]
     assert "agent_ui_publish_run_sha" not in setup["with"]
     assert "build-desktop-installers" in setup["needs"]
+    # And the core that build froze and real-engine checked: one freeze a run.
+    assert setup["with"]["core_artifact"] == "gaia-core-win32-x64"
+    assert "artifact_prefix" not in publish["build-desktop-installers"]["with"]
+    assert "needs.build-desktop-installers.result == 'success'" in setup["if"]
     for job in (tui, setup):
         assert job["with"]["version"] == "${{ needs.validate.outputs.npm_version }}"
 

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import CryptoKit
+#if SWIFT_PACKAGE
+import ExpoModulesCoreTestSupport
+#else
 import ExpoModulesCore
+#endif
 import Foundation
 
 /// The pin as 32 bytes; nil unless it is 64 hex characters.
@@ -32,6 +36,10 @@ private func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
   var diff: UInt8 = 0
   for (x, y) in zip(a, b) { diff |= x ^ y }
   return diff == 0
+}
+
+func leafCertificateMatchesPin(_ certificateDER: Data, pin: Data) -> Bool {
+  constantTimeEqual(Data(SHA256.hash(data: certificateDER)), pin)
 }
 
 /// One request over TLS pinned to a PC's certificate: the leaf's SHA-256 must match, and nothing
@@ -219,12 +227,11 @@ final class PinnedRequest: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
   // MARK: - Private
 
-  private func matchesPin(_ trust: SecTrust) -> Bool {
+  func matchesPin(_ trust: SecTrust) -> Bool {
     guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first else {
       return false
     }
-    let digest = Data(SHA256.hash(data: SecCertificateCopyData(leaf) as Data))
-    return constantTimeEqual(digest, pin)
+    return leafCertificateMatchesPin(SecCertificateCopyData(leaf) as Data, pin: pin)
   }
 
   /// Called with the lock held.

@@ -988,6 +988,47 @@ def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
     assert db.get_setting("custom_model") is None
 
 
+def test_a_config_load_failure_is_a_coded_restore_failure(
+    client, lemonade, keys, db, monkeypatch
+):
+    def boom():
+        raise config_mod.GaiaConfigError("config.json is not valid JSON")
+
+    monkeypatch.setattr(config_mod.GaiaConfig, "load", staticmethod(boom))
+    body = client.get("/api/providers/active").json()
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    assert restore["message"] == (
+        "Your last model was not restored: config.json is not valid JSON. Pick a model."
+    )
+    assert restore["reason_code"] == "config_error"
+    assert restore["reason"] == "config.json is not valid JSON"
+    assert restore["model_id"] is None
+    assert db.get_setting("custom_model") is None
+
+
+def test_a_config_error_checking_the_model_is_a_coded_restore_failure(
+    client, lemonade, keys, db, monkeypatch
+):
+    _write_config({"last_model": "Qwen3-4B-GGUF"})
+
+    def boom(_model):
+        raise config_mod.GaiaConfigError("api_key: expected a string")
+
+    monkeypatch.setattr(providers, "_check_model_available", boom)
+    body = client.get("/api/providers/active").json()
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    assert restore["message"] == (
+        "Your last model was not restored: api_key: expected a string. Pick a model."
+    )
+    assert restore["reason_code"] == "config_error"
+    assert restore["reason"] == "api_key: expected a string"
+    assert restore["model_id"] == "Qwen3-4B-GGUF"
+    assert restore["model"] == providers.model_label("Qwen3-4B-GGUF")
+    assert db.get_setting("custom_model") is None
+
+
 def test_restore_connects_fireworks_from_an_env_key_on_a_fresh_lemonade(
     client, lemonade, keys, replay, db, monkeypatch
 ):

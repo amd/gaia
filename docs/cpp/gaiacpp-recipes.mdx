@@ -274,7 +274,7 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `<model> is not downloaded (<size>), and there is no terminal to ask whether to download it, so nothing was downloaded.` | The model isn't on the Lemonade Server yet, and nobody could be asked | Pass `--yes`, or `-m` with a model you have. `gaiacpp models list` shows them |
 | `API key variable <VAR> is not set. Export it with the key for <url>, or remove apiKeyEnv for a server without a key.` | `--api-key-env` or `apiKeyEnv` names an empty variable | Export it |
 | `[gaiacpp] denied <tool> (headless run; pass --dangerously-skip-permissions to allow)` on stderr | A `-p` run has nobody to approve a gated tool | Add `--dangerously-skip-permissions`, or `alwaysAllow` for an MCP tool you trust |
-| ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A headless run met a shell command the check can't read (a script, `python`, `make`) | Do it with commands GAIA can check, or run with `--full-access` in a sandbox |
+| ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A headless run met a shell command the check can't read (a script, `python`, `make`). The quote is that command, not the whole line: in `cd src && make`, just `make` | Do it with commands GAIA can check, or run with `--full-access` in a sandbox |
 | `--disallowed-tools: No tool matches <name>. This agent's tools: …` | A typo, or a tool this run doesn't have | Fix the name; the list shows what there is |
 | `"disallowedTools" in settings file <path>: No tool matches <pattern>. This agent's tools: …` | A role's withheld name matches nothing in this run | Fix the name, or drop it |
 | `Skill set '<name>' is not declared by this agent. Valid sets: …` | `skillSet` or `--skill-set` names a set the manifest lacks | Use one of the listed sets, or add it to `skill_sets:` |
@@ -289,7 +289,8 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
 | `-p and --stdio are different ways to run gaiacpp: pick one` (exit 2) | Two modes given | Pass one |
-| `--accept-edits and --dev go with --stdio` (exit 2) | Those flags are for the terminal UI's protocol | Drop them, or add `--stdio` |
+| `--accept-edits goes with --stdio or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p` or `--stdio` |
+| `--dev goes with --stdio` (exit 2) | `--dev` is for the terminal UI's protocol | Drop it, or add `--stdio` |
 | An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
 | `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |
 | `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
