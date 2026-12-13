@@ -605,6 +605,14 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--accent-green);
 }
 
+.sb-row-menu-note {
+    max-width: 260px;
+    margin: 0;
+    padding: 2px 12px 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
 .sb-delete-toast {
     align-items: center;
 }

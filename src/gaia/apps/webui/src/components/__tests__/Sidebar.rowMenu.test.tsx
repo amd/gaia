@@ -119,6 +119,7 @@ describe('Sidebar row menu', () => {
         setPhone(true);
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(more('Trip plan'));
+        expect(within(menu()).getByText(/also removes it from Memory/)).toBeInTheDocument();
         fireEvent.click(within(menu()).getByRole('button', { name: 'Delete' }));
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
         expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();

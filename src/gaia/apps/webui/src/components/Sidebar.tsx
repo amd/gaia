@@ -621,6 +621,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
     const commitPendingDelete = useCallback(async ({ id }: { id: string }, keepalive = false) => {
+        // The guard against a poll resurrecting the chat covers only this in-flight
+        // request; the Undo window itself must keep the chat in the store (shownSessions hides it).
+        addPendingDelete(id);
         try {
             if (keepalive) await api.deleteSession(id, { keepalive: true });
             else await api.deleteSession(id);
@@ -632,7 +635,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             removePendingDelete(id);
             setPendingRemoval((p) => (p?.id === id ? null : p));
         }
-    }, [removePendingDelete, removeSession]);
+    }, [addPendingDelete, removePendingDelete, removeSession]);
 
     /** Deletes the chat waiting on Undo now, if there is one. */
     const flushPendingDelete = useCallback((keepalive = false) => {
@@ -643,24 +646,15 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         if (pending) void commitPendingDelete(pending, keepalive);
     }, [commitPendingDelete]);
 
+    // A running turn keeps running through the window; the backend delete cancels it at commit.
     const startDelete = useCallback((id: string) => {
         setDeleteError(null);
         flushPendingDelete();
-        const state = useChatStore.getState();
-        const active = state.runningSessionIds.includes(id)
-            || state.queuedSessionIds.includes(id)
-            || (state.currentSessionId === id && state.isStreaming);
-        if (active) {
-            void Promise.resolve(api.cancelStream(id)).catch((err) => {
-                log.chat.error(`Could not stop the running turn for session ${id} before deleting it`, err);
-            });
-        }
-        addPendingDelete(id);
         const pending = { id };
         pendingRemovalRef.current = pending;
         setPendingRemoval(pending);
         removalTimer.current = window.setTimeout(() => flushPendingDelete(), CHAT_DELETE_UNDO_MS);
-    }, [addPendingDelete, flushPendingDelete]);
+    }, [flushPendingDelete]);
 
     const undoPendingDelete = useCallback(() => {
         if (removalTimer.current !== null) clearTimeout(removalTimer.current);
@@ -669,10 +663,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         pendingRemovalRef.current = null;
         setPendingRemoval(null);
         if (pending) {
-            removePendingDelete(pending.id);
             setRestoreFocusId(pending.id);
         }
-    }, [removePendingDelete]);
+    }, []);
 
     // Closing or reloading doesn't cancel a deletion; only Undo does. The delete goes out with
     // keepalive on unload so it lands after the page is gone.

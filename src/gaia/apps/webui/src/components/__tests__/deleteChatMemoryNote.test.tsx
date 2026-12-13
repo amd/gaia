@@ -78,16 +78,32 @@ describe('deleting a chat says what happens to Memory', () => {
         expect(title).toBe(`Delete\n${EN_NOTE}`);
     });
 
-    it('deletes on one tap in the phone menu, with no confirm step to carry the Memory line', () => {
+    it('shows the Memory line in the phone menu, and deletes on one tap', () => {
         setPhone(true);
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'More actions for Trip plan' }));
         const menu = screen.getByRole('dialog', { name: 'Chat actions' });
-        expect(within(menu).queryByText(EN_NOTE)).toBeNull();
+        expect(within(menu).getByText(EN_NOTE)).toBeInTheDocument();
         fireEvent.click(within(menu).getByRole('button', { name: 'Delete' }));
         expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();
         expect(screen.getByText('Chat deleted')).toBeInTheDocument();
         expect(api.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it('shows the Memory line in the right-click menu too', () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'Trip plan' }), { clientX: 80, clientY: 160 });
+        const menu = screen.getByRole('menu', { name: 'Chat actions' });
+        expect(within(menu).getByText(EN_NOTE)).toBeInTheDocument();
+    });
+
+    it('shows the Memory line in the phone menu in Arabic', () => {
+        setPhone(true);
+        act(() => useChatStore.getState().setLocale('ar'));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(document.querySelector('.sb-row-more')!);
+        const menu = screen.getByRole('dialog');
+        expect(within(menu).getByText(new RegExp(AR_NOTE.slice(0, 12)))).toBeInTheDocument();
     });
 
     it('says it in Arabic, with the English after it', () => {

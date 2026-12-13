@@ -71,6 +71,7 @@ export function SessionRowMenuItems({
                 <Trash2 size={iconSize} aria-hidden="true" />
                 <span>{t('row.delete')}</span>
             </button>
+            <p className="sb-row-menu-note">{t('row.deleteMemoryNote')}</p>
         </div>
     );
 }

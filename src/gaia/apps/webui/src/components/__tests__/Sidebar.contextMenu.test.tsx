@@ -68,6 +68,7 @@ describe('Sidebar desktop context menu', () => {
         expect(within(m).getByText(ID_A)).toBeInTheDocument();
         expect(within(m).getByRole('menuitem', { name: 'Copy title' })).toBeInTheDocument();
         expect(within(m).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+        expect(within(m).getByText(/also removes it from Memory/)).toBeInTheDocument();
     });
 
     it('copies the full session ID and shows confirmation', async () => {

@@ -215,12 +215,46 @@ describe('Sidebar', () => {
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c', { keepalive: true }));
     });
 
-    it('stops a running turn before a chat with one is deleted, and leaves a quiet chat alone', async () => {
+    it('does not stop a running turn during the Undo window; the commit is where the backend cancels it', async () => {
+        fakeUndoTimer();
         useChatStore.setState({ runningSessionIds: ['c'] });
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
-        expect(mockedApi.cancelStream).toHaveBeenCalledExactlyOnceWith('c');
+
+        expect(mockedApi.cancelStream).not.toHaveBeenCalled();
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(useChatStore.getState().runningSessionIds).toEqual(['c']);
+        expect(useChatStore.getState().sessions.map((s) => s.id)).toContain('c');
+
+        waitOutUndo();
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
+    });
+
+    it('keeps the chat in the store through a poll during the Undo window, so Undo restores it', async () => {
+        fakeUndoTimer();
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+        expect(useChatStore.getState().pendingDeleteIds).not.toContain('c');
+
+        // A poll lands inside the window with a changed chat, so it applies in full.
+        useChatStore.getState().setSessions(SESSIONS.map((s) => (
+            s.id === 'a' ? { ...s, title: 'Fix the build (updated)' } : s
+        )));
+
+        expect(useChatStore.getState().sessions.map((s) => s.id)).toContain('c');
+        expect(screen.queryByText('Tax questions')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        act(() => { vi.advanceTimersByTime(CHAT_DELETE_UNDO_MS * 2); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Tax questions')).toBeInTheDocument();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(mockedApi.cancelStream).not.toHaveBeenCalled();
+        const titles = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean);
+        expect(titles.indexOf('Fix the build (updated)')).toBeLessThan(titles.indexOf('Plan the trip'));
+        expect(titles.indexOf('Plan the trip')).toBeLessThan(titles.indexOf('Tax questions'));
     });
 
     it('shows a chat still holding messages to send, and flags one that failed', () => {
