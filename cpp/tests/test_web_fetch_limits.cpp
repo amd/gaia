@@ -1116,6 +1116,65 @@ TEST(WebPrivateOptIn, ARedirectToALinkLocalAddressIsRefused) {
     EXPECT_EQ(page.hits.load(), 1);
 }
 
+TEST(WebPrivateOptIn, CloudMetadataAddressesStayRefusedInEverySpelling) {
+    LookupCounter counter;
+    for (uint32_t a : {0xA9FEA9FEu /* 169.254.169.254 */, 0xA9FE0001u /* 169.254.0.1 */,
+                       0x646464C8u /* 100.100.100.200 */, 0xA83F8110u /* 168.63.129.16 */,
+                       0xC00000C0u /* 192.0.0.192 */}) {
+        for (const std::string& host : spellings(a)) {
+            const WebTools::HostCheck c = WebTools::checkHost(host, {}, true, true);
+            EXPECT_TRUE(c.resolved) << host;
+            EXPECT_FALSE(c.blocked.empty()) << dotted(a) << " written as " << host << " was let through";
+        }
+    }
+    for (const char* host : {"fe80::1", "fe80::a9fe:a9fe", "fe80::1%1", "febf:ffff::1", "fd00:ec2::254",
+                             "fd00:0ec2:0:0:0:0:0:254"}) {
+        EXPECT_FALSE(WebTools::checkHost(host, {}, true, true).blocked.empty()) << host << " was let through";
+    }
+    // Neighbours of the metadata addresses are ordinary private or public addresses.
+    for (const char* host : {"100.100.100.201", "168.63.129.17", "192.0.0.193", "fd00:ec2::253", "fd00:ec2::1:254"}) {
+        EXPECT_TRUE(WebTools::checkHost(host, {}, true, true).blocked.empty()) << host << " was refused";
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebPrivateOptIn, FetchRefusesAMetadataAddressBeforeConnecting) {
+    AllowPrivateFetch optIn;
+    AllowedHosts allowed("169.254.169.254,100.100.100.200,fd00:ec2::254");
+    LookupCounter counter;
+    for (const char* url : {"http://169.254.169.254/latest/meta-data/", "http://100.100.100.200/latest/meta-data/",
+                            "http://168.63.129.16/machine", "http://[fd00:ec2::254]/latest/meta-data/",
+                            "http://[fe80::a9fe:a9fe]/"}) {
+        const json r = fetch(url);
+        EXPECT_TRUE(refused(r)) << url << ": " << r.dump();
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebPrivateOptIn, ANameForThisPCIsConnectedToAtAnAddressTheCheckSaw) {
+    for (const auto& [loopback, privateRanges] : {std::pair{false, true}, std::pair{true, false}}) {
+        const WebTools::HostCheck c = WebTools::checkHost("localhost", {}, loopback, privateRanges);
+        ASSERT_TRUE(c.resolved);
+        EXPECT_TRUE(c.blocked.empty()) << c.blocked;
+        // Pinned to a literal the screen judged, so the request never looks the name up again.
+        EXPECT_TRUE(c.address.rfind("127.", 0) == 0 || c.address == "::1") << c.address;
+        const WebTools::HostCheck again = WebTools::checkHost(c.address, {}, loopback, privateRanges);
+        EXPECT_TRUE(again.resolved && again.blocked.empty()) << c.address;
+    }
+}
+
+TEST(WebPrivateOptIn, ANameForThisPCIsStillFetchedUnderTheOptIn) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("local page", "text/plain"); });
+    page.start();
+    AllowPrivateFetch optIn;
+    LookupCounter counter;
+    const json r = fetch("http://localhost:" + std::to_string(page.port) + "/p");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "local page");
+    EXPECT_EQ(counter.lookups.load(), 1);
+}
+
 // tests/unit/test_guard_parity_fixtures.py holds the Python agent to the same cases.
 TEST(WebAddressScreen, AgreesWithThePythonAgentOnTheSharedCases) {
     const json fixture = sharedWebCases();

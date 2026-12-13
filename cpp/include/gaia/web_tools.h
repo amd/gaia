@@ -149,7 +149,7 @@ public:
     struct HostCheck {
         bool resolved = false;  ///< false: the name could not be looked up, or is a malformed number
         std::string blocked;    ///< the address found that may not be reached, or ""
-        std::string address;    ///< the address to connect to
+        std::string address;    ///< the checked address to connect to; the request never looks the name up again
     };
 
     /// A host written as an address (IPv6, or IPv4 in decimal, octal, hex or
@@ -159,8 +159,8 @@ public:
     /// `giveUp` returns true (checked every 50 ms) and then returns unresolved.
     /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
     /// With `allowPrivate`, loopback and the private ranges pass (10/8, 172.16/12, 192.168/16,
-    /// 100.64/10, fc00::/7, benchmarking and documentation ranges); link-local, multicast,
-    /// reserved and 0.0.0.0/8 never do.
+    /// 100.64/10, fc00::/7, benchmarking and documentation ranges); link-local, cloud metadata,
+    /// multicast, reserved and 0.0.0.0/8 addresses never do. Every address a name resolves to is checked.
     static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
                                bool allowLoopback = false, bool allowPrivate = false);
 

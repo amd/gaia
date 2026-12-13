@@ -97,6 +97,8 @@ Reach reachV4(uint32_t a) {  // host byte order
     const uint8_t b0 = a >> 24, b1 = (a >> 16) & 0xFF, b2 = (a >> 8) & 0xFF;
     if (b0 == 127) return Reach::Loopback;
     if (b0 == 0 || (b0 == 169 && b1 == 254) || b0 >= 224) return Reach::Never;
+    // Cloud metadata services outside link-local: Alibaba, Azure's wire server, Oracle.
+    if (a == 0x646464C8u || a == 0xA83F8110u || a == 0xC00000C0u) return Reach::Never;
     const bool lan = b0 == 10 || (b0 == 172 && (b1 & 0xF0) == 16) || (b0 == 192 && b1 == 168) ||
                      (b0 == 100 && (b1 & 0xC0) == 64);
     // 192.0.0.0/24 protocol assignments, 198.18.0.0/15 benchmarking, and the three documentation ranges.
@@ -128,6 +130,8 @@ Reach reachV6(const uint8_t* b) {
     if (isLoopbackV6(b)) return Reach::Loopback;
     if (b[0] == 0xFE && (b[1] & 0x80) == 0x80) return Reach::Never;  // link-local and site-local
     if (b[0] == 0xFF) return Reach::Never;                            // multicast
+    // fd00:ec2::254, the IPv6 cloud metadata service.
+    if (prefixIs(b, {0xFD, 0x00, 0x0E, 0xC2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54})) return Reach::Never;
     if ((b[0] & 0xFE) == 0xFC) return Reach::Private;                 // unique local
     // Documentation: 2001:db8::/32 and 3fff::/20.
     if (prefixIs(b, {0x20, 0x01, 0x0D, 0xB8}) || (b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0)) {
@@ -143,7 +147,7 @@ Reach reachV6(const uint8_t* b) {
     }
     // 64:ff9b:1::/48: the IPv4 address sits where the operator's prefix length puts it.
     if (prefixIs(b, {0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01})) {
-        return std::max({carried(v4From(b, 6, 7, 9, 10)), carried(v4From(b, 7, 9, 10, 11)),
+        return (std::max)({carried(v4From(b, 6, 7, 9, 10)), carried(v4From(b, 7, 9, 10, 11)),
                          carried(v4From(b, 9, 10, 11, 12)), carried(v4From(b, 12, 13, 14, 15))});
     }
     if (prefixIs(b, {0x20, 0x02})) return carried(v4From(b, 2, 3, 4, 5));                   // 6to4
@@ -301,6 +305,8 @@ WebTools::HostCheck resolveName(const std::string& host, const Admit& admit) {
     addrinfo* res = nullptr;
     check.resolved = getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr;
     if (!check.resolved) return check;
+    bool firstIsLoopback = false;
+    bool v4Loopback = false;
     for (addrinfo* ai = res; ai != nullptr && check.blocked.empty(); ai = ai->ai_next) {
         if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
         const void* raw = ai->ai_family == AF_INET
@@ -308,14 +314,23 @@ WebTools::HostCheck resolveName(const std::string& host, const Admit& admit) {
                               : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr);
         char text[INET6_ADDRSTRLEN] = {};
         if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
-        if (check.address.empty()) check.address = text;
         const Reach reach =
             ai->ai_family == AF_INET
                 ? reachV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
                 : reachV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
         if (refused(reach, admit)) check.blocked = text;
+        // localhost often lists ::1 before the 127.0.0.1 a local server listens on.
+        if (check.address.empty()) {
+            check.address = text;
+            firstIsLoopback = reach == Reach::Loopback;
+        } else if (firstIsLoopback && !v4Loopback && ai->ai_family == AF_INET && reach == Reach::Loopback) {
+            check.address = text;
+            v4Loopback = true;
+        }
     }
     freeaddrinfo(res);
+    // The request connects only to an address checked here, never to a second lookup's answer.
+    if (check.address.empty()) check.resolved = false;
     return check;
 }
 
@@ -419,13 +434,6 @@ bool loopbackAllowedFor(const std::string& host) {
     return false;
 }
 
-bool isLoopbackAddress(const std::string& address) {
-    in6_addr a6{};
-    if (inet_pton(AF_INET6, address.substr(0, address.find('%')).c_str(), &a6) == 1) return isLoopbackV6(a6.s6_addr);
-    in_addr a4{};
-    return inet_pton(AF_INET, address.c_str(), &a4) == 1 && reachV4(ntohl(a4.s_addr)) == Reach::Loopback;
-}
-
 // The first address `host` resolves to that may not be reached, or "" when all may.
 // `resolved` is false when the name could not be looked up, or the clock ran out first.
 // `first` gets the address for the request to connect to.
@@ -434,8 +442,6 @@ std::string privateAddressOf(const std::string& host, const CallClock& clock, bo
     const WebTools::HostCheck c = WebTools::checkHost(host, clock.check(), loopbackAllowedFor(host), allowPrivate);
     resolved = c.resolved;
     first = c.address;
-    // localhost often lists ::1 before the 127.0.0.1 a local server listens on: let the request try both.
-    if (allowPrivate && c.blocked.empty() && isLoopbackAddress(c.address)) first.clear();
     return c.blocked;
 }
 
