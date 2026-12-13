@@ -3813,6 +3813,30 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowRunsAHostedModelAtItsProvidersWindo
     EXPECT_EQ(sent[3].value("max_tokens", 0), 8192) << "a provider name mid-id is not hosted";
 }
 
+TEST_F(GaiacppSidecar, AHostedModelRunsAtTheWindowItsCatalogueLists) {
+    mock().setModelsList(R"({"data":[
+        {"id":"amd.small","recipe":"cloud","cloud_provider":"amd","max_context_window":32768},
+        {"id":"amd.big","recipe":"cloud","cloud_provider":"amd","max_context_window":200000}]})");
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-listed";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-listed-1", {{"model", "amd.small"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-listed-2", {{"model", "amd.big"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-listed-3", {{"model", "amd.small"}, {"ctx_size", 65536}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window: a quarter of it, at most 32768.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << "a provider's 32K is not raised to 131072: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 16384) << "a window the turn names wins over the listed one";
+}
+
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
     // A cloud chat model that can't take images: the Agent UI names the model that reads them.
     const fs::path pic = work_ / "pic.png";

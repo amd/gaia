@@ -685,7 +685,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
 
 void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
     if (options_.unsetWindow <= 0) return;
-    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud);
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
+                                     [&] { return agent_.hostedContextWindow(cfg); });
     if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
