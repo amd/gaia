@@ -72,6 +72,10 @@ def _raise_if_inhibited(agent_id: str) -> None:
         )
 
 
+# Long enough to wait out an agent's stop; an install or start is not waited out.
+OPEN_TURN_TIMEOUT = 10.0
+
+
 class SidecarRegistry:
     def __init__(
         self,
@@ -594,11 +598,20 @@ class SidecarRegistry:
             managers = [manager for manager, _ in self._managers.values()]
         return {m.pid for m in managers if m.is_running and m.pid is not None}
 
-    def open_turn(self, agent_id: str, opened: Callable[[], None]) -> None:
+    def open_turn(
+        self,
+        agent_id: str,
+        opened: Callable[[], None],
+        timeout: float = OPEN_TURN_TIMEOUT,
+    ) -> None:
         """Call *opened* under *agent_id*'s lock.
 
         Paired with :meth:`stop_idle`'s *busy*: a turn counted here is either
         seen by a stop that follows, or arrives after that stop has finished.
+
+        Raises:
+            SidecarNotRunningError: The lock stayed held for *timeout* seconds:
+                the agent is being started, stopped or installed.
         """
         self._spec(agent_id)
         with self._lock:
@@ -606,8 +619,15 @@ class SidecarRegistry:
         if holder is None:
             opened()
             return
-        with holder[1]:
+        if not holder[1].acquire(timeout=timeout):
+            raise SidecarNotRunningError(
+                f"agent '{agent_id}' is being started, stopped or installed "
+                "right now. Send the request again in a moment."
+            )
+        try:
             opened()
+        finally:
+            holder[1].release()
 
     def stop_idle(self, busy: Callable[[], bool] = lambda: False) -> "list[str]":
         """Stop every running sidecar that is not being started, stopped or

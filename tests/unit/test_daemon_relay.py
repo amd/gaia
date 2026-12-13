@@ -608,6 +608,26 @@ def test_a_request_for_an_unknown_agent_counts_no_turn():
     assert turns.count == 0
 
 
+@needs_fastapi
+def test_a_busy_agent_answers_503_and_counts_no_turn():
+    from gaia.daemon.relay import RelayTurns
+
+    class _Busy(_CountingRegistry):
+        def open_turn(self, agent_id, opened):
+            raise SidecarNotRunningError(
+                f"agent '{agent_id}' is being started, stopped or installed "
+                "right now. Send the request again in a moment."
+            )
+
+    turns = RelayTurns()
+    r = _counting_client(_Busy(turns, base_url="http://sidecar"), turns).post(
+        "/v1/email/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 503
+    assert "again in a moment" in r.json()["detail"]
+    assert turns.count == 0
+
+
 def test_a_turn_hold_ends_once_however_often_it_is_ended():
     from gaia.daemon.relay import RelayTurns
 

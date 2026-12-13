@@ -41,8 +41,8 @@ stops occupying the single-tenant LLM slot. Best-effort by design: the sidecar
 may already be dead, so transport failures are logged, never raised.
 
 Loud errors, no silent fallbacks: unknown agent → 404 naming the registered
-ids; registered-but-not-running, or alive but no longer answering its own
-``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
+ids; registered-but-not-running, being started, stopped or installed, or
+alive but no longer answering its own ``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
 carrying the transport error. The one restart: a sidecar whose process died on
 its own before a request reached it is started again and the request sent once
 more; a response that has begun is never resent.
@@ -427,6 +427,8 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                 )
             except UnknownAgentError as e:
                 raise HTTPException(status_code=404, detail=str(e)) from e
+            except SidecarNotRunningError as e:
+                raise HTTPException(status_code=503, detail=str(e)) from e
             end_turn = held[0]
         streaming = False
         try:

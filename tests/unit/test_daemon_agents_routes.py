@@ -626,6 +626,24 @@ def test_a_turn_opens_only_after_a_stop_in_progress_has_finished(monkeypatch):
     assert opened.is_set()
 
 
+def test_a_turn_does_not_wait_out_an_install(monkeypatch):
+    """A held lock (install, start) answers promptly instead of tying up a worker."""
+    from gaia.daemon.sidecars.errors import SidecarNotRunningError
+
+    monkeypatch.setattr("gaia.daemon.sidecars.registry.pid_alive", lambda pid: False)
+    reg = _make_registry({"toy-a": _TOY_A})
+    reg.ensure("toy-a")
+    opened = []
+    reg._managers["toy-a"][1].acquire()  # an install holds it
+    try:
+        with pytest.raises(SidecarNotRunningError, match="retry|again"):
+            reg.open_turn("toy-a", lambda: opened.append(1), timeout=0.2)
+    finally:
+        reg._managers["toy-a"][1].release()
+    assert opened == []
+    assert not reg._managers["toy-a"][1].locked()
+
+
 def test_open_turn_names_an_unknown_agent():
     from gaia.daemon.sidecars.errors import UnknownAgentError
 
