@@ -853,11 +853,11 @@ def delete_knowledge(knowledge_id: str) -> Dict:
         result["knowledge_ids"] = deleted
         if not sensitive:
             # What Undo needs to put every row back; never a sensitive row's text.
-            gone = set(deleted)
+            erased = set(deleted)
             result["copies"] = [
                 {key: row.get(key) for key in _RESTORABLE_FIELDS}
                 for row in copies
-                if row["id"] in gone
+                if row["id"] in erased
             ]
     return result
 
