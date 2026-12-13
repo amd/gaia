@@ -1507,7 +1507,7 @@ std::string shellFolderWideCredentialRefusal(const std::string& command, const s
         const size_t at = detail::programIndex(seg);
         if (at >= seg.size()) continue;
         std::vector<std::string> words(seg.begin() + static_cast<std::ptrdiff_t>(at), seg.end());
-        words[0] = programName(seg[at]);
+        words[0] = detail::programName(seg[at]);
         const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string());
         const std::string unchecked =
             found.unresolved
