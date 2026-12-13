@@ -9428,6 +9428,13 @@ class LemonadeClient:
             endpoint=_endpoint_label(self.base_url),
             body=body,
         )
+        # Status and GAIA's own reading only: an upstream body can reflect secrets, so it never reaches disk.
+        log.warning(
+            "Cloud call to %s failed (HTTP %s, %s)",
+            model,
+            status,
+            type(error).__name__,
+        )
         if (
             status == 400
             and reasoning_effort is not None
