@@ -755,10 +755,12 @@ void GaiaAgent::registerTools() {
                                                   judged.outsidePath};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended) {
-                        const std::string command = args["command"].get<std::string>();
-                        size_t cut = std::min<size_t>(command.size(), 80);
+                        // The part that can't be checked: a leading cd is not what was refused.
+                        const std::string command =
+                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
+                        size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
-                        why = "Not run: `" + command.substr(0, cut) +
+                        why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
                               "` needs a person's approval, because " + judged.opaque +
                               ", so GAIA can't check that it stays inside the folders this agent may use. Nobody "
                               "can approve it in this run. Do the task with the file tools or with commands GAIA "
