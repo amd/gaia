@@ -1499,10 +1499,13 @@ Deleting a chat deletes its copies.
     `{"exact": true, "model"}`. Otherwise (a cloud model, another model
     loaded, or the model server not answering) they are estimates and
     `tokenizer` is `{"exact": false, "reason"}`. Asking never loads or swaps a
-    model. `{"available": false, "reason", "reason_code"?}` until an agent has
-    answered in the chat. `reason_code` (`not_answered_yet`,
+    model. `{"available": false, "reason", "reason_code"?, "reason_detail"?}`
+    until an agent has answered in the chat. `reason_code` (`not_answered_yet`,
     `remeasure_next_turn`, `agent_too_old`) is set when GAIA wrote the reason,
-    so the UI can translate it; an agent's own error has none. A streaming
+    so the UI can translate it. An agent's own failed measurement is coded
+    `measurement_failed`, with the agent's words in `reason_detail` (absent
+    when the agent never reports a measurement, coded `not_reported`); an
+    older UI shows `reason` as sent. A streaming
     turn sends estimates of the same numbers as a `context_usage` event.
   </Accordion>
 

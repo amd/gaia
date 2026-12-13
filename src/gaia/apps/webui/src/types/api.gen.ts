@@ -1276,6 +1276,8 @@ export interface ContextRequest {
 export interface ContextUnavailable {
   available: false;
   reason: string;
+  reason_code?: string | null;
+  reason_detail?: string | null;
   [k: string]: unknown | undefined;
 }
 export interface CpuUsage {
