@@ -41,6 +41,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 {"status":"success","is_error":false,"result":"There is one CSV file: data.csv.","model":"…",
  "steps":2,"num_steps":2,"num_llm_calls":2,"num_tool_calls":1,"tool_errors":0,"error_count":0,
  "input_tokens":200,"cached_tokens":0,"output_tokens":20,"peak_context_tokens":110,
+ "tool_calls":[{"step":1,"name":"list_files","args":"{\"path\":\".\"}","wall_s":0.002,"ok":true,"refused":false}],
  "duration_s":0.1,"cpu_s":0.06,"peak_rss_mb":10.2,"max_steps":1000,"step_limit_reached":false,
  "usage":{"prompt_tokens":200,"completion_tokens":20,"total_tokens":220,"cached_tokens":0,"peak_context_tokens":110}}
 ```
@@ -56,6 +57,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `tool_errors`, `error_count` | Tool calls that failed |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Summed over every request, helpers' included; 0 when the server reports none |
 | `peak_context_tokens` | The largest single request, prompt plus reply |
+| `tool_calls` | Every tool call the agent made, in order: `step`, `name`, `args` (a JSON string, credentials masked, cut at 2,000 characters), `wall_s`, `ok`, and `refused` (true when it never ran: turned down by a person or a check, the tool off, or its arguments turned away). A helper's calls are not listed |
 | `duration_s`, `cpu_s`, `peak_rss_mb` | Wall time, CPU time and peak memory of the gaiacpp process alone |
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
