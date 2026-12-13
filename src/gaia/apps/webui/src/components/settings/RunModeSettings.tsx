@@ -114,7 +114,8 @@ export function RunModeSettings() {
         const provider = mode.chat.provider_name ?? cloudProviderName('fireworks');
         const Icon = cloud ? Cloud : Cpu;
         const optionLabel = (m: ProviderModel) => {
-            const name = m.display_name ?? displayModelName(m.id);
+            const base = m.display_name ?? displayModelName(m.id);
+            const name = m.backend_untested ? `${base} · ${t.bare('setup.label.untestedBackend')}` : base;
             if (m.rank) return t.bare('runMode.settings.recommended', { name });
             return m.tight ? t.bare('runMode.settings.tight', { name }) : name;
         };

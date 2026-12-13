@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include "gaia/types.h"
 #include "text_util.h"
 
 namespace gaia {
@@ -30,9 +31,8 @@ inline bool autoApproveToolsValue(const std::string& raw) {
 /// Read once, at startup, before any tool can change the process environment. A value
 /// that is neither on nor off leaves approvals on, and says so on stderr.
 inline bool autoApproveToolsFromEnvironment() {
-    const char* raw = std::getenv(kAutoApproveToolsVar);
-    if (!raw) return false;
-    const std::string value = raw;
+    std::string value;
+    if (!readEnvVar(kAutoApproveToolsVar, value)) return false;
     if (autoApproveToolsValue(value)) {
         std::cerr << "[gaiacpp] " << kAutoApproveToolsVar
                   << " is set: gated tools run without asking, except installs, learned-skill changes, "

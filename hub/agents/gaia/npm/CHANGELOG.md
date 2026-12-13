@@ -4,6 +4,28 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Workspace access: a chat's folders without asking** (contract 2.35).
+  `POST /v1/gaia/sessions/{session_id}/workspace` and `/query`'s
+  `workspace_folders` turn it on for the given folders: file edits there, and
+  shell commands that start there, run unasked, the commands inside an OS
+  sandbox (bubblewrap, Linux) with no network that can write only those
+  folders, and in them nothing that runs code on its own: hidden files and
+  folders, git's hooks and config and `PATH` folders are read-only, and what a
+  command creates there is set aside into GAIA's home when it exits (what
+  can't be checked or set aside makes the result an error naming it). It hides
+  GAIA's data, credential files and folders, the session sockets and the PC's
+  service sockets (`/run` is emptied). A command
+  that needs the internet asks, and so does everything else, as in ask mode. `commands_ask` says when the sandbox can't run
+  on this PC (no bubblewrap, Windows, macOS), and then those commands ask.
+  Over stdio the `workspace` control verb and `--workspace` do the same for
+  the folder the session was opened in, and the status ping lists the modes the
+  agent offers in `permission_modes`.
+Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
+
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
@@ -25,6 +47,22 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
+- **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
+  prompt passes half the loaded window, older tool results are archived out of it in one
+  batch, each leaving a stub that names the `read_tool_output` call that reads it back;
+  the latest steps stay whole. On by default for local models in both harnesses
+  (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
+  `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
+- **gaiacpp remembers what earlier turns read.** An archived tool result now leaves its
+  key lines in the conversation (the first line, then lines with numbers, headings and
+  declarations), so many follow-up questions need no second read. Earlier turns keep
+  those lines instead of being dropped when a chat outgrows the window. A stored result
+  of a file that has since changed is refused as out of date, so the agent reads the
+  file again. Windows of 16K or less archive in larger batches.
 - **Your own Lemonade keeps its window.** On a Lemonade Server you run yourself, the
   agent now fits chats to the window the model is loaded with and never reloads your
   model at its own size.

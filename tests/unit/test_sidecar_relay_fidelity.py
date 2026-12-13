@@ -320,7 +320,7 @@ def test_prompt_args_are_made_json_safe():
 
 def test_the_relay_hands_the_ui_prompt_its_args_and_label():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -346,8 +346,8 @@ def test_gaiacpp_folder_card_reaches_the_ui_and_its_path_is_kept():
     """gaiacpp's card has no label or risk; the path is what the panel lists."""
     handler = SSEOutputHandler()
     kept = []
-    handler.set_relay_confirmation = lambda cid, scope=None, path=None: kept.append(
-        (cid, scope, path)
+    handler.set_relay_confirmation = (
+        lambda cid, scope=None, path=None, *_rest: kept.append((cid, scope, path))
     )
     relay._dispatch_one(
         handler,
@@ -450,7 +450,7 @@ def test_a_noted_call_matching_the_prompt_is_not_sent_twice():
 
 def test_the_relay_puts_gaias_context_back_on_the_ui_prompt():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -477,7 +477,7 @@ def test_the_relay_puts_gaias_context_back_on_the_ui_prompt():
 
 def test_a_web_read_that_sends_an_address_elsewhere_says_so_on_the_ui_prompt():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     url = "http://example.com/lookup?url=http://example.org/private-report"
     note = "This sends http://example.org/private-report to example.com, another site."
     relay._dispatch_one(
@@ -521,7 +521,7 @@ def test_a_resolved_write_path_is_context_not_an_argument():
 
 def test_the_relay_shows_the_ui_prompt_where_a_write_lands():
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(
         handler,
         {
@@ -553,7 +553,7 @@ def test_a_relative_write_reaches_the_ui_prompt_as_its_full_path():
     wire["confirm_id"] = "c-3"
 
     ui_side = SSEOutputHandler()
-    ui_side.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    ui_side.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(ui_side, wire, GAIA_PROFILE, answers_confirmations=True)
     (shown,) = _drain(ui_side)
     assert wire["args"]["file_path"] == "shop2.txt"
@@ -1158,7 +1158,7 @@ def test_a_script_gaia_read_is_context_and_reaches_the_ui_prompt():
     assert "os.remove('a')" in event["summary"]
 
     handler = SSEOutputHandler()
-    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None, *_rest: None
     relay._dispatch_one(handler, event, GAIA_PROFILE, answers_confirmations=True)
     (prompt,) = _drain(handler)
     assert prompt["args"] == {"file_path": "C:\\w\\job.py", SCRIPT_ARG: script}
