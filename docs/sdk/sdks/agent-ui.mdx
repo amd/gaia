@@ -2905,6 +2905,12 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
     also writes `~/.gaia/mcp_servers.json`.
   </Accordion>
 
+  <Accordion title="POST /api/connectors/{connector_id}/generate">
+    Create a credential for a connector that can mint its own, store it, and
+    return it once for the user to copy. 400 when the connector can't generate
+    one (paste it instead), 409 when one is already stored.
+  </Accordion>
+
   <Accordion title="POST /api/connectors/{connector_id}/test">
     Run the connector's health check and return `{"ok": bool, "detail": str}`.
     An OAuth connector refreshes its token. An `mcp_server` connector starts
