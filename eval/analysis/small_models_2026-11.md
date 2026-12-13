@@ -119,6 +119,29 @@ still skips it. Rerun of the 2B's failures on that build:
 What is left is reasoning, not rule-following: a wrong hosts path, "Python is not
 installed" without checking, a receipt in the wrong format. No check can supply those.
 
+### The 2B thinks on a turn's first reply
+
+With thinking off, the 2B rarely saves what it is told to remember. Forty messages that
+should be saved and fifteen that should not, each sent twice with GAIA's full prompt and
+19 core tools, first reply only:
+
+| Model | Saves when it should | Saves when it should not |
+|---|---|---|
+| Qwen3.5-2B, thinking off | 10% | 0% |
+| Qwen3.5-2B, thinking on | **74%** | 0% |
+| Gemma-4-E4B | 68% | 7% |
+| Qwen3.5-4B | 76% | 7% |
+
+A prompt line telling it to call `remember` did nothing (6%), and thinking on every step
+makes it loop (section 1). So the 2B thinks on the first reply of each turn, where it
+picks the call, capped at 4,096 tokens; a reply cut off in its thinking is retried with
+thinking off. On a simulated 8 GB PC, two runs each: memory 10/25 and 14/25 (average
+score 7.3) against 11/25 and 9/25 (6.5); `memory_health_tracking` and
+`memory_student_study_assistant`, which failed in every earlier run, passed both times.
+Smoke tier 17/30 and 19/30 against 20/30, within noise; about 12% more time per
+scenario. The 4B already saves 76% of the time and was not measured this way, so it is
+unchanged.
+
 Full smoke tier on the same build, to rule out harm to the larger models: Qwen3.5-4B
 went from 24/30 to **26/30** with no pass-to-fail flip. Gemma went from 27/30 to
 **26/30**: `code_find_class_method` failed once and passed both reruns;

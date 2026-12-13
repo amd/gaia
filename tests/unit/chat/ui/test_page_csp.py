@@ -70,3 +70,22 @@ def test_the_no_build_page_has_a_policy_without_inline_scripts(tmp_path):
     app = create_app(webui_dist=str(tmp_path / "missing"), db_path=":memory:")
     response = TestClient(app, raise_server_exceptions=False).get("/")
     assert _policy(response)["script-src"] == ["'self'"]
+
+
+def test_images_load_only_from_the_app_itself(client):
+    assert _policy(client.get("/"))["img-src"] == ["'self'", "data:", "blob:"]
+
+
+@pytest.mark.parametrize("source", ["http:", "https:", "*"])
+def test_no_remote_source_is_allowed_for_images(client, source):
+    assert source not in _policy(client.get("/"))["img-src"]
+
+
+def test_a_crlf_page_is_hashed_as_the_browser_parses_it(client, tmp_path):
+    # HTML parsing turns CRLF into LF before the browser hashes a script.
+    script = "\r\n  document.documentElement.dataset.x = '1';\r\n"
+    page = f"<!doctype html><html><head><script>{script}</script></head></html>"
+    (tmp_path / "index.html").write_bytes(page.encode("utf-8"))
+    parsed = script.replace("\r\n", "\n")
+    digest = base64.b64encode(hashlib.sha256(parsed.encode()).digest()).decode()
+    assert f"'sha256-{digest}'" in _policy(client.get("/"))["script-src"]

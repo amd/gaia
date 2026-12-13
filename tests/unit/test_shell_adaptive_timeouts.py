@@ -492,9 +492,11 @@ class TestResolveTimeout:
     ],
 )
 def test_each_class_reaches_subprocess_with_its_default(
-    monkeypatch, unrestricted, command, expected_timeout, expected_class
+    monkeypatch, unrestricted, command, expected_timeout, expected_class, tmp_path
 ):
     """The class default is the budget the command is really killed at."""
+    # Outside any checkout: a repo whose config names a program would ask.
+    monkeypatch.chdir(tmp_path)
     _, tools = _shell_tools()
     clock = _fake_clock(monkeypatch)
     _hangs_forever(monkeypatch, clock)

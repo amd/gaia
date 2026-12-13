@@ -20,6 +20,7 @@ const META = {
     writing: 'docPane.card.writing',
     ready: 'docPane.card.ready',
     stopped: 'docPane.card.stopped',
+    declined: 'docPane.card.declined',
 } as const;
 
 interface DocumentCardsProps {
@@ -52,7 +53,7 @@ export function DocumentCards({ files, live = false }: DocumentCardsProps) {
                         type="button"
                         className={`doc-card is-${status}`}
                         // A draft that never reached the disk has nothing to open.
-                        disabled={status === 'stopped'}
+                        disabled={status === 'stopped' || status === 'declined'}
                         aria-current={current ? 'true' : undefined}
                         aria-label={t('docPane.card.open', { name })}
                         title={visibleName(path)}

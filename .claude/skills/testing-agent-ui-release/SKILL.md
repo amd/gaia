@@ -101,7 +101,7 @@ Then start the report:
 ```bash
 python $SK/test_report.py init $RUN --build "v0.25.4-rc3 Windows installer" \
     --machine "Strix Halo 128 GB, Windows 11" --scope $RUN/scope.json
-python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P1 \
+python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P2 \
     --expect "no English left, sizes read 9.7 MB, names truncate at their end"
 ```
 
@@ -178,7 +178,7 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English and Arabic, light and dark
+- English first, light and dark; then an Arabic pass, at lower priority
 - a restart: quit from the tray, relaunch on the same `--home`
 
 Arabic layout rules are in the `reviewing-agent-ui` skill.
@@ -336,7 +336,7 @@ PRs.
    Before then, a packaged build of the integration branch is close enough to catch
    packaging-only bugs. Run
    `cd src/gaia/apps/webui && npx electron-builder --win dir --config electron-builder.yml --publish never`
-   to get an unsigned `dist-app/win-unpacked/gaia-desktop.exe`, with no installer, version
+   to get an unsigned `dist-app/win-unpacked/gaia-ui.exe`, with no installer, version
    file or signing needed. Launch it with `--wheel` set to the integration wheel. Computer
    use is often denied for unsigned or dev executables, so plan to drive it with
    `cdp.py` and take native captures with `capture_window.py --pid`, and say so in the report.

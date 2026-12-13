@@ -23,9 +23,23 @@ Both come from the same marketplace. In a Claude Code session:
 ## gaia: GAIA as a subagent and a toolbox
 
 The `gaia` plugin runs [`gaiacpp`](/cpp/gaia-agent), GAIA's native agent, an 11 to
-19 MB binary that starts in under 50 ms. It needs `gaiacpp` on your PATH: GAIA's
-installer puts it in `~/.gaia/bin`, or [download it](/guides/embed#get-gaiacpp), a
-5 to 7 MB file.
+19 MB binary that starts in under 50 ms. GAIA's installer puts it in `~/.gaia/bin`.
+
+Don't have GAIA yet? Install the plugin anyway. The first time you ask for GAIA,
+Claude Code says it is missing and offers to set it up, asking before each step:
+
+1. It runs GAIA's install script (about 100 MB, no model yet).
+2. You choose the model: one on this PC (`gaia init`, a download of about 6 GB), a
+   Fireworks cloud model with your own API key, or a model server you already run.
+3. It checks that GAIA answers, then hands your task to it.
+
+The `gaia` agent works right away. Restart Claude Code to start the MCP server; if
+it still shows as failed, reconnect it from `/mcp`.
+
+Later, ask Claude Code to change GAIA's model: another local model (`gaia config
+set default_model`, then `gaia init`), a Fireworks cloud model, or back to local.
+Your API key never goes through the chat: you paste it into `gaia-cli`'s
+`/provider` screen, or set `FIREWORKS_API_KEY` yourself.
 
 | Part | What it does |
 |---|---|
@@ -48,7 +62,7 @@ The task runs on the model GAIA is set up with, not on Claude:
 | Model | How it is chosen |
 |---|---|
 | A local model on this PC (the default) | `gaia init` sets it up and saves it as `default_model` in `~/.gaia/config.json` |
-| A cloud model | Chosen in GAIA (see [Choose an AI provider](/guides/ai-providers)), or in `gaiacpp`'s [settings file](/cpp/gaia-agent#settings-file), for example `{"provider": "fireworks", "modelId": "accounts/fireworks/models/deepseek-v4p1-flash"}` with `FIREWORKS_API_KEY` set |
+| A cloud model | Chosen in GAIA (see [Choose an AI provider](/guides/ai-providers)), which runs with the key saved there, or in `gaiacpp`'s [settings file](/cpp/gaia-agent#settings-file), for example `{"provider": "fireworks"}` with `FIREWORKS_API_KEY` set |
 
 With a local model, the task's files and prompts stay on your PC. Claude sees the
 task the subagent writes and GAIA's answer.

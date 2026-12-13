@@ -23,7 +23,9 @@ filter would not fire on one of them:
 - the repository files a test or script names by exact literal path
   (`REPO_ROOT / "docs" / "docs.json"`, `".github/workflows/x.yml"`). A literal
   naming a directory or a glob is not expanded: the first is almost always a
-  base the code joins a variable onto, the second a filter pattern under test.
+  base the code joins a variable onto, the second a filter pattern under test;
+- for a lane that runs `ctest`, the `tests/fixtures/` files a C++ test under
+  `cpp/tests/` joins onto `GAIA_REPO_FIXTURES_DIR` with literal path parts.
 
 It also fails when a tracked file under src/, hub/, tui/, installer/, util/ or
 tests/ triggers no path-scoped pull_request workflow. A workflow with no filter
@@ -464,6 +466,28 @@ _MESSAGE_COMMANDS = {
     "::warning",
 }
 _TOOLCHAIN_RE = re.compile(r"^(?:npm|npx|node|yarn|pnpm|go)(?:\.exe|\.cmd)?$")
+_CTEST_RE = re.compile(r"^ctest(?:\.exe)?$", re.IGNORECASE)
+CPP_TEST_ROOT = "cpp/tests"
+# `GAIA_REPO_FIXTURES_DIR) / "a" / "b.json"` or `GAIA_REPO_FIXTURES_DIR) + "/a/b.json"`.
+_CPP_FIXTURE_RE = re.compile(
+    r'GAIA_REPO_FIXTURES_DIR\)((?:\s*/\s*"[^"\n]+")+|\s*\+\s*"[^"\n]+")'
+)
+
+
+def cpp_fixture_reads(repo: Repo) -> List[Tuple[str, str]]:
+    """(fixture, test source) for each repo fixture a C++ test joins onto
+    GAIA_REPO_FIXTURES_DIR, expanding a directory to its tracked files."""
+    found: List[Tuple[str, str]] = []
+    for source in repo.under(CPP_TEST_ROOT):
+        if not source.endswith((".cpp", ".h", ".hpp")):
+            continue
+        text = (repo.root / source).read_text(encoding="utf-8", errors="replace")
+        for match in _CPP_FIXTURE_RE.finditer(text):
+            parts = re.findall(r'"([^"]+)"', match.group(1))
+            joined = "/".join(p.strip("/") for p in parts)
+            for f in repo.under(f"tests/fixtures/{joined}"):
+                found.append((f, source))
+    return found
 
 
 def _command_deps(
@@ -475,6 +499,11 @@ def _command_deps(
     in_subdir = (
         isinstance(workdir, str) and workdir.strip("./") != "" and "${{" not in workdir
     )
+    if _CTEST_RE.match(tokens[0]):
+        # The C++ tests read shared fixtures from outside cpp/.
+        for fixture, source in cpp_fixture_reads(repo):
+            deps.add(fixture, f"`{source}` reads it (`{rel}` runs ctest)")
+        return
     if _TOOLCHAIN_RE.match(tokens[0]):
         # A Node or Go build reads its whole project tree.
         if in_subdir:

@@ -2488,6 +2488,12 @@ class BinaryGrants:
         """Every currently granted binary."""
         return frozenset(self._holders)
 
+    def binaries_for(self, skill_name: str) -> frozenset[str]:
+        """The binaries *skill_name* holds a grant on."""
+        return frozenset(
+            b for b, skills in self._holders.items() if skill_name in skills
+        )
+
     def holders(self) -> frozenset[str]:
         """Every skill that currently holds at least one grant."""
         return frozenset(s for skills in self._holders.values() for s in skills)

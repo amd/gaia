@@ -22,6 +22,7 @@
 #include <ftxui/dom/elements.hpp>
 
 #include "gaia/tui_markdown.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -156,32 +157,10 @@ Element parseInlineWrapped(const std::string& line) {
     return flexbox(std::move(words), FlexboxConfig().SetGap(1, 0));
 }
 
-/// Split a string by a delimiter character.
-std::vector<std::string> splitLines(const std::string& s) {
-    std::vector<std::string> result;
-    std::string line;
-    for (char c : s) {
-        if (c == '\n') {
-            result.push_back(line);
-            line.clear();
-        } else {
-            line += c;
-        }
-    }
-    // Include last line even without trailing newline
-    result.push_back(line);
-    return result;
-}
-
 /// Trim leading whitespace from a string.
 std::string ltrim(const std::string& s) {
     size_t start = s.find_first_not_of(" \t");
     return (start == std::string::npos) ? "" : s.substr(start);
-}
-
-/// Check if a line starts with a given prefix.
-bool startsWith(const std::string& s, const std::string& prefix) {
-    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
 }
 
 } // anonymous namespace
@@ -195,7 +174,7 @@ Element renderMarkdown(const std::string& markdown) {
         return text("");
     }
 
-    auto lines = splitLines(markdown);
+    auto lines = detail::splitLines(markdown);
     Elements blocks;
 
     enum class State { NORMAL, IN_CODE_BLOCK, IN_BLOCKQUOTE };
@@ -249,7 +228,7 @@ Element renderMarkdown(const std::string& markdown) {
         }
 
         // Fenced code block start
-        if (startsWith(trimmed, "```")) {
+        if (detail::startsWith(trimmed, "```")) {
             codeLang = trimmed.substr(3);
             // Trim the language tag
             size_t end = codeLang.find_first_of(" \t\n\r");
@@ -261,9 +240,9 @@ Element renderMarkdown(const std::string& markdown) {
         }
 
         // Blockquote
-        if (startsWith(rawLine, "> ") || rawLine == ">") {
+        if (detail::startsWith(rawLine, "> ") || rawLine == ">") {
             state = State::IN_BLOCKQUOTE;
-            if (startsWith(rawLine, "> ")) {
+            if (detail::startsWith(rawLine, "> ")) {
                 quoteLines.push_back(parseInline(rawLine.substr(2)));
             } else {
                 quoteLines.push_back(text(""));
@@ -272,26 +251,26 @@ Element renderMarkdown(const std::string& markdown) {
         }
 
         // Headings (check longest prefix first to avoid false matches)
-        if (startsWith(trimmed, "### ")) {
+        if (detail::startsWith(trimmed, "### ")) {
             std::string heading = trimmed.substr(4);
             blocks.push_back(text(heading) | bold);
             return;
         }
-        if (startsWith(trimmed, "## ")) {
+        if (detail::startsWith(trimmed, "## ")) {
             std::string heading = trimmed.substr(3);
             blocks.push_back(
                 text(heading) | bold | color(Color::Blue)
             );
             return;
         }
-        if (startsWith(trimmed, "# ")) {
+        if (detail::startsWith(trimmed, "# ")) {
             std::string heading = trimmed.substr(2);
             blocks.push_back(text(heading) | bold | underlined);
             return;
         }
 
         // Bullet list item
-        if (startsWith(trimmed, "- ")) {
+        if (detail::startsWith(trimmed, "- ")) {
             std::string item = trimmed.substr(2);
             blocks.push_back(
                 hbox(text("  * ") | bold, parseInlineWrapped(item) | flex)
@@ -306,7 +285,7 @@ Element renderMarkdown(const std::string& markdown) {
     for (const auto& rawLine : lines) {
         switch (state) {
             case State::IN_CODE_BLOCK: {
-                if (startsWith(ltrim(rawLine), "```")) {
+                if (detail::startsWith(ltrim(rawLine), "```")) {
                     flushCodeBlock();
                     state = State::NORMAL;
                 } else {
@@ -316,7 +295,7 @@ Element renderMarkdown(const std::string& markdown) {
             }
 
             case State::IN_BLOCKQUOTE: {
-                if (startsWith(rawLine, "> ")) {
+                if (detail::startsWith(rawLine, "> ")) {
                     quoteLines.push_back(parseInline(rawLine.substr(2)));
                 } else if (rawLine == ">") {
                     quoteLines.push_back(text(""));

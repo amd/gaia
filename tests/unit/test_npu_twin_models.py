@@ -339,7 +339,9 @@ class TestGpuStaysTheDefault:
         self._record("npu", None, last="claude-sonnet-5")
         assert self.cfg.last_model == "claude-sonnet-5"
 
-    def test_an_unverified_npu_setup_records_nothing(self):
+    def test_an_unverified_npu_setup_still_records_its_downloaded_model(self):
+        # Setup saves default_device=npu either way; without the NPU model,
+        # chat would fall back to a GPU Gemma this PC never downloaded.
         from gaia.installer.init_command import ChatModelChoice, InitCommand
 
         cmd = InitCommand(profile="npu", yes=True)
@@ -351,19 +353,44 @@ class TestGpuStaysTheDefault:
         cfg = GaiaConfig()
         cfg.last_model = lc.DEFAULT_MODEL_NAME
         cmd._record_chat_choice(cfg)
-        assert (cfg.default_model, cfg.last_model) == (None, lc.DEFAULT_MODEL_NAME)
+        npu = lc.NPU_DEFAULT_MODEL_NAME
+        assert (cfg.default_model, cfg.last_model) == (npu, npu)
+
+    def test_an_npu_setup_whose_model_never_downloaded_records_nothing(self):
+        from gaia.installer.init_command import ChatModelChoice, InitCommand
+
+        cmd = InitCommand(profile="npu", yes=True)
+        cmd._chat_choice = ChatModelChoice(
+            model_id=lc.NPU_DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+        )
+        cmd._chat_model_ready = False
+        cmd._setup_verified = False
+        cfg = GaiaConfig()
+        cmd._record_chat_choice(cfg)
+        assert cfg.default_model is None
+
+    def test_an_unverified_plain_setup_on_an_npu_pc_records_nothing(self):
+        from gaia.installer.init_command import ChatModelChoice, InitCommand
+
+        cmd = InitCommand(profile="gaia", yes=True)
+        cmd._chat_choice = ChatModelChoice(
+            model_id=lc.NPU_DEFAULT_MODEL_NAME, user_set=False, skipped=[]
+        )
+        cmd._chat_model_ready = True
+        cmd._setup_verified = False
+        cfg = GaiaConfig()
+        cmd._record_chat_choice(cfg)
+        assert cfg.default_model is None
 
     def test_profile_npu_replaces_a_gpu_default(self):
-        assert self._record("npu", "Qwen3.6-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
+        assert self._record("npu", "Qwen4-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
 
     def test_profile_npu_leaves_a_cloud_default(self):
         assert self._record("npu", "claude-sonnet-5") == "claude-sonnet-5"
 
     def test_plain_init_never_replaces_a_users_model(self):
         assert (
-            self._record(
-                "gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen3.6-35B-A3B-GGUF"
-            )
+            self._record("gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen4-35B-A3B-GGUF")
             == lc.NPU_DEFAULT_MODEL_NAME
         )
 

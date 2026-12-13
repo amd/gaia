@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,9 @@ public:
     /// Roots and every path checked against them are UTF-8
     /// (fs::path::u8string()), on Windows too; a string in the ANSI code page
     /// is not accepted. A relative path resolves against the process's working
-    /// directory, which is where the tools open it.
+    /// directory, which is where the tools open it. Under GAIA_ALLOWED_PATHS only
+    /// the part of each root inside it is kept (see envAllowedPaths(), which this
+    /// throws from when the setting is malformed).
     explicit Workspace(std::vector<std::string> roots);
 
     /// What a check found. `refusal` is "" when the call may run. `askPath` is the
@@ -52,10 +55,22 @@ public:
     std::vector<std::string> roots() const;
 
     /// Let the tools use one more folder or file from now on. Safe while tools run.
+    /// Under GAIA_ALLOWED_PATHS only the part of it inside the setting is added.
     void addRoot(const std::string& path);
 
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
     void setRemedy(std::string remedy);
+
+    /// Folders the tools may read but never write, asked for at each check (a loaded skill's own
+    /// folder). Under GAIA_ALLOWED_PATHS only the part of each inside the setting counts.
+    void setReadOnlyRoots(std::function<std::vector<std::string>()> provider);
+
+    /// This workspace with the read-only roots added as roots, for judging a read and never a write.
+    std::shared_ptr<const Workspace> forReading() const;
+
+    /// True when `real` (as locate() resolves it) lies only in a read-only root of a forReading()
+    /// view: it may be read there, never made or changed.
+    bool readOnlyAt(const std::string& real) const;
 
     /// checkPath(), with the location to ask the user about.
     Outside judgePath(const std::string& path) const;
@@ -110,9 +125,15 @@ public:
     /// nothing outside the roots and the system folders: every argument is
     /// resolved against `cwd` (the shell's folder; "" = the primary root),
     /// following `..`, `~` and links. From a folder outside the roots only
-    /// granted files may be read; nothing there is listed or matched.
+    /// granted files may be read; nothing there is listed or matched. Also
+    /// false when a program that prints file contents would reach a credential
+    /// file (isCredentialFileName()) through a wildcard, a recursive search or
+    /// another spelling of its name, or when that can't be told within a
+    /// bounded walk. On Windows with `posixShell` (Git Bash), also false for a
+    /// path Git Bash serves itself: isGitBashDevicePath(), and /etc, /tmp and
+    /// the like.
     bool readsStayInside(const std::vector<std::vector<std::string>>& segments,
-                         const std::string& cwd) const;
+                         const std::string& cwd, bool posixShell = true) const;
 
     /// `folder` (spelled as the shell reports it) resolved, when it lies outside
     /// the roots but holds a file root: where an attached file sits. Else "".
@@ -122,20 +143,32 @@ public:
     static ToolInfo confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                             std::vector<std::string> pathArgs);
 
+    /// confine() for a tool that only reads: the read-only roots count too (forReading()).
+    static ToolInfo confineRead(ToolInfo tool, std::shared_ptr<const Workspace> ws,
+                                std::vector<std::string> pathArgs);
+
     /// Wrap a shell tool so its command argument must pass checkCommand(), unless
     /// `provenInside` says the call only reads what the roots hold. `shellCwd` names where
-    /// the shell stands, for a relative `cd`; unset means the process's folder.
-    static ToolInfo confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
-                                 std::string commandArg = "command", bool posixShell = true,
-                                 std::function<bool(const json&)> provenInside = nullptr,
-                                 std::function<std::string()> shellCwd = nullptr);
+    /// the shell stands, for a relative `cd`; unset means the process's folder. `scopeFor`, when
+    /// set, names the workspace a command is checked against (a read view); unset means `ws`.
+    static ToolInfo confineShell(
+        ToolInfo tool, std::shared_ptr<const Workspace> ws, std::string commandArg = "command",
+        bool posixShell = true, std::function<bool(const json&)> provenInside = nullptr,
+        std::function<std::string()> shellCwd = nullptr,
+        std::function<std::shared_ptr<const Workspace>(const std::string& command)> scopeFor = nullptr);
 
 private:
     std::string refusal(const std::string& path) const;
+    /// The part of `root` (spelled) inside GAIA_ALLOWED_PATHS: itself, the entries it holds, or nothing.
+    std::vector<std::string> withinCeiling(const std::string& root) const;
 
-    mutable std::mutex mu_;  // guards roots_ and remedy_
+    std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
+
+    mutable std::mutex mu_;  // guards roots_, remedy_, readOnly_ and readOnlyRoots_
     std::vector<std::string> roots_;
     std::string remedy_;
+    std::function<std::vector<std::string>()> readOnly_;
+    std::vector<std::string> readOnlyRoots_;  // the roots of a forReading() view that are read-only
 };
 
 } // namespace gaia

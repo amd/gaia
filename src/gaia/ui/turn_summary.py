@@ -23,6 +23,7 @@ from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
 from gaia.upload_names import display_file_name
+from gaia.utils.markdown_text import strip_markdown_links
 
 logger = get_logger(__name__)
 
@@ -195,12 +196,14 @@ class TurnLedger:
         if not self._calls or self._calls[-1]["done"]:
             return
         call = self._calls[-1]
-        call.update(done=True, success=success, data=_payload(data))
+        call["success"] = success
+        call["data"] = _payload(data)
+        call["done"] = True
 
     # ── Aggregation ─────────────────────────────────────────────────────
 
     def _finished(self) -> Iterable[Dict[str, Any]]:
-        return (c for c in self._calls if c["done"])
+        return (c for c in list(self._calls) if c.get("done"))
 
     def _pages(self) -> List[Dict[str, Any]]:
         read: Dict[str, Dict[str, Any]] = {}
@@ -301,6 +304,10 @@ class TurnLedger:
             if host and host not in sites:
                 sites.append(host)
         return sites
+
+    def written_files(self) -> List[str]:
+        """Unique absolute paths written by finished tool calls so far in this turn."""
+        return list(dict.fromkeys(self._written()))
 
     def _written(self) -> List[str]:
         paths: List[str] = []
@@ -581,13 +588,16 @@ def upload_display_names(message: str) -> Dict[str, str]:
 
     root = os.path.normcase(str(uploads_dir().resolve())) + os.sep
     names: Dict[str, str] = {}
-    for match in re.finditer(
-        r"\[(?P<label>[^\]\n]+)\]\((?P<target>[^)\s]+)\)", message
-    ):
-        target = match.group("target")
+
+    def remember(label: str, target: str) -> None:
+        # The old pattern required a non-empty, single-line label.
+        if not label or "\n" in label:
+            return
         base = re.split(r"[\\/]", target)[-1]
         # A Windows link may use either slash and any letter case.
         local = os.path.normcase(os.path.normpath(target)).startswith(root)
         if local or target.startswith("/api/files/uploads/"):
-            names[base] = match.group("label").strip()
+            names[base] = label.strip()
+
+    strip_markdown_links(message, target_allows_whitespace=False, on_link=remember)
     return names

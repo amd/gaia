@@ -152,6 +152,25 @@ def test_source_comments_are_left_out_on_purpose():
     ), "src/ is scanned; see the note in SCAN_PATHS for why that flags only floors"
 
 
+def test_no_go_file_names_a_lemonade_version_the_gate_checks():
+    """The automated bump may not edit Go, so a pin there fails every bump (#9791).
+
+    The gate still scans Go so a real pin can't hide; keep versions out of Go
+    test data and comments, or write them as floors ("v2026.50.3+").
+    """
+    patterns = [re.compile(pat) for pat, _desc in build_lemonade_patterns(PIN)]
+    found = [
+        f"{path.relative_to(REPO_ROOT).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(_scanned_files())
+        if path.suffix == ".go"
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        )
+        if any(pattern.search(line) for pattern in patterns)
+    ]
+    assert not found, "Lemonade versions in Go files:\n" + "\n".join(found)
+
+
 # -- a "+" suffix is a floor, with or without the v -------------------------
 
 

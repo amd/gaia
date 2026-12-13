@@ -264,11 +264,11 @@ GAIA_API Skill parseSkillMetadata(const std::string& path, const std::string& ro
 /// and a malformed version or metadata.gaia dropped.
 /// @throws SkillValidationError no frontmatter, no usable name, or no description and an empty body.
 GAIA_API Skill parseProjectSkillFile(const std::string& path, const std::string& root = "",
-                                     bool readOnly = true);
+                                     bool readOnly = true, bool checkDirectoryName = true);
 
 /// parseProjectSkillFile with the body dropped, like parseSkillMetadata.
 GAIA_API Skill parseProjectSkillMetadata(const std::string& path, const std::string& root = "",
-                                         bool readOnly = true);
+                                         bool readOnly = true, bool checkDirectoryName = true);
 
 // ---------------------------------------------------------------------------
 // Validation and serialization

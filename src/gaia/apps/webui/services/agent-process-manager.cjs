@@ -31,11 +31,14 @@ const {
   listTimeoutMs,
   worstCaseKillMs,
 } = require("./process-tree.cjs");
+const { gaiaAgentsDir, gaiaHome } = require("./gaia-home.cjs");
 
 // ── Constants ────────────────────────────────────────────────────────────
 
+// The tray config and crash log are the app's own; agents and the manifest are shared with Python.
 const GAIA_DIR = path.join(os.homedir(), ".gaia");
-const AGENTS_DIR = path.join(GAIA_DIR, "agents");
+const SHARED_HOME = gaiaHome();
+const AGENTS_DIR = gaiaAgentsDir();
 const CONFIG_PATH = path.join(GAIA_DIR, "tray-config.json");
 const CRASH_LOG_PATH = path.join(GAIA_DIR, "crash-log.json");
 const MANIFEST_FILENAME = "agent-manifest.json";
@@ -697,8 +700,8 @@ class AgentProcessManager extends EventEmitter {
     // Try multiple locations
     const candidates = [
       path.join(__dirname, "..", MANIFEST_FILENAME), // alongside main.cjs
-      path.join(GAIA_DIR, MANIFEST_FILENAME), // ~/.gaia/
-      path.join(AGENTS_DIR, MANIFEST_FILENAME), // ~/.gaia/agents/
+      path.join(SHARED_HOME, MANIFEST_FILENAME),
+      path.join(AGENTS_DIR, MANIFEST_FILENAME),
     ];
 
     for (const candidate of candidates) {
@@ -745,7 +748,7 @@ class AgentProcessManager extends EventEmitter {
 
     if (!binaryName) return null;
 
-    // Check in ~/.gaia/agents/{agentId}/
+    // Check in <gaia_home>/agents/{agentId}/
     return path.join(AGENTS_DIR, agentInfo.id, binaryName);
   }
 

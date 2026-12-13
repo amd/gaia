@@ -481,6 +481,11 @@ class _StubRegistry:
         self._base_url = self._restarted_url
         return True
 
+    def open_turn(self, agent_id, opened):
+        if agent_id not in self._known:
+            self.connection(agent_id)  # raises UnknownAgentError
+        opened()
+
     def connection(self, agent_id):
         if agent_id not in self._known:
             raise UnknownAgentError(
@@ -545,6 +550,95 @@ def test_the_status_reads_the_turn_counter_the_daemon_shares():
     turns.opened()
     status = TestClient(app).get("/daemon/v1/status", headers=_auth()).json()
     assert status["relayed_turns"] == 1
+
+
+class _CountingRegistry(_StubRegistry):
+    """Records how many turns were open when the relay looked the agent up."""
+
+    def __init__(self, turns, **kwargs):
+        super().__init__(**kwargs)
+        self._turns = turns
+        self.open_at_lookup = []
+
+    def connection(self, agent_id):
+        self.open_at_lookup.append(self._turns.count)
+        return super().connection(agent_id)
+
+
+def _counting_client(registry, turns):
+    from fastapi.testclient import TestClient
+
+    from gaia.daemon.app import create_app
+
+    app = create_app(
+        token=_DAEMON_TOKEN,
+        port=55555,
+        pid=1,
+        started_at=time.time(),
+        registry=registry,
+        relay_turns=turns,
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@needs_fastapi
+def test_a_turn_counts_from_the_moment_the_relay_accepts_it():
+    """#8544: an idle stop must see a turn before its stream starts."""
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    registry = _CountingRegistry(turns)  # not running: the relay answers 503
+    r = _counting_client(registry, turns).post(
+        "/v1/email/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 503
+    assert registry.open_at_lookup == [1]
+    assert turns.count == 0, "a refused request left a turn counted"
+
+
+@needs_fastapi
+def test_a_request_for_an_unknown_agent_counts_no_turn():
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    r = _counting_client(_CountingRegistry(turns), turns).post(
+        "/v1/bogus/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 404
+    assert turns.count == 0
+
+
+@needs_fastapi
+def test_a_busy_agent_answers_503_and_counts_no_turn():
+    from gaia.daemon.relay import RelayTurns
+
+    class _Busy(_CountingRegistry):
+        def open_turn(self, agent_id, opened):
+            raise SidecarNotRunningError(
+                f"agent '{agent_id}' is being started, stopped or installed "
+                "right now. Send the request again in a moment."
+            )
+
+    turns = RelayTurns()
+    r = _counting_client(_Busy(turns, base_url="http://sidecar"), turns).post(
+        "/v1/email/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 503
+    assert "again in a moment" in r.json()["detail"]
+    assert turns.count == 0
+
+
+def test_a_turn_hold_ends_once_however_often_it_is_ended():
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    end = turns.hold()
+    other = turns.hold()
+    end()
+    end()
+    assert turns.count == 1
+    other()
+    assert turns.count == 0
 
 
 @needs_fastapi
@@ -1228,3 +1322,321 @@ def test_a_turn_the_client_walked_away_from_stops_counting(live_relay):
     resp.close()
 
     _wait_for(lambda: _relayed_turns(daemon_url) == 0)
+
+
+# ── The window a terminal-app turn reaches gaiacpp with (#9987) ─────────────
+
+
+class _WindowUpstream:
+    """A fake sidecar: what /version lists, and the /query body it received."""
+
+    def __init__(self, capabilities=None, version_error=None, version_body=None):
+        self.version_body = (
+            version_body
+            if version_body is not None
+            else {"capabilities": capabilities if capabilities is not None else {}}
+        )
+        self.version_error = version_error
+        self.version_asked = 0
+        self.sent = []
+
+    def install(self, monkeypatch):
+        from gaia.daemon import relay as relay_mod
+
+        upstream = self
+
+        class _Json:
+            status_code = 200
+            headers = {"content-type": "application/json"}
+
+            def __init__(self, body):
+                self._body = body
+
+            def json(self):
+                return self._body
+
+            async def aread(self):
+                return b"{}"
+
+            async def aclose(self):
+                pass
+
+        class _Client:
+            def __init__(self, *, timeout):
+                pass
+
+            async def get(self, url, headers=None):
+                upstream.version_asked += 1
+                assert url.endswith("/v1/gaia/version")
+                assert headers == {"Authorization": f"Bearer {_SIDECAR_TOKEN}"}
+                if upstream.version_error is not None:
+                    raise upstream.version_error
+                return _Json(upstream.version_body)
+
+            def build_request(self, method, url, content=None, **_kwargs):
+                upstream.sent.append(content)
+                return object()
+
+            async def send(self, *_args, **_kwargs):
+                return _Json({})
+
+            async def aclose(self):
+                pass
+
+        monkeypatch.setattr(relay_mod.httpx, "AsyncClient", _Client)
+        return self
+
+
+def _send_turn(
+    monkeypatch,
+    upstream,
+    body,
+    path="query",
+    window=131072,
+    reader=("Gemma-4-E4B-it-GGUF", None),
+    readers_asked=None,
+):
+    from gaia.llm import lemonade_client
+
+    asked = []
+
+    def sized(model, *a, **k):
+        asked.append(model)
+        if isinstance(window, Exception):
+            raise window
+        return window
+
+    def pick(model, _client):
+        if readers_asked is not None:
+            readers_asked.append(model)
+        if isinstance(reader, Exception):
+            raise reader
+        return reader
+
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", sized)
+    monkeypatch.setattr(lemonade_client, "vision_reader", pick)
+    monkeypatch.setattr(lemonade_client, "LemonadeClient", lambda **_k: object())
+    upstream.install(monkeypatch)
+    client = _daemon_test_client(
+        _StubRegistry(base_url="http://sidecar", known=("gaia",))
+    )
+    kwargs = {"json": body} if not isinstance(body, bytes) else {"content": body}
+    response = client.post(f"/v1/gaia/{path}", headers=_auth(), **kwargs)
+    return response, asked
+
+
+def _sent_json(upstream):
+    assert len(upstream.sent) == 1
+    return json.loads(upstream.sent[0])
+
+
+@needs_fastapi
+def test_a_turn_to_an_agent_that_takes_a_window_gets_the_sized_one(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"query": "hi", "run_id": "r1", "model": "Qwen4-35B-A3B-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == ["Qwen4-35B-A3B-GGUF"]
+    assert _sent_json(upstream) == {**body, "ctx_size": 131072}
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "capabilities", [{}, {"ctx_size": False}, {"ctx_size": "yes"}, {"ctx_size": 1}]
+)
+def test_an_agent_that_does_not_list_the_window_gets_the_body_unchanged(
+    monkeypatch, capabilities
+):
+    """gaiapy's request model 422s on a field it doesn't know."""
+    upstream = _WindowUpstream(capabilities=capabilities)
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == []
+    assert _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"query": "hi", "model": "Gemma-4-E4B-it-GGUF", "ctx_size": 32768},
+        {"query": "hi", "model": "Gemma-4-E4B-it-GGUF", "ctx_size": None},
+        {"query": "hi"},
+        {"query": "hi", "model": ""},
+        {"query": "hi", "model": 7},
+        {"query": "hi", "model": "fireworks.deepseek-v4p1-flash"},
+        {"query": "hi", "model": "amd.DeepSeek-V4.1-Flash"},
+        {"query": "hi", "model": "hybrid"},
+        ["not", "an", "object"],
+    ],
+)
+def test_bodies_with_no_local_model_or_a_window_already_are_left_alone(
+    monkeypatch, body
+):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == []
+    assert _sent_json(upstream) == body
+    names_a_model = isinstance(body, dict) and isinstance(body.get("model"), str)
+    if not (names_a_model and body["model"]):
+        assert upstream.version_asked == 0
+
+
+@needs_fastapi
+def test_a_body_that_is_not_json_is_relayed_as_sent(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    response, asked = _send_turn(monkeypatch, upstream, b"\xff{not json")
+    assert response.status_code == 200
+    assert asked == [] and upstream.sent == [b"\xff{not json"]
+
+
+@needs_fastapi
+def test_only_a_query_gets_a_window(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body, path="query/r1/cancel")
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize("version_body", [["a", "list"], "text", {"capabilities": 3}])
+def test_a_malformed_version_reply_adds_no_window(monkeypatch, version_body):
+    upstream = _WindowUpstream(version_body=version_body)
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_version_that_does_not_answer_leaves_the_turn_to_report_it(monkeypatch):
+    import httpx
+
+    upstream = _WindowUpstream(version_error=httpx.ConnectError("refused"))
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, asked = _send_turn(monkeypatch, upstream, body)
+    assert response.status_code == 200
+    assert asked == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_window_that_cannot_be_worked_out_stops_the_turn_loudly(monkeypatch):
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    upstream = _WindowUpstream(capabilities={"ctx_size": True})
+    body = {"query": "hi", "model": "Gemma-4-E4B-it-GGUF"}
+    response, _ = _send_turn(
+        monkeypatch, upstream, body, window=LemonadeClientError("can't read memory")
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "Gemma-4-E4B-it-GGUF" in detail and "can't read memory" in detail
+    assert upstream.sent == []
+
+
+# ── The model that reads a terminal-app turn's pictures (#9960) ─────────────
+
+_CLOUD = "fireworks.deepseek-v4p1-flash"
+
+
+@needs_fastapi
+def test_a_cloud_turn_to_gaiacpp_gets_the_local_reading_model(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"vision_model": True})
+    body = {"query": "what is in shot.png?", "model": _CLOUD}
+    readers = []
+    response, asked = _send_turn(monkeypatch, upstream, body, readers_asked=readers)
+    assert response.status_code == 200
+    assert readers == [_CLOUD] and asked == []
+    assert _sent_json(upstream) == {**body, "vision_model": "Gemma-4-E4B-it-GGUF"}
+
+
+@needs_fastapi
+def test_with_no_reader_downloaded_gaiacpp_is_told_why(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"vision_model": True})
+    body = {"query": "hi", "model": _CLOUD}
+    why = "GAIA can't read this image yet: download Gemma."
+    response, _ = _send_turn(monkeypatch, upstream, body, reader=(None, why))
+    assert response.status_code == 200
+    sent = _sent_json(upstream)
+    assert sent == {**body, "vision_unavailable": why}
+    assert "vision_model" not in sent, "the picture must not go to the chat model"
+
+
+@needs_fastapi
+def test_a_local_turn_gets_window_and_reader_from_one_version_call(monkeypatch):
+    upstream = _WindowUpstream(capabilities={"ctx_size": True, "vision_model": True})
+    body = {"query": "hi", "model": "Qwen4-35B-A3B-GGUF"}
+    response, _ = _send_turn(
+        monkeypatch, upstream, body, reader=("Qwen4-35B-A3B-GGUF", None)
+    )
+    assert response.status_code == 200
+    assert upstream.version_asked == 1
+    assert _sent_json(upstream) == {
+        **body,
+        "ctx_size": 131072,
+        "vision_model": "Qwen4-35B-A3B-GGUF",
+    }
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"vision_model": "Qwen3-VL-4B-Instruct-GGUF"},
+        {"vision_unavailable": "Image reading is off."},
+        {"vision_model": None},
+    ],
+)
+def test_a_reader_the_client_chose_is_never_replaced(monkeypatch, extra):
+    """The Agent UI sends its own pick; the daemon must not overwrite it."""
+    upstream = _WindowUpstream(capabilities={"vision_model": True})
+    body = {"query": "hi", "model": _CLOUD, **extra}
+    readers = []
+    response, _ = _send_turn(monkeypatch, upstream, body, readers_asked=readers)
+    assert response.status_code == 200
+    assert readers == [] and upstream.version_asked == 0
+    assert _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize(
+    "capabilities",
+    [{}, {"vision_model": False}, {"vision_model": "yes"}, {"vision_model": 1}],
+)
+def test_an_agent_that_does_not_list_the_reader_gets_none(monkeypatch, capabilities):
+    """gaiapy picks its own reader and 422s on the field."""
+    upstream = _WindowUpstream(capabilities=capabilities)
+    body = {"query": "hi", "model": _CLOUD}
+    readers = []
+    response, _ = _send_turn(monkeypatch, upstream, body, readers_asked=readers)
+    assert response.status_code == 200
+    assert readers == []
+    assert _sent_json(upstream) == body
+
+
+@needs_fastapi
+@pytest.mark.parametrize("body", [{"query": "hi"}, {"query": "hi", "model": " "}])
+def test_a_turn_that_names_no_model_gets_no_reader(monkeypatch, body):
+    upstream = _WindowUpstream(capabilities={"vision_model": True})
+    readers = []
+    response, _ = _send_turn(monkeypatch, upstream, body, readers_asked=readers)
+    assert response.status_code == 200
+    assert readers == [] and _sent_json(upstream) == body
+
+
+@needs_fastapi
+def test_a_reader_that_cannot_be_worked_out_stops_the_turn_loudly(monkeypatch):
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    upstream = _WindowUpstream(capabilities={"vision_model": True})
+    body = {"query": "hi", "model": _CLOUD}
+    response, _ = _send_turn(
+        monkeypatch, upstream, body, reader=LemonadeClientError("config unreadable")
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "reads pictures" in detail and "config unreadable" in detail
+    assert upstream.sent == []

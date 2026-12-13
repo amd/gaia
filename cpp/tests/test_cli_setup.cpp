@@ -7,7 +7,18 @@
 #include <gaia/tool_registry.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <random>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>  // before windows.h, which would pull in the old winsock.h
+#include <windows.h>
+#endif
 
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -190,6 +201,61 @@ TEST(CliSetupTest, TokensInInstallerOutputNeverReachTheModel) {
     EXPECT_EQ(r["command_output"].get<std::string>().find("ghp_"), std::string::npos);
 }
 
+TEST(CliSetupTest, InstallerOutputThatWasCutSaysSo) {
+    // As the runner returns a cut stream on Windows: line endings folded, so shorter than the cap.
+    std::string folded;
+    while (folded.size() < 60000) folded += "Downloading GitHub.cli\n";
+    Machine m;
+    m.installed = false;
+    m.installResult = printed(folded, 0, "one warning");
+    m.installResult.stdoutTail = "Successfully installed\n";
+    m.installResult.stdoutDropped = 9000;
+    json r = installCli("gh", "brew install gh", m.host());
+    ASSERT_EQ(r["status"], "success") << r["status"];
+    const std::string output = r["command_output"].get<std::string>();
+    EXPECT_NE(output.find("bytes of output left out here"), std::string::npos) << output.substr(output.size() - 300);
+    EXPECT_NE(output.find("Successfully installed"), std::string::npos) << "the end is kept";
+    EXPECT_NE(output.find("one warning"), std::string::npos);
+
+    Machine failing;
+    failing.installed = false;
+    failing.installResult = printed("", 1, std::string(65536, 'e'));
+    failing.installResult.stderrDropped = 4464;
+    json failed = installCli("gh", "brew install gh", failing.host());
+    ASSERT_EQ(failed["status"], "error");
+    EXPECT_NE(failed["error"].get<std::string>().find("[output cut here: 4464 more bytes were not kept"),
+              std::string::npos);
+
+    // Exactly at the cap with nothing after it is whole, and says nothing.
+    Machine full;
+    full.installed = false;
+    full.installResult = printed(std::string(65536, 'x'));
+    json whole = installCli("gh", "brew install gh", full.host());
+    EXPECT_EQ(whole["command_output"].get<std::string>().find("cut"), std::string::npos);
+
+    Machine brief;
+    brief.installed = false;
+    json quiet = installCli("gh", "brew install gh", brief.host());
+    EXPECT_EQ(quiet["command_output"].get<std::string>(), "done");
+}
+
+// The real runner: CRLF output past the cap (cmd.exe's on Windows) still comes back marked as cut.
+TEST(CliSetupRealHostTest, CrLfOutputPastTheCapIsMarkedAsCut) {
+#ifdef _WIN32
+    const std::string command = "cmd /c \"(for /L %i in (1,1,9000) do @echo Downloading_part_%i) & echo DONE\"";
+#else
+    const std::string command = "i=0; while [ $i -lt 9000 ]; do printf 'Downloading_part_%d\\r\\n' $i; "
+                                "i=$((i+1)); done; echo DONE";
+#endif
+    const ProcessResult r = realCliSetupHost().run(command, 60000);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_LT(r.stdout_output.size(), 65537u);
+    EXPECT_TRUE(r.outputCut());
+    const std::string text = r.stdoutText();
+    EXPECT_NE(text.find("bytes of output left out here"), std::string::npos) << text.substr(0, 200);
+    EXPECT_NE(text.find("DONE"), std::string::npos) << "the end is kept";
+}
+
 TEST(CliSetupTest, InstallAlwaysAsksAndGrantsNothingForNext) {
     ToolInfo install = installCliTool();
     EXPECT_EQ(install.policy, ToolPolicy::CONFIRM);
@@ -244,3 +310,171 @@ TEST(CliSetupTest, AnUnattendedRunRefusesAnInstallAndGivesTheCommand) {
     EXPECT_EQ(r.value("executed", true), false);
     EXPECT_NE(r.value("error", "").find("needs a person's approval"), std::string::npos) << r.dump();
 }
+
+// ---- The real host's PATH refresh after an install, in a throwaway environment ----
+
+namespace {
+
+struct ScopedPathVar {
+    std::string prev;
+    explicit ScopedPathVar(const std::string& value) {
+        if (const char* v = std::getenv("PATH")) prev = v;
+        put(value);
+    }
+    ~ScopedPathVar() { put(prev); }
+    static void put(const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("PATH", v.c_str());
+#else
+        setenv("PATH", v.c_str(), 1);
+#endif
+    }
+};
+
+fs::path freshDir(const std::string& name) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path dir = fs::temp_directory_path() / (name + "-" + std::to_string(rng()));
+    fs::create_directories(dir);
+    return dir;
+}
+
+std::string currentPath() {
+    const char* v = std::getenv("PATH");
+    return v ? v : "";
+}
+
+}  // namespace
+
+#ifdef _WIN32
+namespace {
+
+// HKLM and HKCU mapped, for this process only, to private hive files: the real registry is never touched.
+class PrivateRegistry {
+public:
+    explicit PrivateRegistry(const fs::path& dir) {
+        machine_ = load(dir / "machine.dat");
+        user_ = load(dir / "user.dat");
+        if (machine_ && user_) {
+            ok_ = RegOverridePredefKey(HKEY_LOCAL_MACHINE, machine_) == ERROR_SUCCESS &&
+                  RegOverridePredefKey(HKEY_CURRENT_USER, user_) == ERROR_SUCCESS;
+        }
+    }
+    ~PrivateRegistry() {
+        RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+        RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+        if (machine_) RegCloseKey(machine_);
+        if (user_) RegCloseKey(user_);
+    }
+    bool ok() const { return ok_; }
+    bool setPath(bool machine, const std::string& value) const {
+        const wchar_t* sub = machine ? L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+                                     : L"Environment";
+        HKEY key = nullptr;
+        if (RegCreateKeyExW(machine ? machine_ : user_, sub, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) !=
+            ERROR_SUCCESS) {
+            return false;
+        }
+        const std::wstring wide(value.begin(), value.end());  // the test's paths are ASCII
+        const LONG rc = RegSetValueExW(key, L"Path", 0, REG_EXPAND_SZ, reinterpret_cast<const BYTE*>(wide.c_str()),
+                                       static_cast<DWORD>((wide.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(key);
+        return rc == ERROR_SUCCESS;
+    }
+
+private:
+    static HKEY load(const fs::path& file) {
+        HKEY key = nullptr;
+        return RegLoadAppKeyW(file.wstring().c_str(), &key, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) == ERROR_SUCCESS
+                   ? key
+                   : nullptr;
+    }
+    HKEY machine_ = nullptr;
+    HKEY user_ = nullptr;
+    bool ok_ = false;
+};
+
+}  // namespace
+
+// After an install, the folders a new terminal would get join PATH: the machine's then the user's,
+// absolute folders that exist only, each once, and never an unexpanded %VAR%.
+TEST(CliSetupRealHostTest, RefreshPathAddsTheRegistrysNewFoldersOnly) {
+    const fs::path dir = freshDir("gaia-path-refresh");
+    for (const char* sub : {"already", "machinebin", "userbin"}) fs::create_directories(dir / sub);
+    const std::string already = (dir / "already").string(), machinebin = (dir / "machinebin").string(),
+                      userbin = (dir / "userbin").string(), missing = (dir / "missing").string();
+    {
+        PrivateRegistry registry(dir);
+        ASSERT_TRUE(registry.ok()) << "could not map the registry to private hives";
+        ASSERT_TRUE(registry.setPath(true, machinebin + ";" + already + ";"));
+        ASSERT_TRUE(registry.setPath(false, userbin + ";relative\\bin;" + missing + ";%GAIA_TEST_UNSET_9931%\\x;" +
+                                                machinebin));
+        ScopedPathVar path(already);
+        const CliSetupHost host = realCliSetupHost();
+        host.refreshPath();
+        EXPECT_EQ(currentPath(), already + ";" + machinebin + ";" + userbin);
+        host.refreshPath();
+        EXPECT_EQ(currentPath(), already + ";" + machinebin + ";" + userbin) << "a second refresh adds nothing";
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+#else
+namespace {
+
+struct ScopedShellVar {
+    std::string prev;
+    bool had = false;
+    explicit ScopedShellVar(const std::string& value) {
+        if (const char* v = std::getenv("SHELL")) {
+            prev = v;
+            had = true;
+        }
+        setenv("SHELL", value.c_str(), 1);
+    }
+    ~ScopedShellVar() {
+        if (had) setenv("SHELL", prev.c_str(), 1);
+        else unsetenv("SHELL");
+    }
+};
+
+// A login shell stand-in: prints `out` whatever it is asked, then exits with `code`.
+fs::path fakeLoginShell(const fs::path& dir, const std::string& out, int code) {
+    const fs::path sh = dir / ("login-" + std::to_string(code) + ".sh");
+    std::ofstream(sh, std::ios::binary) << "#!/bin/sh\nprintf '%s' '" << out << "'\nexit " << code << "\n";
+    fs::permissions(sh, fs::perms::owner_all, fs::perm_options::replace);
+    return sh;
+}
+
+}  // namespace
+
+// After an install, the folders the user's login shell would put on PATH join it: absolute
+// folders that exist only, each once. A login shell that fails changes nothing.
+TEST(CliSetupRealHostTest, RefreshPathAddsTheLoginShellsNewFoldersOnly) {
+    const fs::path dir = freshDir("gaia-path-refresh");
+    for (const char* sub : {"already", "newbin"}) fs::create_directories(dir / sub);
+    const std::string already = (dir / "already").string(), newbin = (dir / "newbin").string(),
+                      missing = (dir / "missing").string();
+    {
+        ScopedPathVar path(already);
+        const CliSetupHost host = realCliSetupHost();
+        {
+            ScopedShellVar shell(
+                fakeLoginShell(dir, newbin + ":relative/bin:" + missing + ":" + newbin + ":" + already, 0).string());
+            host.refreshPath();
+            EXPECT_EQ(currentPath(), already + ":" + newbin);
+            host.refreshPath();
+            EXPECT_EQ(currentPath(), already + ":" + newbin) << "a second refresh adds nothing";
+        }
+        {
+            ScopedPathVar again(already);
+            const fs::path other = dir / "other";
+            fs::create_directories(other);
+            ScopedShellVar shell(fakeLoginShell(dir, other.string(), 3).string());
+            host.refreshPath();
+            EXPECT_EQ(currentPath(), already) << "a login shell that failed is not read";
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+#endif
