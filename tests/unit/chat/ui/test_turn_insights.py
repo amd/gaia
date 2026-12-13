@@ -152,6 +152,61 @@ def test_cloud_usage_is_priced_from_the_rate_card(monkeypatch):
     assert seen == {"model": model, "args": (5000, 4000, 50)}
 
 
+def test_a_failed_cloud_turn_that_never_answered_is_not_priced():
+    """The Context panel's cost agrees with the side rail: no reply, nothing billed."""
+    result = {
+        "timing_summary": {"llm_seconds": 0.2, "tool_seconds": 0.0},
+        "conversation": [],
+    }
+    model = "fireworks.accounts/fireworks/models/kimi-k2p6"
+    perf = turn_insights.summarize_turn(
+        result,
+        wall_seconds=0.3,
+        model_id=model,
+        failed=True,
+        stats={"input_tokens": 0, "output_tokens": 0},
+    )
+    assert perf["cost"] == {"kind": "no_reply", "usd": None}
+
+
+def test_a_failed_cloud_turn_that_reported_usage_is_still_priced(monkeypatch):
+    from gaia.eval.bench import metering
+
+    monkeypatch.setattr(metering, "price", lambda *a: 0.0123)
+    result = {
+        "timing_summary": {"llm_seconds": 2.0, "tool_seconds": 0.0},
+        "conversation": [
+            _stats(
+                1,
+                {"prompt_tokens": 5000, "cached_tokens": 4000, "completion_tokens": 50},
+            )
+        ],
+    }
+    model = "fireworks.accounts/fireworks/models/kimi-k2p6"
+    perf = turn_insights.summarize_turn(
+        result,
+        wall_seconds=2.5,
+        model_id=model,
+        failed=True,
+        stats={"input_tokens": 1000, "output_tokens": 0},
+    )
+    assert perf["cost"] == {"kind": "estimate", "usd": 0.0123}
+
+
+def test_a_failed_local_turn_stays_free_and_local():
+    perf = turn_insights.summarize_turn(
+        {
+            "timing_summary": {"llm_seconds": 0.1, "tool_seconds": 0.0},
+            "conversation": [],
+        },
+        wall_seconds=0.2,
+        model_id="Gemma-4-E4B-it-GGUF",
+        failed=True,
+        stats={},
+    )
+    assert perf["cost"] == {"kind": "local", "usd": 0.0}
+
+
 def test_chat_totals_count_unpriced_turns_apart():
     turns = [
         turn_insights.summarize_turn(
@@ -477,6 +532,8 @@ def test_tools_loaded_only_when_needed_are_listed_apart():
 
 
 class _Resp:
+    status_code = 200
+
     def __init__(self, body):
         self._body = body
         self.text = json.dumps(body)
@@ -555,6 +612,90 @@ def test_a_cloud_model_is_an_estimate(window, lemonade):
     )
     assert usage["tokenizer"]["exact"] is False
     assert _FakeClient.sent == []
+
+
+# ── A backend with no tokenizer (FastFlowLM on the NPU, #10089) ───────────
+
+NPU_MODEL = "gemma4-it-e4b-FLM"
+NPU_BODY = {
+    "error": {
+        "message": "Tokenization not supported by npu",
+        "type": "unsupported_operation",
+    }
+}
+
+
+@pytest.fixture
+def lemonade_http(monkeypatch):
+    """A real ``httpx.Client`` whose ``/tokenize`` answers come from *answer*."""
+    import httpx
+
+    real_client = httpx.Client
+    state = {"sent": [], "answer": lambda: httpx.Response(400, json=NPU_BODY)}
+
+    def handler(request):
+        state["sent"].append(request)
+        return state["answer"]()
+
+    def client(**kwargs):
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(
+        turn_insights, "_lemonade", lambda: ("http://npu-test:13305/api/v1", {})
+    )
+    monkeypatch.setattr(turn_insights, "_loaded_chat_model", lambda *_: NPU_MODEL)
+    monkeypatch.setattr(turn_insights, "_NO_TOKENIZER", set())
+    return state
+
+
+def test_a_backend_without_a_tokenizer_is_an_estimate_asked_once(window, lemonade_http):
+    first = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert first["tokenizer"]["exact"] is False
+    assert "no tokenizer" in first["tokenizer"]["reason"]
+    assert first["used"] == history.context_usage(_agent(), TURNS)["used"]
+    request = lemonade_http["sent"][0]
+    assert request.method == "POST"
+    assert str(request.url) == "http://npu-test:13305/api/v1/tokenize"
+    assert set(json.loads(request.content)) == {"content"}
+    asked = len(lemonade_http["sent"])
+
+    second = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert second["tokenizer"] == first["tokenizer"]
+    assert len(lemonade_http["sent"]) == asked  # not retried every turn
+
+
+def test_other_tokenize_errors_still_surface_and_are_retried(window, lemonade_http):
+    import httpx
+
+    lemonade_http["answer"] = lambda: httpx.Response(
+        400, json={"error": {"message": "bad input", "type": "invalid_request"}}
+    )
+    usage = turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert usage["tokenizer"]["exact"] is False
+    assert "could not tokenize" in usage["tokenizer"]["reason"]
+    assert "400" in usage["tokenizer"]["reason"]
+    assert turn_insights._NO_TOKENIZER == set()
+    asked = len(lemonade_http["sent"])
+    turn_insights.measure_context(_agent(), TURNS, NPU_MODEL)
+    assert len(lemonade_http["sent"]) > asked
+
+
+def test_the_panel_measures_a_real_agent_that_summarized_nothing(window, lemonade_http):
+    from gaia.agents.base.agent import Agent
+
+    agent = _agent(_history_summary_state=None)
+    agent.context_state = lambda: Agent.context_state(agent)
+    usage = turn_insights.panel_context(agent, TURNS, NPU_MODEL)
+    assert usage["context_state"] == {"put_away": None, "summarized": None}
+
+
+def test_agent_context_state_reports_what_it_summarized():
+    from gaia.agents.base.agent import Agent
+
+    folded = {"turns": 2, "tokens": 900, "summary_tokens": 80}
+    agent = SimpleNamespace(_history_summary_state=folded)
+    assert Agent.context_state(agent) == {"put_away": None, "summarized": folded}
 
 
 # ── Endpoint ───────────────────────────────────────────────────────────────

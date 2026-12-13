@@ -21,12 +21,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import queue
-import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.browser.errors import (
-    BrowserError,
     BrowserLaunchFailed,
     BrowserNotInstalled,
     BrowserNotStarted,
@@ -35,8 +33,16 @@ from gaia.browser.errors import (
     LoginTimedOut,
     NavigationBlocked,
     NavigationFailed,
+    NavigationGuardFailed,
 )
-from gaia.browser.snapshot import _SNAPSHOT_JS, ref_selector, snapshot_args
+from gaia.browser.snapshot import (
+    _FIND_JS,
+    _SNAPSHOT_JS,
+    in_frame_ref,
+    merge_frames,
+    ref_selector,
+    snapshot_args,
+)
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -114,6 +120,10 @@ class PlaywrightDriver:
         #: URL the guard most recently refused. Read when a navigation fails so
         #: the caller is told it was blocked, not that the site was slow.
         self._last_blocked: Optional[str] = None
+        #: Why the guard itself failed on the last navigation; it then aborts.
+        self._guard_failure: Optional[str] = None
+        #: Why the site itself could not be fetched on the last navigation.
+        self._fetch_failure: Optional[str] = None
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
         #: ref -> frame that issued it, for refs inside an iframe.
@@ -134,6 +144,10 @@ class PlaywrightDriver:
         self._page = None
 
     # ---------------------------------------------------------------- lifecycle
+
+    @property
+    def where(self) -> str:
+        return "(headless browser)" if self._headless else "(browser window)"
 
     @property
     def started(self) -> bool:
@@ -272,13 +286,19 @@ class PlaywrightDriver:
 
         def _go() -> Dict[str, Any]:
             self._last_blocked = None
+            self._guard_failure = None
+            self._fetch_failure = None
             try:
                 self._page.goto(url, wait_until="domcontentloaded")
             except Exception as e:  # noqa: BLE001 — re-raised with the URL
                 # A blocked hop surfaces as an abort or a timeout, neither of
                 # which says why. Report the refusal instead of the symptom.
+                if self._guard_failure:
+                    raise NavigationGuardFailed(url, self._guard_failure) from e
                 if self._last_blocked:
                     raise NavigationBlocked(url, self._last_blocked) from e
+                if self._fetch_failure:
+                    raise NavigationFailed(url, self._fetch_failure) from e
                 raise NavigationFailed(url, str(e).split("\n")[0]) from e
             self._await_script_redirect()
             self._assert_landed_somewhere_allowed(url)
@@ -405,37 +425,7 @@ class PlaywrightDriver:
         """
 
         def _find() -> Dict[str, Any]:
-            return self._page.evaluate(
-                r"""([q, ctx]) => {
-                    // Include shadow roots: a web component's content is not
-                    // part of body.innerText, so searching without it misses
-                    // exactly the text a snapshot could not show either.
-                    const shadow = (root) => {
-                      let out = '';
-                      for (const el of root.querySelectorAll('*')) {
-                        if (el.shadowRoot) {
-                          out += ' ' + (el.shadowRoot.textContent || '')
-                               + shadow(el.shadowRoot);
-                        }
-                      }
-                      return out;
-                    };
-                    const text = ((document.body && document.body.innerText) || '')
-                               + shadow(document);
-                    const hay = text.toLowerCase();
-                    const needle = q.toLowerCase();
-                    const hits = [];
-                    let i = hay.indexOf(needle);
-                    while (i !== -1 && hits.length < 10) {
-                      hits.push(text.slice(Math.max(0, i - ctx), i + needle.length + ctx)
-                                    .replace(/\s+/g, ' ').trim());
-                      i = hay.indexOf(needle, i + needle.length);
-                    }
-                    return {matches: hits, total: hits.length,
-                            page_chars: text.length};
-                }""",
-                [query, context],
-            )
+            return self._page.evaluate(_FIND_JS, [query, context])
 
         return self._submit(_find)
 
@@ -612,9 +602,21 @@ class PlaywrightDriver:
                 # already be made before anything could object.
                 self._fetch_screened(route, request)
                 return
-            except Exception as e:  # noqa: BLE001 — never wedge the page on a guard bug
-                logger.error("Navigation guard error for %s: %s", request.url, e)
-            route.continue_()
+            except Exception as e:  # noqa: BLE001 — a check that fails refuses
+                logger.error(
+                    "Navigation guard failed for %s (%s); refusing the request.",
+                    request.url,
+                    e,
+                )
+                self._guard_failure = f"{type(e).__name__}: {e}"
+                try:
+                    route.abort("blockedbyclient")
+                except Exception as abort_error:  # noqa: BLE001 — already handled
+                    logger.debug(
+                        "Could not abort %s after a guard failure: %s",
+                        request.url,
+                        abort_error,
+                    )
 
         self._context.route("**/*", _guard)
 
@@ -624,7 +626,14 @@ class PlaywrightDriver:
 
         url = request.url
         for _ in range(MAX_REDIRECT_HOPS):
-            response = route.fetch(url=url, max_redirects=0)
+            try:
+                response = route.fetch(url=url, max_redirects=0)
+            except Exception as e:  # noqa: BLE001 — the site, not the check, failed
+                self._fetch_failure = (
+                    str(e).splitlines()[0] if str(e) else type(e).__name__
+                )
+                route.abort("failed")
+                return
             if response.status not in (301, 302, 303, 307, 308):
                 route.fulfill(response=response)
                 return
@@ -638,7 +647,8 @@ class PlaywrightDriver:
                 self._last_blocked = url
                 route.abort("blockedbyclient")
                 return
-        raise BrowserError(f"Too many redirects from {request.url}")
+        self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
+        route.abort("failed")
 
     def _assert_landed_somewhere_allowed(self, requested: str) -> None:
         """Refuse to hand back a page that ended up off the public internet.
@@ -779,8 +789,8 @@ class PlaywrightDriver:
             try:
                 if self._page.url != prev_url:
                     break
-            except Exception:  # noqa: BLE001 — mid-swap; try again
-                pass
+            except Exception as e:  # noqa: BLE001 — mid-swap; try again
+                logger.debug("Page URL unreadable mid-navigation: %s", e)
             try:
                 self._page.wait_for_timeout(50)
             except Exception:  # noqa: BLE001 — page swapped under us
@@ -788,8 +798,8 @@ class PlaywrightDriver:
 
         try:
             self._page.wait_for_load_state("domcontentloaded", timeout=10_000)
-        except Exception:  # noqa: BLE001 — already loaded, or never navigated
-            pass
+        except Exception as e:  # noqa: BLE001 — already loaded, or never navigated
+            logger.debug("Load-state wait after navigation: %s", e)
         self._await_script_redirect()
         self._settle()
 
@@ -819,8 +829,8 @@ class PlaywrightDriver:
         """
         try:
             self._page.wait_for_load_state("networkidle", timeout=3000)
-        except Exception:  # noqa: BLE001 — see docstring; this is not a failure
-            pass
+        except Exception as e:  # noqa: BLE001 — see docstring; this is not a failure
+            logger.debug("Page did not reach network idle: %s", e)
 
     def _snapshot(self) -> Dict[str, Any]:
         """Describe the page, including anything inside same-origin iframes.
@@ -839,23 +849,16 @@ class PlaywrightDriver:
         if self._pending_dialog:
             snap["dialog"] = self._pending_dialog
             self._pending_dialog = None
-        self._frames_by_ref = {}
-
         frames = [f for f in self._page.frames if f is not self._page.main_frame]
+        readable = []
         for index, frame in enumerate(frames, 1):
             try:
-                sub = frame.evaluate(_SNAPSHOT_JS, snapshot_args(gen))
+                readable.append(
+                    (frame, frame.evaluate(_SNAPSHOT_JS, snapshot_args(gen)))
+                )
             except Exception as e:  # noqa: BLE001 — cross-origin or detached
                 logger.debug("Frame %s not readable: %s", index, e)
-                continue
-            for el in sub.get("elements") or []:
-                # g4e3 -> g4f1e3, so the click knows which frame to look in.
-                el["ref"] = el["ref"].replace(f"g{gen}e", f"g{gen}f{index}e", 1)
-                self._frames_by_ref[el["ref"]] = frame
-                snap["elements"].append(el)
-            if sub.get("text"):
-                snap["text"] = (snap.get("text") or "") + "\n" + sub["text"]
-            snap.setdefault("tables", []).extend(sub.get("tables") or [])
+        snap, self._frames_by_ref = merge_frames(snap, readable, gen)
         return snap
 
     def _locator_for(self, ref: str):
@@ -867,8 +870,7 @@ class PlaywrightDriver:
         """
         ref_selector(ref)  # validate the caller-supplied form
         frame = (getattr(self, "_frames_by_ref", None) or {}).get(ref)
-        in_page = re.sub(r"^g(\d+)f\d+e(\d+)$", r"g\1e\2", ref)
-        return (frame or self._page).locator(ref_selector(in_page))
+        return (frame or self._page).locator(ref_selector(in_frame_ref(ref)))
 
 
 def installed() -> bool:

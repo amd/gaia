@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from gaia.cli import build_parser
+from gaia.utils.process_tree import kill_pid_tree
 from tests.fixtures.fake_lemonade import ANSWER, FakeLemonade
 
 REPO = Path(__file__).resolve().parents[2]
@@ -54,7 +55,8 @@ EXTRA_INVOCATIONS = [
     ["download", "--list"],
     ["prompt", "Reply with one word."],
     ["llm", "Reply with one word."],
-    ["-p", "Reply with one word."],
+    # Plain `gaia -p` runs gaiacpp, which this lane doesn't build.
+    ["-p", "Reply with one word.", "--harness", "gaiapy"],
 ]
 
 #: Commands whose job is to report whether the model server is up: saying
@@ -67,10 +69,7 @@ BINDS_A_PORT = {"mcp start", "api start"}
 #: Rules broken today, each naming its issue. Strict: a fix has to delete its
 #: line. Keyed by (rule, command as typed); the rule is "traceback" or
 #: "model server".
-KNOWN_BUGS = {
-    ("model server", "chat"): "amd/gaia#7345",
-    ("model server", "-p Reply with one word."): "amd/gaia#7345",
-}
+KNOWN_BUGS: dict = {}
 #: Commands whose --base-url is not the model server's address.
 OTHER_BASE_URL = {
     "gateway install": "its --base-url is the gateway's address",
@@ -215,22 +214,6 @@ def _env(home: Path, base_url: str) -> dict:
     return env
 
 
-def _end_tree(pid: int) -> None:
-    import psutil
-
-    try:
-        parent = psutil.Process(pid)
-        tree = [*parent.children(recursive=True), parent]
-    except psutil.NoSuchProcess:
-        return
-    for proc in tree:
-        # One that already exited must not spare the rest of the tree.
-        try:
-            proc.kill()
-        except psutil.NoSuchProcess:
-            continue
-
-
 def _run(args: list, home: Path, base_url: str) -> Run:
     home.mkdir(parents=True, exist_ok=True)
     out_path, err_path = home / "stdout.txt", home / "stderr.txt"
@@ -246,7 +229,7 @@ def _run(args: list, home: Path, base_url: str) -> Run:
         try:
             code = proc.wait(timeout=TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            _end_tree(proc.pid)
+            kill_pid_tree(proc.pid)
             proc.wait(timeout=30)
             code = None
     _stop_daemon(home)
@@ -391,9 +374,11 @@ def test_most_commands_are_started():
 
 
 @pytest.mark.parametrize("code", [None, 0, 1])
-def test_a_timeout_never_reads_as_a_fixed_bug(code):
+def test_a_timeout_never_reads_as_a_fixed_bug(code, monkeypatch):
     """A stopped run proves nothing, so a known-bug cell fails instead of passing."""
-    (rule, name), issue = next(iter(KNOWN_BUGS.items()))
+    (rule, name), issue = ("model server", "chat"), "known-bug-stand-in"
+    # A stand-in entry, so this still runs once every real known bug is fixed.
+    monkeypatch.setitem(KNOWN_BUGS, (rule, name), issue)
     run = Run(code, "", "")
     if code is None:
         with pytest.raises(pytest.fail.Exception, match=issue):
@@ -412,8 +397,10 @@ def test_a_timeout_never_reads_as_a_fixed_bug(code):
         )
 
 
-def test_a_timeout_fails_a_known_bug_cell_instead_of_xpassing():
+def test_a_timeout_fails_a_known_bug_cell_instead_of_xpassing(monkeypatch):
     """pytest.fail is not an AssertionError, so raises= keeps it from counting as the bug."""
+    # A stand-in entry, so this still runs once every real known bug is fixed.
+    monkeypatch.setitem(KNOWN_BUGS, ("model server", "chat"), "known-bug-stand-in")
     marks = [
         mark
         for rule in ("traceback", "model server")

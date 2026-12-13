@@ -241,13 +241,13 @@ func TestSSEAgentVersionEmptyWhenPeerOmitsIt(t *testing.T) {
 }
 
 // A sidecar numbering its own contract past the memory floor does NOT thereby
-// gain a memory route. `email` reports 2.14 today and has none, so a
+// gain a memory route. another sidecar can report 2.14 and have none, so a
 // version-only gate would offer /memory there and then 404 — the
 // advertised-then-refused shape #3978 exists to remove.
 func TestSupportsMemoryIsScopedToTheAgentThatHasTheRoute(t *testing.T) {
 	f := newFakeRelay(t)
 	f.contractVersion = "2.14" // numerically past the memory floor
-	c := f.clientFor(t, "email")
+	c := f.clientFor(t, "notes")
 	defer c.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -270,7 +270,7 @@ func TestSupportsMemoryIsScopedToTheAgentThatHasTheRoute(t *testing.T) {
 func TestFetchMemoryOnAnAgentWithoutAStoreIsNotAContractComplaint(t *testing.T) {
 	f := newFakeRelay(t)
 	f.contractVersion = "2.14"
-	c := f.clientFor(t, "email")
+	c := f.clientFor(t, "notes")
 	defer c.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -315,7 +315,7 @@ func TestSupportsAnUnknownCapabilityIsUnknownNotUnsupported(t *testing.T) {
 }
 
 // The two sidecars spell the release version differently: gaia's
-// /v1/gaia/version says "version", email's says "agentVersion". Decoding one
+// /v1/gaia/version says "version", the top-level /version says "agentVersion". Decoding one
 // leaves the header permanently blank for the other.
 func TestAgentVersionAcceptsBothWireSpellings(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
@@ -346,7 +346,7 @@ func TestAgentVersionAcceptsBothWireSpellings(t *testing.T) {
 func TestFetchMemoryOnAnAgentWithoutAStoreCostsNoRoundTrip(t *testing.T) {
 	f := newFakeRelay(t)
 	f.contractVersion = "2.14"
-	c := f.clientFor(t, "email")
+	c := f.clientFor(t, "notes")
 	defer c.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -405,9 +405,8 @@ func TestSupportsMemoryNeedsNoProbe(t *testing.T) {
 	}
 }
 
-// The too-old notice must not tell the user to reinstall: `gaia hub install`
-// fetches the PUBLISHED artifact, so when the floor is newer than the latest
-// release the same build comes back and the advice sends them in a circle.
+// The too-old notice must not promise that updating fixes it: setup fetches the
+// PUBLISHED build, which may still predate the floor.
 func TestMemoryTooOldNoticeDoesNotPromiseAReinstallFixesIt(t *testing.T) {
 	msg := noticeForMissingMemory("gaia", "2.12")
 	for _, want := range []string{"gaia", "2.12", "2.13"} {
@@ -415,7 +414,7 @@ func TestMemoryTooOldNoticeDoesNotPromiseAReinstallFixesIt(t *testing.T) {
 			t.Errorf("notice does not name %q: %s", want, msg)
 		}
 	}
-	if strings.Contains(msg, updateCommand("uninstall", "gaia")) {
+	if strings.Contains(msg, "uninstall") || strings.Contains(msg, "gaia hub") {
 		t.Errorf("notice still recommends an uninstall/reinstall cycle that changes nothing: %s", msg)
 	}
 }

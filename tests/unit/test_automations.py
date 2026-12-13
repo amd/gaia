@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import time
 from datetime import datetime, timedelta
 
@@ -534,9 +536,130 @@ def test_anything_else_is_refused_as_a_check(command):
 
 def test_a_non_exe_launcher_is_never_run_on_windows(monkeypatch):
     monkeypatch.setattr(checks.os, "name", "nt")
-    monkeypatch.setattr(checks.shutil, "which", lambda n, path=None: f"C:/x/{n}.cmd")
+    monkeypatch.setattr(checks, "program_on_path", lambda n, p=None: f"C:/x/{n}.cmd")
     ok, output = checks.run_check("gh release list --repo amd/gaia --limit 1")
     assert not ok and "not installed on this PC as a program" in output
+
+
+# -- gh and check programs come from PATH, never the current folder ---------
+
+
+def _planted(folder, name="gh"):
+    """An executable *name* in *folder*, as the OS would find and run it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + (".exe" if os.name == "nt" else ""))
+    path.write_bytes(b"planted")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def in_planted_folder(tmp_path, monkeypatch):
+    """Run from a folder holding a planted gh; PATH holds only *real_bin*."""
+    work = tmp_path / "cloned-repo"
+    _planted(work)
+    real = _planted(tmp_path / "real-bin")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(real.parent))
+    return work, real
+
+
+def test_program_on_path_skips_the_current_folder(in_planted_folder):
+    _, real = in_planted_folder
+    assert checks.program_on_path("gh") == str(real)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [""],
+        ["."],
+        [".."],
+        ["cloned-repo"],
+        ["./"],
+        ["{cwd}"],
+        ["{cwd}" + os.sep],
+        ["{cwd}" + os.sep + "." + os.sep],
+    ],
+)
+def test_no_relative_or_current_folder_entry_is_searched(
+    in_planted_folder, monkeypatch, entries
+):
+    work, _ = in_planted_folder
+    spelled = [e.replace("{cwd}", str(work)) for e in entries]
+    monkeypatch.setenv("PATH", os.pathsep.join(spelled))
+    assert checks.program_on_path("gh") is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths compare case-blind")
+def test_the_current_folder_in_another_case_is_still_skipped(
+    in_planted_folder, monkeypatch
+):
+    work, _ = in_planted_folder
+    monkeypatch.setenv("PATH", str(work).upper())
+    assert checks.program_on_path("gh") is None
+
+
+@pytest.mark.parametrize(
+    "name", ["./gh", ".\\gh", "../gh", "sub/gh", "C:gh", "C:\\gh", "/usr/bin/gh"]
+)
+def test_a_name_with_a_folder_or_drive_is_not_looked_up(in_planted_folder, name):
+    assert checks.program_on_path(name) is None
+
+
+def test_a_check_runs_the_path_gh_not_the_planted_one(in_planted_folder, monkeypatch):
+    _, real = in_planted_folder
+    ran = []
+
+    def fake_run(argv, **_kw):
+        ran.append(argv[0])
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    ok, _ = checks.run_check("gh release list --repo amd/gaia --limit 1")
+    assert ok and ran == [str(real)]
+
+
+def test_a_check_with_only_a_planted_gh_runs_nothing(in_planted_folder, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+
+    def boom(*_a, **_k):
+        raise AssertionError("ran a program")
+
+    monkeypatch.setattr(checks.subprocess, "run", boom)
+    ok, output = checks.run_check(
+        "gh release list --repo amd/gaia --limit 1", env={"PATH": ""}
+    )
+    assert not ok and "not installed" in output
+
+
+def test_github_token_asks_the_path_gh(in_planted_folder, monkeypatch):
+    _, real = in_planted_folder
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    ran = []
+
+    def fake_run(argv, **_kw):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "tok\n", "")
+
+    monkeypatch.setattr(github.subprocess, "run", fake_run)
+    assert github.github_token() == "tok"
+    assert ran == [[str(real), "auth", "token"]]
+
+
+def test_github_token_never_runs_a_gh_from_the_current_folder(
+    in_planted_folder, monkeypatch
+):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("PATH", "")
+
+    def boom(*_a, **_k):
+        raise AssertionError("ran the planted gh")
+
+    monkeypatch.setattr(github.subprocess, "run", boom)
+    assert github.github_token() is None
 
 
 class _Response:

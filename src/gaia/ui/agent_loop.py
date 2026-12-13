@@ -25,6 +25,7 @@ Design notes:
 """
 
 import asyncio
+import functools
 import logging
 import os
 import sqlite3
@@ -34,10 +35,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from gaia.agents.install_hints import agent_import_error_message
+from gaia.llm.hybrid import is_hybrid_model
 from gaia.ui import spending
 from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
 from gaia.ui.run_manager import run_manager
-from gaia.ui.session_environment import apply_environment
+from gaia.ui.session_environment import apply_environment, held_internet_off
+from gaia.ui.session_environment import load as load_environment
 from gaia.ui.turn_queue import turn_queue
 
 logger = logging.getLogger(__name__)
@@ -60,6 +63,9 @@ _FOLLOWUP_GRACE_SECONDS = 10.0
 # and the wait after the first such run (doubled after each one after it).
 GOAL_MAX_TRIES = 3
 GOAL_FIRST_RETRY_SECONDS = 300
+# Runs in a row that end asking to check back later before the goal is marked
+# stalled. They aren't tries, so without this only the hourly cap stopped them.
+GOAL_MAX_CHECK_BACKS = 10
 # How much of a run's answer a goal keeps as its reason.
 _GOAL_NOTE_CHARS = 300
 
@@ -447,8 +453,13 @@ class AgentLoop:
         elif outcome == "failed":
             store.end_goal(goal.id, "failed", note)
         elif directive.get("directive") == "scheduled":
-            # Checking back later is progress, not a failed try.
-            store.defer_goal(goal.id, int(directive.get("wake_in_seconds") or 0), note)
+            # Checking back later is progress, not a failed try, up to a point.
+            store.defer_goal(
+                goal.id,
+                int(directive.get("wake_in_seconds") or 0),
+                note,
+                max_check_backs=GOAL_MAX_CHECK_BACKS,
+            )
         else:
             store.record_unfinished_run(
                 goal.id,
@@ -519,7 +530,8 @@ class AgentLoop:
             "loop knows what to do next: goal_outcome='done' once that goal is "
             "achieved, or goal_outcome='failed' with the reason when it cannot "
             "be done. To check back on work still under way, use state "
-            "'scheduled'. Any other stop counts as one of "
+            f"'scheduled'; after {GOAL_MAX_CHECK_BACKS} check-backs in a row the "
+            "goal is marked stalled. Any other stop counts as one of "
             f"{GOAL_MAX_TRIES} tries, after which the goal fails."
         )
 
@@ -535,6 +547,7 @@ class AgentLoop:
         db = self._db
 
         def _run_agent() -> None:
+            fresh_agent = None  # built for this tick alone, so closed after it
             try:
                 import gaia.ui._chat_helpers as _helpers
 
@@ -548,22 +561,44 @@ class AgentLoop:
                 agent_type = session.get("agent_type") or "chat"
                 registry = _helpers._agent_registry
                 flagship = registry.get("gaia") if registry is not None else None
-                if flagship is not None and flagship.is_sidecar:
-                    # The agent runs as its own binary, as the apps ship it: the
-                    # tick goes to it through the daemon, as scheduled prompts do.
+                if (
+                    flagship is not None and flagship.is_sidecar
+                ) or _helpers._native_flagship_chosen():
+                    # The agent runs as its own binary (packaged Python flagship or gaiacpp):
+                    # the tick goes to it through the daemon, as scheduled prompts do.
                     # Its set_loop_state call reaches sse_handler through the relay.
                     model_id = db.get_setting("custom_model") or session.get("model")
                     if not _may_spend(model_id):
                         return
-                    answer = _helpers.relay_one_prompt(
-                        sse_handler,
-                        tick_prompt,
-                        agent_type="gaia",
-                        model_id=model_id,
-                        memory=_helpers._memory_mode(session, db),
-                        max_steps=None,
-                        stats=result_holder["stats"],
+                    # The goal's chat sets what the agent may reach, as in process.
+                    rag_paths, lib_paths = _helpers._resolve_rag_paths(
+                        db, session.get("document_ids", [])
                     )
+                    env = load_environment(db, session_id)
+                    try:
+                        answer = _helpers.relay_one_prompt(
+                            sse_handler,
+                            tick_prompt,
+                            agent_type="gaia",
+                            model_id=model_id,
+                            memory=_helpers._memory_mode(session, db),
+                            max_steps=None,
+                            stats=result_holder["stats"],
+                            allowed_paths=_helpers._with_attachments(
+                                _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                                _helpers._chat_upload_paths(db, session_id, []),
+                            ),
+                            folders=env["folders"],
+                            withheld=env["withheld"],
+                            internet_off=env["internet_off"],
+                            hold_internet_off=functools.partial(
+                                held_internet_off, db, session_id
+                            ),
+                        )
+                    finally:
+                        result_holder["route"] = getattr(
+                            sse_handler, "relayed_route", None
+                        )
                     result_holder["result"] = {"result": answer or ""}
                     return
                 model_id = session.get("model")
@@ -594,7 +629,7 @@ class AgentLoop:
                 else:
                     # Run the heavier sync work inline (we're in a thread).
                     try:
-                        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+                        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
                     except ImportError as e:
                         raise RuntimeError(
                             agent_import_error_message(
@@ -608,7 +643,10 @@ class AgentLoop:
                     rag_paths, lib_paths = _helpers._resolve_rag_paths(
                         db, session.get("document_ids", [])
                     )
-                    allowed = _helpers._compute_allowed_paths(rag_paths + lib_paths)
+                    allowed = _helpers._with_attachments(
+                        _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                        _helpers._chat_upload_paths(db, session_id, []),
+                    )
                     config = GaiaAgentConfig(
                         model_id=model_id,
                         streaming=False,
@@ -622,9 +660,12 @@ class AgentLoop:
                         surface="agent_ui",
                     )
                     with _helpers.writing_tool_registry():
-                        agent = GaiaAgent(config)
+                        agent = fresh_agent = GaiaAgent(config)
                     _helpers._register_agent_memory_ops(agent)
                     agent.console = sse_handler
+                    # The tick's input is GAIA's own goal prompt, not the user's words;
+                    # a queued extraction would also keep this throwaway agent alive.
+                    agent._auto_extract_enabled = False
 
                 _helpers._restore_model_history(agent, db, session_id, tick_prompt)
 
@@ -634,8 +675,10 @@ class AgentLoop:
 
                 # Also replaces a prior streaming turn's fired cancel event.
                 agent._cancel_event = cancel_event
+                result_holder["agent"] = agent
                 result = agent.process_query(tick_prompt)
                 result_holder["result"] = result
+                result_holder["route"] = _helpers._turn_route(result)
                 if isinstance(result, dict):
                     result_holder["stats"].update(
                         (k, result[k])
@@ -653,12 +696,38 @@ class AgentLoop:
                     if result_holder.get("model") is not None:
                         spending.record_turn(
                             db,
-                            result_holder["model"],
+                            _billed_model(),
                             result_holder["stats"],
                             failed=result_holder["error"] is not None,
                         )
                 finally:
                     sse_handler.signal_done()
+                    # After done: a slow MCP server stopping must not delay the tick.
+                    if fresh_agent is not None:
+                        try:
+                            fresh_agent.close()
+                        except Exception as exc:  # noqa: BLE001 — logged, tick ended
+                            logger.warning(
+                                "AgentLoop: closing the tick's agent failed: %s", exc
+                            )
+
+        def _billed_model() -> Optional[str]:
+            """The model the tick ran on; a hybrid tick bills its route's model."""
+            from gaia.ui._chat_helpers import _ran_on
+
+            model = result_holder["model"]
+            ran_on = _ran_on(
+                model, result_holder.get("route"), result_holder.get("agent")
+            )
+            if ran_on != model or not is_hybrid_model(model):
+                return ran_on
+            logger.warning(
+                "AgentLoop: hybrid tick for session %s came back without its "
+                "route, so its spend names 'hybrid': it failed before routing, "
+                "or the GAIA agent predates contract 2.29 (update it).",
+                session_id[:8],
+            )
+            return ran_on
 
         def _may_spend(model_id: Optional[str]) -> bool:
             """False, with the reason kept, once the cloud spending limit is reached."""

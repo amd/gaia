@@ -61,6 +61,7 @@ public:
     struct Request {
         std::string toolName;
         json args;
+        bool allowAlways = true;  // false: the modal offers no "always allow"
     };
 
     /// Called when a request arrives, so the UI thread can redraw.
@@ -76,7 +77,7 @@ public:
     /// Agent thread: publish the request and block until resolve() or
     /// shutdown(). Returns DENY once shutdown() has been called — no screen
     /// means nobody can approve.
-    ToolConfirmResult request(const std::string& toolName, const json& args);
+    ToolConfirmResult request(const std::string& toolName, const json& args, bool allowAlways = true);
 
     /// UI thread: the request awaiting a decision, if any.
     bool hasPending() const;
@@ -93,8 +94,6 @@ public:
 
     /// Deny the pending request and every future one.
     void shutdown();
-
-    bool isShutdown() const;
 
 private:
     mutable std::mutex mutex_;
@@ -178,7 +177,6 @@ public:
     std::string renderToString(int width = 80, int height = 24);
 
     TuiTranscript& transcript() { return *transcript_; }
-    TuiConfirmBroker& confirmBroker() { return *broker_; }
 
     bool busy() const { return busy_.load(); }
     bool cancelling() const { return cancelling_.load(); }

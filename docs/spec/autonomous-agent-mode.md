@@ -211,8 +211,10 @@ AgentLoop
 - No tick runs without approved pending goals (avoids pointless LLM calls)
 - A tick that fails marks the goals it was given `failed`, with the error in their progress
   notes, and the loop goes idle — it never reruns the failure at once (#5840)
-- Ticks run the flagship in-process only. Where it is installed as a daemon sidecar (the
-  desktop app) they fail with that reason until ticks are relayed (#5840)
+- Where the flagship runs as its own program (the desktop app's sidecar, or gaiacpp), a
+  tick is relayed to it through the daemon and held to the "Background goals" chat's
+  Internet switch and folders, as the in-process run is; a relayed agent too old to be
+  held to them fails the tick with that reason rather than run without them
 
 **Startup gate:** The loop does not process triggers until after the
 initialized marker exists (`~/.gaia/chat/initialized`). On first launch,
@@ -284,12 +286,17 @@ def set_loop_state(
 **How a goal run ends (#7995).** A tick works on the first actionable goal.
 `goal_outcome="done"` completes it and `"failed"` fails it, with `reason` as
 its note. A run that stops with state `"scheduled"` holds the goal until
-its wake time without counting a try. Any other run that reports neither,
+its wake time without counting a try; the 10th such run in a row fails it
+with "Stalled: checked back 10 times in a row without finishing" and the last
+reason, and a run that stops any other way ends the streak (#8171). Any other
+run that reports neither,
 including one that hits the tick timeout, is counted: the goal waits 5 minutes,
 then 10, before it is run again (`GoalStore.retry_at`), and the third such
 run fails it with "Stopped after 3 tries without finishing" and the last
 run's reason or answer. A goal that can't be done therefore stops instead of
-being re-run every tick.
+being re-run every tick. Queuing a goal again from any other status starts a
+fresh count of both tries and check-backs, so a user who fixes the blocker
+gets the full three tries and ten check-backs.
 
 **Spending.** A goal run on a cloud model is added to the month's cloud
 spending like a chat turn, including a run that failed after the model
@@ -511,7 +518,7 @@ Does this goal's description semantically match any stored permission grant?
 ```
 If yes → auto-approve. If no → show approval banner.
 
-The permission check uses the existing FAISS vector search — no separate
+The permission check uses the existing memory vector search — no separate
 rules engine is needed.
 
 ### 6.7 Observation cycle (autonomous mode only)

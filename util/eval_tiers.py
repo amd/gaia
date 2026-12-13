@@ -50,6 +50,8 @@ PROTECTED_CATEGORIES = frozenset(
 )
 FULL_EVAL_RE = re.compile(r"\[full eval\]", re.IGNORECASE)
 DISPATCH_TIERS = ("smoke", "full", "backlog")
+DEFAULT_HARNESS = "gaiapy"
+VALID_HARNESSES = ("gaiapy", "gaiacpp")
 #: Uploaded by a full sweep's aggregate job; verify-final looks for it.
 FULL_MARKER = "flagship-tier-full"
 
@@ -245,17 +247,39 @@ def check(
         problems.append(
             f"halo_model {doc.get('halo_model')!r} has no entry in baselines"
         )
-    for model, rel in baselines.items():
+    harness_baselines = doc.get("harness_baselines") or {}
+    baseline_checks: list[tuple[str, str, str]] = [
+        (DEFAULT_HARNESS, model, rel) for model, rel in baselines.items()
+    ]
+    for harness, model_map in harness_baselines.items():
+        if harness not in VALID_HARNESSES:
+            problems.append(
+                f"harness_baselines has unknown harness {harness!r}; "
+                f"expected one of {', '.join(VALID_HARNESSES)}"
+            )
+            continue
+        for model, rel in (model_map or {}).items():
+            baseline_checks.append((harness, model, rel))
+
+    for harness, model, rel in baseline_checks:
         meta_path = repo_root / rel / "meta.json"
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            problems.append(f"baseline for {model}: cannot read {meta_path} ({exc})")
+            problems.append(
+                f"baseline for {model} ({harness}): cannot read {meta_path} ({exc})"
+            )
             continue
         if meta.get("model") != model:
             problems.append(
-                f"baseline for {model} is {rel}, but its meta.json names "
+                f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
                 f"{meta.get('model')!r}. A run would be compared with another model."
+            )
+        meta_harness = meta.get("harness") or DEFAULT_HARNESS
+        if meta_harness != harness:
+            problems.append(
+                f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
+                f"harness {meta_harness!r}. A run would be compared with another harness."
             )
         if not meta.get("eval_model"):
             problems.append(f"{meta_path} has no eval_model")
@@ -323,15 +347,28 @@ def full_matrix(doc: dict, lanes_doc: dict, index: dict, full_lanes: list[dict])
     return include
 
 
-def resolve_model(doc: dict, requested: str) -> tuple[str, str]:
+def resolve_model(doc: dict, requested: str, harness: str = "") -> tuple[str, str]:
+    chosen_harness = harness.strip() or DEFAULT_HARNESS
+    if chosen_harness not in VALID_HARNESSES:
+        raise TierError(
+            f"unknown harness {chosen_harness!r}; expected one of {', '.join(VALID_HARNESSES)}"
+        )
     model = requested.strip() or doc["halo_model"]
-    baselines = doc["baselines"]
+    harness_baselines = doc.get("harness_baselines") or {}
+    if chosen_harness in harness_baselines:
+        baselines = harness_baselines[chosen_harness] or {}
+    elif chosen_harness == DEFAULT_HARNESS:
+        baselines = doc["baselines"]
+    else:
+        raise TierError(
+            f"harness '{chosen_harness}' has no baseline entries in {TIERS_FILE}"
+        )
     if model not in baselines:
         raise TierError(
-            f"model '{model}' has no baseline directory in {TIERS_FILE}, so its "
-            f"results could only be compared with another model's. Valid: "
-            f"{', '.join(sorted(baselines))}. To add one, give it a baseline "
-            "directory whose meta.json names it."
+            f"model '{model}' for harness '{chosen_harness}' has no baseline directory "
+            f"in {TIERS_FILE}, so its results could only be compared with another "
+            f"model's or harness's. Valid: {', '.join(sorted(baselines))}. To add "
+            "one, give it a baseline directory whose meta.json names it."
         )
     return model, baselines[model]
 
@@ -339,8 +376,14 @@ def resolve_model(doc: dict, requested: str) -> tuple[str, str]:
 def build(env: dict, doc: dict, lanes_doc: dict, index: dict, scenarios_dir: Path):
     """Everything the lanes job emits, for the tier in ``env``."""
     tier = env.get("EVAL_TIER", "").strip()
-    model, baseline = resolve_model(doc, env.get("EVAL_AGENT_MODEL", ""))
-    out = {"tier": tier, "agent_model": model, "baseline_dir": baseline}
+    harness = env.get("EVAL_HARNESS", "").strip() or DEFAULT_HARNESS
+    model, baseline = resolve_model(doc, env.get("EVAL_AGENT_MODEL", ""), harness)
+    out = {
+        "tier": tier,
+        "harness": harness,
+        "agent_model": model,
+        "baseline_dir": baseline,
+    }
     full_lanes = lanes.build_matrix(
         lanes_doc, lanes.categories_on_disk(scenarios_dir), LANES_FILE
     )
@@ -673,12 +716,13 @@ def cmd_matrix() -> int:
     print(f"outcomes={'true' if result['outcomes'] else 'false'}")
     print(f"selection={result['selection']}")
     print(f"tier={result['tier']}")
+    print(f"harness={result['harness']}")
     print(f"agent_model={result['agent_model']}")
     print(f"baseline_dir={result['baseline_dir']}")
     names = ", ".join(e["lane"] for e in result["include"]) or "none"
     print(
-        f"Tier {result['tier']}, model {result['agent_model']}: lanes {names}. "
-        f"{result['selection']}",
+        f"Tier {result['tier']}, harness {result['harness']}, model {result['agent_model']}: "
+        f"lanes {names}. {result['selection']}",
         file=sys.stderr,
     )
     return 0

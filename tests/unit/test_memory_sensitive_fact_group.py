@@ -40,32 +40,38 @@ NURSE = (
     "on 2026-11-12."
 )
 
-# What remember saved as sensitive, what extraction then wrote, rows left.
+# What remember saved as sensitive, what extraction then wrote, rows left, and
+# whether they are one fact. A wording that says more or less than the other
+# is hidden but never forgotten with it: a sensitive fact has no Undo.
 R3_PAIRS = [
-    pytest.param(LONG_MANGO, SWELLS, 2, id="long-then-short"),
-    pytest.param(SWELLS, LABELLED, 1, id="labelled-copy"),
+    pytest.param(LONG_MANGO, SWELLS, 2, False, id="long-then-short"),
+    pytest.param(SWELLS, LABELLED, 2, False, id="labelled-shorter"),
     pytest.param(
         "Blood type is O negative (O−)",
         "Blood type is O negative (sensitive medical info)",
         1,
+        True,
         id="two-flagged-blood",
     ),
     pytest.param(
         NURSE,
         "The user's blood type is O negative (sensitive medical info).",
-        1,
+        2,
+        False,
         id="nurse-blood",
     ),
     pytest.param(
         "My salary is 92,000 euros a year.",
         "User earns 92,000 euros per year",
         2,
+        False,
         id="salary",
     ),
     pytest.param(
         "I was diagnosed with type 1 diabetes in 2019.",
         "User has type 1 diabetes (diagnosed 2019)",
         2,
+        True,
         id="diabetes",
     ),
 ]
@@ -79,11 +85,11 @@ def _all_flagged(db: MemoryStore) -> bool:
     return all(flag == 1 for _, flag in _flags(db))
 
 
-@pytest.mark.parametrize("saved, extracted, left", R3_PAIRS)
+@pytest.mark.parametrize("saved, extracted, left, tied", R3_PAIRS)
 @pytest.mark.parametrize("extraction_first", [False, True])
 @pytest.mark.parametrize("forget_saved", [True, False])
-def test_the_store_alone_keeps_a_round3_pair_flagged_and_forgets_it_whole(
-    store, saved, extracted, left, extraction_first, forget_saved
+def test_the_store_alone_keeps_a_round3_pair_flagged_and_forgets_only_one_fact(
+    store, saved, extracted, left, tied, extraction_first, forget_saved
 ):
     """No turn to go by: the store's own check must hold for these wordings."""
 
@@ -99,8 +105,12 @@ def test_the_store_alone_keeps_a_round3_pair_flagged_and_forgets_it_whole(
     assert _all_flagged(store), _flags(store)
     assert len(_rows(store)) == left, _flags(store)
 
-    store.forget_with_copies(saved_id if forget_saved else extracted_id)
-    assert _rows(store) == []
+    picked = saved_id if forget_saved else extracted_id
+    store.forget_with_copies(picked)
+    if tied or left == 1:
+        assert _rows(store) == []
+    else:
+        assert _flags(store) == [(extracted if forget_saved else saved, 1)]
 
 
 def _turn(host: _Host, tools, calls, extracted):
@@ -119,8 +129,9 @@ def _turn(host: _Host, tools, calls, extracted):
     return results
 
 
-def test_the_round3_mango_chats_leave_no_plain_row_and_one_forget_clears_them(store):
-    """Stated in passing, then "remember this, it's sensitive" in a new chat."""
+def test_the_round3_mango_chats_leave_no_plain_row_and_forget_takes_one_fact(store):
+    """Stated in passing, then "remember this, it's sensitive" in a new chat.
+    The shorter wording says less than the long one: hidden, but kept."""
     host = _Host(store)
     with _tools(host) as tools:
         (kept,) = _turn(
@@ -148,12 +159,14 @@ def test_the_round3_mango_chats_leave_no_plain_row_and_one_forget_clears_them(st
     assert _all_flagged(store), rows
     assert LABELLED not in [content for content, _ in rows]
 
-    erased = store.forget_with_copies(kept["knowledge_id"])
-    assert len(erased) == len(rows)
-    assert _rows(store) == []
+    erased = store.forget_with_copies(kept["knowledge_id"]).ids
+    assert erased == [kept["knowledge_id"]]
+    assert _flags(store) == [(SWELLS, 1)]
 
 
-def test_the_round3_blood_type_chats_leave_one_flagged_row(store):
+def test_the_round3_blood_type_chats_leave_one_flagged_row_per_fact(store):
+    """The nurse's wording says more than "Blood type is O negative": two
+    rows, both hidden; the extracted restatement adds nothing and is dropped."""
     host = _Host(store)
     with _tools(host) as tools:
         _turn(host, tools, [("remember", {"fact": NURSE, "sensitive": "true"})], [])
@@ -164,7 +177,9 @@ def test_the_round3_blood_type_chats_leave_one_flagged_row(store):
             [("fact", "The user's blood type is O negative (sensitive medical info).")],
         )
 
-    assert _flags(store) == [(NURSE, 1)]
+    assert sorted(_flags(store)) == sorted(
+        [("Blood type is O negative.", 1), (NURSE, 1)]
+    )
 
 
 @pytest.mark.parametrize("said", ["yes", "Yes", "true", "private", "1"])
@@ -300,25 +315,34 @@ def test_opening_an_older_database_leaves_rows_that_only_use_the_word(tmp_path):
         db.close()
 
 
-def test_marking_one_copy_sensitive_flags_the_copies_and_one_forget_takes_all(store):
-    """Copies an older build left plain are flagged with the one the user marks."""
+def test_marking_one_row_sensitive_flags_the_copies_and_one_forget_takes_them(store):
+    """Copies an older build left plain are flagged with the one the user marks;
+    a wording that says more is flagged too but never forgotten with it."""
     host = _Host(store)
     first = store.store(category="fact", content=SWELLS, source="llm_extract")
     second = store.store(
         category="preference", content=LONG_MANGO, source="llm_extract"
     )
-    assert first != second
+    copy = store.store(
+        category="note",
+        content="Allergy to mango: causes throat swelling",
+        source="llm_extract",
+    )
+    assert len({first, second, copy}) == 3
 
     with _tools(host) as tools:
         tools["update_memory"](knowledge_id=first, sensitive="true")
 
     assert _all_flagged(store), _flags(store)
-    assert set(store.forget_with_copies(second)) == {first, second}
+    assert set(store.forget_with_copies(copy).ids) == {first, copy}
+    assert _flags(store) == [(LONG_MANGO, 1)]
 
 
 def test_unmarking_one_row_of_a_fact_unmarks_them_all(store):
-    first = store.store(category="fact", content=LONG_MANGO, sensitive=True)
-    second = store.store(category="fact", content=SWELLS, source="llm_extract")
+    first = store.store(category="fact", content="Allergic to mango", sensitive=True)
+    second = store.store(
+        category="fact", content="User has a mango allergy", source="llm_extract"
+    )
     assert first != second
 
     store.update(second, sensitive=False)
@@ -391,12 +415,20 @@ def test_folding_a_row_keeps_its_group_with_the_fact(store):
 
     kept = store.store(
         category="fact",
+        content="Allergic to mango (causes throat swelling) every time",
+        sensitive=True,
+    )
+    # A new detail is another fact: never folded into the row.
+    apart = store.store(
+        category="fact",
         content="Allergic to mango (causes throat swelling) since childhood",
         sensitive=True,
     )
 
     assert kept == first
-    assert set(store.forget_with_copies(kept)) == {kept, partner}
+    assert apart != first
+    assert set(store.forget_with_copies(kept).ids) == {kept, partner}
+    assert store.get_item(apart)["sensitive"] is True
 
 
 def test_a_fact_that_uses_the_word_sensitive_is_not_dropped_as_a_note(store):
@@ -413,10 +445,10 @@ def test_a_fact_that_uses_the_word_sensitive_is_not_dropped_as_a_note(store):
 
 
 def test_unmarking_leaves_a_row_that_calls_itself_sensitive_flagged(store):
-    first = store.store(category="fact", content=LONG_MANGO, sensitive=True)
+    first = store.store(category="fact", content="Allergic to mango", sensitive=True)
     labelled = store.store(
         category="fact",
-        content="Mango allergy, throat swells (marked sensitive)",
+        content="User has a mango allergy (marked sensitive)",
         source="llm_extract",
     )
     assert first != labelled
@@ -428,8 +460,8 @@ def test_unmarking_leaves_a_row_that_calls_itself_sensitive_flagged(store):
 
 
 def test_forgetting_does_not_follow_copies_of_copies(store):
-    """Rows an older build left ungrouped: mango reaches "mango and peanuts"
-    by wording, but must not go on from there to the peanut allergy."""
+    """Rows an older build left ungrouped: "mango and peanuts" states the mango
+    allergy and more, so it is not a copy, and neither is the peanut allergy."""
     for kid, content in [
         ("mango", "Allergic to mango"),
         ("both", "User has allergies to mango and peanuts"),
@@ -443,8 +475,8 @@ def test_forgetting_does_not_follow_copies_of_copies(store):
         )
     store._conn.commit()
 
-    assert set(store.forget_with_copies("mango")) == {"mango", "both"}
-    assert [r[0] for r in _rows(store)] == ["peanuts"]
+    assert store.forget_with_copies("mango").ids == ["mango"]
+    assert sorted(r[0] for r in _rows(store)) == ["both", "peanuts"]
 
 
 def test_an_extracted_correction_retires_the_old_row_even_when_covered(store):
@@ -598,9 +630,11 @@ def _paraphrases():
 
 @pytest.mark.parametrize("base, reworded", _paraphrases())
 @pytest.mark.parametrize("path", ["store", "turn", "extraction-first"])
-def test_no_paraphrase_is_stored_plain_and_one_forget_clears_the_fact(
+def test_no_paraphrase_is_stored_plain_and_forget_takes_only_the_same_fact(
     store, base, reworded, path
 ):
+    """A rewording is forgotten with the fact; one that adds a detail
+    ("carries an EpiPen everywhere") says more, so it stays, hidden."""
     host = _Host(store)
     with _tools(host) as tools:
         if path == "store":
@@ -621,7 +655,10 @@ def test_no_paraphrase_is_stored_plain_and_one_forget_clears_the_fact(
     assert _all_flagged(store), _flags(store)
 
     store.forget_with_copies(kept)
-    assert _rows(store) == []
+    if any(detail and detail in reworded for detail in _DETAIL):
+        assert _flags(store) == [(reworded, 1)]
+    else:
+        assert _rows(store) == []
 
 
 @pytest.mark.parametrize(
@@ -648,7 +685,9 @@ def test_two_sensitive_facts_about_one_person_stay_two_facts(store, one, other):
 
     assert sorted(_flags(store)) == sorted([(one, 1), (other, 1)])
     assert second["knowledge_id"] != first["knowledge_id"]
-    assert store.forget_with_copies(first["knowledge_id"]) == [first["knowledge_id"]]
+    assert store.forget_with_copies(first["knowledge_id"]).ids == [
+        first["knowledge_id"]
+    ]
     assert _flags(store) == [(other, 1)]
 
 
@@ -692,5 +731,5 @@ def test_an_unrelated_plain_fact_about_the_user_is_left_alone(store):
     mine = store.store(category="fact", content="Allergic to mango", sensitive=True)
 
     assert store.get_item(likes)["sensitive"] is False
-    assert store.forget_with_copies(mine) == [mine]
+    assert store.forget_with_copies(mine).ids == [mine]
     assert {r[0] for r in _rows(store)} == {likes, tea}

@@ -5,7 +5,7 @@
 An agent states what it needs — a model id, a minimum backend version — and gets
 ``GET``/``POST /v1/<id>/init`` from :class:`~gaia.agents.base.server.AgentServer`
 for free. Before this module every agent that wanted a readiness contract had to
-hand-write both verbs; the email sidecar did, and was the only one that had them.
+hand-write both verbs.
 
 Two verbs, deliberately asymmetric:
 
@@ -196,8 +196,7 @@ class AgentRequirements:
 # Response models — the wire contract
 # ---------------------------------------------------------------------------
 #
-# Shape is byte-compatible with the email sidecar's existing /v1/email/init so
-# the TUI preflight gate parses both without a branch. The `lemonade` key is
+# The TUI preflight gate parses this shape for every agent without a branch. The `lemonade` key is
 # named for the backend rather than generically because that is what shipped and
 # what every consumer already reads; renaming it would break them for cosmetics.
 
@@ -429,11 +428,11 @@ def _replay_cloud_key(model_id: str) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
     from gaia.llm.gateway import GatewayError
 
-    provider = str(model_id or "").lower().split(".", 1)[0]
-    if "." not in str(model_id or "") or provider not in PROVIDERS:
+    provider = str(model_id or "").split(".", 1)[0]
+    if "." not in str(model_id or "") or provider not in known_providers():
         return False
     from gaia.llm.local_only import CloudDisabledError
 
@@ -462,13 +461,9 @@ def extract_loaded_ctx(loaded_models: List[dict], model_id: str) -> Optional[int
         if _model_ids_match(entry.get("model_name"), model_id) or _model_ids_match(
             entry.get("checkpoint"), model_id
         ):
-            recipe_options = entry.get("recipe_options")
-            if not isinstance(recipe_options, dict):
-                return None
-            ctx = recipe_options.get("ctx_size")
-            if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
-                return ctx
-            return None
+            from gaia.llm.model_server_info import entry_ctx_size
+
+            return entry_ctx_size(entry)
     return None
 
 

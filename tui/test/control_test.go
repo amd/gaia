@@ -63,6 +63,8 @@ func startLiveTUIWith(t *testing.T, adjust func(root.FlagshipModel) root.Flagshi
 	isolateGaiaHome(t)
 	stubSetupCheck(t, 0)
 	t.Setenv("LEMONADE_BASE_URL", stubLemonade(t))
+	// Automatic features follow installed RAM; pin it so a small runner neither runs Light nor shows its notice.
+	t.Setenv(catalog.HarnessRAMEnv, "64")
 
 	// SetMockBinary, not a hand-edited entry: it owns the invariant that a
 	// mock replaces the whole how-to-talk-to-this-binary set, CanonicalEvents

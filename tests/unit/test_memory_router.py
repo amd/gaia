@@ -34,7 +34,6 @@ Endpoints covered:
 import contextlib
 import json
 import sqlite3
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -43,7 +42,6 @@ from fastapi.testclient import TestClient
 
 import gaia.ui.routers.memory as memory_router_mod
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -289,8 +287,9 @@ class TestKnowledgeCRUD:
         assert set(resp.json()["knowledge_ids"]) == {hidden, visible}
         assert test_store._conn.execute("SELECT 1 FROM knowledge").fetchall() == []
 
-    def test_delete_of_a_long_wording_takes_the_short_ones(self, client, test_store):
-        """rc18 round 3: Forget on the long mango row left two shorter ones."""
+    def test_delete_of_a_long_wording_keeps_the_shorter_ones(self, client, test_store):
+        """The shorter wordings say other things ("causes throat swelling"):
+        a sensitive Forget has no Undo, so they stay, hidden."""
         long_one = test_store.store(
             category="preference",
             content=(
@@ -316,10 +315,12 @@ class TestKnowledgeCRUD:
 
         assert resp.status_code == 200
         body = resp.json()
-        assert set(body["knowledge_ids"]) == {long_one, short}
+        assert "knowledge_ids" not in body
         assert body["sensitive"] is True
-        rows = test_store._conn.execute("SELECT id FROM knowledge").fetchall()
-        assert rows == [(kept,)]
+        rows = test_store._conn.execute(
+            "SELECT id, sensitive FROM knowledge"
+        ).fetchall()
+        assert len(rows) == 3 and (kept, 0) in rows and (short, 1) in rows
 
     def test_delete_says_when_nothing_sensitive_was_erased(self, client, test_store):
         kid = test_store.store(category="fact", content="User likes green tea")
@@ -864,6 +865,7 @@ class TestConsolidateEndpoint:
         """POST /api/memory/consolidate returns 200 when _consolidate_fn is set."""
         memory_router_mod._consolidate_fn = lambda max_sessions=5: {
             "consolidated": 2,
+            "windows": 2,
             "extracted_items": 8,
         }
         resp = client.post("/api/memory/consolidate")
@@ -878,7 +880,7 @@ class TestConsolidateEndpoint:
 
         def mock_consolidate(max_sessions=5):
             captured["max_sessions"] = max_sessions
-            return {"consolidated": 0, "extracted_items": 0}
+            return {"consolidated": 0, "windows": 0, "extracted_items": 0}
 
         memory_router_mod._consolidate_fn = mock_consolidate
         resp = client.post("/api/memory/consolidate?max_sessions=10")
@@ -905,6 +907,19 @@ class TestConsolidateEndpoint:
 # ===========================================================================
 # v2 Router Tests — Rebuild Embeddings Endpoint
 # ===========================================================================
+
+
+def _npu_pc(monkeypatch, tmp_path, **keys) -> None:
+    """A PC set up with ``gaia init --profile npu``, plus *keys*."""
+    import json
+
+    from gaia import config as config_mod
+
+    config_file = tmp_path / "npu-config.json"
+    config_file.write_text(
+        json.dumps({"default_device": "npu", **keys}), encoding="utf-8"
+    )
+    monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", config_file)
 
 
 class TestRebuildEmbeddingsEndpoint:
@@ -942,14 +957,12 @@ class TestRebuildEmbeddingsEndpoint:
             resp = client.post("/api/memory/rebuild-embeddings")
         assert resp.status_code == 500
 
-    def test_rebuild_uses_stamped_embedder_not_default(self, client, test_store):
-        """Re-embed with the stamped embedder, not the GGUF default (#1744).
-
-        On the NPU profile the agent stamps the FLM embedder. The dashboard
-        rebuild button must reuse it — embedding with the default would mix vector
-        spaces in one table and reload a Vulkan embedder that evicts the FLM
-        chat model.
-        """
+    def test_an_npu_pc_re_embeds_its_npu_vectors_on_the_gpu(
+        self, client, test_store, monkeypatch, tmp_path
+    ):
+        """Vectors from the NPU embedder are replaced: its search isn't proven,
+        and the two builds' vectors don't match (#6008)."""
+        _npu_pc(monkeypatch, tmp_path)
         test_store.set_embedder_id("embed-gemma-300m-FLM")
         mock_provider = MagicMock()
         mock_provider.embed.return_value = [[0.1] * 768]
@@ -958,7 +971,25 @@ class TestRebuildEmbeddingsEndpoint:
         ) as ctor:
             resp = client.post("/api/memory/rebuild-embeddings")
         assert resp.status_code == 200
+        ctor.assert_called_once_with(model="user.embeddinggemma-300m-GGUF")
+        assert test_store.get_embedder_id() == "user.embeddinggemma-300m-GGUF"
+
+    def test_rebuild_replaces_a_stamp_left_by_another_profile(
+        self, client, test_store, monkeypatch, tmp_path
+    ):
+        """The next agent start re-stamps the PC's embedder; rebuilding with the
+        old one would only be cleared again."""
+        _npu_pc(monkeypatch, tmp_path, embedding_device="npu")
+        test_store.set_embedder_id("user.embeddinggemma-300m-GGUF")
+        mock_provider = MagicMock()
+        mock_provider.embed.return_value = [[0.1] * 768]
+        with patch(
+            "gaia.llm.providers.lemonade.LemonadeProvider", return_value=mock_provider
+        ) as ctor:
+            resp = client.post("/api/memory/rebuild-embeddings")
+        assert resp.status_code == 200
         ctor.assert_called_once_with(model="embed-gemma-300m-FLM")
+        assert test_store.get_embedder_id() == "embed-gemma-300m-FLM"
 
     def test_rebuild_falls_back_to_default_embedder_when_unstamped(
         self, client, test_store
@@ -1015,28 +1046,11 @@ class TestReconcileEndpoint:
         yield
         memory_router_mod._reconcile_fn = None
 
-    def test_reconcile_returns_503_when_no_agent_and_faiss_missing(self, client):
-        """POST /api/memory/reconcile returns 503 when no agent and faiss unavailable."""
-        # Import faiss first when it is present so patch.dict restores the
-        # cached module instead of dropping the key — the native extension
-        # refuses a second load per process.
-        with contextlib.suppress(ImportError):
-            import faiss  # noqa: F401
-
-        # None in sys.modules makes the endpoint's local `import faiss` raise
-        # ImportError, so the 503 branch is exercised whether or not the [rag]
-        # extra is installed.
-        with patch.dict(sys.modules, {"faiss": None}):
-            resp = client.post("/api/memory/reconcile")
-        assert resp.status_code == 503
-        assert "faiss" in resp.json()["detail"].lower()
-
     def test_reconcile_standalone_derives_dim_from_vectors(self, client, test_store):
-        """Standalone reconcile builds the FAISS index at the stored vectors'
+        """Standalone reconcile builds the vector index at the stored vectors'
         dim, not a hardcoded 768 — so a non-768 embedder (e.g. a truncated FLM
         embedder) is not silently skipped (#1744).
         """
-        require_faiss()  # standalone reconcile path needs faiss
         import numpy as np
 
         # Two identical 512-dim vectors → cosine 1.0 → above the pair threshold.
@@ -1099,7 +1113,13 @@ class TestReconcileEndpoint:
 
         def agent_reconcile(max_pairs):
             seen["max_pairs"] = max_pairs
-            return {"pairs_checked": 0}
+            return {
+                "pairs_checked": 0,
+                "reinforced": 0,
+                "contradicted": 0,
+                "weakened": 0,
+                "neutral": 0,
+            }
 
         memory_router_mod._reconcile_fn = agent_reconcile
 
@@ -1110,7 +1130,6 @@ class TestReconcileEndpoint:
 
     def test_standalone_reconcile_fails_when_the_llm_is_down(self, client, test_store):
         """An unreachable LLM is a 500, not a quiet "0 pairs checked"."""
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1127,7 +1146,6 @@ class TestReconcileEndpoint:
         assert "Lemonade not reachable" in resp.json()["detail"]
 
     def test_standalone_reconcile_skips_an_unparseable_reply(self, client, test_store):
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1156,7 +1174,6 @@ class TestReconcileEndpoint:
     def test_standalone_reconcile_reads_past_the_reasoning(
         self, client, test_store, reply, checked
     ):
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1172,54 +1189,8 @@ class TestReconcileEndpoint:
         assert resp.status_code == 200
         assert resp.json()["reinforced"] == checked
 
-    def test_a_memory_contradicting_two_others_is_penalised_once(
-        self, client, test_store
-    ):
-        """A contradicts B and C: both markers survive, so a rerun changes nothing."""
-        require_faiss()
-        import numpy as np
-
-        vec = np.ones(768, dtype=np.float32).tobytes()
-        ids = {}
-        for label, content in [
-            ("A", "Kalin prefers tea over coffee"),
-            ("B", "Monday standups start at nine"),
-            ("C", "Invoices are due on the fifth"),
-        ]:
-            ids[label] = _create_knowledge(client, content)["knowledge_id"]
-            test_store.store_embedding(ids[label], vec)
-
-        def classify(messages, **_kwargs):
-            prompt = messages[0]["content"]
-            if "tea over coffee" in prompt:
-                return '{"relationship": "contradict", "action": "noop"}'
-            return '{"relationship": "neutral", "action": "noop"}'
-
-        fake_llm = MagicMock()
-        fake_llm.chat.side_effect = classify
-        with patch("gaia.llm.create_client", return_value=fake_llm):
-            first = client.post("/api/memory/reconcile")
-            after_first = {k: test_store.get_item(v) for k, v in ids.items()}
-            second = client.post("/api/memory/reconcile")
-        after_second = {k: test_store.get_item(v) for k, v in ids.items()}
-
-        assert first.status_code == 200
-        assert first.json()["contradicted"] == 2
-        assert set(after_first["A"]["metadata"]["reconciled_with"]) == {
-            ids["B"],
-            ids["C"],
-        }
-        assert ids["A"] in after_first["B"]["metadata"]["reconciled_with"]
-        assert ids["A"] in after_first["C"]["metadata"]["reconciled_with"]
-        assert second.status_code == 200
-        assert second.json()["pairs_checked"] == 0
-        assert {k: v["confidence"] for k, v in after_second.items()} == {
-            k: v["confidence"] for k, v in after_first.items()
-        }
-
     def test_a_failed_marker_write_fails_the_request(self, client, test_store):
         """An unrecorded pair would be re-penalised next run, so say so."""
-        require_faiss()
         import numpy as np
 
         vec = np.ones(768, dtype=np.float32).tobytes()
@@ -1257,15 +1228,6 @@ class TestReconcileEndpoint:
 
     def test_reconcile_runtime_error_returns_500(self, client, mocker):
         """POST /api/memory/reconcile returns 500 when standalone path raises a runtime error."""
-        import sys
-        import types
-
-        # Provide a minimal faiss stub so the ImportError guard passes
-        fake_faiss = types.ModuleType("faiss")
-        fake_faiss.IndexFlatIP = lambda dim: None  # not called — store raises first
-        mocker.patch.dict(sys.modules, {"faiss": fake_faiss})
-
-        # Make _get_store raise a RuntimeError after faiss is "imported"
         mocker.patch(
             "gaia.ui.routers.memory._get_store",
             side_effect=RuntimeError("DB connection exploded"),
@@ -1560,16 +1522,18 @@ class TestDashboardWritesAreEmbedded:
             )
         )
 
-    def test_create_embeds_with_the_stored_embedder(
-        self, client, test_store, fake_embedder
+    def test_create_embeds_with_the_pcs_embedder(
+        self, client, test_store, fake_embedder, monkeypatch, tmp_path
     ):
-        test_store.set_embedder_id("embed-gemma-300m-FLM")
+        # A saved NPU choice still loads; the stamp is from before it.
+        _npu_pc(monkeypatch, tmp_path, embedding_device="npu")
+        test_store.set_embedder_id("user.embeddinggemma-300m-GGUF")
         data = _create_knowledge(client, "The gateway listens on port 8080")
 
         assert data["embedded"] is True
         assert "embed_error" not in data
         assert self._has_vector(test_store, data["knowledge_id"])
-        # Same embedder as the stored vectors, not the module default (#1744).
+        # The embedder every chat on this PC uses, not the stale stamp (#1744).
         fake_embedder.assert_called_with(model="embed-gemma-300m-FLM")
         fake_embedder.instance.embed.assert_called_with(
             ["The gateway listens on port 8080"], model="embed-gemma-300m-FLM"
@@ -2416,8 +2380,12 @@ class TestStreamInferenceModel:
         custom_model=None,
         reply="[]",
         downloaded=True,
+        picked=None,
     ):
-        """``downloaded=None`` leaves the download check to the patched catalog."""
+        """``downloaded=None`` leaves the download check to the patched catalog.
+
+        *picked* is ``last_model``: the model chat runs after a pick.
+        """
         apps = [{"content": "Installed app: Blender"}]
         fake_llm = MagicMock()
         fake_llm.chat.return_value = reply
@@ -2453,11 +2421,66 @@ class TestStreamInferenceModel:
                     ),
                 )
             )
+            stack.enter_context(
+                patch(
+                    "gaia.llm.lemonade_client.resolve_chat_model",
+                    return_value=picked or default_model,
+                )
+            )
             create = stack.enter_context(
                 patch("gaia.llm.create_client", return_value=fake_llm)
             )
             resp = client.get("/api/memory/stream-inference")
         return resp, create
+
+    def test_uses_the_local_model_chat_was_switched_to(self, client, tmp_path):
+        """The default would load a second chat model behind the one in use."""
+        resp, create = self._stream(
+            client,
+            tmp_path,
+            default_model="Gemma-4-E4B-it-GGUF",
+            picked="gemma4-it-e4b-FLM",
+        )
+
+        assert resp.status_code == 200
+        create.assert_called_once_with(model="gemma4-it-e4b-FLM")
+
+    def test_a_hybrid_pick_runs_on_its_cheap_model(self, client, tmp_path):
+        with patch(
+            "gaia.llm.hybrid.start_model",
+            side_effect=lambda m, *a, **k: "gemma4-it-e4b-FLM" if m == "hybrid" else m,
+        ):
+            resp, create = self._stream(
+                client, tmp_path, default_model="Gemma-4-E4B-it-GGUF", picked="hybrid"
+            )
+        assert resp.status_code == 200
+        create.assert_called_once_with(model="gemma4-it-e4b-FLM")
+
+    def test_a_broken_hybrid_setting_leaves_inference_on_the_default(
+        self, client, tmp_path
+    ):
+        from gaia.llm.hybrid import HybridConfigError
+
+        with patch(
+            "gaia.llm.hybrid.start_model",
+            side_effect=HybridConfigError("no cheap model"),
+        ):
+            resp, create = self._stream(
+                client, tmp_path, default_model="Gemma-4-E4B-it-GGUF", picked="hybrid"
+            )
+        assert resp.status_code == 200
+        create.assert_called_once_with(model="Gemma-4-E4B-it-GGUF")
+
+    def test_a_cloud_pick_leaves_inference_on_the_local_default(self, client, tmp_path):
+        resp, create = self._stream(
+            client,
+            tmp_path,
+            default_model="Gemma-4-E4B-it-GGUF",
+            picked="fireworks.accounts/fireworks/models/kimi-k2",
+        )
+
+        assert resp.status_code == 200
+        create.assert_called_once_with(model="Gemma-4-E4B-it-GGUF")
 
     def test_uses_the_default_chat_model_not_the_cloud_custom_model(
         self, client, tmp_path
@@ -2465,14 +2488,14 @@ class TestStreamInferenceModel:
         resp, create = self._stream(
             client,
             tmp_path,
-            default_model="Qwen3.6-35B-A3B-GGUF",
+            default_model="Qwen4-35B-A3B-GGUF",
             custom_model="fireworks.accounts/fireworks/models/kimi-k2",
         )
 
         assert resp.status_code == 200
-        create.assert_called_once_with(model="Qwen3.6-35B-A3B-GGUF")
+        create.assert_called_once_with(model="Qwen4-35B-A3B-GGUF")
         assert "fireworks" not in str(create.call_args)
-        assert "Qwen3.6-35B-A3B-GGUF" in resp.text
+        assert "Qwen4-35B-A3B-GGUF" in resp.text
 
     def test_a_cloud_default_model_is_refused_not_called(self, client, tmp_path):
         resp, create = self._stream(
@@ -2721,7 +2744,7 @@ class TestStreamInferenceModel:
             '"domain": "personal"}, {"content": "Renders anim'
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200
@@ -2743,7 +2766,7 @@ class TestStreamInferenceModel:
             ]
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200

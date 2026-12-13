@@ -39,7 +39,6 @@ using ReplOutputSink = std::function<void(const std::string& text)>;
 ///   - Agent-registered custom commands (e.g. /lint, /review)
 ///   - Ctrl-C cancels current agent run (via Agent::requestCancel()), doesn't kill process
 ///   - Session persistence via SessionStore
-///   - Single-query mode (run one query, print result, exit)
 ///
 /// Usage:
 /// @code
@@ -48,6 +47,11 @@ using ReplOutputSink = std::function<void(const std::string& text)>;
 ///   repl.addCommand("/lint", "Run linter", [](const std::string& args, Agent& a) { ... });
 ///   repl.run();  // blocking — runs until /exit or EOF
 /// @endcode
+/// What Ctrl+C does while a ReplRunner is running: the first press asks the
+/// agent to stop its turn; a second press before the next prompt ends the
+/// program with code 130, so a call that won't stop can't hold the terminal.
+GAIA_API void replHandleInterrupt();
+
 class GAIA_API ReplRunner {
 public:
     /// Construct a REPL for the given agent.
@@ -58,11 +62,6 @@ public:
     /// Run the interactive REPL loop (blocking).
     /// Returns when the user types /exit, "exit", "quit", or sends EOF (Ctrl-D).
     void run();
-
-    /// Run a single query, print the result, and return the exit code.
-    /// @param query The query string to process.
-    /// @return 0 on success, 1 on failure.
-    int runOnce(const std::string& query);
 
     /// Register a custom slash command.
     /// @param name Command name including the slash (e.g. "/lint").

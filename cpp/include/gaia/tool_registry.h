@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,11 +23,53 @@
 
 namespace gaia {
 
+/// Runs before a tool asks for confirmation. A returned object is the call's
+/// result and the tool doesn't run (e.g. internet off for this chat).
+using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, const json& args)>;
+
+/// Runs before the pre-check and may correct the arguments the tool will get.
+using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
+
+/// Answers a gated call before the confirm callback: true runs it as approved,
+/// false puts it to the callback as usual.
+using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& args)>;
+
+/// A risk note for this call, or "". A note sends the call through approval even when its
+/// policy allows it, shows the note as `_risk_note` in the args the confirm callback gets,
+/// and keeps the answer from saving an "always" grant.
+using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
+
+/// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
+/// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
+GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
+
+/// The key an "always" answer saves and a later call is matched on, or "" when this call
+/// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
+/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
+
+/// Whether a prompt for this call may offer "always allow".
+inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
+
 class GAIA_API ToolRegistry {
 public:
+    /// Install (or clear, with {}) the argument correction.
+    void setArgRewrite(ToolArgRewrite rewrite) { argRewrite_ = std::move(rewrite); }
+
+    /// Install (or clear, with {}) the pre-confirmation check.
+    void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
+
+    /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
+    void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
+
+    /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
+    void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
-    /// @throws std::runtime_error if a tool with the same name is already registered.
+    /// A name withholdTools() matched is dropped without registering.
+    /// @throws std::runtime_error if a tool with the same name is already registered,
+    ///         or the name is longer than 256 characters.
     void registerTool(ToolInfo info);
 
     /// Register a tool with individual parameters (convenience overload).
@@ -53,13 +97,64 @@ public:
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 
+    /// Remove every tool whose name matches one of `patterns` (bare-name globs of at
+    /// most 256 characters: `*`, `?`, `[a-z]`, `\x`), and drop any tool registered
+    /// later under a matching name, so an MCP server connected or reconnected
+    /// afterwards can't bring one back. Mirrors the Python agent's deny_tools().
+    /// @param requireMatch false skips the check that every pattern matches a tool
+    ///        here: for an agent this one starts (a helper), whose tools a parent's
+    ///        globs must also cover.
+    /// @return The names removed now, sorted.
+    /// @throws std::invalid_argument naming every pattern that is empty, too long or
+    ///         (with requireMatch) matches no registered tool (a glob already
+    ///         withheld, or one matching a tool an earlier call removed, counts
+    ///         as matched), and the tools there are. Nothing is withheld then.
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns, bool requireMatch = true);
+
+    /// The globs withholdTools() keeps.
+    const std::vector<std::string>& withheldPatterns() const { return withheldPatterns_; }
+
+    /// Keep only the tools whose name matches one of `patterns` (the globs
+    /// withholdTools() takes): remove every other tool, and drop any tool registered
+    /// later whose name matches none, so an allow-list fails closed when an MCP
+    /// server or a skill adds a tool afterwards. Each call narrows: a tool must match
+    /// every list given. A tool withholdTools() also matches stays withheld.
+    /// @param requireMatch false skips the check that every pattern matches a tool
+    ///        here (a helper, a chat whose tools vary).
+    /// @param unmatched When set, receives the patterns that match no tool here.
+    /// @return The names removed now, sorted.
+    /// @throws std::invalid_argument as withholdTools() does. Nothing changes then.
+    std::vector<std::string> allowOnlyTools(const std::vector<std::string>& patterns, bool requireMatch = true,
+                                            std::vector<std::string>* unmatched = nullptr);
+
+    /// The lists allowOnlyTools() keeps, one per call.
+    const std::vector<std::vector<std::string>>& allowedPatternSets() const { return allowedPatternSets_; }
+
+    /// Whether withholdTools() or allowOnlyTools() keeps a tool of this name out.
+    bool isWithheld(const std::string& name) const;
+
+    /// Run this CONFIRM tool without asking, as a standing "always allow" grant
+    /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
+    /// tool is removed, so a tool registered later under the same name doesn't
+    /// inherit it.
+    /// @return false when no such tool is registered or it refuses standing grants.
+    /// @throws std::invalid_argument for a tool granted per scope (a command, a
+    ///         folder), which this would approve for every scope.
+    bool preApprove(const std::string& name);
+
+    /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
+    void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
+
+    /// Why `name` is switched off, "" when it isn't.
+    std::string offNotice(const std::string& name) const;
+
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
 
     /// Get the number of registered tools.
     size_t size() const;
 
-    /// Clear all registered tools.
+    /// Clear all registered tools. Withheld names stay withheld, and allow-lists stay.
     void clear();
 
     /// Format tools as a string for LLM system prompt.
@@ -84,6 +179,10 @@ public:
     /// @return empty string on success, error description on failure.
     static std::string validateArgsAgainstSchema(const std::vector<ToolParameter>& params,
                                                  const json& args);
+
+    /// Turn whole-string numbers and "true"/"false" into the declared type.
+    /// Anything else is returned unchanged for validation to judge.
+    static json coerceArgsToSchema(const std::vector<ToolParameter>& params, const json& args);
 
     // ---- Enable / disable ----
 
@@ -116,11 +215,47 @@ public:
     /// The store is checked before calling the confirm callback.
     void setAllowedToolsStore(std::shared_ptr<AllowedToolsStore> store);
 
+    // ---- Calls the user declined ----
+
+    /// The instruction put on a declined call: the Python agent's DECLINED_HINT.
+    static const char* declinedHint();
+
+    /// A new user message. Forgets what was declined last turn, and lets an
+    /// exact call the message asks for again be put to the user again.
+    void beginTurn(const std::string& userMessage);
+
+    /// A cleared chat starts with no declined calls.
+    void forgetDeclinedCalls();
+
+    /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
+    void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
+
 private:
+    /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
+    std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
+    void noteDeclined(const std::string& tool, const json& args);
+    void noteApproved(const std::string& tool, const json& args);
+
+    std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
+    std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
+    std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
+    std::string lastDeclined_;                          // this turn's latest declined call, as shown
+    std::set<std::string> approvedCalls_;               // calls the user approved in this chat
+    std::string unattendedRemedy_;
+
+    ToolPreCheck preCheck_;
+    ToolArgRewrite argRewrite_;
+    ToolPreApproval preApproval_;
+    ToolCallGate callGate_;
     std::map<std::string, ToolInfo> tools_;
+    std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
+    std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too
+    std::set<std::string> withheldNames_;        // tools withheld: removed, or dropped at registration
+    std::vector<std::vector<std::string>> allowedPatternSets_;  // a tool must match one glob of each
+    std::set<std::string> preApproved_;
 
     /// Convert string to lowercase for case-insensitive matching.
     static std::string toLower(const std::string& s);

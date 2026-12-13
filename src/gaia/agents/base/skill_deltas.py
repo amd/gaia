@@ -87,10 +87,10 @@ MAX_OVERLAY_TOKENS = 120
 #: write; the real bound on *resident* cost is MAX_OVERLAY_TOKENS above.
 MAX_PAYLOAD_CHARS = 2000
 
-#: Matches ``skill_library_tools.estimate_prompt_tokens`` (4 chars ≈ 1 token).
-#: Verified against tiktoken cl100k on the shipped skill corpus: 3.97 vs 4.00
-#: chars/token, i.e. within 1%. Kept local so this module stays importable
-#: without pulling in the agent tool stack.
+#: 4 chars ≈ 1 token. Verified against tiktoken cl100k on the shipped skill
+#: corpus: 3.97 vs 4.00 chars/token, i.e. within 1%. Undercounts CJK, which
+#: ``gaia.rag.text_units.estimate_tokens`` handles; kept local because importing
+#: ``gaia.rag`` loads the whole RAG SDK.
 _CHARS_PER_TOKEN = 4
 
 
@@ -304,6 +304,18 @@ def resolve_skill_body(
     )
 
 
+def _payload_text(payload: Dict[str, Any], key: str) -> Optional[str]:
+    """A payload value as text, or ``None`` when it is not text.
+
+    ``put_delta`` only ever stores text, so anything else is a hand-edited row.
+    ``str()`` would turn ``null`` into the instruction "None" and print a large
+    number differently from gaiacpp; skipping the row is what gaiacpp does too,
+    and both agents must give the same skill.
+    """
+    value = payload.get(key, "")
+    return value if isinstance(value, str) else None
+
+
 def _apply_bucket(
     section: Section,
     bucket: List[SkillDelta],
@@ -362,8 +374,17 @@ def _apply_bucket(
                     "authored text kept — re-approve to apply it to the new text",
                 )
             )
+        elif (body := _payload_text(winner.payload, "body")) is None:
+            notes.append(
+                ResolutionNote(
+                    winner.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
         else:
-            text = str(winner.payload.get("body", ""))
+            text = body
             notes.append(
                 ResolutionNote(winner.id, section.slug, "applied", "section replaced")
             )
@@ -373,8 +394,18 @@ def _apply_bucket(
     # own anchor, so these survive a digest change that whole-section edits do
     # not — but a miss is reported, never approximated.
     for delta in [d for d in bucket if d.kind == KIND_REPLACE_SNIPPET]:
-        old = str(delta.payload.get("old", ""))
-        new = str(delta.payload.get("new", ""))
+        old = _payload_text(delta.payload, "old")
+        new = _payload_text(delta.payload, "new")
+        if old is None or new is None:
+            notes.append(
+                ResolutionNote(
+                    delta.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
+            continue
         if not old or not find_snippet_spans(text, old):
             notes.append(
                 ResolutionNote(

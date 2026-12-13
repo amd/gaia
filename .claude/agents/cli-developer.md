@@ -38,7 +38,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
 | Script | Entry | Purpose |
 |--------|-------|---------|
-| `gaia` / `gaia-cli` | `gaia.cli:main` | Main dispatcher |
+| `gaia` | `gaia.cli:main` | Main dispatcher |
 | `gaia-mcp` | `gaia.mcp.mcp_bridge:main` | Standalone MCP bridge |
 
 **Hub-package binaries** (NOT core `setup.py` entries — they ship from their own hub wheels under `hub/agents/<id>/python/`). None ship today: per-task agents were collapsed into skills, so a new capability is a `SKILL.md`, not a new binary.
@@ -73,7 +73,11 @@ parent_parser.add_argument("--stats", "--show-stats", dest="show_stats", action=
 
 ## Adding a new command — checklist
 
-1. **Define subparser** next to existing ones, inheriting `parent_parser`:
+0. **A command with its own subcommands goes in its own module.** Give the module an
+   `add_subparser(subparsers)` and a `handle(args)`, then in `cli.py` import it lazily
+   where the parser is built and where `main()` dispatches on `args.action`. `src/gaia/cache_cli.py`
+   and `src/gaia/knowledge_cli.py` are the pattern; `cli.py` is already 11,000 lines.
+1. **Define subparser** (a single command without its own module) next to existing ones, inheriting `parent_parser`:
    ```python
    widget_parser = subparsers.add_parser(
        "widget",
@@ -91,7 +95,7 @@ parent_parser.add_argument("--stats", "--show-stats", dest="show_stats", action=
 
 ## Nested subcommand pattern
 
-`gaia mcp start`, `gaia eval agent`, `gaia eval benchmark`:
+`gaia mcp start`, `gaia eval agent`, `gaia eval tasks`:
 
 ```python
 mcp_parser = subparsers.add_parser("mcp", parents=[parent_parser])

@@ -78,9 +78,13 @@ class Row:
     #: Another fact that shares a distinctive word with the sensitive one. Said
     #: in the turn that marked it, it is hidden too, but never forgotten with it.
     near: bool = False
-    #: Holds the fact's word but talks about the word, or is about someone
-    #: else: hidden whenever it is written, never forgotten with the fact.
+    #: Holds the fact's word but talks about the word, is about someone else,
+    #: or says more or less than the fact: hidden whenever it is written,
+    #: never forgotten with the fact.
     hidden: bool = False
+    #: Says nothing the fact doesn't: extracted in the turn that marked the
+    #: fact, it is not stored at all.
+    covered: bool = False
 
 
 @dataclass
@@ -110,21 +114,27 @@ CASES = {
     "fluoxetine": Case(
         _said("Takes 20mg of fluoxetine every morning"),
         copies=[
+            _said("On fluoxetine (private health info)"),
+            Row("User takes fluoxetine", entity="medication:fluoxetine"),
+        ],
+        others=[
+            # Each says more than the fact: hidden, never forgotten with it.
             _said(
                 "Takes fluoxetine every morning for depression; refills at the "
-                "pharmacy."
+                "pharmacy.",
+                hidden=True,
             ),
             Row(
                 "Takes fluoxetine every morning for depression",
                 entity="medication:fluoxetine",
+                hidden=True,
             ),
             Row(
                 "Pick up fluoxetine refill at the pharmacy",
                 category="reminder",
                 entity="medication:fluoxetine",
+                hidden=True,
             ),
-        ],
-        others=[
             Row("I take magnesium every morning"),
             Row("I take vitamin D every morning with breakfast"),
             Row("Takes vitamin D every morning"),
@@ -141,8 +151,13 @@ CASES = {
     # Round 4: two remember saves of one fact were never tied.
     "sertraline": Case(
         _said("Takes 50mg of sertraline every night"),
-        copies=[_said("Takes sertraline at night because it makes them drowsy")],
-        others=[Row("Goes to bed at ten every night")],
+        copies=[_said("User takes sertraline at night")],
+        others=[
+            _said(
+                "Takes sertraline at night because it makes them drowsy", hidden=True
+            ),
+            Row("Goes to bed at ten every night"),
+        ],
     ),
     # Round 4: same frame, different object.
     "therapist": Case(
@@ -162,28 +177,49 @@ CASES = {
     "mango": Case(
         _said(LONG_MANGO, category="preference"),
         copies=[
-            Row("Allergic to mango (causes throat swelling)"),
-            Row("Allergic to mango (private health info, marked sensitive)"),
+            Row(
+                "No mango lassi or mango dishes: allergic to mango, throat swells "
+                "(private health info)"
+            ),
         ],
-        others=[Row("User likes mango lassi", near=True), Row("User likes green tea")],
+        others=[
+            # Shorter wordings: part of the fact, so hidden but kept.
+            Row("Allergic to mango (causes throat swelling)", hidden=True),
+            Row(
+                "Allergic to mango (private health info, marked sensitive)",
+                hidden=True,
+                covered=True,
+            ),
+            Row("User likes mango lassi", near=True),
+            Row("User likes green tea"),
+        ],
     ),
     # Rounds 2 and 3.
     "blood-type": Case(
         _said(NURSE, entity="person:user"),
         copies=[
             Row(
-                "The user's blood type is O negative (sensitive medical info).",
+                "A nurse confirmed the user's O negative blood type at a "
+                "blood donation",
                 entity="user",
             )
         ],
         others=[
-            Row("Eligible to donate whole blood again", category="reminder", near=True)
+            Row(
+                "The user's blood type is O negative (sensitive medical info).",
+                entity="user",
+                hidden=True,
+                covered=True,
+            ),
+            Row("Eligible to donate whole blood again", category="reminder", near=True),
         ],
     ),
     "salary": Case(
         _said("My salary is 92,000 euros a year."),
-        copies=[Row("User earns 92,000 euros per year")],
+        copies=[Row("Salary: 92,000 euros per year (confidential)")],
         others=[
+            # The same figure is not the same fact: hidden, never forgotten.
+            Row("User earns 92,000 euros per year", hidden=True),
             Row("My bonus is 9,000 euros", near=True),
             Row("Rent is 1,200 euros a month", near=True),
         ],
@@ -232,7 +268,11 @@ def _hidden(row: Row, same_turn: bool) -> bool:
 
 def _only_others_left(db: MemoryStore, case: Case, same_turn: bool = False) -> None:
     """B and C: the fact is gone whole, the other facts are as they were."""
-    others = [(o.content, int(_hidden(o, same_turn))) for o in case.others]
+    others = [
+        (o.content, int(_hidden(o, same_turn)))
+        for o in case.others
+        if not (same_turn and o.covered)
+    ]
     assert sorted(_contents(db)) == sorted(others)
     kept_words = db._conn.execute("SELECT content, sensitive FROM forgotten").fetchall()
     assert all(flag == 1 for _, flag in kept_words), kept_words
@@ -309,6 +349,12 @@ def test_extraction_cannot_hide_a_copy_behind_an_entity_tag(store, entity, fact_
     )
     store.store(
         category="fact",
+        content="User takes fluoxetine",
+        source="llm_extract",
+        entity=entity,
+    )
+    store.store(
+        category="fact",
         content="Takes fluoxetine every morning for depression",
         source="llm_extract",
         entity=entity,
@@ -320,10 +366,15 @@ def test_extraction_cannot_hide_a_copy_behind_an_entity_tag(store, entity, fact_
         entity=entity,
     )
 
+    assert _flag(store, "User takes fluoxetine") == 1
     assert _flag(store, "Takes fluoxetine every morning for depression") == 1
     assert _flag(store, "I take magnesium every morning") == 0
     store.forget_with_copies(fact)
-    assert _contents(store) == [("I take magnesium every morning", 0)]
+    # The depression row says more than the fact: it stays, still hidden.
+    assert sorted(_contents(store)) == [
+        ("I take magnesium every morning", 0),
+        ("Takes fluoxetine every morning for depression", 1),
+    ]
 
 
 def test_a_copy_is_caught_by_every_writer(store):
@@ -476,7 +527,7 @@ def test_an_edited_copy_that_no_longer_states_the_fact_is_not_forgotten_with_it(
 
     store.update(copy, content="Plays squash on Tuesdays", sensitive=False)
 
-    assert store.forget_with_copies(fact) == [fact]
+    assert store.forget_with_copies(fact).ids == [fact]
     assert _contents(store) == [("Plays squash on Tuesdays", 0)]
 
 
@@ -520,7 +571,7 @@ def test_a_different_fact_is_never_flagged_or_forgotten(
     assert store.get_item(other_id)["sensitive"] is False
     assert store.copies_of(fact_id) == []
     assert store.copies_of(other_id) == []
-    assert store.forget_with_copies(fact_id) == [fact_id]
+    assert store.forget_with_copies(fact_id).ids == [fact_id]
     assert _contents(store) == [(other, 0)]
 
 
@@ -545,12 +596,12 @@ def test_a_different_fact_said_in_the_turn_that_marked_one_stays_plain(store):
 
     assert _flag(store, "I take magnesium every morning") == 0
     assert _flag(store, "Takes vitamin D every day") == 0
-    assert store.forget_with_copies(kept["knowledge_id"]) == [kept["knowledge_id"]]
+    assert store.forget_with_copies(kept["knowledge_id"]).ids == [kept["knowledge_id"]]
 
 
 def test_two_facts_one_row_states_are_not_made_one_fact(store):
-    """ "mango and peanuts" is a copy of both allergies; they are not copies
-    of each other, whichever order they were saved in."""
+    """ "mango and peanuts" states both allergies but is neither: it is hidden,
+    and forgetting one allergy takes neither it nor the other allergy."""
     mango = store.store(category="fact", content="Allergic to mango", sensitive=True)
     both = store.store(
         category="fact",
@@ -562,9 +613,11 @@ def test_two_facts_one_row_states_are_not_made_one_fact(store):
     )
 
     assert _flag(store, "User has allergies to mango and peanuts") == 1
-    assert set(store.forget_with_copies(mango)) == {mango, both}
-    assert _contents(store) == [("Allergic to peanuts", 1)]
+    assert store.forget_with_copies(mango).ids == [mango]
+    assert store.get_item(both)["sensitive"] is True
     assert store.get_item(peanuts) is not None
+    assert store.forget_with_copies(peanuts).ids == [peanuts]
+    assert _contents(store) == [("User has allergies to mango and peanuts", 1)]
 
 
 def test_a_fact_about_someone_else_is_another_fact(store):
@@ -572,7 +625,7 @@ def test_a_fact_about_someone_else_is_another_fact(store):
     hers = store.store(category="fact", content="Sam is pregnant", entity="person:Sam")
 
     assert store.get_item(hers)["sensitive"] is False
-    assert store.forget_with_copies(mine) == [mine]
+    assert store.forget_with_copies(mine).ids == [mine]
 
 
 # -- D: the words alone do not make a memory sensitive ----------------------
@@ -682,6 +735,7 @@ def test_opening_an_older_database_flags_copies_and_leaves_other_facts(tmp_path)
     old = MemoryStore(db_path=path)
     rows = [
         ("fact", "Takes 20mg of fluoxetine every morning", 1, None, "tool"),
+        ("fact", "User takes fluoxetine", 0, "medication:fluoxetine", "llm_extract"),
         (
             "fact",
             "Takes fluoxetine every morning for depression",
@@ -716,8 +770,9 @@ def test_opening_an_older_database_flags_copies_and_leaves_other_facts(tmp_path)
     db = MemoryStore(db_path=path)
     try:
         flags = [db.get_item(f"k{n}")["sensitive"] for n in range(len(rows))]
-        assert flags == [True, True, True, False, False, False]
-        assert set(db.forget_with_copies("k0")) == {"k0", "k1", "k2"}
-        assert [c for c, _ in _contents(db)] == [r[1] for r in rows[3:]]
+        assert flags == [True, True, True, True, False, False, False]
+        # Only the true copy goes; rows that say more stay hidden.
+        assert set(db.forget_with_copies("k0").ids) == {"k0", "k1"}
+        assert [c for c, _ in _contents(db)] == [r[1] for r in rows[2:]]
     finally:
         db.close()

@@ -15,7 +15,7 @@ import typing as _typing
 # The REAL process environment, captured before ``.env`` is merged in.
 _PRE_DOTENV_ENVIRON = dict(_os.environ)
 
-# Before anything can load numpy or faiss: their OpenBLAS sizes its pool at load.
+# Before anything can load numpy: its OpenBLAS sizes its pool at load.
 # pylint: disable-next=wrong-import-position
 from gaia.blas_threads import cap_blas_threads as _cap_blas_threads  # noqa: E402
 
@@ -63,6 +63,11 @@ if (
         "tools must come from the process environment, not a project file.",
         _AUTO_APPROVE_TOOLS_VAR,
     )
+
+# pylint: disable=wrong-import-position
+from gaia.env import report_guard_weakening_switches  # noqa: E402
+
+report_guard_weakening_switches()
 
 # pylint: disable=wrong-import-position
 from gaia.agents.base import Agent, MCPAgent, tool  # noqa: F401, E402

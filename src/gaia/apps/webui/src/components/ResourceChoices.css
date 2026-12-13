@@ -1,0 +1,93 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.resource-choices {
+    display: grid;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--text-primary);
+}
+
+/* This PC's stats and the model's side by side, so the chooser stays short. */
+.resource-choices-groups {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 20px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+.resource-choices-group {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.resource-choices-group legend {
+    padding: 0;
+    margin-block-end: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.resource-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-height: 26px;
+    cursor: pointer;
+}
+.resource-choice input { flex-shrink: 0; margin: 3px 0 0; accent-color: var(--accent-solid); }
+.resource-choice > span:first-of-type { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+/* Why a stat isn't showing, under its name so two columns still fit. */
+.resource-choice-note {
+    flex-basis: 100%;
+    margin-block-start: -4px;
+    padding-inline-start: 21px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.resource-choice { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
+.resource-choice-auto { font-weight: 500; }
+
+.resource-choices-unit {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+.resource-unit-seg {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+}
+.resource-unit-seg button {
+    padding: 3px 10px;
+    border: 0;
+    background: var(--bg-input);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.resource-unit-seg button + button { border-inline-start: 1px solid var(--border); }
+.resource-unit-seg button.is-on {
+    background: var(--accent-fill);
+    color: var(--accent-fill-text);
+    font-weight: 600;
+}
+.resource-unit-seg button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
+
+.resource-choices-reset { justify-self: start; }
+
+/* In the strip's popover. */
+.popover.resource-chooser-popover { width: min(360px, calc(100vw - 32px)); }
+.resource-chooser { padding: 8px 10px 10px; }

@@ -24,7 +24,7 @@ from gaia.ui.tunnel import (
     _StaleNgrokError,
 )
 
-_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "4200"]
+_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false", "4200"]
 
 # ngrok 3's real ERR_NGROK_108 output, console and logfmt forms.
 _SESSION_LIMIT_CONSOLE = (
@@ -295,11 +295,6 @@ def _startable(monkeypatch, output: bytes):
     monkeypatch.setattr(tunnel_mod, "_check_ngrok_authtoken_configured", lambda: True)
     manager = TunnelManager(port=4200)
     manager._find_ngrok = lambda: "ngrok"
-
-    async def _no_ip():
-        manager._public_ip = None
-
-    manager._fetch_public_ip = _no_ip
     return manager
 
 

@@ -21,6 +21,7 @@ from gaia.connectors.mcp_server import McpServerHandler, _rederived_env
 from gaia.connectors.store import SERVICE_NAME
 from gaia.mcp.client.config import MCPConfig
 from gaia.mcp.client.mcp_client import _resolve_keyring_refs
+from gaia.project_trust import TRUSTED, remember_folder_trust
 
 OLD_GITHUB_SLOT = f"{_GITHUB.id}:GITHUB_TOKEN"
 
@@ -180,6 +181,7 @@ def test_hand_added_server_is_left_as_written(gaia_home):
 def test_project_local_file_is_left_as_written():
     local = {"command": "node", "args": ["./my-github-fork.js"], "env": {}}
     _write(Path.cwd() / "mcp_servers.json", {_GITHUB.id: local})
+    remember_folder_trust(Path.cwd(), TRUSTED)
 
     assert MCPConfig().get_server(_GITHUB.id) == local
 

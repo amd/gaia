@@ -184,7 +184,8 @@ applies the new model's level. With the full context:
   name, a name that differs from its folder, a missing or very long description
   — still loads, with a warning in the log saying what was relaxed. Skills in
   `~/.claude/skills` stay loadable by name but unlisted. Without the full
-  context, project skills are loadable by name but unlisted too.
+  context, project skills are loadable by name but unlisted too, once you trust
+  the folder (see [Trusting a folder](#trusting-a-folder)).
 
 Both come from the root chosen below. Outside a project, a working directory
 that holds an `AGENTS.md` or `CLAUDE.md` still has it read, but the agent never
@@ -231,10 +232,23 @@ session there.
 - **Don't trust:** the folder is treated as `off`: its files stay out of the
   prompt, and GAIA does not ask again.
 - **Nobody to ask** (`gaia -p`, a pipe, a script): an unanswered folder is not
-  loaded and nothing waits. `--full-access`, and Full access in the apps, count
-  as trusting every folder without asking.
+  loaded and nothing waits. A one-line note on stderr names the folder; run
+  `gaia project trust add` there once to load it in later runs. `--full-access`, and
+  Full access in the apps, count as trusting every folder without asking.
 - **`project_context full`** is your own choice, so it never asks, and
   **`off`** never loads. Only `auto` consults the saved answers.
+
+The agent loads a project's skills only from a trusted folder, whatever the
+model and setting: in a folder you declined or never answered for, its
+`list_skills` and `load_skill` tools do not see the project's `.claude/skills`,
+including the `.claude/skills` of a working directory outside any repository,
+and the folder's `.claude/settings.json` does not turn Claude Code plugins on.
+Asked for one of those skills, the agent names the folder and the command that
+trusts it, `gaia trust add <folder>`, which takes effect in the same chat.
+`project_context full` and Full access count as trusting the folder here too.
+Your own skills, GAIA's built-in skills, and `~/.claude/skills` are not the
+folder's, so its answer does not affect them. `gaia skill list` and Settings ›
+Skills still show every project skill, since you are the one looking.
 
 The answer belongs to the folder, not to what is in it. GAIA saves it under the
 folder's path, with links resolved, and not against the files themselves, so a
@@ -244,8 +258,13 @@ and a declined one stays off. Working in a subfolder of a repository uses the
 repository's answer. A moved or renamed folder, or a second clone, is a new path,
 so GAIA asks about it again.
 
-A folder with none of these files is never asked about until one appears. To
-forget an answer, delete its entry from `project_trust.json`, or the whole file.
+A folder with none of these files is never asked about until one appears.
+
+Use `gaia project trust` (or `gaia trust`) to inspect and manage saved answers:
+
+- **List answers:** `gaia project trust list` (or `--json` for scripts) shows every saved folder, its decision and timestamp, and flags folders no longer on disk.
+- **Trust or decline ahead of time:** `gaia project trust add [folder]` or `gaia project trust decline [folder]` records an answer in advance (defaulting to the enclosing repository), allowing headless runs (`gaia -p`) to load trusted guidance without `--full-access`. Only you can trust a folder: the agent cannot run these commands, and a `trusted` answer it tries to save is refused.
+- **Forget answers:** `gaia project trust forget [folder]` clears an entry so GAIA asks again next time. Use `--missing` to prune deleted folders, or `--all` (`-y` to skip confirmation) to clear the entire store.
 
 ## Caching
 

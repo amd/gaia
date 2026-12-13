@@ -138,7 +138,12 @@ def connected_under_old_client(shared_keyring):
 def lock_held_elsewhere(shared_keyring):
     """Another OS process holding the google connection lock."""
     holder = subprocess.Popen(
-        [sys.executable, "-c", _HOLDER, str(_refresh_lock.lock_path("google"))],
+        [
+            sys.executable,
+            "-c",
+            _HOLDER,
+            str(_refresh_lock.account_lock_path("google", "default")),
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -225,7 +230,7 @@ def test_a_killed_forward_is_recovered_before_a_new_read(
 
     from gaia.connectors import store
 
-    assert store.has_forward_recovery("google")
+    assert store.forward_recovery_slot("google") is not None
     assert store.peek_provider_credentials("google")["client_id"] == NEW_CLIENT
 
     # The normal reader takes the lock, restores the marker, and only then
@@ -233,7 +238,7 @@ def test_a_killed_forward_is_recovered_before_a_new_read(
     provider, connection = tokens.load_current_connection("google")
     assert provider.client_id == OLD_CLIENT
     assert connection["refresh_token"] == "old-refresh"
-    assert not store.has_forward_recovery("google")
+    assert store.forward_recovery_slot("google") is None
 
 
 def test_a_disconnect_after_a_killed_forward_is_not_undone(
@@ -245,7 +250,7 @@ def test_a_disconnect_after_a_killed_forward_is_not_undone(
     _forward_in_another_process(shared_keyring, kill_after_client_write=True)
     store.delete_connection("google")
 
-    assert not store.has_forward_recovery("google")
+    assert store.forward_recovery_slot("google") is None
     assert peek_connection("google") is None
     assert tokens.load_current_connection("google")[1] is None
     assert peek_connection("google") is None
@@ -269,7 +274,7 @@ def test_a_reconnect_after_a_killed_forward_is_not_rolled_back(
         client_id_hash=fresh.client_id_hash,
     )
 
-    assert not store.has_forward_recovery("google")
+    assert store.forward_recovery_slot("google") is None
     provider, connection = tokens.load_current_connection("google")
     assert provider.client_id == NEW_CLIENT
     assert connection["refresh_token"] == "reconnected-refresh"
@@ -309,7 +314,7 @@ def test_a_corrupt_recovery_marker_is_cleared_by_a_disconnect(
     with pytest.raises(ConnectorsError, match="recovery record"):
         tokens.load_current_connection("google")
     store.delete_connection("google")
-    assert not store.has_forward_recovery("google")
+    assert store.forward_recovery_slot("google") is None
     assert tokens.load_current_connection("google")[1] is None
 
 
@@ -403,7 +408,7 @@ def _busy_error():
 
     with pytest.raises(ConnectionBusyError) as exc:
         _authorize_access(
-            provider="google", scopes=[GMAIL], agent_id=None, account_email="default"
+            provider="google", scopes=[GMAIL], agent_id=None, slot="default"
         )
     return exc.value
 
@@ -456,7 +461,7 @@ def test_the_daemon_keeps_its_forward_while_the_connection_is_busy(busy_mismatch
 
     def mint(*, provider, scopes, agent_id):
         _authorize_access(
-            provider=provider, scopes=scopes, agent_id=None, account_email="default"
+            provider=provider, scopes=scopes, agent_id=None, slot="default"
         )
         return ("token", 1_900_000_000.0)
 
@@ -644,7 +649,7 @@ def test_a_mismatch_is_not_cleared_while_another_thread_here_holds_the_lock(
     holding, release = threading.Event(), threading.Event()
 
     def hold():
-        with _refresh_lock.held_sync("google"):
+        with _refresh_lock.held_account_sync("google", "default"):
             holding.set()
             release.wait(_CHILD_TIMEOUT)
 
@@ -657,7 +662,7 @@ def test_a_mismatch_is_not_cleared_while_another_thread_here_holds_the_lock(
                 provider="google",
                 scopes=[GMAIL],
                 agent_id=None,
-                account_email="default",
+                slot="default",
             )
         assert _stored_refresh_token() == "forwarded-refresh"
     finally:

@@ -5,7 +5,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PermissionPrompt } from '../PermissionPrompt';
+import { CodeBlock, PermissionPrompt } from '../PermissionPrompt';
 import { editLines, fileText, fileUnseen } from '../PermissionChangePreview';
 import { unseenWith, visibleWith } from '../CalendarApproval';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -216,6 +216,55 @@ describe('a file preview shows every direction and invisible mark', () => {
         const diff = screen.getByTestId('perm-edit-diff');
         expect(diff.getAttribute('dir')).toBe('ltr');
         expect(getComputedStyle(diff).unicodeBidi).toBe('isolate');
+    });
+
+    // #7545: plain bidi draws numbers after an RTL run backwards.
+    it.each([
+        ['x = ع 10 - 3', ['ع']],
+        ['x = ١٠ - ٣', ['١٠', '٣']],
+        ['x = ע 10 - 3', ['ע']],
+        ['ع١٠ - 3', ['ع', '١٠']],
+        ['title = "مرحبا بالعالم" 10', ['مرحبا بالعالم']],
+        ['السعر 10 دولار', ['السعر 10 دولار']],
+        ['السعر ١٠ دولار', ['السعر ١٠ دولار']],
+    ])('isolates each RTL run in %j so the numbers stay put', (content, runs) => {
+        show('write_file', { file_path: 'a.py', content: `${content}\n` });
+
+        const write = screen.getByTestId('perm-write-preview');
+        expect(write.textContent).toBe(content);
+        expect([...write.querySelectorAll('bdi')].map((run) => run.textContent)).toEqual(runs);
+    });
+
+    it('isolates RTL runs in an edit line too', () => {
+        show('edit_file', { file_path: 'a.py', old_content: 'x = 1\n', new_content: 'x = ع 10 - 3\n' });
+
+        const diff = screen.getByTestId('perm-edit-diff');
+        const added = diff.querySelector('.render-diff__line--added');
+        expect(added?.textContent).toBe('+x = ع 10 - 3');
+        expect([...(added?.querySelectorAll('bdi') ?? [])].map((run) => run.textContent)).toEqual(['ع']);
+    });
+
+    it('isolates RTL runs in a calendar title too', () => {
+        show('calendar/create_calendar_event', {
+            title: 'x = ع 10 - 3', start: '2026-11-03T09:00:00-05:00', end: '2026-11-03T10:00:00-05:00',
+            notify_attendees: [], calendar_account: 'me@x.com',
+        });
+
+        const facts = screen.getByTestId('perm-calendar');
+        expect(facts.textContent).toContain('x = ع 10 - 3');
+        const runs = [...facts.querySelectorAll('bdi')]
+            .filter((run) => run.parentElement?.tagName === 'BDI')
+            .map((run) => run.textContent);
+        expect(runs).toEqual(['ع']);
+    });
+
+    it('leaves tool output in the activity panel exactly as it rendered', () => {
+        const { container, rerender } = render(<CodeBlock code="x = ع 10 - 3" testId="plain-code" />);
+        expect(container.querySelectorAll('bdi')).toHaveLength(0);
+        expect(screen.getByTestId('plain-code').textContent).toBe('x = ع 10 - 3');
+
+        rerender(<CodeBlock code="x = ع 10 - 3" testId="plain-code" isolateRuns />);
+        expect([...container.querySelectorAll('bdi')].map((run) => run.textContent)).toEqual(['ع']);
     });
 });
 

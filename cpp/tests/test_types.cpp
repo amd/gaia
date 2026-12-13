@@ -1,6 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
+#include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/types.h>
 
@@ -73,7 +75,7 @@ TEST(TypesTest, ParamTypeToString) {
 
 TEST(TypesTest, AgentConfigDefaults) {
     AgentConfig config;
-    EXPECT_EQ(config.maxSteps, 20);
+    EXPECT_EQ(config.maxSteps, 50);
     EXPECT_EQ(config.maxPlanIterations, 3);
     EXPECT_EQ(config.maxConsecutiveRepeats, 4);
     EXPECT_EQ(config.contextSize, 16384);
@@ -108,7 +110,7 @@ TEST(TypesTest, AgentConfigToJson) {
     EXPECT_EQ(j["maxTokens"], 8192);
     EXPECT_DOUBLE_EQ(j["temperature"].get<double>(), 0.5);
     EXPECT_EQ(j["debug"], true);
-    EXPECT_EQ(j["maxSteps"], 20);
+    EXPECT_EQ(j["maxSteps"], 50);
     EXPECT_EQ(j["contextSize"], 16384);
 }
 
@@ -137,9 +139,120 @@ TEST(TypesTest, AgentConfigFromJsonPartial) {
     AgentConfig config = AgentConfig::fromJson(j);
     EXPECT_EQ(config.maxTokens, 512);
     EXPECT_TRUE(config.debug);
-    EXPECT_EQ(config.maxSteps, 20);           // default
+    EXPECT_EQ(config.maxSteps, 50);           // default
     EXPECT_EQ(config.contextSize, 16384);     // default
     EXPECT_DOUBLE_EQ(config.temperature, 0.7); // default
+}
+
+TEST(TypesTest, ReasoningEffortRoundTripsAndDefaultsToUnset) {
+    EXPECT_EQ(AgentConfig{}.reasoningEffort, "") << "unset: no reasoning_effort is sent";
+    AgentConfig config;
+    config.reasoningEffort = "high";
+    EXPECT_EQ(config.toJson()["reasoningEffort"], "high");
+    EXPECT_EQ(AgentConfig::fromJson(config.toJson()).reasoningEffort, "high");
+}
+
+TEST(TypesTest, ReasoningEffortMustBeOneWord) {
+    for (const char* ok : {"", "low", "medium", "high", "xhigh", "max", "very_high", "level-2"}) {
+        EXPECT_TRUE(validReasoningEffort(ok)) << ok;
+    }
+    for (const char* bad : {"High", "very high", "low;", "\"high\"", "lowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+                            "-", "_", "---", "5", "-high", " high", "high\n", "h\xc3\xa9"}) {
+        EXPECT_FALSE(validReasoningEffort(bad)) << bad;
+    }
+    EXPECT_THROW(AgentConfig::fromJson(json{{"reasoningEffort", "very high"}}), std::invalid_argument);
+}
+
+TEST(TypesTest, AgentConfigNeverSerializesApiKey) {
+    AgentConfig config;
+    config.apiKey = "sk-secret";
+    config.apiKeyEnv = "MY_KEY";
+    const std::string dumped = config.toJson().dump();
+    EXPECT_EQ(dumped.find("sk-secret"), std::string::npos);
+    EXPECT_EQ(config.toJson()["apiKeyEnv"], "MY_KEY");
+}
+
+TEST(TypesTest, AgentConfigRejectsApiKeyInFile) {
+    json j;
+    j["apiKey"] = "sk-secret";
+    EXPECT_THROW(AgentConfig::fromJson(j), std::invalid_argument);
+}
+
+TEST(TypesTest, ApiKeyHeaderDefaultsToBearerAuthorization) {
+    EXPECT_EQ(apiKeyHeaderFor("k1", ""), (std::pair<std::string, std::string>{"Authorization", "Bearer k1"}));
+    EXPECT_EQ(apiKeyHeaderFor("k1", "api-key"), (std::pair<std::string, std::string>{"api-key", "k1"}));
+    // Naming Authorization sends the bare key, for a gateway that wants no Bearer prefix.
+    EXPECT_EQ(apiKeyHeaderFor("k1", "Authorization"), (std::pair<std::string, std::string>{"Authorization", "k1"}));
+}
+
+TEST(TypesTest, ApiKeyHeaderMustBeAHeaderName) {
+    for (const char* ok : {"api-key", "Ocp-Apim-Subscription-Key", "X_Key.1", "Authorization"}) {
+        EXPECT_TRUE(validApiKeyHeader(ok)) << ok;
+    }
+    for (const char* bad : {"", "api key", "api-key:", "x\r\nInjected: 1", "k\xc3\xa9y", "(key)", "a/b",
+                            "Content-Type", "content-length", "Host", "Transfer-Encoding"}) {
+        EXPECT_FALSE(validApiKeyHeader(bad)) << bad;
+        if (!*bad) continue;  // empty is "no header": Authorization: Bearer
+        EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", bad}}), std::invalid_argument) << bad;
+        EXPECT_THROW(apiKeyHeaderFor("k1", bad), std::invalid_argument) << bad;
+    }
+    AgentConfig c = AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}});
+    EXPECT_EQ(c.apiKeyHeader, "api-key");
+    c.apiKey = "sk-secret";
+    EXPECT_EQ(c.toJson()["apiKeyHeader"], "api-key");
+    EXPECT_EQ(c.toJson().dump().find("sk-secret"), std::string::npos);
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).apiKeyHeader, "api-key");
+    // A key still never comes from the file, whatever header it would go in.
+    EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}, {"apiKey", "sk-secret"}}),
+                 std::invalid_argument);
+}
+
+TEST(TypesTest, ResolveApiKeyOrder) {
+    AgentConfig config;
+    config.apiKey = "direct";
+    EXPECT_EQ(resolveApiKey(config), "direct");
+
+    config.apiKey.clear();
+    config.apiKeyEnv = "GAIA_TEST_UNSET_KEY_VAR_12345";
+    EXPECT_THROW(resolveApiKey(config), std::invalid_argument);
+
+#ifndef _WIN32
+    setenv("LEMONADE_API_KEY", "lemonade-key", 1);
+    unsetenv("GAIA_API_KEY");
+    config.apiKeyEnv.clear();
+    config.baseUrl = "http://127.0.0.1:13305/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "lemonade-key");
+    config.baseUrl = "https://api.example.com/v1";
+    EXPECT_EQ(resolveApiKey(config), "") << "the local Lemonade key must not leave the machine";
+    config.baseUrl = "http://127.evil.example/v1";
+    EXPECT_EQ(resolveApiKey(config), "");
+    unsetenv("LEMONADE_API_KEY");
+
+    setenv("GAIA_TEST_KEY_VAR", "from-env", 1);
+    config.apiKeyEnv = "GAIA_TEST_KEY_VAR";
+    EXPECT_EQ(resolveApiKey(config), "from-env");
+    unsetenv("GAIA_TEST_KEY_VAR");
+#endif
+}
+
+// LEMONADE_API_KEY goes to the server LEMONADE_BASE_URL names, wherever it is, and to no other host (#10215).
+TEST(TypesTest, ResolveApiKeySendsTheLemonadeKeyToTheServerLemonadeBaseUrlNames) {
+    testsupport::EnvGuard url("LEMONADE_BASE_URL"), key("LEMONADE_API_KEY"), gaiaKey("GAIA_API_KEY");
+    gaiaKey.clear();
+    key.set("remote-key");
+    url.set("http://192.168.1.50:8000/api/v1");
+    AgentConfig config;
+    config.baseUrl = "http://192.168.1.50:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "remote-key");
+    config.baseUrl = "http://192.168.1.50:8000/api/v0/";
+    EXPECT_EQ(resolveApiKey(config), "remote-key");
+    config.baseUrl = "http://10.0.0.9:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "") << "a --base-url elsewhere got LEMONADE_BASE_URL's key";
+    config.baseUrl = "http://127.0.0.1:13305/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "remote-key") << "loopback is unchanged";
+    url.clear();
+    config.baseUrl = "http://192.168.1.50:8000/api/v1";
+    EXPECT_EQ(resolveApiKey(config), "") << "no LEMONADE_BASE_URL, no remote server";
 }
 
 TEST(TypesTest, AgentConfigValidateEmptyBaseUrl) {
@@ -185,7 +298,7 @@ TEST(TypesTest, AgentConfigFromJsonFileNotFound) {
 
 TEST(TypesTest, AgentConfigFromJsonFileMalformed) {
     // Write a temp file with invalid JSON
-    std::string tmpPath = (std::filesystem::temp_directory_path() / "gaia_test_malformed.json").string();
+    std::string tmpPath = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_test_malformed.json")).string();
     {
         std::ofstream f(tmpPath);
         f << "{ invalid json }";
@@ -195,7 +308,7 @@ TEST(TypesTest, AgentConfigFromJsonFileMalformed) {
 }
 
 TEST(TypesTest, AgentConfigFromJsonFileValid) {
-    std::string tmpPath = (std::filesystem::temp_directory_path() / "gaia_test_valid.json").string();
+    std::string tmpPath = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_test_valid.json")).string();
     {
         std::ofstream f(tmpPath);
         f << R"({"maxSteps": 5, "maxTokens": 1024, "temperature": 0.3})";
@@ -360,4 +473,27 @@ TEST(TypesTest, ParsedResponseDefaults) {
     EXPECT_FALSE(parsed.toolName.has_value());
     EXPECT_FALSE(parsed.toolArgs.has_value());
     EXPECT_FALSE(parsed.plan.has_value());
+}
+
+TEST(TypesTest, AToolResultWithNoCallIdIsSentAsAUserMessage) {
+    Message msg;
+    msg.role = MessageRole::TOOL;
+    msg.content = "{\"ok\":true}";
+    msg.name = "read_file";
+    json j = msg.toJson();
+    EXPECT_EQ(j["role"], "user");
+    EXPECT_EQ(j["content"], "[Result from read_file]: {\"ok\":true}");
+    EXPECT_FALSE(j.contains("tool_call_id"));
+    EXPECT_FALSE(j.contains("name"));
+
+    msg.name.reset();
+    EXPECT_EQ(msg.toJson()["content"], "[Result from tool]: {\"ok\":true}");
+}
+
+TEST(IsLoopbackUrlTest, AnAddressWithASignInPartIsNeverTreatedAsLoopback) {
+    EXPECT_TRUE(isLoopbackUrl("http://127.0.0.1:13305/api/v1"));
+    EXPECT_TRUE(isLoopbackUrl("http://localhost:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://user:pw-example@127.0.0.1:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://localhost:1@example.com/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://127.0.0.1@example.com/"));
 }

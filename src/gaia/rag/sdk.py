@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -21,7 +22,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -33,35 +34,31 @@ except ImportError:
     except ImportError:
         PdfReader = None
 
-# Not just ImportError: an arch-mismatched faiss build raises RuntimeError/OSError
-# at import. Treat that the same as "not installed" so a bad install can't crash
-# every module that transitively imports RAG; the loud, actionable error is
-# deferred to RAGSDK._check_dependencies() at point of use.
 # RAG embeds via Lemonade (self.embedder.embeddings); never sentence-transformers.
-try:
-    import faiss
-except Exception:  # pylint: disable=broad-except
-    faiss = None
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_MODEL_NAME,
     EMBED_MAX_CHARS,
     EMBEDDER_LLAMACPP_ARGS,
     EMBEDDER_UBATCH_TOKENS,
+    RERANK_QUERY_MAX_CHARS,
+    RERANKER_LLAMACPP_ARGS,
     resident_vision_model,
     resolve_default_vision_model,
+    resolve_local_chat_model,
     vision_off_reason,
 )
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
+from gaia.rag.docx_utils import WordReadError
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
+from gaia.rag.pdf_utils import pdf_parse_limits
 from gaia.rag.text_units import (
     SENTENCE_BREAK,
     estimate_tokens,
@@ -82,7 +79,10 @@ from gaia.utils.file_lock import (
     write_bytes_atomic,
     write_text_atomic,
 )
+from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
+from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -90,10 +90,6 @@ _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF32_BE, "utf-32"),
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
-)
-_TEXT_TRIED_ENCODINGS = ", ".join(
-    list(dict.fromkeys(e for _, e in _TEXT_BOM_ENCODINGS))
-    + ["utf-8", "cp1252", "detected legacy encodings (Windows-1256, Shift-JIS, GBK…)"]
 )
 
 
@@ -162,9 +158,9 @@ CODE_EXTENSIONS = frozenset(
     }
 )
 
-#: Formats with a dedicated extractor (PDF, Office, CSV, JSON, EPUB).
+#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
 STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".json", ".epub"}
+    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
 )
 
 #: What a folder walk indexes. Images need the vision model, and *.env files
@@ -195,39 +191,6 @@ def folder_index_skip_reason(file_path) -> Optional[str]:
     if not ext:
         return "no file extension, so the document type is unknown"
     return f"{ext} files are not a supported document type"
-
-
-def _decode_text_bytes(data: bytes) -> str:
-    """Decode text bytes, detecting legacy encodings; raise when none fits."""
-    for bom, encoding in _TEXT_BOM_ENCODINGS:
-        if data.startswith(bom):
-            return data.decode(encoding)
-
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        pass
-
-    from charset_normalizer import from_bytes
-
-    matches = from_bytes(data)
-    try:
-        cp1252_text = data.decode("cp1252")
-    except UnicodeDecodeError:
-        cp1252_text = None
-    # Short Western text scores as cp1250/cp775 too; keep cp1252 when it reads cleanly.
-    if cp1252_text is not None and any(str(m) == cp1252_text for m in matches):
-        return cp1252_text
-    best = matches.best()
-    if best is not None:
-        return str(best)
-    # Symbol-heavy Western text ("12€ — 15€") the detector can't place.
-    high = sum(byte >= 0x80 for byte in data)
-    if cp1252_text is not None and high <= sum(0x20 < byte < 0x80 for byte in data):
-        return cp1252_text
-    raise UnicodeDecodeError(
-        "text", data, 0, len(data), "no text encoding fits these bytes"
-    )
 
 
 # --- PDF extraction errors ---------------------------------------------------
@@ -322,15 +285,9 @@ def _flatten_for_vlm(img):
     Image files only. PDF-embedded images are shown as the PDF places them, so
     the PDF path must not rotate them by their own EXIF tag.
     """
-    from PIL import Image, ImageOps  # pylint: disable=import-outside-toplevel
+    from PIL import ImageOps  # pylint: disable=import-outside-toplevel
 
-    img = ImageOps.exif_transpose(img)
-    if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-        # The VLM drops alpha, so a transparent background would read as black.
-        rgba = img.convert("RGBA")
-        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        img = Image.alpha_composite(white, rgba).convert("RGB")
-    return img
+    return flatten_transparency(ImageOps.exif_transpose(img))
 
 
 def _image_pages_for_vlm(img, file_name: str) -> list:
@@ -373,6 +330,70 @@ class PresentationReadError(ValueError):
 
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
+# and a few KB of zip can declare gigabytes of sheet XML.
+XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+XLSX_MAX_ROWS = 500_000
+XLSX_MAX_CELLS = 2_000_000
+
+_XLSX_SHEET_PART = re.compile(r"xl/worksheets/[^/]+\.xml")
+
+
+def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
+    return SpreadsheetReadError(
+        f"Could not index {name}: it is too large to read safely ({what}). "
+        "Split it into smaller workbooks, or save a copy with only the sheets "
+        "you need, then index that.",
+        "workbook_too_large",
+    )
+
+
+def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+    """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Reads the zip's own size headers and streams the sheet XML, so nothing is
+    held in memory. zipfile never unpacks a member past its declared size, so
+    the declared sizes bound what the full read can unpack.
+
+    Raises:
+        SpreadsheetReadError: ``workbook_too_large`` past a cap.
+        zipfile.BadZipFile: The file is not a zip.
+        xml.etree.ElementTree.ParseError: A sheet is not valid XML.
+    """
+    from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+        iterparse,
+    )
+
+    with zipfile.ZipFile(xlsx_path) as zf:
+        members = zf.infolist()
+        unpacked = sum(m.file_size for m in members)
+        if unpacked > XLSX_MAX_UNCOMPRESSED_BYTES:
+            raise _workbook_too_large(
+                name,
+                f"{unpacked / 1024 / 1024:,.0f} MB unpacked, over the "
+                f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
+            )
+        rows = cells = 0
+        for member in members:
+            if not _XLSX_SHEET_PART.fullmatch(member.filename):
+                continue
+            with zf.open(member) as sheet:
+                for _event, element in iterparse(sheet):
+                    tag = element.tag.rsplit("}", 1)[-1]
+                    if tag == "c":
+                        cells += 1
+                        if cells > XLSX_MAX_CELLS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_CELLS:,} cells"
+                            )
+                    elif tag == "row":
+                        rows += 1
+                        if rows > XLSX_MAX_ROWS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_ROWS:,} rows"
+                            )
+                        element.clear()
 
 
 def _missing_package_hint(*packages: str) -> str:
@@ -539,6 +560,60 @@ class _EmbedderSwapLock:
 
 _EMBEDDER_SWAP = _EmbedderSwapLock()
 
+#: How long after the last document is embedded the embedder is reloaded.
+#: llama.cpp grows a buffer of about 1 MiB of host RAM per token of the longest
+#: input and keeps it until the process is replaced (0.7 GB after one document).
+EMBEDDER_RELEASE_DELAY_S = 20.0
+
+
+class _EmbedderRelease:
+    """Reloads the embedder once indexing has gone quiet, freeing what it grew.
+
+    One reload follows a run of documents, however many were indexed.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def schedule(self, client: Any, model: str, log: Any) -> None:
+        timer = threading.Timer(
+            EMBEDDER_RELEASE_DELAY_S, self.release, args=(client, model, log)
+        )
+        timer.daemon = True
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = timer
+        timer.start()
+
+    @staticmethod
+    def release(client: Any, model: str, log: Any) -> None:
+        from gaia.daemon.broker_client import model_lease
+
+        try:
+            with model_lease(model, priority="background"), _EMBEDDER_SWAP.swap():
+                client.unload_model(model, ignore_if_not_loaded=True)
+                client.load_model(model, llamacpp_args=EMBEDDER_LLAMACPP_ARGS)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            # A timer thread has no caller to raise to.
+            log.warning(
+                f"Could not reload the embedding model {model} to free the memory "
+                f"indexing used ({e}). It keeps that memory until the next "
+                "document is indexed or GAIA restarts."
+            )
+            return
+        log.info(f"Reloaded the embedding model {model} to free indexing memory")
+
+
+_EMBEDDER_RELEASE = _EmbedderRelease()
+
 
 class EmbeddingUnavailableError(RuntimeError):
     """The embedding model could not run, so nothing was embedded or searched.
@@ -650,6 +725,10 @@ EMBED_WAIT_REPORT_S = 15
 #: Tries for a batch the embedder answers with no vectors (still loading).
 EMBED_WARMUP_ATTEMPTS = 3
 EMBED_WARMUP_PAUSE_S = 2
+#: Lemonade catalog reranker named when none is downloaded.
+_SUGGESTED_RERANKER = "bge-reranker-v2-m3-GGUF"
+#: llama-server's error when an input is longer than the loaded ubatch.
+_RERANK_BATCH_TOO_SMALL = "increase the physical batch size"
 
 # Windows' sharing and lock violations: another program has the file open.
 _SHARING_WINERRORS = frozenset({32, 33})
@@ -717,6 +796,57 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
     return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+
+
+def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
+    """``vectors_<digest>.npy`` for *chunks* embedded by *embedding_model*."""
+    digest = hashlib.sha256(embedding_model.encode("utf-8"))
+    for chunk in chunks:
+        digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
+    return f"vectors_{digest.hexdigest()[:24]}.npy"
+
+
+def forget_cached_document(
+    file_hash: str,
+    embedding_models: Iterable[str],
+    cache_dir: Optional[str] = None,
+) -> List[Path]:
+    """Delete the RAG cache files made from a document's bytes.
+
+    *file_hash* is the document's SHA-256 hex digest. Its extracted text, its
+    chunk caches (under any path and chunking) and the vectors
+    *embedding_models* made of those chunks are removed. Returns the removed
+    paths.
+
+    Raises:
+        ValueError: When *file_hash* is not a SHA-256 hex digest.
+        OSError: When a cache file cannot be read or removed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", file_hash or ""):
+        raise ValueError(f"not a SHA-256 hex digest: {file_hash!r}")
+    folder = Path(cache_dir or default_rag_cache_dir())
+    if not folder.is_dir():
+        return []
+    content = file_hash[:32]
+    owned = re.compile(
+        rf"^[0-9a-f]{{16}}_{content}(?:_[0-9a-f]{{8}})?\.json(?:\.sig)?$"
+        rf"|^[0-9a-f]{{16}}_{content}_extracted\.md$"
+    )
+    removed: List[Path] = []
+    with file_lock(folder / _CACHE_LOCK_NAME):
+        entries = sorted(e for e in folder.iterdir() if owned.match(e.name))
+        vectors = set()
+        for entry in entries:
+            if entry.suffix != ".json" or entry.is_symlink():
+                continue
+            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            for model in embedding_models:
+                vectors.add(folder / _vectors_file_name(model, chunks))
+        for path in [*entries, *sorted(vectors)]:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
 
 
 @dataclass
@@ -828,7 +958,8 @@ def _json_records(data, loader: JsonLoaderConfig, source: str) -> List[dict]:
 class RAGConfig:
     """Configuration for RAG SDK."""
 
-    model: str = DEFAULT_MODEL_NAME
+    # The PC's default from setup: a small PC never downloads Gemma.
+    model: str = field(default_factory=resolve_local_chat_model)
     max_tokens: int = 1024
     chunk_size: int = 500
     chunk_overlap: int = 100  # Increased to 20% overlap for better context preservation
@@ -853,10 +984,15 @@ class RAGConfig:
         False  # Enable LLM-based intelligent chunking (requires LLM client)
     )
     # VLM settings (enabled if available, errors out if model can't be loaded)
-    # None while chat runs on the NPU: images are then not read.
+    # None while chat runs on an NPU model that reads no images: images are then not read.
     vlm_model: Optional[str] = field(default_factory=resolve_default_vision_model)
     # False skips image text extraction even when the VLM is installed
     use_vlm: bool = True
+    # Optional second-stage retrieval: off unless set, never downloads a reranker.
+    enable_reranking: bool = False
+    reranking_model: Optional[str] = None
+    reranking_candidate_multiplier: int = 3
+    reranking_timeout: int = 30
     # Security settings
     allowed_paths: Optional[List[str]] = None
     # Index each object of a JSON array as its own record (None: whole file)
@@ -966,6 +1102,8 @@ class RAGSDK:
         self.llm_client = None
         self.use_lemonade_embeddings = False
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
+        self._reranking_model: Optional[str] = None
+        self._reranking_checked = False
         self.index = None
         self.chunks = []
         self.indexed_files = set()
@@ -976,8 +1114,8 @@ class RAGSDK:
         self._scripts_cache = {}  # {file_path: ((first_idx,), n_chunks), scripts)}
         self.chunk_to_file = {}  # {chunk_idx: file_path} for reverse lookup
 
-        # Per-file FAISS indices and embeddings (CACHED for performance)
-        self.file_indices = {}  # {file_path: faiss.Index}
+        # Per-file vector indices and embeddings (CACHED for performance)
+        self.file_indices = {}  # {file_path: FlatIndex}
         self.file_embeddings = {}  # {file_path: numpy.array}
 
         # Per-file metadata (for /dump command and stats)
@@ -995,6 +1133,8 @@ class RAGSDK:
         self.file_content_keys = {}
         # {file_path: (_stat_key, ns it was taken)} of those same bytes
         self.file_stat_keys = {}
+        # A load pushed a document out to fit under max_total_chunks.
+        self._evicted_for_size = False
         self._state_lock = threading.RLock()
 
         # Create cache directory
@@ -1018,48 +1158,15 @@ class RAGSDK:
 
     def _check_dependencies(self):
         """Check if required dependencies are available."""
-        missing = []
         if PdfReader is None:
-            missing.append("pypdf (or PyPDF2)")
-        if faiss is None:
-            missing.append("faiss-cpu")
-
-        if missing:
             from gaia.agents.install_hints import (  # pylint: disable=import-outside-toplevel
                 missing_extra_hint,
             )
 
-            error_msg = (
-                f"\n❌ Error: Missing required RAG dependencies: {', '.join(missing)}\n\n"
+            raise ImportError(
+                "\n❌ Error: Missing required RAG dependencies: pypdf (or PyPDF2)\n\n"
                 f"{missing_extra_hint('rag')}\n"
             )
-            # A package that is installed but failed to import (broken native
-            # deps) needs a different fix than a missing one — name the cause.
-            # Re-import on this (already-failing) path to recover the reason,
-            # skipping genuinely-missing packages (ImportError) which the
-            # install instructions above already cover.
-            broken = []
-            if faiss is None:
-                try:
-                    # Use the import statement (__import__), not
-                    # importlib.import_module — the latter bypasses
-                    # builtins.__import__, so this path can't be exercised
-                    # by tests that intercept imports, and re-running the
-                    # real import is what re-surfaces the native cause.
-                    __import__("faiss")
-                except ImportError:
-                    pass  # genuinely missing → covered by install instructions
-                except Exception as exc:  # pylint: disable=broad-except
-                    broken.append(f"  faiss: {exc}")
-            if broken:
-                error_msg += (
-                    "\nThe package(s) below are installed but failed to load — "
-                    "reinstalling won't help until the underlying error is fixed "
-                    "(e.g. an arch-mismatched faiss build):\n"
-                    + "\n".join(broken)
-                    + "\n"
-                )
-            raise ImportError(error_msg)
 
     def _log_read_failure(
         self, error: BaseException, file_path: str, message: str
@@ -1152,7 +1259,7 @@ class RAGSDK:
         return self._images_readable_now(metadata)
 
     def _note_images_skipped(self) -> None:
-        """Say once per file that its images aren't read while chat is on the NPU."""
+        """Say once per file that its images aren't read, because no model reads them."""
         reason = self._vision_off()
         self.log.info(f"Images in this file are not read: {reason}")
         if self.config.show_stats:
@@ -1789,13 +1896,9 @@ class RAGSDK:
 
     def _get_embedding_cache(self):
         """Lazy-init the content-keyed embedding cache (per-instance)."""
-        cache = getattr(self, "_embedding_cache", None)
-        if cache is None:
-            from gaia.llm.embedding_cache import EmbeddingCache
+        from gaia.llm.embedding_cache import cache_for
 
-            cache = EmbeddingCache()
-            self._embedding_cache = cache
-        return cache
+        return cache_for(self)
 
     def _encode_query(self, query: str) -> "np.ndarray":
         """Encode a single query to a (1, dim) array, served from the
@@ -1844,6 +1947,34 @@ class RAGSDK:
         return tables_as_rows(text, layout, header)
 
     def _extract_text_from_pdf(self, pdf_path: str) -> tuple:
+        """:meth:`_read_pdf_text` under :func:`pdf_parse_limits`.
+
+        pypdf parses lazily, so the whole read, not just the open, runs under them.
+        """
+        try:
+            from pypdf.errors import (  # pylint: disable=import-outside-toplevel
+                LimitReachedError,
+            )
+        except ImportError:  # pragma: no cover - PyPDF2 has no such limit
+            LimitReachedError = ()  # type: ignore[assignment,misc]
+
+        try:
+            with pdf_parse_limits():
+                return self._read_pdf_text(pdf_path)
+        except LimitReachedError as e:
+            file_name = Path(pdf_path).name
+            self.log.error(f"PDF past GAIA's parsing limits {pdf_path}: {e}")
+            raise PDFExtractionError(
+                f"Could not read PDF: {file_name}\n"
+                "Reason: the file is too complex for GAIA to read safely "
+                f"(pypdf: {e}).\n"
+                "Suggestions:\n"
+                "  1. Print it to a new PDF (Print, then 'Save as PDF' or "
+                "'Microsoft Print to PDF') and index the new file\n"
+                "  2. Or split it into smaller PDFs and index those"
+            ) from e
+
+    def _read_pdf_text(self, pdf_path: str) -> tuple:
         """
         Extract text from PDF file with VLM for images (always enabled if available).
 
@@ -2751,11 +2882,11 @@ These positions indicate where to split the text."""
                 data = f.read()
 
             try:
-                text = _decode_text_bytes(data)
+                text = decode_text(data)[0]
             except UnicodeDecodeError as exc:
                 raise ValueError(
                     f"Failed to decode file: {file_path}\n"
-                    f"Tried encodings: {_TEXT_TRIED_ENCODINGS}\n"
+                    f"Tried encodings: {TRIED_ENCODINGS}\n"
                     "Suggestions:\n"
                     "  1. Convert the file to UTF-8 encoding\n"
                     "  2. Check if the file is corrupted\n"
@@ -2773,8 +2904,9 @@ These positions indicate where to split the text."""
             )
             raise
 
-    def _extract_text_from_csv(self, csv_path: str) -> str:
-        """Extract text from CSV file."""
+    def _extract_text_from_csv(self, csv_path: str, delimiter: str = ",") -> str:
+        """Extract text from a CSV or TSV file."""
+        fmt = "TSV" if delimiter == "\t" else "CSV"
         try:
             import csv
 
@@ -2786,22 +2918,22 @@ These positions indicate where to split the text."""
                 data = f.read()
 
             try:
-                decoded = _decode_text_bytes(data)
+                decoded = decode_text(data)[0]
             except UnicodeDecodeError as exc:
                 raise ValueError(
-                    f"Failed to decode CSV file: {csv_path}\n"
-                    f"Tried encodings: {_TEXT_TRIED_ENCODINGS}\n"
+                    f"Failed to decode {fmt} file: {csv_path}\n"
+                    f"Tried encodings: {TRIED_ENCODINGS}\n"
                     "Suggestions:\n"
-                    "  1. Save the CSV file with UTF-8 encoding in Excel/LibreOffice\n"
-                    "  2. Check if the file is a valid CSV (not corrupted)\n"
+                    f"  1. Save the {fmt} file with UTF-8 encoding in Excel/LibreOffice\n"
+                    f"  2. Check if the file is a valid {fmt} (not corrupted)\n"
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded))
+            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
             rows = list(reader)
 
             if not rows:
-                raise ValueError("CSV file is empty")
+                raise ValueError(f"{fmt} file is empty")
 
             # Include header as context
             header = rows[0]
@@ -2919,7 +3051,9 @@ These positions indicate where to split the text."""
         Raises:
             SpreadsheetReadError: The file is not a readable .xlsx workbook
                 (``corrupted``), is a legacy .xls or password-protected one
-                (``unsupported_workbook``), or has no cell values (``empty_file``).
+                (``unsupported_workbook``), unpacks past the size, row or cell
+                caps (``workbook_too_large``), or has no cell values
+                (``empty_file``).
             ImportError: openpyxl is not installed.
         """
         try:
@@ -2929,6 +3063,10 @@ These positions indicate where to split the text."""
                 "openpyxl is required to read Excel files. "
                 + _missing_package_hint("openpyxl")
             ) from e
+        from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+            ParseError,
+        )
+
         from openpyxl.utils.exceptions import (  # pylint: disable=import-outside-toplevel
             InvalidFileException,
         )
@@ -2946,11 +3084,12 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
+                _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
-            except (zipfile.BadZipFile, KeyError) as e:
+            except (zipfile.BadZipFile, KeyError, ParseError) as e:
                 self.log.warning(f"openpyxl could not open {xlsx_path}: {e!r}")
                 raise SpreadsheetReadError(
                     f"Could not read {name}: it is not a valid .xlsx workbook. "
@@ -2965,6 +3104,13 @@ These positions indicate where to split the text."""
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
+                # iter_rows walks the whole grid, so two far-apart cells are a bomb too.
+                if sheet.max_row * sheet.max_column > XLSX_MAX_CELLS:
+                    raise _workbook_too_large(
+                        name,
+                        f"sheet {sheet.title!r} spans {sheet.max_row:,} rows by "
+                        f"{sheet.max_column:,} columns",
+                    )
                 parts.append(f"Sheet: {sheet.title}")
 
                 # Collect rows, skipping entirely blank rows
@@ -3297,9 +3443,14 @@ These positions indicate where to split the text."""
         elif file_type in TEXT_DOCUMENT_EXTENSIONS:
             return self._extract_text_from_text_file(file_path), metadata
 
-        # CSV files
-        elif file_type == ".csv":
-            return self._extract_text_from_csv(file_path), metadata
+        # CSV and TSV files
+        elif file_type in (".csv", ".tsv"):
+            return (
+                self._extract_text_from_csv(
+                    file_path, delimiter="\t" if file_type == ".tsv" else ","
+                ),
+                metadata,
+            )
 
         # JSON files
         elif file_type == ".json":
@@ -3644,12 +3795,10 @@ These positions indicate where to split the text."""
         """Get approximately the last n tokens from text."""
         return last_tokens(text, n_tokens)
 
-    def _create_faiss_index(self, embeddings: "np.ndarray"):
-        """Build a FAISS L2 index from precomputed embeddings."""
-        dimension = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dimension)
-        # pylint: disable=no-value-for-parameter
-        index.add(embeddings.astype("float32"))
+    def _create_flat_index(self, embeddings: "np.ndarray") -> FlatIndex:
+        """Build an exact L2 index from precomputed embeddings."""
+        index = FlatIndex(embeddings.shape[1], METRIC_L2)
+        index.add(embeddings)
         return index
 
     def _vectors_path(self, chunks: List[str]) -> str:
@@ -3659,11 +3808,9 @@ These positions indicate where to split the text."""
         embedded, so different text never reads them and the same text, indexed
         again from a new temp copy, adds no second file.
         """
-        digest = hashlib.sha256(self.config.embedding_model.encode("utf-8"))
-        for chunk in chunks:
-            digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
         return os.path.join(
-            self.config.cache_dir, f"vectors_{digest.hexdigest()[:24]}.npy"
+            self.config.cache_dir,
+            _vectors_file_name(self.config.embedding_model, chunks),
         )
 
     def _load_vectors(self, path: str, count: int) -> Optional["np.ndarray"]:
@@ -3698,7 +3845,7 @@ These positions indicate where to split the text."""
         wait_callback: Optional[Callable[[int], None]] = None,
         cache_path: Optional[str] = None,
     ) -> tuple:
-        """Create FAISS vector index from chunks with progress reporting.
+        """Create the vector index from chunks with progress reporting.
 
         ``progress_callback(done, total)`` is called before the first chunk is
         embedded and after every ``PROGRESS_SLICE_CHUNKS`` chunks.
@@ -3716,7 +3863,7 @@ These positions indicate where to split the text."""
         if saved is not None:
             if progress_callback is not None and chunks:
                 progress_callback(len(chunks), len(chunks))
-            index = self._create_faiss_index(saved)
+            index = self._create_flat_index(saved)
             self.log.info(f"📚 Index ready with {index.ntotal} saved vectors")
             if return_embeddings:
                 return index, chunks, saved
@@ -3733,6 +3880,7 @@ These positions indicate where to split the text."""
             print(f"{'='*60}")
 
         embed_start = time_module.time()
+        _EMBEDDER_RELEASE.cancel()
         if progress_callback is None or not chunks:
             embeddings = self._encode_texts(
                 chunks,
@@ -3754,6 +3902,15 @@ These positions indicate where to split the text."""
                 progress_callback(start + len(part), len(chunks))
             embeddings = np.concatenate(parts)
         embed_duration = time_module.time() - embed_start
+        # A server the user runs is never unloaded by GAIA.
+        if (
+            chunks
+            and self.use_lemonade_embeddings
+            and not self.llm_client.is_users_server()
+        ):
+            _EMBEDDER_RELEASE.schedule(
+                self.llm_client, self.config.embedding_model, self.log
+            )
         if vectors_path:
             try:
                 self._save_vectors(vectors_path, embeddings)
@@ -3769,14 +3926,13 @@ These positions indicate where to split the text."""
                 f"  ⏱️  Embedding time: {embed_duration:.2f}s ({len(chunks)/embed_duration:.1f} chunks/sec)"
             )
 
-        # Create FAISS index
-        self.log.info("🏗️  Building FAISS search index...")
+        self.log.info("🏗️  Building search index...")
 
         if self.config.show_stats:
-            print("\n  🏗️  Building FAISS search index...")
+            print("\n  🏗️  Building search index...")
 
         index_start = time_module.time()
-        index = self._create_faiss_index(embeddings)
+        index = self._create_flat_index(embeddings)
         index_duration = time_module.time() - index_start
 
         if self.config.show_stats:
@@ -3796,6 +3952,15 @@ These positions indicate where to split the text."""
             return index, chunks, embeddings
         return index, chunks
 
+    def _index_with_rows(self, embeddings: "np.ndarray"):
+        """A copy of ``self.index`` with *embeddings* appended.
+
+        Never mutates ``self.index``: a query snapshot may be searching it.
+        """
+        grown = self.index.copy()
+        grown.add(embeddings)
+        return grown
+
     def _index_without_rows(self, removed: set):
         """A new index with every vector of ``self.index`` except rows *removed*.
 
@@ -3810,7 +3975,7 @@ These positions indicate where to split the text."""
             )
         keep = np.ones(total, dtype=bool)
         keep[sorted(removed)] = False
-        return self._create_faiss_index(self.index.reconstruct_n(0, total)[keep])
+        return self._create_flat_index(self.index.reconstruct_n(0, total)[keep])
 
     def _snapshot_query_state(self) -> Dict[str, Any]:
         """Capture a consistent read snapshot for query operations."""
@@ -3891,6 +4056,7 @@ These positions indicate where to split the text."""
 
                 # Remove from indexed files
                 self.indexed_files.discard(file_path)
+                self._evicted_for_size = False
 
                 # Clean up LRU tracking
                 if file_path in self.file_access_times:
@@ -4105,6 +4271,8 @@ These positions indicate where to split the text."""
                 )
                 break
             evicted_files.append(path)
+        if evicted_files:
+            self._evicted_for_size = True
 
         # Check indexed files limit
         while (
@@ -4130,6 +4298,27 @@ These positions indicate where to split the text."""
             or len(self.indexed_files) <= self.config.max_indexed_files
         )
         return chunks_ok and files_ok, evicted_files
+
+    def full_by(self) -> Optional[str]:
+        """Which limit stops the index taking one more document without pushing one out.
+
+        ``"size"`` once its passages reach ``max_total_chunks``, or a load had
+        to push a document out to fit under it; ``"files"`` at
+        ``max_indexed_files`` documents; None while there is room.
+        """
+        with self._state_lock:
+            files = len(self.indexed_files)
+            chunks = len(self.chunks)
+            evicted_for_size = self._evicted_for_size
+        if evicted_for_size or 0 < self.config.max_total_chunks <= chunks:
+            return "size"
+        if 0 < self.config.max_indexed_files <= files:
+            return "files"
+        return None
+
+    def is_full(self) -> bool:
+        """True when indexing one more document would push out one already held."""
+        return self.full_by() is not None
 
     def _has_indexing_capacity(self, replacing: Optional[str] = None) -> bool:
         """Check if there is capacity to index another document.
@@ -4241,7 +4430,8 @@ These positions indicate where to split the text."""
                 "error_type": str (some failures: "file_locked",
                     "cache_busy" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
-                    "unsupported_workbook" or "empty_file"),
+                    "unsupported_workbook", "workbook_too_large" or
+                    "empty_file"),
                 "pptx_status": str ("readable", or "corrupted" for a damaged file)
             }
 
@@ -4478,7 +4668,7 @@ These positions indicate where to split the text."""
 
                     # Everything that can fail runs before the old generation
                     # is dropped, so a failed re-index keeps serving it.
-                    file_index = self._create_faiss_index(file_embeddings)
+                    file_index = self._create_flat_index(file_embeddings)
                     if not self._drop_other_generation(file_path, stats):
                         return stats
 
@@ -4507,8 +4697,7 @@ These positions indicate where to split the text."""
                     if self.index is None:
                         self.index = new_index
                     else:
-                        # Append after the per-file index is ready.
-                        self.index.add(file_embeddings.astype("float32"))
+                        self.index = self._index_with_rows(file_embeddings)
                     self.chunks = rebuilt_chunks
                     self.chunk_to_file = rebuilt_chunk_to_file
                     self.file_to_chunk_indices[file_path] = file_chunk_indices
@@ -4686,7 +4875,7 @@ These positions indicate where to split the text."""
                 if self.config.show_stats:
                     print("🔍 Building per-file search index...")
 
-                file_index = self._create_faiss_index(file_embeddings)
+                file_index = self._create_flat_index(file_embeddings)
 
                 # Persist before publishing any searchable state or ownership maps.
                 if self.config.show_stats:
@@ -4730,8 +4919,7 @@ These positions indicate where to split the text."""
                 if self.index is None:
                     self.index = new_index
                 else:
-                    # Append after the per-file index is ready.
-                    self.index.add(file_embeddings.astype("float32"))
+                    self.index = self._index_with_rows(file_embeddings)
                 self.chunks = rebuilt_chunks
                 self.chunk_to_file = rebuilt_chunk_to_file
                 self.file_to_chunk_indices[file_path] = file_chunk_indices
@@ -4806,6 +4994,13 @@ These positions indicate where to split the text."""
             self.log.error(f"PDF extraction failed for {file_path}: {e.status}")
             stats["error"] = str(e)
             stats["pdf_status"] = e.status
+            return stats
+        except WordReadError as e:
+            if self.config.show_stats:
+                print(f"❌ Failed to index {Path(file_path).name}: {e}")
+            self.log.error(f"Word extraction failed for {file_path}: {e.status}")
+            stats["error"] = str(e)
+            stats["docx_status"] = e.status
             return stats
         except SpreadsheetReadError as e:
             if self.config.show_stats:
@@ -4933,7 +5128,7 @@ These positions indicate where to split the text."""
 
         This is much faster than the global search because:
         1. Uses pre-computed embeddings (no re-encoding)
-        2. Searches smaller, file-specific FAISS index
+        2. Searches smaller, file-specific vector index
         3. No need to rebuild index on each query
         """
         with self._state_lock:
@@ -4964,10 +5159,7 @@ These positions indicate where to split the text."""
             self.log.warning(f"Per-file index not cached for {file_path}, rebuilding")
             self._load_embedder()
             file_embeddings = self._encode_texts(file_chunks, show_progress=False)
-            dimension = file_embeddings.shape[1]
-            file_index = faiss.IndexFlatL2(dimension)
-            # pylint: disable=no-value-for-parameter
-            file_index.add(file_embeddings.astype("float32"))
+            file_index = self._create_flat_index(file_embeddings)
             # Intentionally keep this rebuilt index query-local. Publishing it
             # back into the shared per-file caches here would mutate shared
             # state from a read path after the snapshot was taken.
@@ -4981,7 +5173,6 @@ These positions indicate where to split the text."""
 
         # Search in cached file-specific index
         k = min(self.config.max_chunks, len(file_chunks))
-        # pylint: disable=no-value-for-parameter
         distances, indices = file_index.search(query_embedding.astype("float32"), k)
 
         # Get matching chunks and scores
@@ -5058,13 +5249,187 @@ These positions indicate where to split the text."""
         snapshot = self._search_chunks(query)
         return snapshot["retrieved_chunks"], snapshot["scores"]
 
+    def _resolve_reranking_model(self) -> Optional[str]:
+        if not self.config.enable_reranking:
+            return None
+        if self._reranking_checked:
+            return self._reranking_model
+        try:
+            if self.llm_client is None:
+                from gaia.llm.lemonade_client import LemonadeClient
+
+                self.llm_client = LemonadeClient(base_url=self.config.base_url)
+            models = self.llm_client.list_models(show_all=False).get("data", [])
+        except Exception as error:
+            raise RuntimeError(
+                "Reranking is enabled, but GAIA could not list Lemonade's "
+                f"downloaded models: {error}\n"
+                "Make sure Lemonade Server is running and reachable, or set "
+                "enable_reranking=False."
+            ) from error
+        requested = self.config.reranking_model
+        candidates = [item for item in models if self._is_downloaded_reranker(item)]
+        if requested:
+            model = next(
+                (item.get("id") for item in candidates if item.get("id") == requested),
+                None,
+            )
+            if not model:
+                raise RuntimeError(
+                    f"Reranking is enabled, but reranker {requested!r} is not "
+                    "downloaded in Lemonade.\n"
+                    f"{self._reranker_download_hint(requested)}\n"
+                    "Or clear reranking_model, or set enable_reranking=False."
+                )
+        elif candidates:
+            model = candidates[0].get("id")
+        else:
+            raise RuntimeError(
+                "Reranking is enabled, but no downloaded Lemonade model has the "
+                "reranking label.\n"
+                f"{self._reranker_download_hint(_SUGGESTED_RERANKER)}\n"
+                "Or set enable_reranking=False."
+            )
+        self._load_reranker(model)
+        self._reranking_model = model
+        self._reranking_checked = True
+        return model
+
+    @staticmethod
+    def _is_downloaded_reranker(item: Any) -> bool:
+        if isinstance(item, dict):
+            labels = item.get("labels")
+            labels = [] if labels is None else labels
+            if isinstance(labels, list):
+                return item.get("downloaded") is not False and "reranking" in {
+                    str(label).lower() for label in labels
+                }
+        raise RuntimeError(
+            "Reranking is enabled, but Lemonade's model list has an entry "
+            f"GAIA cannot read: {item!r}\n"
+            "Update Lemonade Server, or set enable_reranking=False."
+        )
+
+    def _load_reranker(self, model: str) -> None:
+        # llama-server rejects an input longer than its ubatch (default 512).
+        try:
+            self.llm_client.load_model(
+                model,
+                llamacpp_args=RERANKER_LLAMACPP_ARGS,
+                # Saved so Lemonade's own reload after an eviction keeps it too.
+                save_options=not self.llm_client.is_users_server(),
+            )
+        except Exception as error:
+            stop = _stop_behind(error)
+            if stop is not None:
+                raise stop from error
+            raise RuntimeError(
+                f"Reranking is enabled, but Lemonade could not load reranker "
+                f"{model!r} with {RERANKER_LLAMACPP_ARGS}: {error}\n"
+                "Check the Lemonade Server log, or set enable_reranking=False."
+            ) from error
+
+    def _reranker_download_hint(self, model: str) -> str:
+        from gaia.llm.lemonade_launcher import (  # pylint: disable=import-outside-toplevel
+            describe_client_hint,
+        )
+
+        server = getattr(self.llm_client, "base_url", None) or "your Lemonade Server"
+        return (
+            f"Download {model}. {describe_client_hint('pull', model).instruction}\n"
+            f"Or download it in the Lemonade Model Manager ({server})."
+        )
+
+    def _send_rerank(
+        self, query: str, candidate_chunks: List[str], model: str
+    ) -> Dict[str, Any]:
+        try:
+            return self.llm_client.rerank(
+                query,
+                candidate_chunks,
+                model=model,
+                timeout=self.config.reranking_timeout,
+            )
+        except Exception as error:
+            # A user-run Lemonade keeps no saved options, so its own reload
+            # after an eviction brings the reranker back at the default batch.
+            batch_too_small = _RERANK_BATCH_TOO_SMALL in str(error).lower()
+            if not batch_too_small or not self.llm_client.is_users_server():
+                raise
+            self.log.warning(
+                f"Reranker {model} came back without {RERANKER_LLAMACPP_ARGS}; "
+                "reloading it with them and retrying once."
+            )
+        self._load_reranker(model)
+        return self.llm_client.rerank(
+            query,
+            candidate_chunks,
+            model=model,
+            timeout=self.config.reranking_timeout,
+        )
+
+    def _rerank_candidates(
+        self, query: str, candidate_chunks: List[str], model: str
+    ) -> Tuple[List[int], List[float]]:
+        if len(candidate_chunks) < 2:
+            return list(range(len(candidate_chunks))), [1.0] * len(candidate_chunks)
+        if len(query) > RERANK_QUERY_MAX_CHARS:
+            self.log.warning(
+                f"Search query is {len(query)} chars; only the first "
+                f"{RERANK_QUERY_MAX_CHARS} are used to rerank results."
+            )
+            query = query[:RERANK_QUERY_MAX_CHARS]
+        try:
+            response = self._send_rerank(query, candidate_chunks, model)
+            results = response.get("results")
+            if not isinstance(results, list):
+                raise ValueError("response has no results list")
+            ranked: List[Tuple[int, float]] = []
+            seen = set()
+            for item in results:
+                index = item.get("index") if isinstance(item, dict) else None
+                score = item.get("relevance_score") if isinstance(item, dict) else None
+                if (
+                    isinstance(index, bool)
+                    or not isinstance(index, int)
+                    or index < 0
+                    or index >= len(candidate_chunks)
+                    or index in seen
+                    or isinstance(score, bool)
+                    or not isinstance(score, (int, float))
+                    or not math.isfinite(float(score))
+                ):
+                    raise ValueError("response contains an invalid rerank result")
+                seen.add(index)
+                ranked.append((index, float(score)))
+            if len(ranked) != len(candidate_chunks):
+                raise ValueError("response does not score every candidate")
+            ranked.sort(key=lambda result: result[1], reverse=True)
+            order = [index for index, _ in ranked]
+            scores = []
+            for _, logit in ranked:
+                # Stable sigmoid: math.exp overflows on large negative logits.
+                if logit >= 0:
+                    scores.append(1.0 / (1.0 + math.exp(-logit)))
+                else:
+                    scores.append(math.exp(logit) / (1.0 + math.exp(logit)))
+            return order, scores
+        except Exception as error:
+            stop = _stop_behind(error)
+            if stop is not None:
+                raise stop from error
+            raise RuntimeError(
+                f"Lemonade rerank failed for model {model}: {error}"
+            ) from error
+
     def _search_chunks(self, query: str) -> Dict[str, Any]:
-        """Retrieve relevant chunks and indices from a consistent snapshot."""
+        """Retrieve chunks from a snapshot, optionally reranking vector candidates."""
         snapshot = self._snapshot_query_state()
         chunks_snapshot = snapshot["chunks"]
         index_snapshot = snapshot["index"]
 
         self._load_embedder()
+        reranking_model = self._resolve_reranking_model()
 
         # Generate query embedding
         if self.config.show_stats:
@@ -5072,15 +5437,22 @@ These positions indicate where to split the text."""
         self.log.debug(f"Encoding query: {query[:50]}...")
         query_embedding = self._encode_query(query)
 
-        # Search for similar chunks
-        k = min(self.config.max_chunks, len(chunks_snapshot))
+        # Search for similar chunks; reranking widens the candidate pool.
+        result_limit = min(self.config.max_chunks, len(chunks_snapshot))
+        multiplier = max(1, int(self.config.reranking_candidate_multiplier))
+        candidate_limit = (
+            min(len(chunks_snapshot), result_limit * multiplier)
+            if reranking_model
+            else result_limit
+        )
         if self.config.show_stats:
-            print(f"  🎯 Finding {k} most relevant chunks...")
-        # A document indexed under two names would fill the top k with copies,
-        # so identical chunks count once: fetch more until k distinct remain.
-        fetch = k
+            print(f"  🎯 Finding {candidate_limit} most relevant chunks...")
+
+        # Fetch enough candidates to keep candidate_limit distinct chunks. This
+        # prevents identical indexed copies from consuming reranker slots or
+        # hiding a different chunk from the model.
+        fetch = candidate_limit
         while True:
-            # pylint: disable=no-value-for-parameter
             distances, indices = index_snapshot.search(
                 query_embedding.astype("float32"), fetch
             )
@@ -5091,24 +5463,41 @@ These positions indicate where to split the text."""
             position: Dict[str, int] = {}
             for idx, dist in zip(indices[0], distances[0]):
                 idx = int(idx)
-                # FAISS can surface stale or invalid positions relative to the
-                # captured chunk snapshot; skip anything outside the snapshot.
+                # The index can surface stale or invalid positions relative to
+                # the captured chunk snapshot; skip anything outside it.
                 if idx < 0 or idx >= len(chunks_snapshot):
                     continue
                 chunk = chunks_snapshot[idx]
                 if chunk in position:
                     duplicate_indices[position[chunk]].append(idx)
                     continue
-                if len(retrieved_chunks) == k:
+                if len(retrieved_chunks) == candidate_limit:
                     continue
                 position[chunk] = len(retrieved_chunks)
                 retrieved_indices.append(idx)
                 retrieved_chunks.append(chunk)
                 scores.append(1.0 / (1.0 + float(dist)))
                 duplicate_indices.append([])
-            if len(retrieved_chunks) == k or fetch >= len(chunks_snapshot):
+
+            if len(retrieved_chunks) == candidate_limit or fetch >= len(
+                chunks_snapshot
+            ):
                 break
             fetch = min(len(chunks_snapshot), fetch * 2)
+
+        # A lone candidate keeps its vector score; there is nothing to reorder.
+        if reranking_model and len(retrieved_chunks) > 1:
+            order, rerank_scores = self._rerank_candidates(
+                query, retrieved_chunks, reranking_model
+            )
+            retrieved_indices = [retrieved_indices[i] for i in order]
+            retrieved_chunks = [retrieved_chunks[i] for i in order]
+            duplicate_indices = [duplicate_indices[i] for i in order]
+            scores = rerank_scores
+        retrieved_indices = retrieved_indices[:result_limit]
+        retrieved_chunks = retrieved_chunks[:result_limit]
+        duplicate_indices = duplicate_indices[:result_limit]
+        scores = scores[:result_limit]
 
         if self.config.show_stats:
             avg_relevance = sum(scores) / len(scores) if scores else 0.0

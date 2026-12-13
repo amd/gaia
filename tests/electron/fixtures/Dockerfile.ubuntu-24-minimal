@@ -22,8 +22,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 #   libglib2.0-0t64, libgtk-3-0t64, libnss3, libasound2t64, libxss1,
 #   libxtst6, libnotify4, xdg-utils, libatk-bridge2.0-0t64, libxcomposite1,
 #   libxdamage1, libxfixes3, libxrandr2, libgbm1, libcups2t64
-RUN apt-get update \
- && apt-get install --yes --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 update \
+ && apt-get -o Acquire::Retries=3 install --yes --no-install-recommends \
       libfuse2 \
       xvfb \
       xauth \
